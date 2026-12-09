@@ -20,3 +20,6 @@ impl std::fmt::Display for NotImplemented {
 }
 
 impl std::error::Error for NotImplemented {}
+
+#[cfg(test)]
+mod notifications;
