@@ -30,6 +30,7 @@ enum Channel {
 }
 
 #[cfg(test)]
+#[derive(Clone, Copy)]
 struct Channels {
     desktop: bool,
     telegram: bool,
