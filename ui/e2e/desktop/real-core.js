@@ -835,7 +835,7 @@
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  async function reopenAgent(proveProcess = true) {
+  async function reopenAgent() {
     await check(
       "reopen the window and reattach to the same Claude process",
       async () => {
@@ -851,7 +851,7 @@
         // use the same scroll position as the row measured in the web view.
         terminalPanel().scrollIntoView({ block: "start" });
         await shellOutput("ADE18-CLAUDE-alpha-1");
-        if (proveProcess) command(await shellInput(), "prove");
+        command(await shellInput(), "prove");
         await shellOutput("ADE18-SAME-yes");
       },
     );
@@ -1204,10 +1204,6 @@
     await terminalLayout("terminal-reopened-390");
     await shot("terminal-reopened-390");
     await projectLoad(390);
-    const terminals = terminalPanel().querySelector(
-      'select[aria-label="Активный терминал"]',
-    );
-    const shellId = terminals.value;
     await reopenAgent();
     await check("phone: agent terminal controls fit the window", () => {
       const panel = terminalPanel();
@@ -1228,16 +1224,6 @@
     await check("Claude output paints after switching terminals", () =>
       agentShot("agent-390", "ADE18-CLAUDE-alpha-1"),
     );
-    if (globalThis.ADE_E2E_PAINT_PROOF) {
-      for (let run = 2; run <= 20; run += 1) {
-        selectOption(terminals, shellId);
-        await shellOutput("load-started");
-        await reopenAgent(false);
-        await check("Claude output paints after switching terminals", () =>
-          agentShot(`agent-390-proof-${run}`, "ADE18-CLAUDE-alpha-1"),
-        );
-      }
-    }
     await check("restart the same Claude terminal after it exits", async () => {
       command(await shellInput(), "exit");
       await until(
