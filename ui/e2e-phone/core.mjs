@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
+import { setInterval, setTimeout as wait } from "node:timers/promises";
 
 const NAME = "Relay projects fixture";
 
@@ -102,6 +102,25 @@ export async function startRealCore(binary, origin, relay) {
       owner,
       origin,
       async (request, build) => {
+        // The owner WebSocket accepts hello while the store and Git are still starting.
+        const readyBy = Date.now() + 60_000;
+        let {
+          core: { state },
+        } = await request("core.status", {});
+        if (state === "starting") {
+          for await (const _tick of setInterval(100)) {
+            if (Date.now() >= readyBy) break;
+            ({
+              core: { state },
+            } = await request("core.status", {}));
+            if (state !== "starting") break;
+          }
+        }
+        if (state !== "ready")
+          throw new Error(
+            `Test core did not become ready (last state: ${state})`,
+          );
+
         await request(
           "project.register",
           { path: repo, name: NAME },
