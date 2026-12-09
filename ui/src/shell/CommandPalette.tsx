@@ -52,6 +52,7 @@ export function CommandPalette(props: {
       if (
         event.defaultPrevented ||
         event.isComposing ||
+        event.keyCode === 229 ||
         (!event.ctrlKey && !event.metaKey) ||
         event.altKey ||
         event.shiftKey ||
@@ -59,10 +60,12 @@ export function CommandPalette(props: {
       )
         return;
       event.preventDefault();
+      event.stopPropagation();
       if (!document.querySelector("dialog[open]")) props.onOpen();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Reserve the shortcut before xterm handles it as the shell's Ctrl+K.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   const choose = (command: Command | undefined) => {

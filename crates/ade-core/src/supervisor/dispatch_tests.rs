@@ -42,10 +42,10 @@ mod pty_socket;
 
 const BOUND: Duration = Duration::from_secs(5);
 
-struct FixtureShells {
-    delegate: Arc<dyn Shells>,
-    git: Option<(PathBuf, Environment)>,
-    refresh_pause: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
+pub(crate) struct FixtureShells {
+    pub(crate) delegate: Arc<dyn Shells>,
+    pub(crate) git: Option<(PathBuf, Environment)>,
+    pub(crate) refresh_pause: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
 }
 
 impl Shells for FixtureShells {

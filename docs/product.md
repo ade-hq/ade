@@ -75,7 +75,7 @@ The user gives a name; an agent does the rest: the repository, the team, the boa
 - A Tauri 2 window (the latest Tauri 2 release; adehq moves to 3.x with its stable release), a Rust core running as a separate service, an interface in Solid and TypeScript, and terminals in xterm.js.
 - Linux first (Fedora, KDE Plasma, Wayland), then Windows and macOS. The layer for Windows and macOS is part of the code from the first stage.
 - Remote access to one's own adehq from another device comes later, as a separate stage.
-- Checks run on our own self-hosted machines, not on GitHub-hosted runners.
+- Checks run in the public repository on GitHub-hosted runners for Linux, Windows and macOS; no workflow there runs on the team's own machines.
 
 ## Decisions since the first plan
 

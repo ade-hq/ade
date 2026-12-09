@@ -1,10 +1,25 @@
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
-use ade_platform::{CpuCounters, PlatformError};
+use ade_platform::{
+    CpuCounters, PlatformError, ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+};
 
 use super::Service;
-use crate::wire::{events::SubscriptionData, telemetry::MachineLoad};
+use crate::{
+    store::{ProjectRecord, TerminalRecord},
+    wire::{
+        common::Topic,
+        events::SubscriptionData,
+        telemetry::{
+            LoadAgent, LoadAttribution, MachineLoad, ProcessLoad, ProjectLoad, TerminalLoad,
+        },
+    },
+};
 
 const PERIOD: Duration = Duration::from_secs(5);
 
@@ -12,24 +27,48 @@ pub(super) async fn sample(service: Weak<Service>) {
     let mut ticks = tokio::time::interval(PERIOD);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous: Option<CpuCounters> = None;
+    let mut previous_processes: Option<ProcessTicks> = None;
     loop {
         ticks.tick().await;
         let Some(service) = service.upgrade() else {
             return;
         };
+        if !service.hub.has_subscribers(Topic::Machine) {
+            previous = None;
+            previous_processes = None;
+            service.publish_load(MachineLoad::Sampling);
+            continue;
+        }
         let read_service = Arc::clone(&service);
+        let before = previous_processes.take();
+        let had_processes = before.is_some();
         let result = tokio::task::spawn_blocking(move || {
-            read_service
-                .platform
-                .machine_load
-                .read(read_service.projects_root.as_path())
+            let source = &read_service.platform.machine_load;
+            let machine = source.read(read_service.projects_root.as_path())?;
+            let processes = ProcessRoster::read(&read_service).and_then(|roster| {
+                let boot = read_service.platform.processes.boot_id();
+                source
+                    .read_processes(&boot, &roster.trees, before.as_ref())
+                    .ok()
+                    .map(|sample| (roster, sample))
+            });
+            Ok((machine, processes))
         })
         .await;
         let sample = match result {
-            Ok(Ok(sample)) => {
+            Ok(Ok((sample, processes))) => {
                 let cpu_percent = previous
                     .as_ref()
                     .and_then(|before| sample.cpu.percent_since(before));
+                let total_ticks = previous
+                    .as_ref()
+                    .and_then(|before| sample.cpu.total.checked_sub(before.total))
+                    .filter(|&ticks| ticks > 0 && cpu_percent.is_some() && had_processes);
+                let attribution = processes.map(|(roster, processes)| {
+                    let (attribution, ticks) = roster.finish(processes, total_ticks);
+                    previous_processes = Some(ticks);
+                    attribution
+                });
                 previous = Some(sample.cpu);
                 MachineLoad::Ready {
                     cpu_percent,
@@ -38,6 +77,7 @@ pub(super) async fn sample(service: Weak<Service>) {
                     disk_available_bytes: sample.disk_available_bytes,
                     disk_total_bytes: sample.disk_total_bytes,
                     load_1m_hundredths: sample.load_1m_hundredths,
+                    attribution,
                 }
             }
             Ok(Err(PlatformError::Unsupported { .. })) => {
@@ -53,13 +93,120 @@ pub(super) async fn sample(service: Weak<Service>) {
     }
 }
 
+struct ProcessRoster {
+    projects: Vec<ProjectRecord>,
+    terminals: Vec<TerminalRecord>,
+    trees: Vec<RecordedTree>,
+}
+
+impl ProcessRoster {
+    fn read(service: &Service) -> Option<Self> {
+        let store = service.store_handle()?;
+        let store = store.lock().expect("store poisoned");
+        let projects = store.projects(false).ok()?;
+        let mut trees = Vec::new();
+        let mut terminals = Vec::new();
+        for generation in store.generations_for_load().ok()? {
+            if let Some(tree) = generation.tree
+                && let Some(terminal) = store.terminal(&generation.terminal_id).ok()?
+            {
+                trees.push(tree);
+                terminals.push(terminal);
+            }
+        }
+        Some(Self {
+            projects,
+            terminals,
+            trees,
+        })
+    }
+
+    fn finish(
+        self,
+        sample: ProcessSample,
+        total_ticks: Option<u64>,
+    ) -> (LoadAttribution, ProcessTicks) {
+        let mut projects: BTreeMap<_, _> = self
+            .projects
+            .into_iter()
+            .map(|project| {
+                (
+                    project.id,
+                    (project.name, ProcessCounters::default(), Vec::new()),
+                )
+            })
+            .collect();
+        let mut terminals = BTreeMap::new();
+        let mut unassigned = ProcessCounters::default();
+        for (terminal, counters) in self.terminals.into_iter().zip(sample.trees) {
+            if counters.count > 0 {
+                terminals
+                    .entry(terminal.id.clone())
+                    .or_insert_with(|| (terminal, ProcessCounters::default()))
+                    .1 += counters;
+            }
+        }
+        let to_load = |counters: &ProcessCounters| ProcessLoad {
+            cpu_hundredths: total_ticks.map(|total| {
+                (u128::from(counters.cpu_ticks) * 10_000 / u128::from(total)).min(10_000) as u16
+            }),
+            rss_bytes: counters.rss_bytes,
+        };
+        for (terminal_id, (terminal, counters)) in terminals {
+            let Some((_, total, rows)) = terminal
+                .project_id
+                .as_ref()
+                .and_then(|id| projects.get_mut(id))
+            else {
+                unassigned += counters;
+                continue;
+            };
+            rows.push(TerminalLoad {
+                terminal_id,
+                position: terminal.position,
+                title: terminal.title_user,
+                agent: launch_agent(&terminal.shell.program),
+                load: to_load(&counters),
+            });
+            *total += counters;
+        }
+        (
+            LoadAttribution {
+                projects: projects
+                    .into_iter()
+                    .map(|(project_id, (name, total, terminals))| ProjectLoad {
+                        project_id,
+                        name,
+                        load: to_load(&total),
+                        terminals,
+                    })
+                    .collect(),
+                unassigned: to_load(&unassigned),
+                adehq: Some(to_load(&sample.adehq)),
+                other: to_load(&sample.other),
+            },
+            sample.ticks,
+        )
+    }
+}
+
+fn launch_agent(program: &str) -> Option<LoadAgent> {
+    match Path::new(program).file_name()?.to_str()? {
+        "claude" => Some(LoadAgent::Claude),
+        "codex" => Some(LoadAgent::Codex),
+        _ => None,
+    }
+}
+
 impl Service {
     fn publish_load(&self, sample: MachineLoad) {
         let mut current = self.machine_load.lock().expect("machine load poisoned");
         if *current != sample {
-            *current = sample;
-            self.hub
-                .publish(SubscriptionData::MachineLoadUpdated(sample), None);
+            *current = sample.clone();
+            if self.hub.has_subscribers(Topic::Machine) {
+                self.hub
+                    .publish(SubscriptionData::MachineLoadUpdated(sample), None);
+            }
         }
     }
 }

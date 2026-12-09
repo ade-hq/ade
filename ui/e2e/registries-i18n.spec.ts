@@ -78,7 +78,7 @@ for (const language of ["ru", "en"] as const) {
         const other = language === "ru" ? "en" : "ru";
         await select.selectOption(other);
         await expect(page.locator("html")).toHaveAttribute("lang", other);
-        await expect(page).toHaveTitle(`${labels[other].settings} | ADE`);
+        await expect(page).toHaveTitle(`${labels[other].settings} | adehq`);
         await expect(
           page.getByRole("combobox", { name: labels[other].language }),
         ).toHaveValue(other);

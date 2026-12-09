@@ -1,5 +1,6 @@
 import {
   Errored,
+  For,
   Loading,
   Show,
   createEffect,
@@ -12,12 +13,13 @@ import {
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { CoreStatus } from "./core/CoreStatus";
+import type { TerminalCommands } from "./core/ProjectTerminals";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
 import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
 import { isRendered } from "./format";
-import { createNavigation } from "./navigation";
+import { createNavigation, type Navigation } from "./navigation";
 import { CommandPalette } from "./shell/CommandPalette";
 import { createCommands } from "./shell/commands";
 import { NoticeProvider } from "./shell/notice";
@@ -50,7 +52,15 @@ function settleFocus(next: string | null, previous: string | null) {
     : row && isRendered(row)
       ? row
       : document.getElementById("projects-heading");
-  target?.focus();
+  target?.focus({ preventScroll: next !== null });
+}
+
+/** Wide layouts scroll the project pane. Phones scroll the document. */
+function projectScroller() {
+  const pane = document.querySelector<HTMLElement>(".pane");
+  return pane && getComputedStyle(pane).overflowY === "auto"
+    ? pane
+    : document.scrollingElement;
 }
 
 /**
@@ -78,25 +88,35 @@ function NoProject(props: { title: string; text: string; onBack: () => void }) {
 }
 
 function Shell(props: {
-  projectId: string | null;
-  href: (projectId: string, tab?: string) => string;
-  onOpen: (projectId: string, tab?: string) => void;
-  onBack: () => void;
+  navigation: Navigation;
   query: string;
   /** «Новый проект», where the source offers it (the demo for now). */
   wizard: WizardNav | null;
   onNewProject?: () => void;
+  registerTerminalCommands(commands: TerminalCommands): () => void;
 }) {
   const source = useContext(ProjectsSourceContext);
   const projects = createMemo(() => source.listProjects());
   const selected = createMemo(() => {
-    const id = props.projectId;
+    const id = props.navigation.projectId();
     return id
       ? (projects().find((project) => project.id === id) ?? null)
       : null;
   });
 
   const step = () => props.wizard?.step() ?? null;
+  const visited = createMemo<ReadonlySet<string>>((previous = new Set()) => {
+    const ids = new Set(
+      projects()
+        .filter((project) => previous.has(project.id))
+        .map((project) => project.id),
+    );
+    const id = selected()?.id;
+    if (id && !step()) ids.add(id);
+    return ids;
+  });
+  const openProjects = () =>
+    projects().filter((project) => visited().has(project.id));
 
   createEffect(
     () =>
@@ -113,44 +133,55 @@ function Shell(props: {
       <ProjectsRail
         projects={projects()}
         selectedId={step() ? null : (selected()?.id ?? null)}
-        href={props.href}
+        href={props.navigation.href}
         onOpen={(id) => {
           props.wizard?.dismiss();
-          props.onOpen(id);
+          props.navigation.open(id);
         }}
         query={props.query}
         onNewProject={props.onNewProject}
       />
       <div class="pane">
+        <For each={openProjects()} keyed={(project) => project.id}>
+          {(project) => {
+            const id = project().id;
+            const active = () => !step() && selected()?.id === id;
+            // Keep the view and its draft fields alive. Only the active
+            // article is attached to the document or starts live watchers.
+            const page = (
+              <ProjectPage
+                project={project()}
+                active={active()}
+                navigation={props.navigation}
+                registerTerminalCommands={props.registerTerminalCommands}
+              />
+            );
+            return <Show when={active()}>{page}</Show>;
+          }}
+        </For>
         <Show
           when={
             step() && props.wizard ? { nav: props.wizard, step: step() } : null
           }
           fallback={
-            <Show
-              when={selected()?.id}
-              keyed
-              fallback={
-                <NoProject
-                  onBack={props.onBack}
-                  title={
-                    props.projectId
-                      ? strings.noProject.notFoundTitle
-                      : projects().length > 0
-                        ? strings.noProject.title
-                        : strings.noProject.noneTitle
-                  }
-                  text={
-                    props.projectId
-                      ? strings.noProject.notFoundText
-                      : projects().length > 0
-                        ? strings.noProject.text
-                        : strings.noProject.noneText
-                  }
-                />
-              }
-            >
-              <ProjectPage project={selected()!} onBack={props.onBack} />
+            <Show when={!selected()}>
+              <NoProject
+                onBack={props.navigation.back}
+                title={
+                  props.navigation.projectId()
+                    ? strings.noProject.notFoundTitle
+                    : projects().length > 0
+                      ? strings.noProject.title
+                      : strings.noProject.noneTitle
+                }
+                text={
+                  props.navigation.projectId()
+                    ? strings.noProject.notFoundText
+                    : projects().length > 0
+                      ? strings.noProject.text
+                      : strings.noProject.noneText
+                }
+              />
             </Show>
           }
         >
@@ -159,10 +190,10 @@ function Shell(props: {
               nav={open().nav}
               step={open().step ?? "name"}
               projects={projects()}
-              projectHref={props.href}
+              projectHref={props.navigation.href}
               onOpenProject={(id, tab) => {
                 open().nav.dismiss();
-                props.onOpen(id, tab);
+                props.navigation.open(id, tab);
               }}
             />
           )}
@@ -173,7 +204,16 @@ function Shell(props: {
 }
 
 export function App(props: { demo: DataChoice | null }) {
-  const navigation = createNavigation();
+  const projectScroll = new Map<string, number>();
+  const navigation = createNavigation((id) => {
+    if (document.getElementById("project-title")) {
+      projectScroll.set(id, projectScroller()?.scrollTop ?? 0);
+      // A native modal must leave the top layer before its project is detached.
+      document
+        .querySelector<HTMLDialogElement>(".project-page dialog[open]")
+        ?.close();
+    }
+  });
   const core = useContext(ProjectsSourceContext).core;
   // The wizard is a concept on demo data; the real source adds by path.
   const wizard = props.demo && props.demo !== "core" ? createWizardNav() : null;
@@ -185,6 +225,8 @@ export function App(props: { demo: DataChoice | null }) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [searchRequest, setSearchRequest] = createSignal(0);
+  const [terminalCommands, setTerminalCommands] =
+    createSignal<TerminalCommands>();
   const menuId = createUniqueId();
   const paletteId = createUniqueId();
   const startWizard = () => {
@@ -204,6 +246,10 @@ export function App(props: { demo: DataChoice | null }) {
         },
       },
       newProject: {
+        title: () =>
+          core
+            ? strings.core.newProject.title
+            : strings.shell.palette.actions.newProject,
         available: () =>
           !terminalDemo &&
           (wizard !== null || core?.connection().state === "live"),
@@ -219,6 +265,14 @@ export function App(props: { demo: DataChoice | null }) {
               ?.click(),
           );
         },
+      },
+      launchClaude: {
+        available: () => terminalCommands()?.available() ?? false,
+        run: () => terminalCommands()?.launch("claude"),
+      },
+      launchCodex: {
+        available: () => terminalCommands()?.available() ?? false,
+        run: () => terminalCommands()?.launch("codex"),
       },
     },
   );
@@ -245,7 +299,16 @@ export function App(props: { demo: DataChoice | null }) {
   createEffect(
     () => navigation.projectId(),
     (next, previous) => {
-      if (previous !== undefined) settleFocus(next, previous);
+      if (previous === undefined) return;
+      settleFocus(next, previous);
+      if (next === null) return;
+      // History traversal can restore document scroll after popstate.
+      const frame = requestAnimationFrame(() => {
+        const scroller = projectScroller();
+        if (scroller && document.getElementById("project-title"))
+          scroller.scrollTop = projectScroll.get(next) ?? 0;
+      });
+      return () => cancelAnimationFrame(frame);
     },
   );
   createEffect(
@@ -396,13 +459,17 @@ export function App(props: { demo: DataChoice | null }) {
                     }
                   >
                     <Shell
-                      projectId={navigation.projectId()}
-                      href={(id, tab) => navigation.href(id, tab)}
-                      onOpen={(id, tab) => navigation.open(id, tab)}
-                      onBack={() => navigation.back()}
+                      navigation={navigation}
                       query={query()}
                       wizard={wizard}
                       onNewProject={wizard ? startWizard : undefined}
+                      registerTerminalCommands={(commands) => {
+                        setTerminalCommands(commands);
+                        return () =>
+                          setTerminalCommands((current) =>
+                            current === commands ? undefined : current,
+                          );
+                      }}
                     />
                   </Show>
                 }

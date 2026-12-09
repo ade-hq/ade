@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/lan.schema.json",
+  "title": "ADE core IPC v1: LAN access family",
+  "description": "lan.status, lan.configure, lan.pairing_code, device.list, device.revoke and device.pair (section 4.7): ADE in a browser on the home network, S7 first cut.",
+  "$defs": {
+    "Port": {
+      "description": "The LAN listener's TCP port. Ports below 1024 need privileges the core does not have.",
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535
+    },
+    "PairingCode": {
+      "description": "Six decimal digits, shown in the desktop window.",
+      "type": "string",
+      "pattern": "^[0-9]{6}$"
+    },
+    "DeviceName": {
+      "description": "What the owner called the device when pairing it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "\\S"
+    },
+    "Pairing": {
+      "description": "The one pairing code in force: single use, short-lived, a few attempts.",
+      "type": "object",
+      "required": ["code", "expires_at", "attempts_left"],
+      "properties": {
+        "code": { "$ref": "#/$defs/PairingCode" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "attempts_left": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "Device": {
+      "type": "object",
+      "required": ["id", "name", "paired_at", "last_seen_at", "connected"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "name": { "$ref": "#/$defs/DeviceName" },
+        "paired_at": { "$ref": "common.schema.json#/$defs/Timestamp" },
+        "last_seen_at": {
+          "description": "When a connection of this device last opened or closed; null before its first connection.",
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/Timestamp" },
+            { "type": "null" }
+          ]
+        },
+        "connected": {
+          "description": "The device holds a live connection now.",
+          "type": "boolean"
+        }
+      }
+    },
+    "status_result": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "port",
+        "state",
+        "urls",
+        "failure",
+        "pairing"
+      ],
+      "properties": {
+        "enabled": {
+          "description": "The owner's switch. Off by default.",
+          "type": "boolean"
+        },
+        "port": { "$ref": "#/$defs/Port" },
+        "state": {
+          "description": "off: the switch is off. listening: bound on every address in urls. failed: the switch is on and the listener could not start; failure says why, and the core tries again every 30 seconds.",
+          "enum": ["off", "listening", "failed"]
+        },
+        "urls": {
+          "description": "What to open in a browser, one per bound address; empty unless listening.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^http://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]{1,5}/$"
+          }
+        },
+        "failure": {
+          "description": "null unless state is failed. no_private_address: the machine has no home-network IPv4 address (only public ones, or none). port_in_use: another program holds the port. unsupported: this platform cannot list its addresses yet. os_error: any other bind failure.",
+          "oneOf": [
+            {
+              "enum": [
+                "no_private_address",
+                "port_in_use",
+                "unsupported",
+                "os_error"
+              ]
+            },
+            { "type": "null" }
+          ]
+        },
+        "pairing": {
+          "oneOf": [{ "$ref": "#/$defs/Pairing" }, { "type": "null" }]
+        }
+      }
+    },
+    "status_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "lan.status" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "status_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/status_result" }
+      }
+    },
+    "configure_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "lan.configure" },
+        "args": {
+          "type": "object",
+          "required": ["enabled", "port"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "$ref": "#/$defs/Port" }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "configure_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/status_result" }
+      }
+    },
+    "pairing_code_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "lan.pairing_code" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "pairing_code_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/Pairing" }
+      }
+    },
+    "device_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "device.list" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "device_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["devices"],
+          "properties": {
+            "devices": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/Device" }
+            }
+          }
+        }
+      }
+    },
+    "device_revoke_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "device.revoke" },
+        "args": {
+          "type": "object",
+          "required": ["device_id"],
+          "properties": {
+            "device_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "device_revoke_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["device_id"],
+          "properties": {
+            "device_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
+        }
+      }
+    },
+    "device_pair_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "device.pair" },
+        "args": {
+          "type": "object",
+          "required": ["code", "name"],
+          "properties": {
+            "code": { "$ref": "#/$defs/PairingCode" },
+            "name": { "$ref": "#/$defs/DeviceName" }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "device_pair_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["device_id", "token"],
+          "properties": {
+            "device_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "token": {
+              "description": "The device token: base64 of 32 random bytes. The browser keeps it and sends it as hello.auth.proof with the phone-session scheme; the core keeps only its SHA-256.",
+              "allOf": [
+                { "$ref": "common.schema.json#/$defs/Base64" },
+                { "minLength": 44, "maxLength": 44 }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

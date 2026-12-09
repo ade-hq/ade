@@ -38,10 +38,24 @@ export const commandRegistry: Registry<CommandEntry> = {
       hideable: true,
       kind: "action",
     },
+    {
+      id: "launchClaude",
+      titleKey: "launchClaude",
+      order: 2,
+      hideable: true,
+      kind: "action",
+    },
+    {
+      id: "launchCodex",
+      titleKey: "launchCodex",
+      order: 3,
+      hideable: true,
+      kind: "action",
+    },
     ...railRegistry.entries.map((entry): CommandEntry => ({
       id: `section:${entry.id}`,
       titleKey: entry.titleKey,
-      order: entry.order + 2,
+      order: entry.order + 4,
       hideable: true,
       kind: "section",
       section: entry.id,
@@ -59,14 +73,19 @@ export interface Command {
 export function createCommands(
   sections: ReadonlySet<Section>,
   openSection: (section: Section) => void,
-  actions: Record<ActionKey, Pick<Command, "available" | "run">>,
+  actions: Record<
+    ActionKey,
+    Pick<Command, "available" | "run"> & Partial<Pick<Command, "title">>
+  >,
 ): Command[] {
   return readRegistry("commands", commandRegistry).map((entry) => {
     if (entry.kind === "action")
       return {
         id: entry.id,
-        title: () => strings.shell.palette.actions[entry.titleKey],
         ...actions[entry.id],
+        title:
+          actions[entry.id].title ??
+          (() => strings.shell.palette.actions[entry.titleKey]),
       };
     return {
       id: entry.id,

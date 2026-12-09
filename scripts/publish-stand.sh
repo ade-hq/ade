@@ -5,15 +5,46 @@ root=/srv/ade-stand
 bundle=ui/dist
 dry=0
 target=
-if [[ ${1:-} == --bundle-digest && $# == 1 ]]; then
-  [[ -f $bundle/index.html ]] || { echo 'Missing built UI' >&2; exit 1; }
+
+# The bundle is the only input copied into a public release. Reject hidden files,
+# symlinks, source maps and unexpected file types instead of exposing them.
+check_bundle() {
+  [[ -d $bundle && ! -L $bundle && -f $bundle/index.html && ! -L $bundle/index.html ]] || { echo 'Missing built UI' >&2; exit 1; }
+  while IFS= read -r -d '' entry; do
+    relative=${entry#"$bundle"/}
+    if [[ -L $entry || /$relative == */.* ]]; then
+      echo "Unsafe bundle entry: $relative" >&2; exit 1
+    fi
+    if [[ -f $entry ]]; then
+      case $relative in
+        fonts/inter-OFL.txt|fonts/jetbrains-mono-OFL.txt|*.html|*.js|*.css|*.svg|*.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.woff|*.woff2|*.ttf) ;;
+        *) echo "Unexpected bundle file: $relative" >&2; exit 1 ;;
+      esac
+    elif [[ ! -d $entry ]]; then
+      echo "Unexpected bundle entry: $relative" >&2; exit 1
+    fi
+  done < <(find "$bundle" -mindepth 1 -print0)
+}
+
+bundle_digest() {
   find "$bundle" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
+}
+
+# --check-bundle: the checks of a publication on the built UI, without a stand
+# and without GitHub's variables; CI runs it on every full gate.
+if [[ ${1:-} == --check-bundle && $# == 1 ]]; then
+  check_bundle
+  echo "Bundle ok: $(find "$bundle" -type f | wc -l) files, digest $(bundle_digest)"
+  exit 0
+elif [[ ${1:-} == --bundle-digest && $# == 1 ]]; then
+  [[ -f $bundle/index.html ]] || { echo 'Missing built UI' >&2; exit 1; }
+  bundle_digest
   exit 0
 elif [[ ${1:-} == --dry-run && ${2:-} == --target && ${3:-} == main && $# == 3 ]]; then
   dry=1
   target=main
 elif (( $# != 0 )); then
-  echo 'Usage: publish-stand.sh [--dry-run --target main | --bundle-digest]' >&2
+  echo 'Usage: publish-stand.sh [--dry-run --target main | --bundle-digest | --check-bundle]' >&2
   exit 2
 fi
 : "${GITHUB_REF:?}" "${GITHUB_SHA:?}" "${GITHUB_SERVER_URL:?}" "${GITHUB_REPOSITORY:?}" "${GITHUB_RUN_ID:?}"
@@ -46,23 +77,7 @@ if [[ -z $target ]]; then
     target="b/${slug:-branch}-$hash"
   fi
 fi
-[[ -d $bundle && ! -L $bundle && -f $bundle/index.html && ! -L $bundle/index.html ]] || { echo 'Missing built UI' >&2; exit 1; }
-# The bundle is the only input copied into a public release. Reject hidden files,
-# symlinks, source maps and unexpected file types instead of exposing them.
-while IFS= read -r -d '' entry; do
-  relative=${entry#"$bundle"/}
-  if [[ -L $entry || /$relative == */.* ]]; then
-    echo "Unsafe bundle entry: $relative" >&2; exit 1
-  fi
-  if [[ -f $entry ]]; then
-    case $relative in
-      fonts/inter-OFL.txt|fonts/jetbrains-mono-OFL.txt|*.html|*.js|*.css|*.svg|*.png|*.jpg|*.jpeg|*.webp|*.gif|*.ico|*.woff|*.woff2|*.ttf) ;;
-      *) echo "Unexpected bundle file: $relative" >&2; exit 1 ;;
-    esac
-  elif [[ ! -d $entry ]]; then
-    echo "Unexpected bundle entry: $relative" >&2; exit 1
-  fi
-done < <(find "$bundle" -mindepth 1 -print0)
+check_bundle
 
 release_id="$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}"
 release="$root/releases/$target/$release_id"

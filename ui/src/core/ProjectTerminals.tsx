@@ -5,9 +5,23 @@ import {
   createSignal,
   createUniqueId,
   lazy,
+  useContext,
 } from "solid-js";
-import type { CoreActions } from "../data/projects-source";
+import {
+  ProjectsSourceContext,
+  type CoreActions,
+} from "../data/projects-source";
+import type { Args } from "../ipc/wire";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import {
+  agentLaunchError,
+  agentLaunchRequest,
+  agentPrograms,
+  agents,
+  terminalAgent,
+  type AgentProgram,
+} from "../terminal/agents";
 import { ErrorMessage, Progress, createAction } from "./parts";
 
 const TerminalView = lazy(async () => ({
@@ -15,16 +29,38 @@ const TerminalView = lazy(async () => ({
 }));
 const text = strings.terminal;
 
-export function ProjectTerminals(props: {
-  core: CoreActions;
-  projectId: string;
-}) {
-  const heading = createUniqueId();
+export function createProjectTerminals(
+  core: CoreActions,
+  projectId: () => string,
+) {
+  const source = useContext(ProjectsSourceContext);
   const [chosen, setChosen] = createSignal<string>();
-  const [activity, setActivity] = createSignal<string>(text.creating);
-  const action = createAction(props.core);
-  const client = () => props.core.terminalClient();
-  const terminals = createMemo(() => props.core.terminals(props.projectId));
+  const [chosenWorktree, setWorktree] = createSignal("");
+  const [activity, setActivity] = createSignal<
+    "creating" | "launching" | "closing"
+  >("creating");
+  const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
+  const action = createAction(core);
+  const client = () => core.terminalClient();
+  const worktrees = createMemo(async () =>
+    (await source.listWorktrees(projectId())).filter(
+      (worktree) => worktree.location !== "main" && worktree.state === "ready",
+    ),
+  );
+  const worktreeId = () => {
+    const id = chosenWorktree();
+    return id && worktrees().some((worktree) => worktree.id === id) ? id : "";
+  };
+  const terminals = createMemo(() =>
+    core
+      .terminals(projectId())
+      .filter(
+        (item) =>
+          !terminalAgent(item) ||
+          item.generation !== 1 ||
+          (item.state !== "starting" && item.exit?.reason !== "spawn_failed"),
+      ),
+  );
   const terminal = createMemo(() => {
     const list = terminals();
     return (
@@ -35,37 +71,164 @@ export function ProjectTerminals(props: {
   });
   const busy = () => !client() || action.running();
 
-  function create() {
-    setActivity(text.creating);
+  function create(input: Args<"terminal.create">, agent?: AgentProgram) {
+    if (busy()) return;
+    setAttemptedAgent(agent);
+    setActivity(agent ? "launching" : "creating");
     void action.run(async (track) => {
-      const created = await props.core.createTerminal(props.projectId, track);
+      const created = await core.createTerminal(input, track);
       setChosen(created.id);
     });
   }
 
   function close() {
     const current = terminal();
-    if (!current) return;
-    setActivity(text.closing);
-    void action.run((track) => props.core.closeTerminal(current, track));
+    if (!current || busy()) return;
+    setAttemptedAgent(undefined);
+    setActivity("closing");
+    void action.run((track) => core.closeTerminal(current, track));
   }
+
+  function respawn(current: Common_Terminal) {
+    if (busy()) return;
+    setAttemptedAgent(terminalAgent(current));
+    setActivity("launching");
+    void action.run((track) => core.respawnTerminal(current, track));
+  }
+
+  return {
+    action,
+    activity,
+    attemptedAgent,
+    busy,
+    client,
+    terminal,
+    terminals,
+    worktrees,
+    worktreeId,
+    setWorktree,
+    setChosen,
+    close,
+    respawn,
+    createShell: () =>
+      create({ cwd: { kind: "project", project_id: projectId() } }),
+    launch: (program: AgentProgram) =>
+      create(
+        agentLaunchRequest(program, projectId(), worktreeId() || null),
+        program,
+      ),
+  };
+}
+
+export type ProjectTerminalActions = ReturnType<typeof createProjectTerminals>;
+
+export interface TerminalCommands {
+  available(): boolean;
+  launch(program: AgentProgram): void;
+}
+
+export function ProjectTerminals(props: {
+  controls: ProjectTerminalActions;
+  open: boolean;
+}) {
+  const heading = createUniqueId();
+  const checkout = createUniqueId();
+  // The project keeps the user's choices while the terminal stream is closed.
+  const detachedTerminals = new Set<string>();
+  const { action, busy, terminal, terminals, client } = props.controls;
+  const launchError = () => {
+    const program = props.controls.attemptedAgent();
+    return program ? agentLaunchError(program, action.error()) : null;
+  };
+  const endedAgent = () => {
+    const current = terminal();
+    return current &&
+      (current.state === "exited" || current.state === "lost") &&
+      terminalAgent(current)
+      ? current
+      : null;
+  };
+  const view = createMemo(
+    () => {
+      const current = terminal();
+      return current
+        ? {
+            id: current.id,
+            generation: current.generation,
+            agent: terminalAgent(current),
+          }
+        : null;
+    },
+    {
+      equals: (previous, next) =>
+        previous?.id === next?.id &&
+        previous?.generation === next?.generation &&
+        previous?.agent === next?.agent,
+    },
+  );
 
   return (
     <section class="project-terminals" aria-labelledby={heading}>
-      <h4 id={heading}>{text.projectTitle}</h4>
+      <h4 id={heading} tabindex="-1">
+        {text.projectTitle}
+      </h4>
       <div class="project-terminal-actions">
         <button
           type="button"
           class="primary"
           disabled={busy()}
-          onClick={create}
+          onClick={props.controls.createShell}
         >
           {text.create}
         </button>
+      </div>
+      <div class="project-agent-launch">
+        <div class="project-terminal-actions">
+          <label for={checkout}>{text.checkout}</label>
+          <select
+            id={checkout}
+            disabled={busy()}
+            onChange={(event) =>
+              props.controls.setWorktree(event.currentTarget.value)
+            }
+          >
+            <option value="" selected={!props.controls.worktreeId()}>
+              {text.mainCheckout}
+            </option>
+            <For each={props.controls.worktrees()}>
+              {(worktree) => (
+                <option
+                  value={worktree.id}
+                  selected={worktree.id === props.controls.worktreeId()}
+                >
+                  {worktree.path}
+                </option>
+              )}
+            </For>
+          </select>
+        </div>
+        <div class="project-terminal-actions">
+          <For each={agentPrograms}>
+            {(program) => (
+              <button
+                type="button"
+                class="quiet"
+                disabled={busy()}
+                onClick={() => props.controls.launch(program)}
+              >
+                {strings.shell.palette.actions[agents[program].command]}
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+      <div class="project-terminal-actions">
         <Show when={terminal()}>
           <select
             aria-label={text.select}
-            onChange={(event) => setChosen(event.currentTarget.value)}
+            onChange={(event) =>
+              props.controls.setChosen(event.currentTarget.value)
+            }
           >
             <For each={terminals()}>
               {(item) => (
@@ -75,23 +238,66 @@ export function ProjectTerminals(props: {
               )}
             </For>
           </select>
-          <button type="button" class="quiet" disabled={busy()} onClick={close}>
+          <Show when={endedAgent()}>
+            {(current) => (
+              <button
+                type="button"
+                class="primary"
+                disabled={busy()}
+                onClick={() => props.controls.respawn(current())}
+              >
+                {text.respawn}
+              </button>
+            )}
+          </Show>
+          <button
+            type="button"
+            class="quiet"
+            disabled={busy()}
+            onClick={props.controls.close}
+          >
             {text.close}
           </button>
         </Show>
       </div>
-      <Progress action={action} what={activity()} />
+      <Progress action={action} what={text[props.controls.activity()]} />
       <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => (
+          <Show
+            when={launchError()}
+            fallback={<ErrorMessage error={error()} />}
+          >
+            {(message) => (
+              <div class="core-error" role="alert">
+                <p>{message().text}</p>
+                <a
+                  href={message().install}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {text.installAgent}
+                </a>
+              </div>
+            )}
+          </Show>
+        )}
       </Show>
-      <Show when={client()} keyed>
+      <Show when={props.open && client()} keyed>
         {(connected) => (
-          <Show when={terminal()?.id} keyed>
-            {(id) => (
+          <Show when={view()}>
+            {(current) => (
               <TerminalView
                 client={connected}
-                terminalId={id}
+                terminalId={current().id}
+                generation={current().generation}
+                agent={current().agent}
                 label={text.screen}
+                ended={Boolean(endedAgent())}
+                initiallyDetached={detachedTerminals.has(current().id)}
+                onDetachChange={(detached) => {
+                  if (detached) detachedTerminals.add(current().id);
+                  else detachedTerminals.delete(current().id);
+                }}
               />
             )}
           </Show>

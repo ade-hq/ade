@@ -237,6 +237,7 @@ export function ProjectsRail(props: {
           }
         />
       </div>
+      <FirstRun projects={props.projects} />
       <Show
         when={props.projects.length > 0}
         fallback={
@@ -296,7 +297,6 @@ export function ProjectsRail(props: {
           </ul>
         </Show>
       </Show>
-      <FirstRun projects={props.projects} />
     </nav>
   );
 }

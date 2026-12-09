@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { desktopWindow } from "./desktop";
 import { en } from "./i18n/en";
 import { ru } from "./i18n/ru";
 
@@ -23,7 +24,11 @@ function initialLanguage(): Language {
   } catch {
     // Storage can be unavailable in the webview or browser.
   }
-  return systemLanguage(globalThis.navigator?.language ?? "");
+  // The desktop window passes the system locale: WebKitGTK's
+  // navigator.language misses LANGUAGE and LC_MESSAGES (window_frame.rs).
+  return systemLanguage(
+    desktopWindow()?.locale ?? globalThis.navigator?.language ?? "",
+  );
 }
 
 const [current, selectLanguage] = createSignal(initialLanguage());

@@ -1,15 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# ADE_PLAYWRIGHT_CONFIG picks another suite: scripts/desktop-e2e.sh runs the second browser of its
+# LAN run (ui/e2e-lan) through this script.
+config=${ADE_PLAYWRIGHT_CONFIG:-ui/playwright.config.ts}
 if [[ ${ADE_PLAYWRIGHT_CONTAINER:-0} != 1 ]]; then
-  exec node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts "$@"
+  exec node node_modules/@playwright/test/cli.js test --config "$config" "$@"
 fi
+# The browser suite runs without any network. The LAN run needs the host's: its browser opens the
+# core's listener on the runner's home-network address.
+network=${ADE_PLAYWRIGHT_NETWORK:-none}
 
 # Playwright 1.65.2 on Ubuntu Noble supplies Chromium, WebKit and their system libraries.
 image=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
 mkdir -p artifacts/browser
-exec podman run --rm --pull=missing --userns=keep-id --user "$(id -u):$(id -g)" \
-  --network=none --shm-size=1g --security-opt label=disable \
-  --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-  --volume "$PWD:/work:O" --volume "$PWD/artifacts:/work/artifacts:rw" --workdir /work \
-  "$image" node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts "$@"
+case ${ADE_CONTAINER_ENGINE:-podman} in
+  podman)
+    exec podman run --rm --pull=missing --userns=keep-id --user "$(id -u):$(id -g)" \
+      --network="$network" --shm-size=1g --security-opt label=disable \
+      --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
+      --volume "$PWD:/work:O" --volume "$PWD/artifacts:/work/artifacts:rw" --workdir /work \
+      "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
+    ;;
+  # GitHub's hosted Ubuntu runners: rootful Docker with the runner's own user in the container.
+  # Docker has no overlay mount, so the checkout is mounted as it is; the runner is thrown away.
+  docker)
+    exec docker run --rm --pull=missing --user "$(id -u):$(id -g)" \
+      --network="$network" --shm-size=1g \
+      --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
+      --volume "$PWD:/work" --workdir /work \
+      "$image" node node_modules/@playwright/test/cli.js test --config "$config" "$@"
+    ;;
+  *)
+    echo "ADE_CONTAINER_ENGINE must be podman or docker" >&2
+    exit 1
+    ;;
+esac

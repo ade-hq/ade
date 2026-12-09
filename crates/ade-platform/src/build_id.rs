@@ -25,7 +25,7 @@ pub const BUILD_COMMIT: &str = match option_env!("ADE_BUILD_COMMIT") {
 /// How much of the commit the id keeps: enough to find it, short enough to read in the window.
 const COMMIT_CHARS: usize = 12;
 
-/// `<version>-<release>+<commit>`, for example `0.1.0-42+20e4cbb1a2b3`.
+/// `<version>-<release>+<commit>`, for example `0.1.0-42+3c5e7a9b1d2f`.
 pub fn build_id() -> &'static str {
     static ID: OnceLock<String> = OnceLock::new();
     ID.get_or_init(|| compose(env!("CARGO_PKG_VERSION"), BUILD_RELEASE, BUILD_COMMIT))
@@ -45,8 +45,8 @@ mod tests {
     #[test]
     fn the_id_names_the_version_release_and_short_commit() {
         assert_eq!(
-            compose("0.1.0", "42", "20e4cbb1a2b3c4d5e6f708192a3b4c5d6e7f8091"),
-            "0.1.0-42+20e4cbb1a2b3"
+            compose("0.1.0", "42", "3c5e7a9b1d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c"),
+            "0.1.0-42+3c5e7a9b1d2f"
         );
         assert_eq!(compose("0.1.0", "dev", "unknown"), "0.1.0-dev+unknown");
         assert!(build_id().starts_with(concat!(env!("CARGO_PKG_VERSION"), "-")));

@@ -1,5 +1,7 @@
 //! Durable admission, replay, and retention (core IPC §2.8, §6.6).
 
+use std::sync::Arc;
+
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use uuid::Variant;
 
@@ -7,6 +9,8 @@ use super::entities::{
     apply_changes, enum_text, from_json, from_text, optional_enum_text, optional_json,
     optional_text, read_many, read_one, to_json, to_optional_json,
 };
+use crate::lan::{Fence, Revoked};
+
 use super::{
     Admission, Change, Completion, Millis, OperationLookup, OperationProgress, OperationRecord,
     OperationRequest, OperationTarget, Retention, Store, StoreError, Uuid,
@@ -17,6 +21,11 @@ const RECEIPT_LIFETIME: Millis = 30 * DAY;
 const TERMINAL_LIFETIME: Millis = 90 * DAY;
 
 impl Store {
+    /// Admissions of a paired device's operations pass `fence` (core IPC §4.7).
+    pub(crate) fn fence_admissions(&mut self, fence: Arc<Fence>) {
+        self.fence = Some(fence);
+    }
+
     /// Find an operation receipt without resolving the live target (§2.6,
     /// §2.8). The dispatcher authorizes against the stored scope.
     pub fn operation(&self, op_id: Uuid, now: Millis) -> Result<OperationLookup, StoreError> {
@@ -45,6 +54,12 @@ impl Store {
         now: Millis,
         changes: &[Change<'_>],
     ) -> Result<Admission, StoreError> {
+        // Held through the commit, so a revoke either waits for this admission or refuses it.
+        let fence = self.fence.clone();
+        let _pass = match fence.as_deref().map(|fence| fence.pass(&request.principal)) {
+            Some(Err(Revoked)) => return Ok(Admission::Revoked),
+            pass => pass,
+        };
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

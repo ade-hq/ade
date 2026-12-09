@@ -2,6 +2,7 @@
 //! every change (contract, section 0).
 
 pub mod env;
+pub mod locale;
 pub mod names;
 pub mod paths;
 pub mod win_cmdline;

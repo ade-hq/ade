@@ -10,18 +10,23 @@ const projectParam = "project";
 const tabParam = "tab";
 const openedMark = "adeOpenedProject";
 
-function readProjectId(): string | null {
-  return new URLSearchParams(location.search).get(projectParam) || null;
+function readRoute() {
+  const params = new URLSearchParams(location.search);
+  return {
+    id: params.get(projectParam) || null,
+    tab: params.get(tabParam) || "overview",
+  };
 }
 
-/**
- * The address of a project's page: the current one with `?project=<id>`,
- * on `tab` when one is named.
- */
-function projectUrl(projectId: string, tab?: string): URL {
+function writeTab(url: URL, tab: string) {
+  if (tab === "overview") url.searchParams.delete(tabParam);
+  else url.searchParams.set(tabParam, tab);
+}
+
+function projectUrl(projectId: string, tab: string): URL {
   const url = withoutWizard(new URL(location.href));
   url.searchParams.set(projectParam, projectId);
-  if (tab) url.searchParams.set(tabParam, tab);
+  writeTab(url, tab);
   url.hash = "";
   return url;
 }
@@ -32,38 +37,64 @@ function openedHere(state: unknown): boolean {
 
 export interface Navigation {
   projectId: Accessor<string | null>;
+  tab(projectId: string): string;
+  selectTab(projectId: string, tab: string): void;
   /** Link target for a project, so it can be opened in a new tab or copied. */
   href(projectId: string, tab?: string): string;
   open(projectId: string, tab?: string): void;
   back(): void;
 }
 
-export function createNavigation(): Navigation {
-  const [projectId, setProjectId] = createSignal<string | null>(
-    readProjectId(),
+export function createNavigation(onLeave: (id: string) => void): Navigation {
+  const initial = readRoute();
+  const [projectId, setProjectId] = createSignal(initial.id);
+  const [tabs, setTabs] = createSignal(
+    new Map(initial.id ? [[initial.id, initial.tab]] : []),
   );
+  const tabFor = (id: string) => tabs().get(id) ?? "overview";
+  const rememberTab = (id: string, tab: string) => {
+    if (tabFor(id) !== tab) setTabs((saved) => new Map(saved).set(id, tab));
+  };
 
   onSettled(() => {
-    const sync = () => setProjectId(readProjectId());
+    const sync = () => {
+      const { id, tab } = readRoute();
+      const previous = projectId();
+      if (previous && previous !== id) onLeave(previous);
+      if (id) rememberTab(id, tab);
+      setProjectId(id);
+    };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   });
 
   return {
     projectId,
+    tab: tabFor,
+    selectTab(id, tab) {
+      if (readRoute().id !== id) return;
+      const url = new URL(location.href);
+      writeTab(url, tab);
+      if (url.href !== location.href)
+        history.replaceState(history.state, "", url);
+      rememberTab(id, tab);
+    },
     href(id, tab) {
-      const url = projectUrl(id, tab);
+      const url = projectUrl(id, tab ?? tabFor(id));
       return url.pathname + url.search;
     },
     open(id, tab) {
-      const current = readProjectId();
+      const current = readRoute().id;
       if (current === id) return;
-      const url = projectUrl(id, tab);
+      if (current) onLeave(current);
+      const nextTab = tab ?? tabFor(id);
+      const url = projectUrl(id, nextTab);
       if (current && openedHere(history.state)) {
         history.replaceState(history.state, "", url);
       } else {
         history.pushState({ [openedMark]: true }, "", url);
       }
+      rememberTab(id, nextTab);
       setProjectId(id);
     },
     back() {
@@ -73,7 +104,10 @@ export function createNavigation(): Navigation {
         return;
       }
       const url = new URL(location.href);
+      const current = projectId();
+      if (current) onLeave(current);
       url.searchParams.delete(projectParam);
+      url.searchParams.delete(tabParam);
       history.replaceState(null, "", url);
       setProjectId(null);
     },

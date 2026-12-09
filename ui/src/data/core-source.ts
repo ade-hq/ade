@@ -371,14 +371,20 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async removeWorktree(input, track) {
       await perform(
         "worktree.remove",
-        input.confirmExternal
-          ? { worktree_id: input.worktreeId, confirm_external: true }
-          : { worktree_id: input.worktreeId },
+        {
+          worktree_id: input.worktreeId,
+          confirm_external: input.confirmExternal || undefined,
+          delete_branch: input.deleteBranch,
+          ignored_digest: input.ignoredDigest,
+        },
         track,
       );
     },
     async reconcileWorktrees(projectId) {
-      await live().request("worktree.list", { project_id: projectId });
+      const { worktrees } = await live().request("worktree.list", {
+        project_id: projectId,
+      });
+      return worktrees;
     },
     terminalClient: () => (connection().state === "live" ? client : undefined),
     terminals: (projectId) =>
@@ -386,13 +392,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         .terminals()
         .filter((terminal) => terminal.project_id === projectId)
         .sort((a, b) => a.position - b.position),
-    async createTerminal(projectId, track) {
-      const { terminal } = await perform(
-        "terminal.create",
-        { cwd: { kind: "project", project_id: projectId } },
+    async createTerminal(input, track) {
+      const { terminal } = await perform("terminal.create", input, track);
+      return terminal;
+    },
+    async respawnTerminal(terminal, track) {
+      await perform(
+        "terminal.respawn",
+        { terminal_id: terminal.id, expect_generation: terminal.generation },
         track,
       );
-      return terminal;
     },
     async closeTerminal(terminal, track) {
       await perform(

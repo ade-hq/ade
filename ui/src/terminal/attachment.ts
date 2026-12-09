@@ -1,7 +1,7 @@
-import type { CoreClient } from "../ipc/client";
+import { deferred, type CoreClient } from "../ipc/client";
 import { integer, type DataFrame, type Result } from "../ipc/wire";
 import type { Wire } from "../ipc/wire.generated";
-import { InputWriter } from "./input";
+import { InputWriter, type InputTarget } from "./input";
 
 type Attach = Result<"terminal.attach">;
 type StreamEvent = Wire["streamEvent"];
@@ -42,6 +42,11 @@ export class TerminalAttachment {
   private revision = 0;
   private recovered = false;
   private readonly writer = new InputWriter();
+  private pendingInput?: ReturnType<
+    typeof deferred<InputTarget | undefined>
+  > & {
+    client: CoreClient;
+  };
 
   constructor(
     private readonly terminalId: string,
@@ -50,17 +55,19 @@ export class TerminalAttachment {
     private readonly mode?: Mode,
   ) {}
 
-  async attach(client: CoreClient): Promise<void> {
+  async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
     if (this.active || this.unlisten.length) await this.detach();
     this.recovered = false;
-    await this.open(client);
+    await this.open(client, after);
   }
 
-  private async open(client: CoreClient) {
+  private async open(client: CoreClient, after?: Promise<void>) {
     const revision = ++this.revision;
     const resume = this.resume;
-    this.status("attaching");
+    this.attaching(client);
     try {
+      if (after) await after;
+      if (this.revision !== revision) return;
       await client.request(
         "terminal.attach",
         {
@@ -118,12 +125,14 @@ export class TerminalAttachment {
               this.status("error", error);
             }),
           ];
-          if (replay && resume?.seq === server.seq_head)
-            this.status("attached");
+          if (replay && resume?.seq === server.seq_head) this.attached();
         },
       );
     } catch (error) {
-      if (this.revision === revision) this.status("error", error);
+      if (this.revision === revision) {
+        this.settleInput();
+        this.status("error", error);
+      }
     }
   }
 
@@ -137,7 +146,7 @@ export class TerminalAttachment {
     if ("name" in packet && packet.name === "stream.resync") {
       active.segment = { snap: active.segment.snap, creditUsed: 0 };
       this.resume = undefined;
-      this.status("attaching");
+      this.attaching(active.client);
       return;
     }
 
@@ -246,7 +255,7 @@ export class TerminalAttachment {
     });
     if (this.isCurrent(active, segment) && seq >= active.server.seq_head) {
       this.recovered = false;
-      this.status("attached");
+      this.attached();
     }
   }
 
@@ -269,22 +278,45 @@ export class TerminalAttachment {
     if (this.active !== active) return;
     this.resume = undefined;
     this.clear();
-    const revision = this.revision;
     const released = this.release(active.client, active.server.stream);
     if (this.recovered) {
       this.status("error", error);
       return;
     }
     this.recovered = true;
+    void this.open(active.client, released);
+  }
+
+  private attaching(client: CoreClient) {
+    if (!this.pendingInput && this.mode !== "view") {
+      this.pendingInput = {
+        client,
+        ...deferred<InputTarget | undefined>(),
+      };
+    }
     this.status("attaching");
-    void released.then(() => {
-      if (this.revision === revision) return this.open(active.client);
-    });
+  }
+
+  private attached() {
+    const active = this.writable();
+    if (active)
+      this.settleInput({
+        stream: active.server.stream,
+        generation: active.generation,
+      });
+    else this.settleInput();
+    this.status("attached");
+  }
+
+  private settleInput(target?: InputTarget) {
+    this.pendingInput?.resolve(target);
+    this.pendingInput = undefined;
   }
 
   private clear() {
     this.revision++;
     this.active = undefined;
+    this.settleInput();
     for (const cleanup of this.unlisten) cleanup();
     this.unlisten = [];
   }
@@ -306,16 +338,41 @@ export class TerminalAttachment {
     void this.detach();
   }
 
+  /** Complete input already accepted for this view before reusing its display. */
+  async finish() {
+    await this.writer.drained();
+    await this.detach();
+    await this.tail;
+  }
+
   input(bytes: Uint8Array): Promise<void> {
+    const pending = this.pendingInput;
     const active = this.writable();
+    const revision = this.revision;
+    const isCurrent = ({ stream, generation }: InputTarget) => {
+      const current = this.writable();
+      return (
+        this.revision === revision &&
+        current?.server.stream === stream &&
+        current.generation === generation
+      );
+    };
+    if (pending)
+      return this.writer.write(
+        pending.client,
+        pending.promise,
+        bytes,
+        isCurrent,
+      );
     if (!active) return Promise.resolve();
-    const { generation } = active;
-    const { stream } = active.server;
     return this.writer.write(
       active.client,
-      { stream, generation },
+      {
+        stream: active.server.stream,
+        generation: active.generation,
+      },
       bytes,
-      () => this.writable() === active && active.generation === generation,
+      isCurrent,
     );
   }
 
@@ -335,6 +392,7 @@ export class TerminalAttachment {
     const active = this.active;
     const seq = active?.segment.seq;
     return active &&
+      !active.ended &&
       seq !== undefined &&
       seq >= active.server.seq_head &&
       active.server.mode === "control" &&

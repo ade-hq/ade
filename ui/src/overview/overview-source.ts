@@ -124,8 +124,10 @@ export interface ProjectOverview {
 
 export interface OverviewSource {
   getOverview(projectId: string): Promise<ProjectOverview>;
-  machineLoad?: Accessor<Events_machine_load | undefined>;
-  watchCi?: (projectId: Accessor<string>) => Accessor<ProjectCi>;
+  watchMachine?: (
+    active: Accessor<boolean>,
+  ) => Accessor<Events_machine_load | undefined>;
+  watchCi?: (projectId: Accessor<string | null>) => Accessor<ProjectCi>;
 }
 
 /** The demo provider is the default on the stand. */

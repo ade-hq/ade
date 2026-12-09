@@ -27,9 +27,10 @@ foreign targets installed, the Linux cross-checks also need MinGW-w64, Clang
 and LLVM's archiver. Clang and the archiver compile the Objective-C helper for
 the two macOS targets without linking an app or using an Apple SDK.
 
-`npm test`, `npm run e2e` and `npm run gate` run on the dedicated self-hosted
-Fedora CI runner. The gate also needs rootless Podman, Weston or Xvfb, Gitleaks
-and cargo-deny. Git history reachable from `HEAD` must be complete for the publish scan. The workflow
+`npm test`, `npm run e2e` and `npm run gate` run in CI on GitHub-hosted
+runners: the whole gate on Ubuntu, and Clippy, the types, the web build and the
+unit tests on Windows and macOS. The gate also needs Podman or Docker, Weston or
+Xvfb, Gitleaks and cargo-deny. Git history reachable from `HEAD` must be complete for the publish scan. The workflow
 retains screenshots and the desktop smoke log in its artifacts.
 
 The [product description](docs/product.md) and the [agent rules](AGENTS.md)

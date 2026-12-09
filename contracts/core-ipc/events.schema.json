@@ -31,10 +31,50 @@
             "ram_total_bytes": { "type": "integer", "minimum": 0 },
             "disk_available_bytes": { "type": "integer", "minimum": 0 },
             "disk_total_bytes": { "type": "integer", "minimum": 0 },
-            "load_1m_hundredths": { "$ref": "common.schema.json#/$defs/U32" }
+            "load_1m_hundredths": { "$ref": "common.schema.json#/$defs/U32" },
+            "attribution": { "$ref": "#/$defs/load_attribution" }
           }
         }
       ]
+    },
+    "process_load": {
+      "type": "object",
+      "required": ["cpu_hundredths", "rss_bytes"],
+      "properties": {
+        "cpu_hundredths": { "type": ["integer", "null"], "minimum": 0, "maximum": 10000 },
+        "rss_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "terminal_load": {
+      "type": "object",
+      "required": ["terminal_id", "position", "title", "agent", "load"],
+      "properties": {
+        "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "position": { "$ref": "common.schema.json#/$defs/Seq" },
+        "title": { "type": ["string", "null"] },
+        "agent": { "enum": ["claude", "codex", null] },
+        "load": { "$ref": "#/$defs/process_load" }
+      }
+    },
+    "project_load": {
+      "type": "object",
+      "required": ["project_id", "name", "load", "terminals"],
+      "properties": {
+        "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "name": { "type": "string" },
+        "load": { "$ref": "#/$defs/process_load" },
+        "terminals": { "type": "array", "items": { "$ref": "#/$defs/terminal_load" } }
+      }
+    },
+    "load_attribution": {
+      "type": "object",
+      "required": ["projects", "unassigned", "other"],
+      "properties": {
+        "projects": { "type": "array", "items": { "$ref": "#/$defs/project_load" } },
+        "unassigned": { "$ref": "#/$defs/process_load" },
+        "adehq": { "$ref": "#/$defs/process_load" },
+        "other": { "$ref": "#/$defs/process_load" }
+      }
     },
     "machine_load_updated": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",

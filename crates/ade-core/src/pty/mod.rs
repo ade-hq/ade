@@ -21,10 +21,11 @@ use serde_json::json;
 use crate::{
     events::ConnectionId,
     ipc::{Fault, error, internal, not_found},
+    lan::{Fence, Pass},
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
-        common::{Error, ErrorCode, Size},
+        common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
         events::SubscriptionData,
         terminals::{
@@ -311,6 +312,8 @@ impl Manager {
         &self,
         connection: ConnectionId,
         args: &InputArgs,
+        fence: &Fence,
+        principal: &Principal,
     ) -> Result<InputCompletion> {
         let data = STANDARD
             .decode(&args.data)
@@ -318,6 +321,7 @@ impl Manager {
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
         let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
+        let _pass = enter(fence, principal)?;
         process.writer.input(data)
     }
 
@@ -327,6 +331,7 @@ impl Manager {
         store: &Mutex<Store>,
         connection: ConnectionId,
         args: &ResizeArgs,
+        principal: &Principal,
     ) -> Result<ResizeResult> {
         let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
         let _resize = process.resize.lock().expect("PTY resize poisoned");
@@ -334,10 +339,13 @@ impl Manager {
             cols: args.cols,
             rows: args.rows,
         };
-        process
-            .control
-            .resize(pty_size(size)?)
-            .map_err(|cause| platform_io(cause, "resize"))?;
+        {
+            let _pass = enter(&service.lan.fence, principal)?;
+            process
+                .control
+                .resize(pty_size(size)?)
+                .map_err(|cause| platform_io(cause, "resize"))?;
+        }
         self.apply_size(service, store, &session, process.generation, size)?;
         Ok(ResizeResult { size })
     }
@@ -374,8 +382,11 @@ impl Manager {
         &self,
         connection: ConnectionId,
         args: &SignalArgs,
+        fence: &Fence,
+        principal: &Principal,
     ) -> Result<SignalResult> {
         let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
+        let _pass = enter(fence, principal)?;
         match args.signal {
             Signal::Int => {
                 if let ade_platform::Delivery::AsInput(byte) = process
@@ -404,15 +415,19 @@ impl Manager {
         service: &Service,
         store: &Mutex<Store>,
         args: &RenameArgs,
+        principal: &Principal,
     ) -> Result<TerminalResult> {
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &args.terminal_id)?;
         ensure_open(&row)?;
         row.title_user = args.title.clone();
         row.updated_at = now();
-        store
-            .apply(&[Change::PutTerminal(&row)])
-            .map_err(store_failure)?;
+        {
+            let _pass = enter(&service.lan.fence, principal)?;
+            store
+                .apply(&[Change::PutTerminal(&row)])
+                .map_err(store_failure)?;
+        }
         let terminal = self.load_view(service, &store, row)?;
         service.hub.publish(
             SubscriptionData::TerminalUpdated {
@@ -587,6 +602,14 @@ fn expect_generation(current: u64, expected: Option<u64>) -> Result<()> {
 
 fn pty_size(size: Size) -> Result<PtySize> {
     PtySize::new(size.cols, size.rows, 0, 0).map_err(|_| invalid("/size"))
+}
+
+/// A paired device's effect passes the revocation fence (core IPC §4.7). Callers take it after
+/// their other locks and hold it only while the effect takes place.
+fn enter<'a>(fence: &'a Fence, principal: &Principal) -> Result<Pass<'a>> {
+    fence
+        .pass(principal)
+        .map_err(|_| Fault::CapabilityRevoked.into_error())
 }
 
 fn platform_io(cause: ade_platform::PlatformError, what: &str) -> Failure {

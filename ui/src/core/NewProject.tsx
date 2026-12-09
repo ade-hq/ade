@@ -1,5 +1,4 @@
-// «Новый проект»: on the real source it adds a project by path through
-// `project.register`; on the demo it stays the disabled button it was.
+// The real source registers an existing Git repository by path.
 import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
@@ -44,7 +43,7 @@ function NewProjectDialog(props: { core: CoreActions }) {
         onClick={show}
       >
         <PlusIcon />
-        {strings.projects.newProject}
+        {text.title}
       </button>
       <dialog
         class="core-dialog"

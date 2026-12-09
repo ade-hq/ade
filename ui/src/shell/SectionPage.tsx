@@ -1,6 +1,8 @@
 // App settings and empty states for the other rail pages.
 import { For, Show } from "solid-js";
+import { LanSettings } from "../lan/LanSettings";
 import { language, languages, setLanguage, strings } from "../strings";
+import { screenReaderMode, setScreenReaderMode } from "../terminal/preferences";
 import type { RailEntry } from "./sections";
 
 const text = strings.shell;
@@ -42,6 +44,18 @@ export function SectionPage(props: { entry: RailEntry }) {
           </label>
           <p class="muted">{text.sectionText.settings}</p>
         </div>
+        <label class="terminal-screen-reader">
+          <span>{strings.terminal.screenReader}</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={screenReaderMode()}
+            onChange={(event) =>
+              setScreenReaderMode(event.currentTarget.checked)
+            }
+          />
+        </label>
+        <LanSettings />
       </Show>
     </section>
   );

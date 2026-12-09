@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { Show, createSignal, createUniqueId, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Events_machine_load } from "../ipc/wire.generated";
 import {
@@ -9,7 +9,8 @@ import {
   MemoryIcon,
 } from "../shell/icons";
 import { strings } from "../strings";
-import type { LoadSample } from "./overview-source";
+import { MachineBreakdown, ProjectBreakdown } from "./LoadBreakdown";
+import { OverviewSourceContext, type LoadSample } from "./overview-source";
 import { Bar, Card, NoData, usageTone } from "./parts";
 
 const text = strings.overview.load;
@@ -104,19 +105,89 @@ function MachineMeters(props: { machine?: Events_machine_load }) {
 }
 
 export function LoadCard(props: {
+  projectId: string;
   load: LoadSample | null;
-  live: boolean;
-  machine?: Events_machine_load;
+  open: boolean;
 }) {
+  let dialog: HTMLDialogElement | undefined;
+  const dialogTitle = createUniqueId();
+  const [dialogOpen, setDialogOpen] = createSignal(false);
+  const machine = useContext(OverviewSourceContext).watchMachine?.(
+    () => props.open || dialogOpen(),
+  );
+  const ready = () => {
+    const load = machine?.();
+    return load?.state === "ready" ? load : undefined;
+  };
+  const project = () =>
+    ready()?.attribution?.projects.find(
+      (row) => row.project_id === props.projectId,
+    );
   return (
     <Card
       area="load"
       icon={<ChipIcon />}
       title={text.title}
-      qualifier={text.qualifier}
+      qualifier={machine ? text.project : text.qualifier}
+      head={
+        machine && (
+          <button
+            type="button"
+            class="ov-button quiet"
+            aria-haspopup="dialog"
+            onClick={() => {
+              if (!dialog) return;
+              dialog.showModal();
+              setDialogOpen(true);
+            }}
+          >
+            {text.machine}
+          </button>
+        )
+      }
     >
-      {props.live ? (
-        <MachineMeters machine={props.machine} />
+      {machine ? (
+        <>
+          <Show
+            when={project()}
+            fallback={
+              <NoData
+                text={
+                  ready()
+                    ? text.attributionUnavailable
+                    : machine()?.state === "unsupported"
+                      ? text.unsupported
+                      : machine()?.state === "unavailable"
+                        ? text.unavailable
+                        : text.sampling
+                }
+              />
+            }
+          >
+            {(row) => <ProjectBreakdown project={row()} />}
+          </Show>
+          <dialog
+            class="core-dialog ov-machine-dialog"
+            aria-labelledby={dialogTitle}
+            ref={(element) => (dialog = element)}
+            onClose={() => setDialogOpen(false)}
+          >
+            <div class="ov-machine-head">
+              <h2 id={dialogTitle}>{text.machine}</h2>
+              <form method="dialog">
+                <button type="submit" class="ov-button quiet">
+                  {text.close}
+                </button>
+              </form>
+            </div>
+            <MachineMeters machine={machine()} />
+            <Show when={ready()}>
+              {(machine) => (
+                <MachineBreakdown attribution={machine().attribution} />
+              )}
+            </Show>
+          </dialog>
+        </>
       ) : (
         <Show
           when={props.load}

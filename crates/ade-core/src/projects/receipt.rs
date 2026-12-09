@@ -101,6 +101,13 @@ pub(super) fn commit<R: Serialize + DeserializeOwned>(
         }
         Admission::Expired => return Err(expired()),
         Admission::Future => return Err(invalid("/op_id", "future")),
+        Admission::Revoked => {
+            return Err(error(
+                "capability_revoked",
+                "This device was disconnected",
+                json!({}),
+            ));
+        }
     }
     let completion = Completion::Succeeded(stored.clone());
     let (result, outcome) = if let Err(cause) =

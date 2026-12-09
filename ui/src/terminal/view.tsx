@@ -1,11 +1,19 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { createSignal, onSettled } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
 import { themeToken } from "../shell/themes";
 import { strings } from "../strings";
+import type { AgentProgram } from "./agents";
 import { TerminalAttachment } from "./attachment";
+import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
 import "@xterm/xterm/css/xterm.css";
@@ -25,16 +33,32 @@ const fontSize = 13;
 
 export function TerminalView(props: {
   terminalId: string;
+  generation?: number;
+  agent?: AgentProgram;
   client: CoreClient;
   label: string;
+  ended?: boolean;
+  initiallyDetached?: boolean;
+  onDetachChange?: (detached: boolean) => void;
 }) {
-  const [status, setStatus] = createSignal<Status>("attaching");
+  const [status, setStatus] = createSignal<Status>(
+    props.initiallyDetached ? "detached" : "attaching",
+  );
   const [inputError, setInputError] = createSignal(false);
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
   const [renderer, setRenderer] = createSignal<TerminalRenderer>();
+  const [mounted, setMounted] = createSignal<{
+    terminal: Terminal;
+    scheduleFit: () => void;
+  }>();
+  const keyboardHelp = createUniqueId();
   let host!: HTMLDivElement;
   let attachButton!: HTMLButtonElement;
+  let statusText!: HTMLParagraphElement;
   let attachment: TerminalAttachment | undefined;
+  let handoff: Promise<void> | undefined;
+  let attachWhileLoading: string | undefined;
+  const retiring = new Set<TerminalAttachment>();
 
   function mountTerminal() {
     const terminal = new Terminal({
@@ -43,6 +67,7 @@ export function TerminalView(props: {
       fontFamily,
       fontSize,
       scrollback: 1000,
+      disableStdin: true,
       // xterm draws on a canvas, so it takes the theme's colours as values,
       // read from the tokens when the terminal mounts.
       theme: {
@@ -51,20 +76,48 @@ export function TerminalView(props: {
         cursor: themeToken("--terminal-cursor"),
         selectionBackground: themeToken("--terminal-selection"),
       },
-      screenReaderMode: true,
+      screenReaderMode: screenReaderMode(),
     });
     suppressTerminalReplies(terminal.parser);
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
     terminal.textarea?.setAttribute("aria-label", props.label);
-    terminal.textarea?.setAttribute(
-      "aria-description",
-      strings.terminal.keyboardExit,
-    );
-    terminal.attachCustomKeyEventHandler(
-      (event) => event.key !== "Tab" || !event.shiftKey,
-    );
+    terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
+    terminal.attachCustomKeyEventHandler((event) => {
+      if (
+        event.type !== "keydown" ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        !event.shiftKey ||
+        event.altKey ||
+        event.metaKey
+      )
+        return true;
+
+      if (event.ctrlKey && event.key === "F6") {
+        event.preventDefault();
+        (attachButton.disabled ? statusText : attachButton).focus();
+        return false;
+      }
+      if (
+        event.ctrlKey &&
+        (event.code === "KeyK" || event.key.toLowerCase() === "k")
+      ) {
+        event.preventDefault();
+        terminal.input("\x0b", true);
+        return false;
+      }
+      if (props.agent && !event.ctrlKey && event.key === "Enter") {
+        event.preventDefault();
+        // The agent TUIs bind Alt+Enter to a newline.
+        terminal.input("\x1b\r", true);
+        return false;
+      }
+      // Screen-reader mode otherwise lets the browser move focus on back-tab.
+      if (!event.ctrlKey && event.key === "Tab") event.preventDefault();
+      return true;
+    });
 
     let disposed = false;
     const buildRenderer =
@@ -74,7 +127,12 @@ export function TerminalView(props: {
       async (onContextLoss) => {
         const { WebglAddon } = await import("@xterm/addon-webgl");
         if (disposed) return;
-        const gl = new WebglAddon();
+        // WebKitGTK can leave the last frame unpresented on its non-DMABUF path.
+        // Keep the drawing buffer for the idle frame of a newly attached terminal.
+        // https://bugs.webkit.org/show_bug.cgi?id=324549
+        const preserveDrawingBuffer =
+          isTauri() && navigator.userAgent.includes("Linux");
+        const gl = new WebglAddon(preserveDrawingBuffer);
         try {
           gl.onContextLoss(() => {
             gl.dispose();
@@ -132,44 +190,87 @@ export function TerminalView(props: {
     const resizeListener = terminal.onResize((dimensions) =>
       setSize(dimensions),
     );
-    attachment = new TerminalAttachment(props.terminalId, terminal, (state) => {
-      setStatus(state);
-      terminal.options.disableStdin = state !== "attached";
-      if (state === "attached") scheduleFit();
-    });
-
+    function send(bytes: Uint8Array) {
+      if (props.ended) return;
+      void attachment?.input(bytes).catch(() => setInputError(true));
+    }
     const input = terminal.onData((data) => {
-      // xterm can also emit focus and mouse reports through onData. The
-      // terminal input operation receives keyboard, IME and paste only.
+      // The core owns terminal replies. While switching, mouse coordinates
+      // may describe the old screen; only queue input that can follow focus.
       if (
         data === "\x1b[I" ||
         data === "\x1b[O" ||
-        (data.startsWith("\x1b[") &&
-          /^(?:M[\s\S]{3}|<\d+;\d+;\d+[Mm]|\d+;\d+;\d+M)$/.test(data.slice(2)))
+        (status() !== "attached" &&
+          data.startsWith("\x1b[") &&
+          /^(?:<\d+;\d+;\d+[Mm]|\d+;\d+;\d+M)$/.test(data.slice(2)))
       )
         return;
-      void attachment
-        ?.input(utf8.encode(data))
-        .catch(() => setInputError(true));
+      send(utf8.encode(data));
     });
-    terminal.attachCustomWheelEventHandler((event) => {
-      // Leave ordinary scrollback available without synthesizing cursor keys
-      // from the wheel while an application uses the alternate buffer.
-      return terminal.buffer.active.type === "normal" && event.deltaY !== 0;
+    const binary = terminal.onBinary((data) => {
+      if (status() === "attached")
+        send(Uint8Array.from(data, (byte) => byte.charCodeAt(0)));
     });
+    terminal.attachCustomWheelEventHandler(
+      () => status() === "attached" || terminal.buffer.active.type === "normal",
+    );
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
-    void attachment.attach(props.client);
+    setMounted({ terminal, scheduleFit });
     return () => {
       disposed = true;
       cancelAnimationFrame(resizeFrame);
       resizeObserver.disconnect();
       input.dispose();
+      binary.dispose();
       resizeListener.dispose();
-      attachment?.dispose();
+      const current = attachment;
+      attachment = undefined;
+      current?.dispose();
+      for (const previous of retiring) previous.dispose();
       terminal.dispose();
     };
   }
+
+  createEffect(
+    () => [mounted(), props.terminalId, props.generation] as const,
+    ([emulator, id]) => {
+      if (!emulator) return;
+      const { terminal, scheduleFit } = emulator;
+      const previous = attachment;
+      if (previous) {
+        // Keep the textarea and its focus. The old stream drains accepted
+        // input before the new stream starts writing into the shared display.
+        retiring.add(previous);
+        handoff = (handoff ?? Promise.resolve())
+          .then(() => previous.finish())
+          .finally(() => retiring.delete(previous));
+      }
+      const next = new TerminalAttachment(id, terminal, (state) => {
+        if (next !== attachment) return;
+        setStatus(state);
+        terminal.options.disableStdin =
+          state !== "attaching" && state !== "attached";
+        if (state === "attached") scheduleFit();
+      });
+      attachment = next;
+      setInputError(false);
+      if (props.initiallyDetached && attachWhileLoading !== id) {
+        setStatus("detached");
+        terminal.options.disableStdin = true;
+        void handoff?.then(() => {
+          if (attachment === next) terminal.reset();
+        });
+      } else {
+        void next.attach(props.client, handoff);
+      }
+      attachWhileLoading = undefined;
+    },
+  );
+  createEffect(screenReaderMode, (enabled) => {
+    const emulator = mounted();
+    if (emulator) emulator.terminal.options.screenReaderMode = enabled;
+  });
 
   onSettled(() => {
     let cancelled = false;
@@ -190,16 +291,28 @@ export function TerminalView(props: {
 
   function toggle() {
     setInputError(false);
-    if (status() === "attached") void attachment?.detach();
-    else void attachment?.attach(props.client);
+    const detached = status() === "attached";
+    props.onDetachChange?.(detached);
+    if (detached) void attachment?.detach();
+    else if (attachment) void attachment.attach(props.client, handoff);
+    else {
+      // A detached view can receive a click while its font is loading.
+      attachWhileLoading = props.terminalId;
+      setStatus("attaching");
+    }
     attachButton.focus();
   }
 
   return (
     <>
       <div class="terminal-toolbar">
-        <p class="terminal-status" role="status">
-          {strings.terminal.state[status()]}
+        <p
+          class="terminal-status"
+          role="status"
+          tabindex="-1"
+          ref={(element) => (statusText = element)}
+        >
+          {strings.terminal.state[props.ended ? "ended" : status()]}
         </p>
         <button
           ref={(element) => {
@@ -215,6 +328,9 @@ export function TerminalView(props: {
             : strings.terminal.attach}
         </button>
       </div>
+      <p id={keyboardHelp} class="terminal-shortcuts">
+        {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
+      </p>
       <div
         class="terminal-screen"
         data-renderer={renderer()}

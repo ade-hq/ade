@@ -141,24 +141,42 @@ impl Host {
     }
 }
 
-struct ProcStat {
-    pid: u32,
+#[derive(Clone)]
+pub(super) struct ProcStat {
+    pub(super) pid: u32,
+    pub(super) desktop_candidate: bool,
     parent: u32,
     group: u32,
     session: u32,
-    start: u64,
-    alive: bool,
+    pub(super) start: u64,
+    pub(super) alive: bool,
+    pub(super) cpu_ticks: u64,
+    pub(super) rss_pages: u64,
 }
 
 impl ProcStat {
     fn read(pid: u32) -> io::Result<Self> {
-        let bytes = fs::read(format!("/proc/{pid}/stat"))?;
+        Self::read_at(Path::new("/proc"), pid)
+    }
+
+    pub(super) fn read_at(proc_root: &Path, pid: u32) -> io::Result<Self> {
+        let bytes = fs::read(proc_root.join(pid.to_string()).join("stat"))?;
+        Self::parse(pid, &bytes)
+    }
+
+    fn parse(pid: u32, bytes: &[u8]) -> io::Result<Self> {
         let invalid = || io::Error::new(ErrorKind::InvalidData, "malformed /proc process stat");
         // comm can contain spaces, parentheses, newlines and non-UTF-8. The final ')' ends it.
         let end = bytes
             .iter()
             .rposition(|&byte| byte == b')')
             .ok_or_else(invalid)?;
+        let desktop_candidate = bytes[..end]
+            .iter()
+            .position(|&byte| byte == b'(')
+            .is_some_and(|open| {
+                &bytes[open + 1..end] == crate::portable::names::DESKTOP_EXE.as_bytes()
+            });
         let fields = std::str::from_utf8(&bytes[end + 1..]).map_err(|_| invalid())?;
         let mut fields = fields.split_ascii_whitespace();
         let state = fields.next().ok_or_else(invalid)?;
@@ -171,17 +189,29 @@ impl ProcStat {
         let parent = pid_field()?;
         let group = pid_field()?;
         let session = pid_field()?;
-        let start = fields
-            .nth(15)
+        let mut number = |skip| {
+            fields
+                .nth(skip)
+                .and_then(|field| field.parse().ok())
+                .ok_or_else(invalid)
+        };
+        let user: u64 = number(7)?;
+        let system = number(0)?;
+        let start = number(6)?;
+        let rss_pages: i64 = fields
+            .nth(1)
             .and_then(|field| field.parse().ok())
             .ok_or_else(invalid)?;
         Ok(Self {
             pid,
+            desktop_candidate,
             parent,
             group,
             session,
             start,
             alive: !matches!(state, "Z" | "X" | "x"),
+            cpu_ticks: user.saturating_add(system),
+            rss_pages: u64::try_from(rss_pages).unwrap_or_default(),
         })
     }
 
@@ -199,8 +229,15 @@ fn gone(error: &io::Error) -> bool {
 }
 
 fn proc_snapshot(deadline: Instant) -> (HashMap<u32, ProcStat>, bool) {
+    proc_snapshot_at(Path::new("/proc"), deadline)
+}
+
+pub(super) fn proc_snapshot_at(
+    proc_root: &Path,
+    deadline: Instant,
+) -> (HashMap<u32, ProcStat>, bool) {
     let mut stats = HashMap::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
+    let Ok(entries) = fs::read_dir(proc_root) else {
         return (stats, false);
     };
     let mut complete = true;
@@ -217,7 +254,7 @@ fn proc_snapshot(deadline: Instant) -> (HashMap<u32, ProcStat>, bool) {
             .to_str()
             .and_then(|name| name.parse::<u32>().ok())
         {
-            match ProcStat::read(pid) {
+            match ProcStat::read_at(proc_root, pid) {
                 Ok(stat) => {
                     stats.insert(pid, stat);
                 }
@@ -229,10 +266,18 @@ fn proc_snapshot(deadline: Instant) -> (HashMap<u32, ProcStat>, bool) {
     (stats, complete)
 }
 
-fn session_members(snapshot: HashMap<u32, ProcStat>, sid: u32, start: u64) -> Vec<ProcStat> {
-    let mut selected = HashSet::new();
+pub(super) fn session_members(
+    snapshot: &HashMap<u32, ProcStat>,
+    sid: u32,
+    start: u64,
+    mut selected: HashSet<u32>,
+    includes: impl Fn(u32) -> bool,
+) -> impl Iterator<Item = &ProcStat> {
     let mut children = HashMap::<u32, Vec<u32>>::new();
-    for stat in snapshot.values().filter(|stat| stat.start >= start) {
+    for stat in snapshot
+        .values()
+        .filter(|stat| stat.start >= start && includes(stat.pid))
+    {
         if stat.session == sid {
             selected.insert(stat.pid);
         }
@@ -254,9 +299,8 @@ fn session_members(snapshot: HashMap<u32, ProcStat>, sid: u32, start: u64) -> Ve
         }
     }
     snapshot
-        .into_values()
-        .filter(|stat| stat.alive && selected.contains(&stat.pid))
-        .collect()
+        .values()
+        .filter(move |stat| stat.alive && selected.contains(&stat.pid))
 }
 
 fn signal_exact(identity: &ProcessIdentity, boot: &BootId, signal: i32) -> io::Result<KillOutcome> {
@@ -298,7 +342,7 @@ impl Tree {
             .emit(&self.tag, Some(self.identity.pid), stage);
     }
 
-    fn cgroup_members(path: &Path, deadline: Instant) -> (Vec<ProcStat>, bool) {
+    pub(super) fn cgroup_members(path: &Path, deadline: Instant) -> (Vec<ProcStat>, bool) {
         let (pids, mut complete) = cgroup::pids(path, deadline);
         let mut result = Vec::new();
         for pid in pids {
@@ -326,7 +370,12 @@ impl Tree {
         if stats.get(&sid).is_some_and(|stat| stat.start != self.start) {
             return (vec![], false);
         }
-        (session_members(stats, sid, self.start), false)
+        (
+            session_members(&stats, sid, self.start, HashSet::new(), |_| true)
+                .cloned()
+                .collect(),
+            false,
+        )
     }
 
     fn members(&self) -> Members {

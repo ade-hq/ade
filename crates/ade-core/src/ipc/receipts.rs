@@ -90,6 +90,7 @@ impl Receipt {
             Admission::Conflict => Err(self.conflict()),
             Admission::Expired => Err(expired()),
             Admission::Future => Err(future_id()),
+            Admission::Revoked => Err(super::Fault::CapabilityRevoked.into_error()),
         }
     }
 

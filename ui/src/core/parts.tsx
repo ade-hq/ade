@@ -55,8 +55,8 @@ export function createAction(core: CoreActions): Action {
   };
 }
 
-export function ErrorMessage(props: { error: unknown }) {
-  const described = () => describeError(props.error);
+export function ErrorMessage(props: { error: unknown; plain?: boolean }) {
+  const described = () => describeError(props.error, props.plain);
   return (
     <div class="core-error" role="alert">
       <p>{described().text}</p>

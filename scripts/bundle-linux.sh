@@ -28,9 +28,13 @@ cp "$core" "$staged/ade-core-$triple"
 trap 'rm -rf -- "$staged"' EXIT
 
 export CARGO_TARGET_DIR="$target"
-node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles rpm \
+node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle \
+  --config app/src-tauri/tauri.rpm.conf.json
+# The bundler derives both the RPM identity and desktop entry filename from
+# productName. Override it only when packaging the already-built executable.
+node node_modules/@tauri-apps/cli/tauri.js bundle --ci --bundles rpm \
   --config app/src-tauri/tauri.rpm.conf.json \
-  --config "{\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"$release\"}}}}"
+  --config "{\"productName\":\"ADE\",\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"$release\"}}}}"
 
 mkdir -p artifacts/desktop
 rpm=$(find "$target/release/bundle/rpm" -maxdepth 1 -name '*.rpm' -newer "$staged/ade-core-$triple" | head -n 1)

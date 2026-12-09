@@ -1,7 +1,8 @@
 name: rpm
 
 # The Linux package (ADE-10o item 7): the desktop window with the core beside it, as an RPM
-# artifact. Kept out of the merge gate: it runs on pushes to main.
+# artifact. Kept out of the merge gate: it runs on pushes to main of ade-hq/ade, on a
+# GitHub-hosted runner, in the Fedora release the package is built for.
 on:
   push:
     branches: [main]
@@ -16,10 +17,11 @@ concurrency:
 jobs:
   rpm:
     name: rpm
-    # The same guard as the gate's: a pull request from a fork runs nothing on our machines.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, ade-ci]
-    timeout-minutes: 20
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: registry.fedoraproject.org/fedora:44@sha256:05aea981d0bf315c4dc8f8c9cfc6b7e382db6141d2b132c4e6269aabf2c1e299
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,24 +32,9 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
 
-      - name: Use the persistent runner caches
+      - name: Install the build packages, rustup and pinned Bun
         shell: bash
-        run: |
-          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci"
-          mkdir -p "$cache/cargo-target" "$cache/bun"
-          echo "CARGO_TARGET_DIR=$cache/cargo-target" >> "$GITHUB_ENV"
-          echo "BUN_INSTALL_CACHE_DIR=$cache/bun" >> "$GITHUB_ENV"
-          rustc --version
-
-      - name: Verify pinned Bun version
-        shell: bash
-        run: |
-          version="$(bun --version)"
-          echo "$version"
-          if [[ "$version" != 1.4.5 ]]; then
-            echo "ADE requires Bun 1.4.5" >&2
-            exit 1
-          fi
+        run: bash scripts/ci/hosted-setup.sh fedora bun
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -55,10 +42,32 @@ jobs:
       - name: Build the RPM
         # ADE-10r: the release number grows with every run, so a newer RPM upgrades an installed one,
         # and the build id compiled into the core and the window names the run and the commit.
+        # Release = RELEASE_OFFSET + the run number. The repository the project left issued releases
+        # of 0.1.0 with its own run numbers; the publish script stops a sync once they reach the
+        # offset, so every release built here is above all of them.
         env:
-          ADE_BUILD_RELEASE: ${{ github.run_number }}
+          RELEASE_OFFSET: "100"
+          RUN_NUMBER: ${{ github.run_number }}
           ADE_BUILD_COMMIT: ${{ github.sha }}
-        run: bun run bundle:linux
+        shell: bash
+        run: |
+          export ADE_BUILD_RELEASE=$((RELEASE_OFFSET + RUN_NUMBER))
+          bun run bundle:linux
+
+      - name: Check that the RPM upgrades every earlier release
+        env:
+          RELEASE_OFFSET: "100"
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(artifacts/desktop/*.rpm)
+          [[ ${#packages[@]} == 1 ]] || { echo "expected one RPM, found ${#packages[@]}" >&2; exit 1; }
+          built=$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' "${packages[0]}")
+          floor="0.1.0-$((RELEASE_OFFSET - 1))"
+          # rpm's own ordering: 1 when the first version is newer.
+          order=$(rpm --eval "%{lua: print(rpm.vercmp('$built', '$floor'))}")
+          [[ $order == 1 ]] || { echo "the RPM $built does not upgrade $floor" >&2; exit 1; }
+          echo "the RPM $built upgrades $floor and every release below it"
 
       - name: Upload the RPM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -66,3 +75,4 @@ jobs:
           name: ade-rpm
           path: artifacts/desktop/*.rpm
           if-no-files-found: error
+          retention-days: 7

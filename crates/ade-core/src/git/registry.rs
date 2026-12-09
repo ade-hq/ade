@@ -157,13 +157,29 @@ pub(super) fn worktree(context: &GitContext<'_>, id: &str) -> Result<WorktreeRec
 
 /// Handle the worktree.list request (§4.4.1).
 pub fn list_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListResult, Error> {
+    list(context, args, true)
+}
+
+/// worktree.list for a paired device (§4.4.1, §4.7): after its wait in the lane it returns the
+/// registry's rows and runs no Git, since Git runs only after the identity check, which may write
+/// the project's state. A listing that waited past its device's revoke changes nothing.
+pub fn read_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListResult, Error> {
+    list(context, args, false)
+}
+
+fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<ListResult, Error> {
     let mut project = project(context, &args.project_id)?;
     let common = project.common_dir.clone();
     let turn = context.queue.enter(&common)?;
     project = self::project(context, &args.project_id)?;
-    let before = summary(context, &args.project_id);
-    let listed = reconcile(context, &turn, &mut project, false)?;
-    publish_summary(context, &args.project_id, before);
+    let listed = if reconciling {
+        let before = summary(context, &args.project_id);
+        let listed = reconcile(context, &turn, &mut project, false)?;
+        publish_summary(context, &args.project_id, before);
+        listed
+    } else {
+        Vec::new()
+    };
 
     let mut rows = context
         .store()?
@@ -175,6 +191,7 @@ pub fn list_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListRe
             listed_path(context, item).map(|(path, _)| (path, String::from_utf8_lossy(&item.path)))
         })
         .collect::<Result<_, _>>()?;
+    // Stable: a device's listing has no Git order and keeps the registry's, main worktree first.
     rows.sort_by_key(|row| {
         order
             .iter()
@@ -185,7 +202,8 @@ pub fn list_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListRe
     let mut worktrees = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut item = view(row, holders.remove(&row.id).unwrap_or_default());
-        if args.status == Some(true)
+        if reconciling
+            && args.status == Some(true)
             && row.state == State::Ready
             && let Some(path) = &row.canonical_path
         {

@@ -2,8 +2,17 @@ import { render } from "@solidjs/web";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { App } from "./App";
 import { createCoreOverviewSource } from "./data/core-overview";
-import { createCoreSource } from "./data/core-source";
+import { createCoreSource, type CoreSource } from "./data/core-source";
 import { createDemoSource } from "./data/demo-source";
+import {
+  checkDevice,
+  connectDevice,
+  lanStart,
+  leave,
+  readDeviceToken,
+  servedByCore,
+  takeLeftReason,
+} from "./data/lan";
 import {
   ProjectsSourceContext,
   type DesktopBuild,
@@ -12,54 +21,93 @@ import {
 import { readDataChoice } from "./data/source-choice";
 import { desktopCarrier, restartDesktopCore } from "./ipc/carriers";
 import { CoreClient } from "./ipc/client";
+import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
 import { applyTheme } from "./shell/themes";
 import "./styles.css";
 
 applyTheme();
 
-// The desktop window shows the owner's projects from the core; the browser
-// stand and the demo switch show the demo datasets.
+// The desktop window shows the owner's projects from the core. A browser the
+// core's LAN listener served (core-ipc.md 4.7) does the same once it is
+// paired and the core has accepted its token on this load, and shows the
+// pairing page until then. The browser stand and the demo switch show the
+// demo datasets.
 const desktop = isTauri();
-const choice = readDataChoice(location.search, desktop);
-const coreSource =
-  choice === "core"
-    ? createCoreSource({
-        connect: () => CoreClient.connect(desktopCarrier()),
-        listRepositories: (folder) =>
-          invoke<Repository[]>("list_repositories", { root: folder }),
-        desktopBuild: () => invoke<DesktopBuild>("desktop_build"),
-        restartCore: restartDesktopCore,
-      })
-    : null;
+const lan = !desktop && servedByCore();
+const token = lan ? readDeviceToken() : null;
+const choice = readDataChoice(location.search, desktop || lan);
+
+function coreSourceFor(): CoreSource | null {
+  if (choice !== "core") return null;
+  if (desktop)
+    return createCoreSource({
+      connect: () => CoreClient.connect(desktopCarrier()),
+      listRepositories: (folder) =>
+        invoke<Repository[]>("list_repositories", { root: folder }),
+      desktopBuild: () => invoke<DesktopBuild>("desktop_build"),
+      restartCore: restartDesktopCore,
+    });
+  if (token)
+    return createCoreSource({
+      connect: () => connectDevice(token),
+      // Listing the projects folder reads the desktop's disk through the
+      // window, which a browser does not have.
+      listRepositories: () => Promise.resolve([]),
+    });
+  return null;
+}
+
+const coreSource = coreSourceFor();
 const source =
   coreSource ?? createDemoSource(choice === "core" ? "demo" : choice);
 
 const root = document.getElementById("app");
 if (!root) throw new Error("Missing application root");
-render(
-  () =>
-    coreSource ? (
-      <ProjectsSourceContext value={coreSource}>
-        <OverviewSourceContext value={createCoreOverviewSource(coreSource)}>
+const app = root;
+
+function showApp() {
+  render(
+    () =>
+      coreSource ? (
+        <ProjectsSourceContext value={coreSource}>
+          <OverviewSourceContext value={createCoreOverviewSource(coreSource)}>
+            <App demo={choice} />
+          </OverviewSourceContext>
+        </ProjectsSourceContext>
+      ) : (
+        <ProjectsSourceContext value={source}>
           <App demo={choice} />
-        </OverviewSourceContext>
-      </ProjectsSourceContext>
-    ) : (
-      <ProjectsSourceContext value={source}>
-        <App demo={choice} />
-      </ProjectsSourceContext>
-    ),
-  root,
-);
+        </ProjectsSourceContext>
+      ),
+    app,
+  );
+}
 
 if (desktop) {
+  showApp();
   // The window reports ready first, then reaches the core: the smoke run
   // ends at ready and starts no core.
   requestAnimationFrame(() => {
-    const ready = root.querySelector("[data-ui-ready]")
+    const ready = app.querySelector("[data-ui-ready]")
       ? invoke("ui_ready")
       : Promise.resolve();
     void ready.catch(() => undefined).then(() => coreSource?.start());
   });
+} else if (lan) {
+  void lanStart(token, checkDevice).then((start) => {
+    if (start === "revoked") leave("revoked");
+    else if (start === "pairing")
+      render(
+        () => <PairingPage revoked={takeLeftReason() === "revoked"} />,
+        app,
+      );
+    else if (start === "unreachable") render(() => <LanUnreachable />, app);
+    else {
+      showApp();
+      coreSource?.start();
+    }
+  });
+} else {
+  showApp();
 }

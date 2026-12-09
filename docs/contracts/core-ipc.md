@@ -98,7 +98,7 @@ Git-dependent recovery runs in step 5 with the list it needs; nothing settles wo
 | Carrier | Used by | Stage | Message boundary |
 | --- | --- | --- | --- |
 | Local endpoint (`LocalIpc`: a Unix socket, a named pipe on Windows) | Desktop bridge; later the CLI (S12) | S1 | Length-prefixed frames (2.2) |
-| WebSocket over the LAN listener (TLS) | Phone browser | S7 | One WebSocket message per frame (2.3) |
+| WebSocket on the LAN listener, plain HTTP in the first cut (4.7) | A browser on the home network, the phone's included | S7 first cut (ADE-26) | One WebSocket message per frame (2.3) |
 | WebSocket on 127.0.0.1, test builds only | Playwright e2e of the built UI | S1 | As 2.3 |
 
 The core has one dispatcher (2.6). Every carrier delivers the same frames to it, and an operation behaves the same on every carrier except for the principal and grants that authentication gives (section 3).
@@ -136,7 +136,9 @@ Tauri documents that channels "are designed to be fast and deliver ordered data"
 
 ### 2.3 WebSocket mapping
 
-A text WebSocket message carries exactly one JSON text frame; a binary message carries exactly one binary data frame (without the 5-byte prefix of 2.2). The client offers the subprotocol `ade-core.1` in `Sec-WebSocket-Protocol`, the server must select it, and the digit is the protocol major version ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), sections 1.3 and 11.3.4). The server checks `Origin` and `Host` and answers an unacceptable origin with HTTP 403, as RFC 6455 section 10.2 recommends. Close codes: 1008 (policy violation) for authentication failures, 1009 for an oversized message, and from the private range 4000-4999: 4001 `shutting_down`, 4002 `unsupported_version`, 4003 `bad_frame`, 4004 `slow_consumer`. A `bye` precedes every close the core starts while the connection still drains. Pairing, TLS and sessions are S7's (3.3).
+A text WebSocket message carries exactly one JSON text frame; a binary message carries exactly one binary data frame (without the 5-byte prefix of 2.2). The client offers the subprotocol `ade-core.1` in `Sec-WebSocket-Protocol`, the server must select it, and the digit is the protocol major version ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), sections 1.3 and 11.3.4). The server checks `Origin` and `Host` and answers an unacceptable origin with HTTP 403, as RFC 6455 section 10.2 recommends. Close codes: 1008 (policy violation) for authentication failures and a revoked device (`capability_revoked`), 1009 for an oversized message, and from the private range 4000-4999: 4001 `shutting_down`, 4002 `unsupported_version`, 4003 `bad_frame`, 4004 `slow_consumer`. A `bye` precedes every close the core starts while the connection still drains.
+
+The LAN listener (4.7) upgrades only `GET /core`, and only when the request carries exactly one `Host` and one `Origin`, `Host` is the address and port the connection reached (`192.168.1.20:8740`), and `Origin` is `http://` followed by that `Host`. The listener serves the interface itself, so its own pages pass; a page of another site open in the same browser does not, nor does one under a name that resolves to the listener's address (DNS rebinding). Pairing and device tokens are 4.7; TLS and expiring sessions are not in the first cut (3.3).
 
 ### 2.4 JSON frames, limits
 
@@ -155,7 +157,7 @@ Every JSON frame is an object with `t` (frame type). Schemas: `envelope.schema.j
 Rules:
 
 - `core.installation_id` is the store's UUIDv7, created once on initialization or migration to schema 2. It survives restarts and updates. The field is absent until the store is ready or if it cannot open. Clients that connect during startup can read it from `core.updated` or `core.status` once the store is ready.
-- `core.build` is the build id compiled into the core (ADE-10r): `<version>-<release>+<commit>`, such as `0.1.0-42+20e4cbb1a2b3`, with the RPM's release number and the first 12 characters of the commit; a build outside the packaging script reads `<version>-dev+unknown`. `welcome`, `core.status` and `core.updated` carry it, and the instance record's `core_version` holds the same string (platform.md 3.1). The desktop window compares it with its own build id and, when they differ, offers to restart the core (stop, then start through `CoreLifetime`). A core older than ADE-10r omits the field, which a client treats as another build.
+- `core.build` is the build id compiled into the core (ADE-10r): `<version>-<release>+<commit>`, such as `0.1.0-42+314159265358`, with the RPM's release number and the first 12 characters of the commit; a build outside the packaging script reads `<version>-dev+unknown`. `welcome`, `core.status` and `core.updated` carry it, and the instance record's `core_version` holds the same string (platform.md 3.1). The desktop window compares it with its own build id and, when they differ, offers to restart the core (stop, then start through `CoreLifetime`). A core older than ADE-10r omits the field, which a client treats as another build.
 - `id` is chosen by the client, an integer from 0 to 2^32-1. A `req` whose `id` equals one still waiting for its `res` on the same connection closes the connection with `bye` `bad_frame`, `details.reason: "duplicate_id"`. Responses may arrive in any order.
 - Integers in JSON are at most 2^53-1. Timestamps are RFC 3339 `date-time` strings in UTC with milliseconds, such as `2026-12-08T09:12:03.120Z` ([RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), section 5.6).
 - No secret is placed in any frame the core logs. The core logs `op`, `id`, `op_id`, the error code and timing, never `args` values, environment values or terminal data.
@@ -252,7 +254,9 @@ Unless the table says otherwise, `admitted` is false.
 | `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
 | `unauthenticated` | no | `hello.auth` not accepted. |
 | `permission_denied` | no | Grants do not cover `op` on this target. `op`. |
-| `capability_revoked`, `approval_required`, `approval_invalid`, `session_expired` | no | Reserved for S12 and S7 (section 3); never sent in S1. |
+| `capability_revoked` | no | In `bye`: the owner disconnected this browser's device (4.7); the connection closes with 1008. A request of the device that reaches admission or takes effect after the revoke ends with it in `res` and leaves no receipt; the connection has closed by then, so no client receives that response. |
+| `approval_required`, `approval_invalid`, `session_expired` | no | Reserved for S12 and S7 (section 3); never sent in S1. |
+| `pairing_code_invalid` | no | `device.pair` with a code that does not pair (4.7). `reason`: `wrong`, `expired`, `none` (no code in force: none was shown, it was used, or its attempts ran out); with `wrong` also `attempts_left`. |
 | `op_id_conflict` | no | `op`. |
 | `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. |
 | `op_id_expired` | no | 2.8. |
@@ -362,7 +366,7 @@ R4, R6 and R11 need session containment, which on Linux is the platform's fallba
 ### 3.1 S1: the owner's endpoint and the peer check
 
 - Every connection the core accepts comes from a process of the same OS user, checked by the platform before the core reads a frame (`IpcListener::accept`, platform.md 2.5 items 2 and 3); the bridge's `LocalIpc::connect` checks the server the same way. The core also compares `PeerIdentity.user` with `ProcessSupervisor::current_user()` and drops a connection that differs. `PeerIdentity.pid` is for audit and display only and never authorizes anything.
-- `hello.auth` is absent or `{"scheme": "peer"}`. `welcome.principal` is `{"kind": "owner", "via": "peer"}` and `welcome.grants` is `[{"ops": ["*"], "scope": {"kind": "all"}}]`. Any other scheme gives `unauthenticated`, except `loopback-token` in test builds (2.1).
+- `hello.auth` is absent or `{"scheme": "peer"}`. `welcome.principal` is `{"kind": "owner", "via": "peer"}` and `welcome.grants` is `[{"ops": ["*"], "scope": {"kind": "all"}}]`. Any other scheme gives `unauthenticated`, except `loopback-token` in test builds (2.1). The LAN listener's schemes are 3.3.
 - Limit: every process of the same user is the owner on the endpoint, including anything typed into an ADE terminal. ADE launches no agents in S1.
 - Cutoff: the peer-to-owner mapping is S1's only. Before any ADE-launched role process can reach the endpoint (S2 starts launching roles), the core must refuse it: the runtime directory stays outside role sandboxes until S12 replaces `peer` with its schemes, and a core build that launches roles on an OS without a role sandbox (Windows and macOS before S9) maps `peer` to no grants and requires `owner-credential`. Superseded for S2 by decision 45 (no sandboxes): section 13.6.
 - What S12 needs beyond the S1 check: proof that the peer belongs to an active role generation (on Linux, `SO_PEERPIDFD` and generation cgroup membership, refusing ambiguous identity) and a capability passed on an explicitly inherited descriptor. platform.md keeps `PeerIdentity` non-exhaustive so S12 can add a stable peer handle (2.2) and lets S12 add an inherited capability descriptor as a new `LaunchSpec` field (1.3); S1 relies on neither.
@@ -396,11 +400,20 @@ Default grants. The S12 card owns the final sets; this table shows only that eac
 | Owner, CLI | reads after an approved session; each `write`, `input` or `control` operation with its own `req.approval` | `all` |
 | Missing, revoked or mismatched capability | nothing: refused before dispatch, lists, reads and subscriptions included | |
 
-### 3.3 Named for S7: phone pairing and sessions
+### 3.3 S7 first cut: browsers on the home network
 
-S7 defines pairing and the LAN listener; this contract only names the fields it needs. The session credential travels in a `Secure`, `HttpOnly`, `SameSite` cookie on the WebSocket upgrade, never in a frame or a URL. `hello.auth` is `{"scheme": "phone-session"}`; `welcome.principal` is `{"kind": "phone", "via": "phone-session", "device_id": ...}`; `welcome.session` is `{"id", "expires_at", "permissions"}`. Permissions: `terminal.input` (typing on the phone, a separate owner permission), `terminal.resize`, and `cli.approve` (confirming S12 CLI sessions and operations from a paired phone).
+The LAN listener (4.7) accepts two schemes, and the local endpoint accepts neither.
 
-How they combine: a phone attachment is `view` unless the session holds `terminal.input`, which allows `mode: "control"`; `terminal.resize` needs its own permission; grants still apply on top of permissions; `cli.approve` only lets the phone answer an S12 approval request. The LAN listener accepts only `phone-session` and never proxies the local endpoint; the local endpoint never accepts `phone-session`.
+| `hello.auth` | `welcome.principal` | `welcome.grants` |
+| --- | --- | --- |
+| `{"scheme": "phone-pairing"}`, no `proof` | `{"kind": "pairing", "via": "phone-pairing"}` | `[{"ops": ["device.pair"], "scope": {"kind": "all"}}]` |
+| `{"scheme": "phone-session", "proof": "<device token>"}` | `{"kind": "phone", "via": "phone-session", "device_id": ...}` | One grant, scope `all`, naming every operation of 4.1 except the LAN family's `lan.*`, `device.list`, `device.revoke` and `device.pair`, and `core.reload_environment`, which runs the owner's login shell and no screen of the browser asks for |
+
+Anything else, a token the core does not know, and a token of a revoked device give `unauthenticated`. The dispatcher checks every request against the connection's grants (2.6 step 5) and answers `permission_denied` with `op` when they do not name it. `welcome.session` stays absent: a device token lasts until the owner disconnects the device.
+
+Why the token rides in `hello` and not in a cookie. The owner accepted plain HTTP on the home network (decision 45), and browsers do not keep a `Secure` cookie from a plain HTTP page, so the cookie this section used to plan has nothing to stand on until TLS. On one unencrypted connection a cookie and a frame are equally visible on the network; the frame keeps the token out of every HTTP request for the interface's files.
+
+Deferred to a later S7 cut, with TLS: a session cookie (`Secure`, `HttpOnly`, `SameSite`) in place of the token in `hello`, sessions that expire (`welcome.session` `{id, expires_at, permissions}`, `session_expired`), and per-device permissions: `terminal.input`, `terminal.resize`, and `cli.approve` for S12's approvals. In the first cut a paired device may type into terminals like the owner at the machine.
 
 ## 4. S1 operations
 
@@ -442,6 +455,12 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | `terminal.close` | terminals | write | terminal | `op_id` | `close_request` / `close_response` |
 | `terminal.respawn` | terminals | write | terminal | `op_id` | `respawn_request` / `respawn_response` |
 | `stream.ack` (`ntf`) | terminals | read | stream | by value | `ack_ntf` / none |
+| `lan.status` | lan | read | none | none needed | `status_request` / `status_response` |
+| `lan.configure` | lan | write | none | by value | `configure_request` / `configure_response` |
+| `lan.pairing_code` | lan | control | none | by value (a new code replaces the one in force) | `pairing_code_request` / `pairing_code_response` |
+| `device.list` | lan | read | none | none needed | `device_list_request` / `device_list_response` |
+| `device.revoke` | lan | write | device | by value | `device_revoke_request` / `device_revoke_response` |
+| `device.pair` | lan | write | none | at most once (a code pairs one device) | `device_pair_request` / `device_pair_response` |
 
 Each operation below lists its arguments, its result, its errors beyond those any operation can return, and the events it causes. Any operation can return `bad_frame`, `unknown_op`, `invalid_argument`, `not_ready`, `store_unavailable`, `shutting_down`, `permission_denied`, `too_many_requests` and `internal`; `op_id` operations can also return `op_id_conflict`, `op_in_progress`, `op_id_expired` and `interrupted`.
 
@@ -494,7 +513,7 @@ Admission happens inside the repository queue (4.4.7) of the canonical common di
 
 #### 4.4.1 `worktree.list`
 
-`{project_id, status?}` returns `{worktrees}`. Runs reconciliation (4.4.6) inside the project's queue, then returns every worktree Git lists for the project, the main worktree first, external ones included. With `status: true` each `ready` worktree carries `status: {modified, untracked, ignored, upstream, ahead, behind, computed_at}` from `git status --porcelain=v2 -z --branch --untracked-files=normal --ignored=traditional` ([git status](https://git-scm.com/docs/git-status), "Porcelain Format Version 2"), run without optional locks (4.4.3). `ignored` counts the `!` entries; in this mode Git shows a wholly ignored directory as one entry ("Show ignored files and directories, unless --untracked-files=all is specified"), so `node_modules` counts once. It is a hint for the list view only; what removal may delete is decided by the last check of 4.4.5. Errors: `not_found`, `repository_identity_mismatch`, `unavailable`, `git_failed`, `timeout`. Events: `worktree.added`, `worktree.updated`, `worktree.removed` for the differences found.
+`{project_id, status?}` returns `{worktrees}`. Runs reconciliation (4.4.6) inside the project's queue, then returns every worktree Git lists for the project, the main worktree first, external ones included. A paired device's listing (4.7) waits in the same queue, then runs no Git and changes nothing, since Git runs only after the identity check (4.4), which may write the project's state: it returns the registry's rows, the main worktree first, without `status`. A checkout made outside ADE reaches the device after the next reconciliation the core runs for the owner. With `status: true` each `ready` worktree carries `status: {modified, untracked, ignored, upstream, ahead, behind, computed_at}` from `git status --porcelain=v2 -z --branch --untracked-files=normal --ignored=traditional` ([git status](https://git-scm.com/docs/git-status), "Porcelain Format Version 2"), run without optional locks (4.4.3). `ignored` counts the `!` entries; in this mode Git shows a wholly ignored directory as one entry ("Show ignored files and directories, unless --untracked-files=all is specified"), so `node_modules` counts once. It is a hint for the list view only; what removal may delete is decided by the last check of 4.4.5. Errors: `not_found`, `repository_identity_mismatch`, `unavailable`, `git_failed`, `timeout`. Events: `worktree.added`, `worktree.updated`, `worktree.removed` for the differences found.
 
 #### 4.4.2 Reading Git's list
 
@@ -608,7 +627,7 @@ Errors: the precondition codes, `worktree_dirty` and `worktree_has_ignored` from
 
 #### 4.4.6 Reconciliation
 
-Runs at start-up (1.7 step 5), after `project.register`, on `worktree.list` and after a failed Git step, always inside the project's queue. It compares Git's list with the registry. The only change it ever makes on disk is finishing ADE's own creation (the unlock in 4.4.4); it never moves, prunes, repairs or deletes anything. Before comparing, it checks flagged survivor records of the project again (4.5.10).
+Runs at start-up (1.7 step 5), after `project.register`, on `worktree.list` of every principal but a paired device (4.4.1) and after a failed Git step, always inside the project's queue. It compares Git's list with the registry. The only change it ever makes on disk is finishing ADE's own creation (the unlock in 4.4.4); it never moves, prunes, repairs or deletes anything. Before comparing, it checks flagged survivor records of the project again (4.5.10).
 
 Rows apply in order; the first that matches decides.
 
@@ -619,7 +638,7 @@ Rows apply in order; the first that matches decides.
 | First record `bare`, or the main worktree's identity changed (4.3) | | Project `not_a_repository` or `identity_changed`; worktree rows left as they are. |
 | Listed | No row | New row, `origin: discovered`, `location` by `is_within`, `task` for sibling rows, `path_issue` where needed. Event `worktree.added`. |
 | Listed at the recorded canonical path with another file id | `ready` or `missing` | If `git rev-parse --git-dir` inside it gives the recorded administrative directory: re-verified (4.1), the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Otherwise it is a different worktree: the row is deleted and a `discovered` row added. Events `worktree.updated`, or `worktree.removed` and `worktree.added`. |
-| Listed with ADE's lock `ade:creating:<op_id>` | `ready` (the unlock of 4.4.4 failed) | `git worktree unlock`; row updated. Event `worktree.updated`. |
+| Listed with ADE's lock `ade:creating:<op_id>` | `ready` (the unlock of 4.4.4 failed) | `git worktree unlock` under an internal `worktree.unlock` receipt attributed to the owner, whoever created the worktree, so a device revoked since then cannot refuse it (4.7); row updated. Event `worktree.updated`. |
 | Listed, not `prunable` | `ready` or `missing`, and something differs (head, branch, lock, or it was `missing`) | Row updated, `ready`. Event `worktree.updated`. |
 | Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. |
 | Not listed | `ready`, `missing` or `failed` | Row deleted. Event `worktree.removed`. |
@@ -750,6 +769,28 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 | `worktree.create`, `worktree.remove` | By their tables (4.4.4, 4.4.5) in start-up step 5, only once their Git step's tree is proven ended (4.4.8). |
 | `terminal.create`, `terminal.respawn` | A running row means the process was never recorded: the generation ends with `core_crash` and survivors by the unrecorded-launch rule of 4.5.10 (`possible` unless its unit kind proves the launch ended), the terminal becomes `lost`, the operation fails `interrupted` with `phase: "spawning"`. |
 | `terminal.close` | Admission checked the terminal and recorded its generation, and the restart has ended that generation in any case: the terminal becomes `closed` and the operation `succeeded` with `outcome: ended_by_restart`. If the terminal's current generation is not the recorded one, failed `interrupted`. |
+
+### 4.7 LAN family (`lan.schema.json`): ADE in a browser on the home network
+
+The first cut of S7 (ADE-26). The owner accepted plain HTTP on the home network (decision 45) and asked for protection in proportion (decision 54): one-time codes with few attempts and hashed tokens, no TLS and no accounts in this cut.
+
+**Settings and devices** live in `<state>/lan.json`, not in the store: `{"version": 1, "enabled", "port", "devices": [{"id", "name", "token_sha256", "paired_at", "last_seen_at"}]}`, times in Unix milliseconds. The core writes it whole (temporary file, flush, rename, directory flush) before it answers a change. A missing file means off, port 8740, no devices. A file the core cannot read is left as it is and the defaults apply until the owner changes a setting, which overwrites it; the devices it held then pair again. Keeping it out of the store spares a store migration that an older core would refuse (6.4), and none of it shares a transaction with projects or terminals.
+
+**The listener.** Off by default. While the switch is on, the core binds `<address>:<port>` on each candidate of `NetworkSource::lan_candidates` (platform.md 16) that is a private IPv4 address (RFC 1918: `10/8`, `172.16/12`, `192.168/16`), at most 16, sorted. It never binds loopback, link-local, carrier-grade NAT (`100.64/10`) or a public address; when no private address remains, the listener does not start. Every 30 s while the switch is on, the core retries a failed start and rebinds when the addresses changed (a new DHCP lease, another Wi-Fi network). Turning the switch off stops accepting, closes every LAN connection with `bye` `shutting_down`, and ends the code in force. The core's ordered stop (1.5) stops the listener first.
+
+On the listener, `GET /core` is the protocol's WebSocket (2.3) with the schemes of 3.3, and every other `GET` or `HEAD` path serves the web interface embedded in the core at build time (`ui/dist`). `/` is `index.html` with `<meta name="ade-core" content="lan" />` added after `<head>`, which tells the interface to use the core over this listener. Files under `/assets/` carry their content hash in the name and are cacheable for a year; everything else is `no-cache`. Other methods get 405, unknown paths 404, a request head over 16 KiB or not complete within `hello_timeout_ms` is dropped, and every HTTP response closes its connection.
+
+**`lan.status`** `{}` returns `{enabled, port, state, urls, failure, pairing}`. `state` is `off`, `listening` or `failed`; `urls` lists `http://<address>:<port>/` for each bound address while `listening`; `failure` is null or `no_private_address`, `port_in_use`, `unsupported` (an OS without an address source, platform.md 16) or `os_error`; `pairing` is the code in force or null, so every desktop window shows the same code. Events: none in this cut; the settings screen asks again every 2 s while it is open.
+
+**`lan.configure`** `{enabled, port}` stores both, applies them at once and returns the new status. `port` is 1024 to 65535. A start that fails is reported in the status, not as an error, and retried every 30 s. Errors: `internal` when `lan.json` cannot be written, with nothing changed.
+
+**`lan.pairing_code`** `{}` returns `{code, expires_at, attempts_left}`: six digits drawn uniformly from the OS generator, valid for 5 minutes and 5 attempts, good for one device. A new code replaces the one in force. Errors: `conflict` with `state` `off` or `failed` when the listener is not listening.
+
+**`device.pair`** `{code, name}`, called by a browser connected with `phone-pairing`, returns `{device_id, token}`. The token is base64 of 32 random bytes and is shown only here: the core stores its SHA-256 with the device's name (1 to 64 characters, trimmed). A wrong code spends one attempt and the fifth wrong attempt ends the code; an expired code ends at once. Errors: `pairing_code_invalid`; `internal` when `lan.json` cannot be written, and then the code is spent and nothing is stored. The browser keeps the token in its `localStorage` for the listener's origin and connects again with `phone-session`.
+
+**`device.list`** `{}` returns `{devices}`, each `{id, name, paired_at, last_seen_at, connected}`. `last_seen_at` is null until the device's first connection and is updated when one of its connections opens or closes.
+
+**`device.revoke`** `{device_id}` returns `{device_id}`. The core removes the device from `lan.json` first, then closes each of its live connections at once: queued output is discarded, `bye` `capability_revoked` and WebSocket close 1008 follow. From then on its token gives `unauthenticated`. A connection whose `hello` passed just before the removal is refused when it registers, so none outlives the answer. Requests the device sent before the revoke may still be on their way, for example `terminal.create` waiting in a repository lane (4.4.7), so every effect of a device passes a fence as it takes place: durable admission (2.8), terminal input, signals, resizes and renames. A device's `worktree.list` has no effect to fence: it reads the registry without reconciling (4.4.1). The revoke adds the device to the fence after `lan.json` and before it answers. Nothing of the device takes effect after the answer: such a request ends with `capability_revoked` and leaves no receipt. What passed before (an admitted operation, input already queued for the terminal) settles as usual. Turning the listener off closes the connections but revokes no device. Errors: `not_found` (`kind: "device"`).
 
 ## 5. Terminal streams
 
@@ -1039,7 +1080,9 @@ Any change to a project's worktree or terminal counts also publishes `project.up
 - When everything queued for one connection passes `max_outbound_bytes`, the client is not reading at all. The core closes the connection, with a `bye` `slow_consumer` if it can still be written (WebSocket close 4004). It can abort a frame already being written and close without a `bye` if another full frame cannot be sent. A paused reader whose outbox stays within the byte limit can continue reading on the same connection. For the core this is a detach (1.4).
 - A subscribe snapshot, a list or any other read whose response would pass `max_frame_bytes` fails with `response_too_large`; the client narrows the request (`project_id`, fewer topics). S1's expected sizes (tens of projects, a few hundred worktrees, tens of terminals) fit well within 4 MiB.
 
-The `machine` topic is system-wide. A snapshot carries `machine_load` at the subscription cut. The Linux core samples every five seconds and publishes changed samples. `ready` carries nullable CPU utilization (aggregate percent between two samples), used and total RAM in bytes, available and total filesystem bytes for the projects root, and one-minute load average in hundredths. CPU is null while only one sample is available. The other states are `sampling`, `unavailable` for a failed read and `unsupported` on Windows and macOS.
+The `machine` topic is system-wide. A snapshot carries `machine_load` at the subscription cut. While the topic has subscribers, the Linux core samples every five seconds and publishes changed samples. `ready` carries nullable CPU utilization (aggregate percent between two samples), used and total RAM in bytes, available and total filesystem bytes for the projects root, and one-minute load average in hundredths. CPU is null while only one sample is available. The other states are `sampling`, `unavailable` for a failed read and `unsupported` on Windows and macOS.
+
+`ready.attribution`, when present, includes each registered project's total and its live terminal trees. Agent labels describe a terminal launched directly with the Claude or Codex executable. `unassigned` covers ADE terminal trees without a registered project. `adehq` covers the core and desktop processes running the core's sibling desktop executable. `other` covers remaining processes. Each process contributes to at most one row in the machine breakdown. CPU in each row is hundredths of a percent of all logical CPUs, computed from process deltas over the machine sample interval. CPU time from processes that are absent from either sample contributes only to the system total. RAM is summed resident set size (RSS) in bytes. Shared pages can appear in multiple processes, so RSS and system RAM used measure different things. The core omits `attribution` when it cannot read a process snapshot. Older cores may omit `adehq` or the whole breakdown.
 
 ### 7.4 Client store pattern
 
@@ -1131,7 +1174,7 @@ Each S1 requirement this contract covers is stated in the section that implement
 | Build go | the owner; recorded by the PM | given |
 | Prototype measurements before S1 | development | done |
 | Reviews | the lead: a fresh-context review of each S1 critical and implementation card | every S1 card is reviewed on its own before it merges |
-| The gate: static checks, unit tests, e2e on the built app, a secret scan of the whole history, Rust and npm licence checks | ADE-9a (skeleton, gate and CI) | on the self-hosted Linux runner; no GitHub-hosted runners |
+| The gate: static checks, unit tests, e2e on the built app, a secret scan of the whole history, Rust and npm licence checks | ADE-9a (skeleton, gate and CI) | on GitHub-hosted runners: the whole gate on Linux, checks and unit tests on Windows and macOS |
 | Fresh checkout | ADE-9a: a clean clone builds and passes the gate on CI | this contract's part: an empty state directory creates store version 1 (6.2 step 1) |
 | Responsive project shell: Playwright captures in Chromium and WebKit at phone, tablet and desktop widths, with the e2e harness's phone checks | UI shell card and e2e harness card | runs over the loopback carrier (2.1); unchanged by this contract |
 | Native smoke through WebdriverIO's Tauri service | e2e harness card on Linux; W4 on Windows; M4 prepares the macOS script, which does not run until a Mac exists (platform.md section 10) | unchanged |
@@ -1167,7 +1210,7 @@ Items an implementation card closes, each named as an acceptance item of that ca
 | # | Item | Card | Acceptance item |
 | --- | --- | --- | --- |
 | OI1 | The removal confirmation shows the ignored files that `worktree_has_ignored` names and sends a new request with its `digest` (4.4.5, "Last check"). | UI shell | A UI test with a worktree holding an ignored `.env`: the confirmation lists it, and removal happens only after the owner agrees. |
-| OI2 | The behaviour cases R1-R12 of 2.10. | the card named in each row | Each case is a test in that card's suite and passes on the self-hosted Linux runner. |
+| OI2 | The behaviour cases R1-R12 of 2.10. | the card named in each row | Each case is a test in that card's suite and passes on the Linux CI runner. |
 | OI3 | An unsettled Windows write (4.5.5). | PTY manager with W1 | The Windows fixture that cancels writes (platform.md section 15, `pty_input_cancel_races`) also checks that an unsettled write fails with `pty_io` and `details.unsettled`, that the core closes the terminal, and that a late `Settled::Input` is logged. |
 | OI4 | Where a late `Settled::Input` count is accounted when the response already reported `written` and `unsettled` (4.5.5). The error response stays as sent. | PTY manager with W1 | The terminal's log entry and its input counter (the count the PTY card keeps for the terminal's diagnostics) add the settled count; the W1 cancel fixture checks both. |
 | OI5 | A visible recovery path for a Git step that stays `possible` in session containment. In S1 the only path is a proven reboot, which clears the flag (4.5.10); a forced removal is OI6. | Git and worktrees with L1 and M1 | The worktree view names the fenced operation, says what the owner can do, and a test in session containment reaches a removable or `ready` row without editing the store. |

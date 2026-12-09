@@ -34,6 +34,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
     });
     Ok(Platform {
         machine_load: Arc::new(crate::api::machine::UnsupportedMachineLoad),
+        network: Arc::new(crate::unix::network::UnixNetwork),
         pty,
         processes,
         ipc,

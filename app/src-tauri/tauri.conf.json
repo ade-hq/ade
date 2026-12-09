@@ -1,5 +1,5 @@
 {
-  "productName": "ADE",
+  "productName": "adehq",
   "version": "0.1.0",
   "identifier": "io.github.dxvsi.ade",
   "build": {
@@ -8,7 +8,8 @@
   "app": {
     "windows": [
       {
-        "title": "ADE",
+        "title": "adehq",
+        "create": false,
         "width": 1200,
         "height": 800,
         "minWidth": 360,

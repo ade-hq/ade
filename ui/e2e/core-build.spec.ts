@@ -6,7 +6,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
-const old = "0.1.0-41+4872941387fe";
+const old = "0.1.0-41+6d8f0a2c4e1b";
 
 interface FakeDesktop {
   own: string;
@@ -194,7 +194,7 @@ for (const { width, height } of [
     await page.goto("./");
 
     const notice = page.locator('[data-core="other-build"]');
-    await expect(notice).toContainText("Ядро ADE осталось от другой сборки.");
+    await expect(notice).toContainText("Ядро adehq осталось от другой сборки.");
     await expect(notice).toContainText(`Окно: ${own}, ядро: ${old}.`);
     const restart = notice.getByRole("button", { name: "Перезапустить ядро" });
     await expect(restart).toBeVisible();

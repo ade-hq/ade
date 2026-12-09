@@ -180,7 +180,7 @@ for (const { width, height } of [
       await projectLink(page, "Лотос").click();
       await expect(page).toHaveURL(/[?&]project=demo-lotos(&|$)/);
       await expect(projectTitle(page, "Лотос")).toBeVisible();
-      await expect(page).toHaveTitle("Лотос | ADE");
+      await expect(page).toHaveTitle("Лотос | adehq");
       const main = projectPage(page);
       await expect(main).toContainText("/home/user/project/lotos");
       // The overview's blocks (ADE-10e): the team's size moved into the PM

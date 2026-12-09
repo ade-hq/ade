@@ -6,9 +6,9 @@ adehq is a desktop app for working with teams of AI agents. It opens on the user
 
 - `docs/product.md`: the product and its decisions.
 - `docs/contracts/`: the core IPC, platform layer and accounts contracts; the wire schemas are in `contracts/core-ipc/`.
-- `scripts/ci-vm/README.md`: how the maintainers' self-hosted runners are prepared.
+- `docs/TEAM-JOIN.md`: how a team member works in `ade-hq/ade`: branches, issues, labels and CI.
 
-Task files and team notes are kept outside the repository; each brief says where its task is. Questions go to the PM, who alone talks to the owner.
+Development, CI and task issues live in `ade-hq/ade`. Task files and team notes are kept outside the repository; each brief says where its task is. Questions go to the PM, who alone talks to the owner.
 
 ## Fixed decisions
 
@@ -27,16 +27,18 @@ The product handles no money yet: no payments and no prices. Spending on API cre
 
 ## Commands and CI
 
-- `npm run check` runs Prettier, Oxlint (including the explicit `any` ban), TypeScript, Rust formatting, Clippy with warnings denied, and the product and workflow policy checks. It builds the web assets and checks Windows GNU and both macOS targets. Missing cross targets are reported locally and fail CI.
+- `npm run check` runs Prettier, Oxlint (including the explicit `any` ban), TypeScript, Rust formatting, Clippy with warnings denied, the product and workflow policy checks, and the public rules of the private-content check `scripts/check-public.mjs`. It builds the web assets and checks Windows GNU and both macOS targets. Missing cross targets are reported locally and fail CI.
 - `npm test` runs Vitest and `cargo test --workspace`.
 - `npm run e2e` captures the built Projects screen at phone, tablet and desktop widths in Chromium and WebKit and runs the built Tauri shell under headless Weston or Xvfb.
 - `npm run gate` runs all three, then checks all history reachable from `HEAD` with redacted Gitleaks output, Rust licences, bans and sources, and npm production and build licences.
 
-Bun runs the same scripts. Unit tests, e2e and the gate run on our two self-hosted Linux runners, `ade-ci-01` and `ade-ci-02`, never on GitHub-hosted runners. `main` takes only a commit whose `gate` passed on that exact commit, on either runner. Pull requests from forks get no job on our runners: every job's `if` keeps them out, the workflow policy check evaluates that guard, and the runner's start-of-job hook refuses them as well.
+Bun runs the same scripts. CI runs in `ade-hq/ade` on GitHub-hosted runners only; no workflow names a self-hosted label, and the workflow policy check enforces that. On Linux the `gate` workflow runs the whole gate as split jobs, and Windows and macOS run Clippy, the types, the web build and the unit tests natively. A quick job runs formatting, lint, types and the policy checks first and picks the lane: a change of documents alone runs only the quick checks and the history scan, and a push to `main` of a commit whose `gate` already passed on its branch runs nothing again. A nightly run covers all of it on `main`. The history job also checks that every commit's author and committer e-mail is a GitHub noreply address. `main` takes only a commit whose `gate` passed on that exact commit, in this repository's own run for a push.
 
-Until hosted CI is in place, `ade-hq/ade` has GitHub Actions turned off and no runner: the maintainers run the gate on the same tree in their development repository before each update of `ade-hq/ade`, and a pull request to `ade-hq/ade` gets no CI run.
+A pull request from a fork runs only after a maintainer approves it, with a read-only token and no secrets, and only on GitHub's machines.
 
-A change to `ui/e2e/`, unit test files, `crates/*/tests/`, fixtures, `.github/workflows/`, `.githooks/`, `scripts/check-policy.mjs`, `scripts/merge-guard.fixture.mjs`, or lint and test settings needs a task that names it. When a test seems wrong, stop and ask rather than edit it.
+The private-content check has public rules, which CI runs and which print the file, line and rule but never the text they found, and private rules, which need the team's private material and run only on the team's machines. The team's clone runs `.githooks/pre-push` from its common hooks folder before every push: a push to `ade-hq/ade` is refused when it carries history from outside the public repository, commits of the private archive that the public `main` lacks, an e-mail other than GitHub noreply, or private content in the new commits and the files they change.
+
+A change to `ui/e2e/`, unit test files, `crates/*/tests/`, fixtures, `.github/workflows/`, `.githooks/`, `scripts/check-policy.mjs`, `scripts/check-public.mjs`, `scripts/*.fixture.mjs`, or lint and test settings needs a task that names it. When a test seems wrong, stop and ask rather than edit it.
 
 ## Limits
 

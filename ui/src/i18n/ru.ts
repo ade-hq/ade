@@ -50,9 +50,9 @@ const phaseNames: Partial<Record<string, string>> = {
 
 export const ru = {
   locale,
-  appName: "ADE",
+  appName: "adehq",
   documentTitle: (project: string | null) =>
-    project ? `${project} | ADE` : "Проекты | ADE",
+    project ? `${project} | adehq` : "Проекты | adehq",
   skipToPage: "К странице проекта",
   skipToList: "К списку проектов",
   number: (value: number) => numbers.format(value),
@@ -70,9 +70,9 @@ export const ru = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   core: {
-    connecting: "Подключаемся к ядру ADE…",
+    connecting: "Подключаемся к ядру adehq…",
     failed: (seconds: number) =>
-      `Нет связи с ядром ADE. Следующая попытка через ${numbers.format(seconds)} с.`,
+      `Нет связи с ядром adehq. Следующая попытка через ${numbers.format(seconds)} с.`,
     retry: "Повторить сейчас",
     errorCode: (code: string) => `Код ответа: ${code}`,
     working: (what: string, phase: string | null) =>
@@ -80,18 +80,18 @@ export const ru = {
     firstRun: {
       title: "Репозитории в папке проектов",
       text: (root: string) =>
-        `Git-репозитории, найденные прямо в ${root}. Добавьте нужные в список ADE.`,
+        `Git-репозитории, найденные прямо в ${root}. Добавьте нужные в список adehq.`,
       loading: "Ищем репозитории…",
       none: (root: string) =>
-        `В ${root} нет Git-репозиториев. Добавьте проект по пути через «Новый проект».`,
+        `В ${root} нет Git-репозиториев. Укажите путь через «Добавить существующий».`,
       readFailed: "Не удалось прочитать папку проектов.",
       add: "Добавить",
-      addLabel: (name: string) => `Добавить ${name} в ADE`,
+      addLabel: (name: string) => `Добавить ${name} в adehq`,
       adding: "Добавляем",
       hide: "Скрыть",
     },
     newProject: {
-      title: "Новый проект",
+      title: "Добавить существующий",
       path: "Путь к папке проекта",
       hint: (root: string) =>
         `Git-репозиторий внутри ${root}, кроме папки .worktrees.`,
@@ -102,12 +102,12 @@ export const ru = {
     worktrees: {
       remove: "Удалить",
       removeLabel: (folder: string) => `Удалить worktree ${folder}`,
-      confirm: (path: string, branch: string | null) =>
-        branch
-          ? `Удалить папку ${path}? Ветка ${branch} останется.`
-          : `Удалить папку ${path}?`,
-      external: (path: string) =>
-        `Эта папка вне папки проектов: ${path}. ADE удалит её только с вашего подтверждения.`,
+      confirm: (path: string) => `Удалить папку ${path}?`,
+      external: "Эта папка находится вне папки проектов.",
+      deleteBranch: (branch: string) => `Удалить также ветку ${branch}`,
+      ignored: (count: number) =>
+        `Вместе с папкой будут удалены игнорируемые файлы (${count}).`,
+      ignoredTruncated: "В списке показаны первые 100 позиций.",
       confirmRemove: "Да, удалить",
       cancel: "Отмена",
       removing: "Удаляем worktree",
@@ -125,16 +125,16 @@ export const ru = {
       created: (folder: string) => `Worktree ${folder} создан.`,
     },
     settings: {
-      remove: "Убрать из ADE",
+      remove: "Убрать из adehq",
       confirm: (name: string) =>
-        `Убрать ${name} из списка ADE? Папка, ветки и worktree на диске останутся, добавить проект можно снова.`,
+        `Убрать ${name} из списка adehq? Папка, ветки и worktree на диске останутся, добавить проект можно снова.`,
       confirmRemove: "Да, убрать",
       cancel: "Отмена",
       removing: "Убираем проект",
     },
     /** ADE-10r: the window and the running core come from different builds. */
     build: {
-      other: "Ядро ADE осталось от другой сборки.",
+      other: "Ядро adehq осталось от другой сборки.",
       builds: (own: string, core: string | null) =>
         `Окно: ${own}, ядро: ${core ?? "без номера сборки"}.`,
       restart: "Перезапустить ядро",
@@ -156,7 +156,7 @@ export const ru = {
       development:
         "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
       reopen:
-        "Рядом с этим окном нет ядра его сборки. Закройте окно и откройте установленный ADE заново, ядро остаётся работать.",
+        "Рядом с этим окном нет ядра его сборки. Закройте окно и откройте установленный adehq заново, ядро остаётся работать.",
       failed: "Ядро не перезапустилось.",
       reconnect: "Подключиться снова",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -173,9 +173,9 @@ export const ru = {
       stopping: "Ядро: останавливается",
     },
     errors: {
-      core_unreachable: "Ядро ADE не запустилось или не отвечает",
-      connection_closed: "Связь с ядром ADE прервалась",
-      not_connected: "Нет связи с ядром ADE",
+      core_unreachable: "Ядро adehq не запустилось или не отвечает",
+      connection_closed: "Связь с ядром adehq прервалась",
+      not_connected: "Нет связи с ядром adehq",
       unsupported: "Ядро пока не умеет это делать",
       not_ready: "Ядро ещё запускается",
       store_unavailable: "Хранилище ядра недоступно",
@@ -193,7 +193,7 @@ export const ru = {
       interrupted: "Операцию прервал перезапуск ядра",
       path_not_found: "Папка не найдена",
       path_outside_root: "Папка вне папки проектов",
-      path_unsupported: "Такой путь ADE не поддерживает",
+      path_unsupported: "Такой путь adehq не поддерживает",
       path_too_long: "Слишком длинный путь",
       not_a_repository: "Это не Git-репозиторий",
       not_main_worktree: "Это worktree, а не основная папка репозитория",
@@ -203,7 +203,7 @@ export const ru = {
       worktree_identity_mismatch: "Папку worktree подменили",
       base_not_found: "Ветка, от которой создаётся worktree, не найдена",
       base_moved: "Ветка, от которой создаётся worktree, сдвинулась",
-      branch_exists: "Такая ветка уже есть",
+      branch_exists: "Такая ветка уже есть. Укажите другое имя ветки.",
       branch_not_found: "Такой ветки нет",
       branch_checked_out: "Эта ветка уже открыта в другом worktree",
       invalid_branch_name: "Git не принимает такое имя ветки",
@@ -222,6 +222,10 @@ export const ru = {
         "Worktree вне папки проектов, нужно подтверждение",
       git_failed: "Git завершился с ошибкой",
       scan_failed: "Не удалось прочитать папку",
+      pairing_code_invalid: "Код не подошёл",
+      capability_revoked: "Это устройство отключили в настройках adehq",
+      unauthenticated: "Ядро adehq не узнало это устройство",
+      permission_denied: "Это действие доступно только на компьютере с adehq",
     } as Partial<Record<string, string>>,
     unknownError: (code: string) => `Ядро ответило ошибкой ${code}`,
     unexpected: "Неожиданная ошибка",
@@ -231,6 +235,12 @@ export const ru = {
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",
     creating: "Открываем терминал…",
+    launching: "Запускаем агента…",
+    checkout: "Рабочая папка агента",
+    mainCheckout: "Основная папка проекта",
+    respawn: "Запустить снова",
+    agentNotFound: (name: string) => `${name} не найден в PATH`,
+    installAgent: "Как установить",
     close: "Завершить терминал",
     closing: "Завершаем терминал…",
     select: "Активный терминал",
@@ -238,7 +248,9 @@ export const ru = {
     demoTitle: "Демо-терминал",
     screen: "Ввод в терминал",
     skip: "К терминалу",
-    keyboardExit: "Shift+Tab возвращает фокус из терминала.",
+    keyboardExit: "Ctrl+Shift+F6 возвращает фокус из терминала.",
+    keyboardShell: "Ctrl+Shift+K передаёт Ctrl+K в терминал.",
+    screenReader: "Экранный диктор в терминале",
     attach: "Подключить",
     detach: "Отключить",
     state: {
@@ -754,7 +766,7 @@ export const ru = {
       nameHint: "До 40 знаков, например «Поддержка».",
       model: "Клиент и модель",
       modelHint:
-        "Сначала стоит Claude Opus: его ADE берёт для постоянных ролей, если вы не выберете другую модель.",
+        "Сначала стоит Claude Opus: его adehq берёт для постоянных ролей, если вы не выберете другую модель.",
       account: "Аккаунт",
       accountHint: "Занятость как в «Лимитах».",
       accountHintPlanned:
@@ -783,7 +795,7 @@ export const ru = {
       by: {
         pm: "ПМ проекта",
         newPm: "ПМ нового проекта",
-        ade: "ADE",
+        ade: "adehq",
       },
       steps: {
         brief: "Бриф роли: область, повод и первое задание",
@@ -791,7 +803,7 @@ export const ru = {
           account ? `Запуск: ${model}, аккаунт ${account}` : `Запуск: ${model}`,
         roster: "Строка роли в составе команды",
         watch:
-          "Присмотр: после падения или перезагрузки ADE поднимет роль снова",
+          "Присмотр: после падения или перезагрузки adehq поднимет роль снова",
       },
       withProject:
         "Роль запустится вместе с проектом, после «Да, создать» на последнем шаге.",
@@ -848,7 +860,7 @@ export const ru = {
         "Роль уйдёт из состава команды. Её папка и история останутся в «Убранных ролях».",
       removeBack:
         "Вернуть роль можно через «Добавить роль» с тем же названием: история продолжится.",
-      unwatch: "Снять роль с присмотра, чтобы ADE не поднял её снова",
+      unwatch: "Снять роль с присмотра, чтобы adehq не поднял её снова",
       mark: "Отметка «на паузе» в составе команды с датой проверки",
       close: "Закрыть терминал роли; файл перезапуска останется",
       unlist: "Убрать строку роли из состава команды; папка роли останется",
@@ -856,7 +868,7 @@ export const ru = {
       unmark: "Снять отметку «на паузе» в составе команды",
       watch: "Вернуть роль под присмотр",
       order:
-        "Сначала роль снимают с присмотра, потом закрывают терминал: иначе ADE примет закрытие за падение и поднимет её снова.",
+        "Сначала роль снимают с присмотра, потом закрывают терминал: иначе adehq примет закрытие за падение и поднимет её снова.",
       notMember:
         "Это пауза роли. Остановить агента на время можно в его карточке.",
       confirmPause: "Поставить на паузу",
@@ -900,7 +912,7 @@ export const ru = {
     code: {
       question: "Где лежит код?",
       new: "Новый репозиторий",
-      newHint: "ADE создаст папку и репозиторий",
+      newHint: "adehq создаст папку и репозиторий",
       existing: "Уже есть репозиторий",
       existingHint: "Укажите папку на этом компьютере или ссылку",
       folder: "Папка проекта",
@@ -953,7 +965,7 @@ export const ru = {
       cost: (usd: number) =>
         `Цена: около ${dollars.format(usd)} за 7 дней на всю команду, и постоянные сессии тратят токены в простое.`,
       create: "Да, создать",
-      demo: "Это концепт: проект не создаётся. Создавать проекты ADE научится вместе с ядром.",
+      demo: "Это концепт: проект не создаётся. Создавать проекты adehq научится вместе с ядром.",
     },
   },
 
@@ -987,9 +999,16 @@ export const ru = {
     user: "Владелец",
     userHint: "этот компьютер",
     menu: "Меню",
+    window: {
+      label: "Окно",
+      minimize: "Свернуть",
+      maximize: "Развернуть",
+      restore: "Восстановить",
+      close: "Закрыть",
+    },
     search: {
       label: "Поиск",
-      placeholder: "Поиск по проектам, задачам, агентам…",
+      placeholder: "Поиск",
       open: "Открыть поиск",
       noResults: (query: string) => `Ничего не найдено по запросу «${query}»`,
       scope: "Пока ищутся только проекты.",
@@ -1003,6 +1022,8 @@ export const ru = {
       actions: {
         searchProjects: "Поиск проектов",
         newProject: "Новый проект",
+        launchClaude: "Запустить Claude",
+        launchCodex: "Запустить Codex",
       },
     },
     voice: "Голосовой ввод",
@@ -1111,7 +1132,7 @@ export const ru = {
         connect_github: {
           title: "Подключите GitHub",
           detail:
-            "Установите GitHub CLI (gh) и выполните gh auth login --hostname github.com на компьютере с ядром ADE.",
+            "Установите GitHub CLI (gh) и выполните gh auth login --hostname github.com на компьютере с ядром adehq.",
         },
         unavailable: {
           title: "CI недоступен",
@@ -1187,7 +1208,7 @@ export const ru = {
     deploy: {
       title: "Деплой",
       qualifier: "(сервер)",
-      text: "Версия и время последнего деплоя появятся, когда ADE начнёт деплоить.",
+      text: "Версия и время последнего деплоя появятся, когда adehq начнёт деплоить.",
       hide: "Скрыть блок",
       hideLabel: "Скрыть блок «Деплой»",
       hidden: "Блок «Деплой» скрыт. Вернуть его можно на вкладке «Настройки».",
@@ -1219,9 +1240,23 @@ export const ru = {
       unsupported: "Нагрузка пока доступна только на Linux.",
       unavailable: "Не удалось прочитать нагрузку на компьютере.",
       pendingCpu: "Измеряем",
+      project: "(проект)",
+      machine: "Нагрузка ПК",
+      projects: "Проекты",
+      noTerminals: "В проекте нет запущенных терминалов.",
+      terminal: "Терминал",
+      attributionUnavailable: "Не удалось прочитать нагрузку процессов.",
+      unassigned: "Терминалы adehq без проекта",
+      adehq: "adehq",
+      other: "Остальные процессы",
+      close: "Закрыть",
+      processCpu: (hundredths: number) =>
+        `${averageLoad.format(hundredths / 100)}%`,
+      processRam: (bytes: number) =>
+        `${numbers.format(Math.round(bytes / 1024 ** 2))} МиБ`,
       averageValue: (value: number) => averageLoad.format(value),
       noGpu: "нет",
-      noDataText: "ADE пока не читает нагрузку на компьютер.",
+      noDataText: "adehq пока не читает нагрузку на компьютер.",
       ramValue: (used: number, total: number) =>
         `${gigabytes.format(used)} / ${gigabytes.format(total)} ГБ`,
       capacityValue: (bytes: number, totalBytes: number) =>
@@ -1288,6 +1323,67 @@ export const ru = {
         "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
       layoutReset: "Расположение блоков обзора сброшено.",
       remove: "Убрать из списка",
+    },
+  },
+  lan: {
+    title: "Доступ из браузера в домашней сети",
+    hint: "adehq с вашими проектами откроется в браузере телефона или другого компьютера в этой же сети.",
+    plainHttp:
+      "Связь идёт по обычному HTTP, без шифрования. Включайте доступ только в своей домашней сети, не в кафе и не в офисе.",
+    port: "Порт",
+    savePort: "Сохранить порт",
+    portHint: "От 1024 до 65535, по умолчанию 8740.",
+    off: "Выключено.",
+    open: "Откройте в браузере:",
+    failure: (code: string, port: number) =>
+      (
+        ({
+          no_private_address:
+            "У компьютера нет адреса в домашней сети. На публичных адресах adehq доступ не открывает.",
+          port_in_use: `Порт ${port} занят другой программой. Выберите другой порт.`,
+          unsupported: "На этой системе доступ из браузера пока не работает.",
+          os_error: "Система не дала открыть порт.",
+        }) as Partial<Record<string, string>>
+      )[code] ?? `Доступ не открылся: ${code}.`,
+    retry: "adehq пробует снова каждые 30 секунд.",
+    showCode: "Показать код",
+    newCode: "Новый код",
+    codeLabel: "Код для подключения",
+    codeHint: (until: string, attempts: number) =>
+      `Введите его на странице adehq в браузере. Код действует до ${until}, попыток: ${attempts}.`,
+    devices: "Устройства",
+    noDevices: "Подключённых устройств нет.",
+    pairedAt: (date: string) => `подключено: ${date}`,
+    lastSeen: (date: string) => `было в сети: ${date}`,
+    neverSeen: "ещё не заходило",
+    online: "сейчас в сети",
+    revoke: "Отключить",
+    revokeLabel: (name: string) => `Отключить «${name}»`,
+    elsewhere:
+      "Доступ из браузера включается и отключается на компьютере, где работает adehq.",
+    when: (iso: string) => when(iso),
+    clock: (iso: string) => clock.format(new Date(iso)),
+    pairing: {
+      title: "adehq в браузере",
+      lead: "Подключите этот браузер к adehq на вашем компьютере.",
+      steps:
+        "На компьютере откройте «Настройки», включите «Доступ из браузера в домашней сети» и нажмите «Показать код».",
+      code: "Код из окна adehq",
+      name: "Название этого устройства",
+      submit: "Подключить",
+      submitting: "Подключаем…",
+      revoked:
+        "Это устройство отключили в настройках adehq. Чтобы вернуться, подключите его снова.",
+      plainHttp: "Связь без шифрования: пользуйтесь только в домашней сети.",
+      wrong: (left: number) =>
+        left > 0
+          ? `Код не подошёл. Осталось попыток: ${left}.`
+          : "Код не подошёл, попытки кончились. Покажите новый код на компьютере.",
+      expired: "Код истёк. Покажите новый на компьютере.",
+      none: "Код уже использован или не показан. Покажите новый на компьютере.",
+      unreachable: "Не удалось связаться с adehq на компьютере.",
+      tryAgain: "Повторить",
+      names: { phone: "Телефон", tablet: "Планшет", computer: "Браузер" },
     },
   },
 };

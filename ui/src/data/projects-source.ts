@@ -5,7 +5,8 @@
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
 import type { CoreClient } from "../ipc/client";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type { Args } from "../ipc/wire";
+import type { Common_Terminal, Common_Worktree } from "../ipc/wire.generated";
 
 export type ProjectState =
   "ok" | "missing" | "not_a_repository" | "identity_changed";
@@ -79,6 +80,8 @@ export interface RemoveWorktree {
   worktreeId: string;
   /** An external worktree: the owner confirmed its path (core-ipc 4.4.3). */
   confirmExternal: boolean;
+  deleteBranch?: boolean;
+  ignoredDigest?: string;
 }
 
 export interface CreateWorktree {
@@ -169,16 +172,20 @@ export interface CoreActions {
     track?: (opId: string) => void,
   ): Promise<void>;
   /**
-   * Has the core read Git again for the project (`worktree.list`, core-ipc
-   * 4.4.1); what changed arrives through the subscription.
+   * Returns the core's fresh Git listing (`worktree.list`, core-ipc 4.4.1).
+   * The displayed worktrees update through the subscription.
    */
-  reconcileWorktrees(projectId: string): Promise<void>;
+  reconcileWorktrees(projectId: string): Promise<readonly Common_Worktree[]>;
   terminalClient(): CoreClient | undefined;
   terminals(projectId: string): Common_Terminal[];
   createTerminal(
-    projectId: string,
+    input: Args<"terminal.create">,
     track?: (opId: string) => void,
   ): Promise<Common_Terminal>;
+  respawnTerminal(
+    terminal: Common_Terminal,
+    track?: (opId: string) => void,
+  ): Promise<void>;
   closeTerminal(
     terminal: Common_Terminal,
     track?: (opId: string) => void,

@@ -10,6 +10,7 @@ mod e2e;
 mod frames;
 mod repositories;
 mod upgrade;
+mod window_frame;
 
 use ade_platform::PlatformConfig;
 use tauri::{Manager, WindowEvent};
@@ -49,6 +50,8 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         upgrade::core_restart,
         upgrade::desktop_build,
         repositories::list_repositories,
+        window_frame::window_action,
+        window_frame::window_maximized,
     ]
 }
 
@@ -62,21 +65,29 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         // No core_restart: an e2e window never stops the script's test core.
         upgrade::desktop_build,
         repositories::list_repositories,
+        window_frame::window_action,
+        window_frame::window_maximized,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_shot,
+        e2e::e2e_window_actions,
+        e2e::e2e_note,
+        e2e::e2e_wait,
     ]
 }
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .manage(Bridge::new(platform_config()))
         .invoke_handler(handlers())
-        .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
-                window.state::<Bridge>().close_label(window.label());
-            }
+        .setup(|app| window_frame::open(app.handle()))
+        .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed => window.state::<Bridge>().close_label(window.label()),
+            #[cfg(feature = "e2e")]
+            WindowEvent::CloseRequested { api, .. } => e2e::close_requested(api),
+            _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("start ADE");
+        .expect("start adehq");
 }

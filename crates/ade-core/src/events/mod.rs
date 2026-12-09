@@ -135,6 +135,16 @@ impl Hub {
         self.state.lock().expect("event hub poisoned")
     }
 
+    pub(crate) fn has_subscribers(&self, topic: Topic) -> bool {
+        self.lock().connections.values().any(|outbox| {
+            !outbox.closing
+                && outbox
+                    .subscriptions
+                    .values()
+                    .any(|subscription| subscription.topics.contains(&topic))
+        })
+    }
+
     pub(crate) fn attach(&self) -> (ConnectionId, Arc<Notify>) {
         let mut state = self.lock();
         let id = state.next_connection;

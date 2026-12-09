@@ -1,7 +1,12 @@
-import { useContext } from "solid-js";
+import { createEffect, onSettled, useContext } from "solid-js";
+import {
+  createProjectTerminals,
+  type TerminalCommands,
+} from "../core/ProjectTerminals";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import { ProjectsSourceContext, type Project } from "../data/projects-source";
+import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
 import { createOverviewLinks } from "../overview/links";
@@ -28,22 +33,50 @@ export function BackButton(props: { onBack: () => void }) {
   );
 }
 
-export function ProjectPage(props: { project: Project; onBack: () => void }) {
+export function ProjectPage(props: {
+  project: Project;
+  active: boolean;
+  navigation: Navigation;
+  registerTerminalCommands(commands: TerminalCommands): () => void;
+}) {
+  const projectId = props.project.id;
   // The overview's PM, «Ждёт вас» and limits, «Задачи» and «Агенты» read one team.
-  const team = createProjectTeam(() => props.project.id);
-  const ci = useContext(OverviewSourceContext).watchCi?.(
-    () => props.project.id,
+  const team = createProjectTeam(() => projectId);
+  const ci = useContext(OverviewSourceContext).watchCi?.(() =>
+    props.active ? projectId : null,
   );
-  const tabs = createProjectTabs();
+  const tabs = createProjectTabs(
+    () => props.navigation.tab(projectId),
+    (tab) => props.navigation.selectTab(projectId, tab),
+  );
   // The team panels hand over how to open a task or an agent in them.
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
   // On the real source the Worktree and Settings tabs act through the core.
   const core = useContext(ProjectsSourceContext).core;
+  const terminals = core && createProjectTerminals(core, () => projectId);
+  if (terminals) {
+    const commands: TerminalCommands = {
+      available: () => props.project.state === "ok" && !terminals.busy(),
+      launch(program) {
+        tabs.select("worktree");
+        terminals.launch(program);
+        onSettled(() =>
+          document.querySelector<HTMLElement>(".project-terminals h4")?.focus(),
+        );
+      },
+    };
+    createEffect(
+      () => props.active,
+      (active) => {
+        if (active) return props.registerTerminalCommands(commands);
+      },
+    );
+  }
 
   return (
     <article class="project-page" aria-labelledby="project-title">
-      <BackButton onBack={props.onBack} />
+      <BackButton onBack={props.navigation.back} />
       <ProjectHeader project={props.project} />
 
       <ProjectTabBar tabs={tabs} />
@@ -60,6 +93,7 @@ export function ProjectPage(props: { project: Project; onBack: () => void }) {
           team={team}
           links={links}
           ci={ci?.()}
+          open={props.active && tabs.selected() === "overview"}
         />
       </div>
 
@@ -74,11 +108,12 @@ export function ProjectPage(props: { project: Project; onBack: () => void }) {
         <CodeTab project={props.project} />
       </TabSlot>
       <TabSlot tab="worktree" tabs={tabs}>
-        {core ? (
+        {core && terminals ? (
           <CoreWorktreeTab
             core={core}
             project={props.project}
-            open={tabs.selected() === "worktree"}
+            open={props.active && tabs.selected() === "worktree"}
+            terminals={terminals}
           />
         ) : (
           <WorktreeTab project={props.project} />
@@ -95,7 +130,10 @@ export function ProjectPage(props: { project: Project; onBack: () => void }) {
               <CoreProjectRemoval
                 core={core}
                 project={props.project}
-                onRemoved={props.onBack}
+                onRemoved={() => {
+                  if (props.navigation.projectId() === projectId)
+                    props.navigation.back();
+                }}
               />
             ) : undefined
           }

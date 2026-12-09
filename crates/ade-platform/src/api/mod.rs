@@ -3,6 +3,7 @@
 pub mod ipc;
 pub mod lifetime;
 pub mod machine;
+pub mod network;
 pub mod paths;
 pub mod process;
 pub mod pty;

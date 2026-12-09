@@ -103,6 +103,21 @@ impl Store {
         )
     }
 
+    /// Generations that can still own live processes. Use the partial indexes
+    /// for open generations and survivor evidence without reading past exits.
+    pub fn generations_for_load(&self) -> Result<Vec<GenerationRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM generations WHERE ended_at IS NULL AND tree IS NOT NULL
+             UNION ALL
+             SELECT * FROM generations
+             WHERE survivors <> 'none' AND ended_at IS NOT NULL AND tree IS NOT NULL
+             ORDER BY terminal_id, n DESC",
+            [],
+            generation,
+        )
+    }
+
     /// Commit entity changes without an operation receipt, for example
     /// reconciliation, terminal exit or title/size metadata (§4.4.6, §4.5).
     pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {

@@ -49,9 +49,9 @@ const phaseNames: Partial<Record<string, string>> = {
 
 export const en = {
   locale,
-  appName: "ADE",
+  appName: "adehq",
   documentTitle: (project: string | null) =>
-    project ? `${project} | ADE` : "Projects | ADE",
+    project ? `${project} | adehq` : "Projects | adehq",
   skipToPage: "Skip to the project",
   skipToList: "Skip to the project list",
   number: (value: number) => numbers.format(value),
@@ -69,9 +69,9 @@ export const en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   core: {
-    connecting: "Connecting to the ADE core…",
+    connecting: "Connecting to the adehq core…",
     failed: (seconds: number) =>
-      `Could not connect to the ADE core. Retrying in ${numbers.format(seconds)} sec.`,
+      `Could not connect to the adehq core. Retrying in ${numbers.format(seconds)} sec.`,
     retry: "Retry now",
     errorCode: (code: string) => `Response code: ${code}`,
     working: (what: string, phase: string | null) =>
@@ -79,18 +79,18 @@ export const en = {
     firstRun: {
       title: "Repositories in the projects folder",
       text: (root: string) =>
-        `ADE found these Git repositories directly under ${root}. Add the ones you want to see in the project list.`,
+        `adehq found these Git repositories directly under ${root}. Add the ones you want to see in the project list.`,
       loading: "Finding repositories…",
       none: (root: string) =>
-        `No Git repositories found in ${root}. Use New project to add one by path.`,
+        `No Git repositories found in ${root}. Use Add existing to enter a path.`,
       readFailed: "Could not read the projects folder.",
       add: "Add",
-      addLabel: (name: string) => `Add ${name} to ADE`,
+      addLabel: (name: string) => `Add ${name} to adehq`,
       adding: "Adding",
       hide: "Hide",
     },
     newProject: {
-      title: "New project",
+      title: "Add existing",
       path: "Project folder path",
       hint: (root: string) =>
         `Choose a Git repository under ${root}, outside .worktrees.`,
@@ -101,12 +101,12 @@ export const en = {
     worktrees: {
       remove: "Delete",
       removeLabel: (folder: string) => `Delete worktree ${folder}`,
-      confirm: (path: string, branch: string | null) =>
-        branch
-          ? `Delete folder ${path}? The ${branch} branch will be kept.`
-          : `Delete folder ${path}?`,
-      external: (path: string) =>
-        `This folder is outside the projects folder: ${path}. Confirm to delete it.`,
+      confirm: (path: string) => `Delete the folder ${path}?`,
+      external: "This folder is outside your projects folder.",
+      deleteBranch: (branch: string) => `Also delete the branch ${branch}`,
+      ignored: (count: number) =>
+        `Deleting this folder will also erase its ignored files (${count}).`,
+      ignoredTruncated: "The list shows the first 100 entries.",
       confirmRemove: "Yes, delete",
       cancel: "Cancel",
       removing: "Deleting worktree",
@@ -126,16 +126,16 @@ export const en = {
       created: (folder: string) => `Created worktree ${folder}.`,
     },
     settings: {
-      remove: "Remove from ADE",
+      remove: "Remove from adehq",
       confirm: (name: string) =>
-        `Remove ${name} from ADE? Your folder, branches, and worktrees stay on disk. You can add the project again.`,
+        `Remove ${name} from adehq? Your folder, branches, and worktrees stay on disk. You can add the project again.`,
       confirmRemove: "Yes, remove",
       cancel: "Cancel",
       removing: "Removing project",
     },
     /** ADE-10r: the window and the running core come from different builds. */
     build: {
-      other: "The ADE core is from another build.",
+      other: "The adehq core is from another build.",
       builds: (own: string, core: string | null) =>
         `Window: ${own}, core: ${core ?? "no build number"}.`,
       restart: "Restart core",
@@ -157,7 +157,7 @@ export const en = {
       development:
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
-        "There is no core of this window's build next to it. Close this window and open the installed ADE again; the core keeps running.",
+        "There is no core of this window's build next to it. Close this window and open the installed adehq again; the core keeps running.",
       failed: "The core did not restart.",
       reconnect: "Reconnect",
       incomplete: (reason: "timeout" | "other_build", build: string | null) =>
@@ -174,9 +174,9 @@ export const en = {
       stopping: "Core stopping",
     },
     errors: {
-      core_unreachable: "The ADE core could not start or is not responding",
-      connection_closed: "Lost connection to the ADE core",
-      not_connected: "No connection to the ADE core",
+      core_unreachable: "The adehq core could not start or is not responding",
+      connection_closed: "Lost connection to the adehq core",
+      not_connected: "No connection to the adehq core",
       unsupported: "The core does not support this action yet",
       not_ready: "The core is still starting",
       store_unavailable: "The core store is unavailable",
@@ -194,7 +194,7 @@ export const en = {
       interrupted: "The core restarted before the operation finished",
       path_not_found: "Folder not found",
       path_outside_root: "Folder is outside the projects folder",
-      path_unsupported: "ADE does not support this path",
+      path_unsupported: "adehq does not support this path",
       path_too_long: "Path is too long",
       not_a_repository: "Not a Git repository",
       not_main_worktree:
@@ -206,7 +206,7 @@ export const en = {
       worktree_identity_mismatch: "The worktree folder was replaced",
       base_not_found: "The worktree base branch was not found",
       base_moved: "The worktree base branch has moved",
-      branch_exists: "This branch already exists",
+      branch_exists: "This branch already exists. Choose another branch name.",
       branch_not_found: "Branch not found",
       branch_checked_out:
         "This branch is already checked out in another worktree",
@@ -227,6 +227,11 @@ export const en = {
         "Confirm before removing a worktree outside the projects folder",
       git_failed: "Git returned an error",
       scan_failed: "Could not read the folder",
+      pairing_code_invalid: "The code did not match",
+      capability_revoked: "This device was disconnected in adehq settings",
+      unauthenticated: "The adehq core did not recognise this device",
+      permission_denied:
+        "This action is available only on the computer running adehq",
     } as Partial<Record<string, string>>,
     unknownError: (code: string) => `The core returned error ${code}`,
     unexpected: "Unexpected error",
@@ -236,6 +241,12 @@ export const en = {
     projectTitle: "Project terminals",
     create: "New terminal",
     creating: "Opening terminal…",
+    launching: "Starting agent…",
+    checkout: "Agent working directory",
+    mainCheckout: "Main project checkout",
+    respawn: "Start again",
+    agentNotFound: (name: string) => `${name} was not found on PATH`,
+    installAgent: "Installation instructions",
     close: "Close terminal",
     closing: "Closing terminal…",
     select: "Active terminal",
@@ -243,7 +254,9 @@ export const en = {
     demoTitle: "Terminal demo",
     screen: "Terminal input",
     skip: "Skip to the terminal",
-    keyboardExit: "Press Shift+Tab to leave the terminal.",
+    keyboardExit: "Press Ctrl+Shift+F6 to leave the terminal.",
+    keyboardShell: "Ctrl+Shift+K sends Ctrl+K to the terminal.",
+    screenReader: "Terminal screen reader",
     attach: "Attach",
     detach: "Detach",
     state: {
@@ -757,7 +770,7 @@ export const en = {
       nameHint: "Up to 40 characters, such as Support.",
       model: "Client and model",
       modelHint:
-        "ADE uses Claude Opus for standing roles unless you choose another model.",
+        "adehq uses Claude Opus for standing roles unless you choose another model.",
       account: "Account",
       accountHint: "Usage matches the Limits page.",
       accountHintPlanned:
@@ -787,14 +800,14 @@ export const en = {
       by: {
         pm: "Project PM",
         newPm: "New project PM",
-        ade: "ADE",
+        ade: "adehq",
       },
       steps: {
         brief: "Role brief: area, reason, and first assignment",
         launch: (model: string, account: string | null) =>
           account ? `Start: ${model}, account ${account}` : `Start: ${model}`,
         roster: "Add the role to the team",
-        watch: "ADE restarts the role after a crash or reboot",
+        watch: "adehq restarts the role after a crash or reboot",
       },
       withProject:
         "This role starts with the project when you select Yes, create.",
@@ -850,7 +863,7 @@ export const en = {
       removeText:
         "The role will leave the team. Its folder and history will stay under Removed roles.",
       removeBack: "Add a role with the same name to continue its history.",
-      unwatch: "Stop supervising the role so ADE does not restart it",
+      unwatch: "Stop supervising the role so adehq does not restart it",
       mark: "Mark the role paused on the team roster with the check date",
       close: "Close the role's terminal and keep the restart file",
       unlist: "Remove the role from the team and keep its folder",
@@ -858,7 +871,7 @@ export const en = {
       unmark: "Clear the paused status on the team roster",
       watch: "Restore supervision",
       order:
-        "Supervision stops before the terminal closes so ADE does not treat it as a crash and restart it.",
+        "Supervision stops before the terminal closes so adehq does not treat it as a crash and restart it.",
       notMember:
         "This pauses the role. To stop only the current agent, use its agent card.",
       confirmPause: "Pause",
@@ -902,7 +915,7 @@ export const en = {
     code: {
       question: "Where is the code?",
       new: "New repository",
-      newHint: "ADE will create the folder and repository",
+      newHint: "adehq will create the folder and repository",
       existing: "Existing repository",
       existingHint: "Enter a local folder or repository URL",
       folder: "Project folder",
@@ -988,9 +1001,16 @@ export const en = {
     user: "Owner",
     userHint: "this computer",
     menu: "Menu",
+    window: {
+      label: "Window",
+      minimize: "Minimize",
+      maximize: "Maximize",
+      restore: "Restore",
+      close: "Close",
+    },
     search: {
       label: "Search",
-      placeholder: "Search projects, tasks, and agents…",
+      placeholder: "Search",
       open: "Open search",
       noResults: (query: string) => `No results for “${query}”`,
       scope: "Search currently covers projects only.",
@@ -1004,6 +1024,8 @@ export const en = {
       actions: {
         searchProjects: "Search projects",
         newProject: "New project",
+        launchClaude: "Start Claude",
+        launchCodex: "Start Codex",
       },
     },
     voice: "Voice input",
@@ -1112,7 +1134,7 @@ export const en = {
         connect_github: {
           title: "Connect GitHub",
           detail:
-            "Install GitHub CLI (gh) and run gh auth login --hostname github.com on the computer running the ADE core.",
+            "Install GitHub CLI (gh) and run gh auth login --hostname github.com on the computer running the adehq core.",
         },
         unavailable: {
           title: "CI is unavailable",
@@ -1187,7 +1209,7 @@ export const en = {
     deploy: {
       title: "Deploy",
       qualifier: "(server)",
-      text: "The latest version and deployment time will appear once ADE deploys.",
+      text: "The latest version and deployment time will appear once adehq deploys.",
       hide: "Hide block",
       hideLabel: "Hide the Deploy block",
       hidden: "Deploy is hidden. You can show it again in Settings.",
@@ -1219,9 +1241,23 @@ export const en = {
       unsupported: "System load is currently available on Linux.",
       unavailable: "Could not read system load.",
       pendingCpu: "Measuring",
+      project: "(project)",
+      machine: "Computer load",
+      projects: "Projects",
+      noTerminals: "No running terminals in this project.",
+      terminal: "Terminal",
+      attributionUnavailable: "Process load is unavailable.",
+      unassigned: "adehq terminals without a project",
+      adehq: "adehq",
+      other: "Other processes",
+      close: "Close",
+      processCpu: (hundredths: number) =>
+        `${averageLoad.format(hundredths / 100)}%`,
+      processRam: (bytes: number) =>
+        `${numbers.format(Math.round(bytes / 1024 ** 2))} MiB`,
       averageValue: (value: number) => averageLoad.format(value),
       noGpu: "none",
-      noDataText: "ADE does not read system load yet.",
+      noDataText: "adehq does not read system load yet.",
       ramValue: (used: number, total: number) =>
         `${gigabytes.format(used)} / ${gigabytes.format(total)} GB`,
       capacityValue: (bytes: number, totalBytes: number) =>
@@ -1289,6 +1325,68 @@ export const en = {
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
       remove: "Remove from list",
+    },
+  },
+  lan: {
+    title: "Browser access on the home network",
+    hint: "adehq with your projects opens in the browser of a phone or another computer on the same network.",
+    plainHttp:
+      "The connection is plain HTTP without encryption. Turn it on only on your own home network, not in a café or an office.",
+    port: "Port",
+    savePort: "Save port",
+    portHint: "From 1024 to 65535, 8740 by default.",
+    off: "Off.",
+    open: "Open in a browser:",
+    failure: (code: string, port: number) =>
+      (
+        ({
+          no_private_address:
+            "This computer has no home network address. adehq never opens access on public addresses.",
+          port_in_use: `Port ${port} is used by another program. Choose another port.`,
+          unsupported: "Browser access does not work on this system yet.",
+          os_error: "The system did not let adehq open the port.",
+        }) as Partial<Record<string, string>>
+      )[code] ?? `Access did not open: ${code}.`,
+    retry: "adehq tries again every 30 seconds.",
+    showCode: "Show code",
+    newCode: "New code",
+    codeLabel: "Pairing code",
+    codeHint: (until: string, attempts: number) =>
+      `Enter it on the adehq page in the browser. The code works until ${until}, attempts: ${attempts}.`,
+    devices: "Devices",
+    noDevices: "No devices are paired.",
+    pairedAt: (date: string) => `paired: ${date}`,
+    lastSeen: (date: string) => `last seen: ${date}`,
+    neverSeen: "not connected yet",
+    online: "online now",
+    revoke: "Disconnect",
+    revokeLabel: (name: string) => `Disconnect “${name}”`,
+    elsewhere:
+      "Browser access is turned on and off on the computer where adehq runs.",
+    when: (iso: string) => when(iso),
+    clock: (iso: string) => clock.format(new Date(iso)),
+    pairing: {
+      title: "adehq in the browser",
+      lead: "Pair this browser with adehq on your computer.",
+      steps:
+        "On the computer, open Settings, turn on “Browser access on the home network” and press “Show code”.",
+      code: "Code from the adehq window",
+      name: "Name of this device",
+      submit: "Pair",
+      submitting: "Pairing…",
+      revoked:
+        "This device was disconnected in adehq settings. Pair it again to come back.",
+      plainHttp:
+        "The connection is not encrypted: use it on your home network only.",
+      wrong: (left: number) =>
+        left > 0
+          ? `The code did not match. Attempts left: ${left}.`
+          : "The code did not match and no attempts are left. Show a new code on the computer.",
+      expired: "The code has expired. Show a new one on the computer.",
+      none: "The code was used or not shown. Show a new one on the computer.",
+      unreachable: "Could not reach adehq on the computer.",
+      tryAgain: "Try again",
+      names: { phone: "Phone", tablet: "Tablet", computer: "Browser" },
     },
   },
 };

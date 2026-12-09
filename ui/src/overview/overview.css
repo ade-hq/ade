@@ -901,6 +901,74 @@
   grid-column: 1 / -1;
 }
 
+.ov-load-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-load-table th,
+.ov-load-table td {
+  padding: 0.125rem 0;
+  text-align: end;
+  vertical-align: top;
+}
+
+.ov-load-table th[scope="row"] {
+  padding-inline-end: var(--space-2);
+  text-align: start;
+}
+
+.ov-load-table th[scope="row"] span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-load-table tr > :nth-child(2) {
+  padding-inline-end: var(--space-3);
+}
+
+.ov-load-table thead th {
+  inline-size: 5.5rem;
+}
+
+.ov-load-table td {
+  white-space: nowrap;
+}
+
+.ov-load-terminal th,
+.ov-load-table thead {
+  color: var(--text-muted);
+}
+
+.ov-load-terminal th {
+  font-weight: 400;
+}
+
+.ov-machine-dialog {
+  max-block-size: calc(100dvh - 2 * var(--space-4));
+}
+
+.ov-machine-dialog .ov-load-table th[scope="row"] span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ov-machine-dialog > * + * {
+  margin-block-start: var(--space-4);
+}
+
+.ov-machine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
 /* Blocks that open in place (CI, Деплой). Their button lies under the whole
    block, so the hover tint and the focus ring follow the block's own rounded
    outline, not a square inside it. The content sits

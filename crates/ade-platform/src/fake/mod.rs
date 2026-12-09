@@ -263,6 +263,7 @@ impl FakeHandle {
         let paths: Arc<dyn crate::Paths> = Arc::new(paths::FakePaths::new(inst.clone()));
         Platform {
             machine_load: Arc::new(crate::api::machine::UnsupportedMachineLoad),
+            network: Arc::new(crate::api::network::UnsupportedNetwork),
             pty: Arc::new(pty::FakePty::new(inst.clone())),
             processes: Arc::new(process::FakeSupervisor::new(inst.clone())),
             ipc: Arc::new(ipc::FakeIpc::new(inst.clone(), paths.clone())),

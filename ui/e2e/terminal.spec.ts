@@ -37,8 +37,9 @@ for (const { width, height } of [
     await page.keyboard.type("ping");
     await page.keyboard.press("Enter");
     await expect(rows).toContainText("Вы ввели: ping");
-    await page.keyboard.press("Shift+Tab");
-    await expect(input).not.toBeFocused();
+    await expect(page.getByText(/Ctrl\+Shift\+F6/)).toBeVisible();
+    await page.keyboard.press("Control+Shift+F6");
+    await expect(page.getByRole("button", { name: "Отключить" })).toBeFocused();
 
     const screen = await rows.textContent();
     await page.getByRole("button", { name: "Отключить" }).click();
@@ -71,3 +72,58 @@ for (const { width, height } of [
     }
   });
 }
+
+test.describe("terminal input", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      window.ADE_RENDERER = "dom";
+    });
+    await page.goto("./?terminal=demo");
+    await expect(page.locator(".terminal-screen")).toHaveAttribute(
+      "data-attachment",
+      "attached",
+    );
+  });
+
+  test("Shift+Tab sends back-tab without leaving the terminal", async ({
+    page,
+  }) => {
+    const input = page.getByRole("textbox", { name: "Ввод в терминал" });
+    await input.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Enter");
+    // The demo shell displays the printable bytes of the back-tab sequence.
+    await expect(page.locator(".xterm-rows")).toContainText("Вы ввели: [Z");
+  });
+
+  test("Ctrl+K opens the palette with terminal input focused", async ({
+    page,
+  }) => {
+    const input = page.getByRole("textbox", { name: "Ввод в терминал" });
+    await input.focus();
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: "Палитра команд" });
+    await expect(palette.getByRole("combobox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
+    await expect(input).toBeFocused();
+  });
+
+  test("terminal screen-reader mode is off by default and persists when enabled", async ({
+    page,
+  }) => {
+    const tree = page.locator(".xterm-accessibility-tree");
+    await expect(tree).toHaveCount(0);
+    await page.goto("./?section=settings");
+    const mode = page.getByRole("switch", {
+      name: "Экранный диктор в терминале",
+    });
+    await expect(mode).not.toBeChecked();
+    await mode.check();
+    await page.reload();
+    await expect(mode).toBeChecked();
+    await page.goto("./?terminal=demo");
+    await expect(tree).toHaveCount(1);
+  });
+});

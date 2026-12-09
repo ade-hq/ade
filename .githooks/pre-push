@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
+# Two guards before a push leaves this machine.
+# 1. A push to the public repository: scripts/check-public.mjs --push refuses
+#    history that starts outside it, commits of the private main (Git setting
+#    ade.privateMain) the public main does not have, e-mails other than GitHub
+#    noreply, and private content in the new commits and the files they change.
+# 2. A push of main: scripts/merge-guard.mjs, the gate passed on that exact commit.
+# Installed in a clone's common hooks folder, the two scripts sit beside this
+# file, so a worktree whose checkout predates them is guarded too; from
+# .githooks it uses the scripts of the checkout.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+script() {
+  if [[ -f $here/$1 ]]; then echo "$here/$1"; else echo "$(git rev-parse --show-toplevel)/scripts/$1"; fi
+}
+updates=$(cat)
+node "$(script check-public.mjs)" --push "$1" "$2" <<<"$updates"
 while read -r _local_ref local_sha remote_ref remote_sha; do
   [[ $remote_ref == refs/heads/main ]] || continue
   [[ $local_sha != 0000000000000000000000000000000000000000 ]] || { echo 'merge-guard: deletion of main refused' >&2; exit 1; }
@@ -7,5 +22,5 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     echo 'merge-guard: main push is not a known fast-forward' >&2; exit 1
   fi
   [[ -n ${ADE_REVIEWED_SHA:-} ]] || { echo 'merge-guard: ADE_REVIEWED_SHA required' >&2; exit 1; }
-  node "$(git rev-parse --show-toplevel)/scripts/merge-guard.mjs" "$local_sha" "$ADE_REVIEWED_SHA"
-done
+  node "$(script merge-guard.mjs)" "$local_sha" "$ADE_REVIEWED_SHA"
+done <<<"$updates"

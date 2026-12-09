@@ -5,7 +5,7 @@ use super::{
     envelope::Success,
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MachineLoad {
     #[default]
@@ -19,7 +19,43 @@ pub enum MachineLoad {
         disk_available_bytes: u64,
         disk_total_bytes: u64,
         load_1m_hundredths: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attribution: Option<LoadAttribution>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadAttribution {
+    pub projects: Vec<ProjectLoad>,
+    pub unassigned: ProcessLoad,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adehq: Option<ProcessLoad>,
+    pub other: ProcessLoad,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectLoad {
+    pub project_id: Uuid7,
+    pub name: String,
+    pub load: ProcessLoad,
+    pub terminals: Vec<TerminalLoad>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalLoad {
+    pub terminal_id: Uuid7,
+    pub position: u64,
+    pub title: Option<String>,
+    pub agent: Option<LoadAgent>,
+    pub load: ProcessLoad,
+}
+
+wire_enum!(LoadAgent { Claude, Codex });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessLoad {
+    pub cpu_hundredths: Option<u16>,
+    pub rss_bytes: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,8 @@
 // The window's top bar: ADE's mark, project search, commands,
 // voice input and notifications. On a phone the sections open from the menu
-// button and search from its own button, so one row stays enough.
+// button and search from its own button, so one row stays enough. In the
+// desktop window without a system title bar it is the window's header too:
+// its empty space moves the window and the window buttons sit at its right.
 import {
   Show,
   createEffect,
@@ -9,6 +11,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { desktopWindow } from "../desktop";
 import { strings } from "../strings";
 import {
   AdeMark,
@@ -19,6 +22,11 @@ import {
   VoiceIcon,
 } from "./icons";
 import { useNotice } from "./notice";
+import {
+  WindowControls,
+  doubleClickHeader,
+  pressHeader,
+} from "./WindowControls";
 
 const text = strings.shell;
 
@@ -35,6 +43,7 @@ export function TopBar(props: {
   demo?: JSX.Element;
 }) {
   const notice = useNotice();
+  const ownFrame = desktopWindow()?.ownFrame === true;
   const inputId = createUniqueId();
   const scopeId = createUniqueId();
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -56,7 +65,12 @@ export function TopBar(props: {
   );
 
   return (
-    <header class="app-header topbar">
+    <header
+      class="app-header topbar"
+      data-own-frame={ownFrame ? "" : undefined}
+      onMouseDown={ownFrame ? pressHeader : undefined}
+      onDblClick={ownFrame ? doubleClickHeader : undefined}
+    >
       <button
         type="button"
         class="icon-button topbar-menu"
@@ -144,6 +158,9 @@ export function TopBar(props: {
           <span class="topbar-dot" aria-hidden="true" />
         </button>
       </div>
+      <Show when={ownFrame}>
+        <WindowControls />
+      </Show>
     </header>
   );
 }

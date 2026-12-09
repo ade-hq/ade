@@ -7,7 +7,7 @@ publish = false
 license-file = "../../LICENSE"
 
 [features]
-test-loopback = ["dep:getrandom", "dep:subtle", "dep:tungstenite"]
+test-loopback = []
 # Native distributions can bundle SQLite when their system library is too old.
 bundled-sqlite = ["rusqlite/bundled"]
 
@@ -17,16 +17,20 @@ base64 = "0.23"
 # Boon 0.6.1 adds a transitive MIT-0 dependency outside deny.toml's allowlist.
 boon = "=0.6.0"
 chrono = { version = "0.4", default-features = false, features = ["now"] }
-getrandom = { version = "0.4", optional = true }
+getrandom = "0.4"
+# The LAN listener (core IPC 4.7) reads each request head before it serves a file or upgrades.
+httparse = "1.10"
 rusqlite = { version = "0.43", default-features = false, features = ["modern_sqlite", "bundled-windows"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-subtle = { version = "=2.6.1", optional = true, default-features = false }
+# Device tokens (core IPC 4.7) and the test loopback token are compared in constant time.
+subtle = { version = "=2.6.1", default-features = false }
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 toml = "=1.2.3"
-# The S1 loopback carrier needs the synchronous handshake and plain WebSockets.
-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
+# The LAN listener (core IPC 4.7) and the test loopback carrier need the synchronous handshake and
+# plain WebSockets.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 uuid = { version = "1", features = ["v7"] }
 vt100 = "0.18.1"
 

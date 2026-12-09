@@ -37,7 +37,7 @@ function toRun(run: Projects_ci_run): CiRun {
   };
 }
 
-function watchCi(core: CoreSource, projectId: Accessor<string>) {
+function watchCi(core: CoreSource, projectId: Accessor<string | null>) {
   const [ci, setCi] = createSignal<ProjectCi>({ state: "loading", runs: [] });
   let stop: (() => void) | undefined;
   onCleanup(() => stop?.());
@@ -45,6 +45,8 @@ function watchCi(core: CoreSource, projectId: Accessor<string>) {
     () => ({ id: projectId(), connection: core.core.connection().state }),
     ({ id, connection }) => {
       stop?.();
+      if (id === null) return;
+      const projectId = id;
       setCi({
         state: connection === "failed" ? "unavailable" : "loading",
         runs: [],
@@ -58,7 +60,7 @@ function watchCi(core: CoreSource, projectId: Accessor<string>) {
       };
       async function poll() {
         const result = await core
-          .projectCi(id)
+          .projectCi(projectId)
           .catch(() => ({ state: "unavailable" }) as const);
         if (!active) return;
         setCi({
@@ -79,15 +81,30 @@ function watchCi(core: CoreSource, projectId: Accessor<string>) {
 export function createCoreOverviewSource(core: CoreSource): OverviewSource {
   // Older cores can still serve the project list without the machine topic.
   const machine = createCoreStore({ topics: ["machine"] });
-  createEffect(core.currentClient, (client) => {
-    if (client) void machine.connect(client);
-    else machine.disconnect();
-  });
+  const [watchers, setWatchers] = createSignal(0);
+  createEffect(
+    () => (watchers() > 0 ? core.currentClient() : undefined),
+    (client) => {
+      // The sampler can reset without publishing while no client watches it.
+      if (client) void machine.connect(client, { snapshot: true });
+      else machine.disconnect();
+    },
+  );
   onCleanup(machine.disconnect);
   return {
     getOverview: () => Promise.resolve(empty),
-    machineLoad: () =>
-      machine.status() === "live" ? machine.machineLoad() : undefined,
+    watchMachine(active) {
+      let watching = false;
+      const update = (next: boolean) => {
+        if (next === watching) return;
+        watching = next;
+        setWatchers((count) => count + (next ? 1 : -1));
+      };
+      createEffect(active, update);
+      onCleanup(() => update(false));
+      return () =>
+        machine.status() === "live" ? machine.machineLoad() : undefined;
+    },
     watchCi: (projectId) => watchCi(core, projectId),
   };
 }

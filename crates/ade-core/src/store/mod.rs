@@ -2,6 +2,7 @@
 //! commit; the event journal lives in memory (§7.3).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ade_platform::{
     BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
@@ -19,6 +20,7 @@ pub use arguments::hash_arguments;
 pub use restoration::restore;
 
 use crate::NotImplemented;
+use crate::lan::Fence;
 use crate::wire::{
     JsonObject,
     common::{Error as WireError, Principal, Size, StoreInfo},
@@ -305,6 +307,8 @@ pub enum Admission {
     Conflict,
     Expired,
     Future,
+    /// The request's device was revoked before it reached admission (core IPC §4.7).
+    Revoked,
 }
 
 /// Ordered entity changes applied inside one SQLite transaction
@@ -332,4 +336,5 @@ pub struct Store {
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
+    fence: Option<Arc<Fence>>,
 }

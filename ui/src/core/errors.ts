@@ -14,16 +14,25 @@ export interface ErrorText {
   detail: string | null;
 }
 
-function byCode(code: string): string {
-  return text.errors[code] ?? text.unknownError(code);
-}
-
 function what(details: Record<string, unknown>): string | null {
   const value = details.what ?? details.reason;
   return typeof value === "string" ? value : null;
 }
 
-export function describeError(error: unknown): ErrorText {
+export function describeError(error: unknown, plain = false): ErrorText {
+  const byCode = (code: string) =>
+    text.errors[code] ?? (plain ? text.unexpected : text.unknownError(code));
+
+  if (plain) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? error.code
+        : null;
+    return {
+      text: typeof code === "string" ? byCode(code) : text.unexpected,
+      detail: null,
+    };
+  }
   if (error instanceof CoreError) {
     const named = what(error.payload.details);
     return {

@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-test("merge guard verifies the gate runner name", async (t) => {
+test("merge guard accepts only this repository's gate on a hosted runner", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ade-merge-guard-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
 
@@ -44,10 +44,20 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     conclusion: "success", app: { slug: "github-actions" },
   }] }]));
 } else if (endpoint === "repos/ade-hq/ade/actions/jobs/1") {
+  const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify({
-    labels: ["self-hosted", "linux", "ade-ci"],
-    runner_name: process.env.ADE_FIXTURE_RUNNER,
-    runner_group_name: "Default",
+    run_id: 5,
+    labels: fixture.labels,
+    runner_name: fixture.runner,
+    runner_group_name: fixture.group,
+  }));
+} else if (endpoint === "repos/ade-hq/ade/actions/runs/5") {
+  const fixture = JSON.parse(process.env.ADE_FIXTURE);
+  console.log(JSON.stringify({
+    head_sha: "${sha}",
+    event: fixture.event,
+    path: fixture.path,
+    head_repository: { full_name: fixture.repository },
   }));
 } else {
   process.exit(1);
@@ -57,13 +67,49 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   );
 
   const guard = fileURLToPath(new URL("./merge-guard.mjs", import.meta.url));
+  const hosted = {
+    labels: ["ubuntu-24.04"],
+    runner: "GitHub Actions 7",
+    group: "GitHub Actions",
+    event: "push",
+    path: ".github/workflows/gate.yml",
+    repository: "ade-hq/ade",
+  };
   const cases = [
-    { runner: "ade-ci-01", exitCode: 0 },
-    { runner: "ade-ci-02", exitCode: 0 },
-    { runner: "ade-ci-unknown", exitCode: 1 },
+    { name: "a push run on a hosted runner", fixture: hosted, error: null },
+    {
+      name: "a manual run on a hosted runner",
+      fixture: { ...hosted, event: "workflow_dispatch" },
+      error: null,
+    },
+    {
+      name: "a self-hosted runner",
+      fixture: {
+        ...hosted,
+        labels: ["self-hosted", "linux"],
+        runner: "own-runner-1",
+        group: "Default",
+      },
+      error: "merge-guard: gate job is not on a GitHub-hosted runner",
+    },
+    {
+      name: "a pull request's run, perhaps a fork's copy of the workflow",
+      fixture: { ...hosted, event: "pull_request", repository: "someone/ade" },
+      error: "merge-guard: no gate run of this repository on exact head",
+    },
+    {
+      name: "another repository's run",
+      fixture: { ...hosted, repository: "someone/ade" },
+      error: "merge-guard: gate run is not this repository's own gate workflow",
+    },
+    {
+      name: "another workflow",
+      fixture: { ...hosted, path: ".github/workflows/other.yml" },
+      error: "merge-guard: gate run is not this repository's own gate workflow",
+    },
   ];
-  for (const { runner, exitCode } of cases) {
-    await t.test(runner, () => {
+  for (const { name, fixture, error } of cases) {
+    await t.test(name, () => {
       const result = spawnSync(
         process.execPath,
         [guard, "--dry-run", sha, sha],
@@ -73,18 +119,16 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
           env: {
             ...process.env,
             PATH: [bin, process.env.PATH].join(delimiter),
-            ADE_FIXTURE_RUNNER: runner,
+            ADE_FIXTURE: JSON.stringify(fixture),
           },
         },
       );
-      assert.equal(result.status, exitCode, result.stderr);
-      if (exitCode === 0) {
+      if (error === null) {
+        assert.equal(result.status, 0, result.stderr);
         assert.equal(result.stdout.trim(), `git merge --ff-only ${sha}`);
       } else {
-        assert.equal(
-          result.stderr.trim(),
-          "merge-guard: gate job is not on the required self-hosted runner",
-        );
+        assert.equal(result.status, 1, result.stdout);
+        assert.equal(result.stderr.trim(), error);
       }
     });
   }

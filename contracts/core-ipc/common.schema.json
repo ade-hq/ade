@@ -59,13 +59,14 @@
         "core.status", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
         "project.ci", "project.register", "project.remove", "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
         "terminal.attach", "terminal.detach", "terminal.input", "terminal.resize", "terminal.signal", "terminal.rename", "terminal.close",
-        "terminal.respawn", "stream.ack"
+        "terminal.respawn", "stream.ack", "lan.status", "lan.configure", "lan.pairing_code", "device.list", "device.revoke",
+        "device.pair"
       ]
     },
     "Topic": { "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] },
     "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
     "ErrorCode": {
-      "description": "The closed v1 vocabulary (section 2.9). capability_revoked, approval_required, approval_invalid and session_expired are reserved for S7 and S12.",
+      "description": "The closed v1 vocabulary (section 2.9). approval_required, approval_invalid and session_expired are reserved for S7 and S12; capability_revoked and pairing_code_invalid come with the LAN access of section 4.7.",
       "enum": [
         "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
         "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
@@ -77,7 +78,7 @@
         "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
         "worktree_has_holders", "worktree_has_survivors", "branch_not_merged_or_pushed", "branch_not_merged", "external_needs_confirm",
         "git_failed", "terminal_not_running", "terminal_running", "generation_mismatch", "stream_not_found", "stream_view_only",
-        "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io"
+        "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io", "pairing_code_invalid"
       ]
     },
     "Error": {
@@ -595,6 +596,20 @@
               }
             }
           }
+        },
+        {
+          "if": { "properties": { "code": { "const": "pairing_code_invalid" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": { "enum": ["wrong", "expired", "none"] },
+                  "attempts_left": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -611,7 +626,7 @@
                   "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
                   "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
                   "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
-                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged"
+                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged", "pairing_code_invalid"
                 ]
               }
             }
@@ -1304,14 +1319,16 @@
       "type": "object",
       "required": ["kind", "via"],
       "properties": {
-        "kind": { "enum": ["owner", "role", "duty", "cli", "phone"] },
-        "via": { "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session"] },
+        "kind": { "enum": ["owner", "role", "duty", "cli", "phone", "pairing"] },
+        "via": {
+          "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session", "phone-pairing"]
+        },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "generation": { "type": "integer", "minimum": 1 },
         "device_id": { "$ref": "#/$defs/Uuid7" }
       },
-      "description": "S1 sends only kind owner via peer (loopback-token in test builds). role, duty, cli (S12) and phone (S7) are reserved.",
+      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. role, duty and cli (S12) are reserved.",
       "allOf": [
         {
           "if": { "properties": { "kind": { "const": "owner" } } },
@@ -1320,6 +1337,10 @@
         {
           "if": { "properties": { "kind": { "const": "phone" } } },
           "then": { "required": ["device_id"], "properties": { "via": { "const": "phone-session" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "pairing" } } },
+          "then": { "properties": { "via": { "const": "phone-pairing" }, "device_id": false } }
         },
         {
           "if": { "properties": { "kind": { "enum": ["role", "duty"] } } },

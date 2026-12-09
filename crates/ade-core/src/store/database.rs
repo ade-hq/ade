@@ -57,6 +57,7 @@ impl Store {
             installation_id,
             path,
             unconfirmed_backups,
+            fence: None,
         })
     }
 

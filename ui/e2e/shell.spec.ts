@@ -868,6 +868,8 @@ test.describe("Frame keyboard at 1440px", () => {
   }) => {
     await page.goto("/");
     await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    // The browser is not a window: no window buttons (ADE-19).
+    await expect(page.locator(".window-controls")).toHaveCount(0);
     const reached: { name: string; ring: boolean }[] = [];
     for (let step = 0; step < 40; step++) {
       await page.keyboard.press("Tab");
@@ -1099,6 +1101,9 @@ test.describe("Frame keyboard at 390px", () => {
   }, info) => {
     await page.goto("/");
     await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    // The phone browser is not a window: no window buttons (ADE-19).
+    await expect(page.locator(".window-controls")).toHaveCount(0);
+    await capture(page, info, "header");
     const menu = page.getByRole("button", { name: "Меню", exact: true });
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");

@@ -181,6 +181,7 @@ impl Pending {
             Admission::Expired => Err(expired()),
             Admission::Future => Err(future()),
             Admission::Conflict => Err(id_conflict(&self.request)),
+            Admission::Revoked => Err(revoked()),
         }
     }
 
@@ -394,6 +395,14 @@ fn expired() -> Error {
     error(
         "op_id_expired",
         "Operation id is outside the receipt window",
+        json!({}),
+    )
+}
+
+fn revoked() -> Error {
+    error(
+        "capability_revoked",
+        "This device was disconnected",
         json!({}),
     )
 }

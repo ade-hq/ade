@@ -1309,10 +1309,11 @@ The engine differences that touch this contract or every screen:
 - CSS: a solid panel under optional `backdrop-filter`, `vh` before `dvh`, media queries beneath container queries, fonts bundled as WOFF2 and loaded before the first terminal fit.
 - Input: KDE Compose (Tauri #15859), IBus composition (xterm.js #6325), macOS dead keys and Option as Meta, the Windows IME. Shortcuts use Cmd on macOS and Ctrl elsewhere.
 - A hidden or minimized view throttles timers and animation frames, at least in WebView2 (ADE-9d, hypothesis 2). Terminal readiness never waits for animation frames of a hidden window, and smoke runs use an interactive session (9.1).
+- The window's header and language (ADE-19, `src/desktop.rs`). On Linux the window has no system title bar (`OWN_WINDOW_FRAME`) and the page draws its own. The page's language comes from `interface_locale()`: WebKitGTK sets `navigator.language` from its web process's `LC_CTYPE` alone, and to `en-US` when the C library lacks that locale ([LanguageUnix.cpp](https://github.com/WebKit/WebKit/blob/webkitgtk-2.54.3/Source/WTF/wtf/unix/LanguageUnix.cpp), [WebProcessMainGtk.cpp](https://github.com/WebKit/WebKit/blob/webkitgtk-2.54.3/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp)), so `LANGUAGE` and `LC_MESSAGES` never reach it. `interface_locale()` reads them in gettext's order (`src/portable/locale.rs`); WebView2 and WKWebView follow the system language themselves.
 
 ## 9. Checks per OS without GitHub-hosted runners
 
-Checks run only on our own self-hosted machines; GitHub-hosted runners are not used. The machines are described in `scripts/ci-vm/README.md`.
+Superseded for CI: checks now run in `ade-hq/ade` on GitHub-hosted runners only. Ubuntu 24.04 runs the whole gate, including LX-win and LX-mac below; Windows Server 2025 and macOS 15 run Clippy, the types, the web build and the unit tests natively (`.github/workflows/gate.yml`). The machine plan below is the earlier self-hosted one and stays as the record of what each OS needs; W4's installer smoke has not been built.
 
 ### 9.1 Machines
 
@@ -1577,3 +1578,28 @@ Deferred past S1 by decision 21:
 | Item | Card | Acceptance item |
 | --- | --- | --- |
 | Owner-forced removal of a worktree whose survivor evidence is `possible`, and any stop or kill that would come with it (1.5.2) | a later stage with its own contract, under team controls (S3) | that contract says which processes an owner's override may signal, if any; until then S1 refuses such a removal and `kill_survivor` serves only the core's crash recovery on `exact` identities |
+
+## 16. Network addresses (ADE-26)
+
+The LAN listener of core IPC 4.7 binds the machine's home-network addresses, so the platform lists the candidates and the core picks from them.
+
+```rust
+pub trait NetworkSource: Send + Sync {
+    fn lan_candidates(&self) -> Result<Vec<InterfaceAddress>, PlatformError>;
+}
+
+pub struct InterfaceAddress {
+    pub interface: String,
+    pub address: Ipv4Addr,
+}
+```
+
+`Platform.network` holds it. A candidate is an IPv4 address of an interface that is up and running and is neither loopback nor point-to-point (a VPN tunnel), and whose name does not start with one of `VIRTUAL_INTERFACE_PREFIXES`: the bridges and virtual links Docker, Podman, libvirt, LXC, Incus, VirtualBox, VMware, WireGuard, Tailscale and ZeroTier create for themselves (`docker`, `br-`, `virbr`, `veth`, `podman`, `cni`, `flannel`, `cali`, `vnet`, `lxcbr`, `lxdbr`, `incusbr`, `vboxnet`, `vmnet`, `tun`, `tap`, `wg`, `tailscale`, `zt`, `utun`, `bridge`). The core keeps only private addresses (RFC 1918) of that list, so this layer never decides whether an address is safe to listen on.
+
+| OS | Source |
+| --- | --- |
+| Linux, macOS | `getifaddrs(3)` with `IFF_UP`, `IFF_RUNNING`, not `IFF_LOOPBACK`, not `IFF_POINTOPOINT`, family `AF_INET` |
+| Windows | `Unsupported` in this cut; the listener reports `failure: "unsupported"` (core IPC 4.7). `GetAdaptersAddresses` is the later source. |
+| Fakes | `Unsupported`; tests of the core pass the addresses to bind directly |
+
+Listening needs no macOS local-network permission (11.2), so the listener adds nothing to M4's check. The Linux source is the one exercised by the gate; macOS shares its code and is only compiled.

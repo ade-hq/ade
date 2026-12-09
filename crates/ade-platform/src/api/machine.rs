@@ -1,9 +1,41 @@
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
-use crate::PlatformError;
+use crate::{BootId, PlatformError, RecordedTree};
 
 pub trait MachineLoadSource: Send + Sync {
     fn read(&self, projects_root: &Path) -> Result<MachineCounters, PlatformError>;
+    fn read_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError>;
+}
+
+/// Cumulative CPU ticks keyed by PID and start time for two-sample deltas.
+pub type ProcessTicks = HashMap<(u32, u64), u64>;
+
+pub struct ProcessSample {
+    pub ticks: ProcessTicks,
+    /// One row for each input tree, in input order.
+    pub trees: Vec<ProcessCounters>,
+    pub adehq: ProcessCounters,
+    pub other: ProcessCounters,
+}
+
+#[derive(Default)]
+pub struct ProcessCounters {
+    pub cpu_ticks: u64,
+    pub rss_bytes: u64,
+    pub count: usize,
+}
+
+impl std::ops::AddAssign for ProcessCounters {
+    fn add_assign(&mut self, rhs: Self) {
+        self.cpu_ticks = self.cpu_ticks.saturating_add(rhs.cpu_ticks);
+        self.rss_bytes = self.rss_bytes.saturating_add(rhs.rss_bytes);
+        self.count += rhs.count;
+    }
 }
 
 pub struct MachineCounters {
@@ -34,5 +66,14 @@ pub(crate) struct UnsupportedMachineLoad;
 impl MachineLoadSource for UnsupportedMachineLoad {
     fn read(&self, _: &Path) -> Result<MachineCounters, PlatformError> {
         Err(PlatformError::unsupported("machine load"))
+    }
+
+    fn read_processes(
+        &self,
+        _: &BootId,
+        _: &[RecordedTree],
+        _: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        Err(PlatformError::unsupported("process load"))
     }
 }

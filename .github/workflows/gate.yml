@@ -1,122 +1,416 @@
 name: ADE gate
 
+# GitHub-hosted runners only, and only in ade-hq/ade: every job's `if` names
+# the repository, so a copy of this tree elsewhere (a fork, a private mirror)
+# runs nothing. A pull request from a fork runs after a maintainer approves it,
+# with a read-only token and no secrets, and never on a machine of ours: no
+# runner of ours is available to this repository, and scripts/check-policy.mjs
+# accepts only GitHub-hosted labels here.
 on:
   # Every branch, no tags.
   push:
     branches: ["**"]
   pull_request:
     branches: [main]
+  # The nightly full run of main, whatever the lanes skipped during the day.
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ade-gate-${{ github.ref }}
+  group: ade-gate-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Every Rust job builds from scratch, so incremental state is not kept, and
+# debug builds carry line tables only: backtraces still name file and line.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
-  gate:
-    name: gate
-    # Our own machines run only pushes to this repository's branches and pull
-    # requests whose head branch is in this repository: a fork runs nothing.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, ade-ci]
-    timeout-minutes: 15
+  # The quick checks run first and pick the lane (scripts/ci/lane.mjs); the
+  # builds and tests start only when they pass.
+  plan:
+    name: Plan and quick checks
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      stand-bundle-digest: ${{ steps.stand-bundle.outputs.digest }}
-    env:
-      # Fedora Server has no GPU. The official container supplies WebKit's Ubuntu libraries.
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      lane: ${{ steps.lane.outputs.lane }}
+      green-run: ${{ steps.lane.outputs.green-run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
 
-      - name: Use the persistent runner caches
-        shell: bash
-        run: |
-          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci"
-          mkdir -p "$cache/cargo-target" "$cache/bun"
-          echo "CARGO_TARGET_DIR=$cache/cargo-target" >> "$GITHUB_ENV"
-          echo "BUN_INSTALL_CACHE_DIR=$cache/bun" >> "$GITHUB_ENV"
-          # Rustup reads rust-toolchain.toml, including its components and foreign targets.
-          rustc --version
+      # First, before any step that can print source: the formatter, linter,
+      # types and product policy quote what they reject, and this check's
+      # findings name only file, line and rule. scripts/check-policy.mjs holds
+      # every workflow to this order.
+      - name: Private-content check
+        run: node scripts/check-public.mjs
 
-      - name: Verify pinned Bun version
-        shell: bash
-        run: |
-          version="$(bun --version)"
-          echo "$version"
-          if [[ "$version" != 1.4.5 ]]; then
-            echo "ADE requires Bun 1.4.5" >&2
-            exit 1
-          fi
+      - name: Choose the lane
+        id: lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
 
-      - name: Install locked dependencies
+      - &bun
+        name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - &restore-bun
+        name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - &install
+        name: Install locked dependencies
         run: bun install --frozen-lockfile
 
-      - name: Run gate
-        run: bun run gate
+      - &save-bun
+        name: Save the Bun download cache from main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
 
-      - name: Check stand bundle
-        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: stand-bundle
-        shell: bash
+      - name: Format, lint, types and the policy checks
         run: |
-          bash scripts/publish-stand.sh --dry-run --target main
-          digest="$(bash scripts/publish-stand.sh --bundle-digest)"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
 
-      - name: Upload browser screenshots and native smoke logs
+  browser-webkit:
+    name: Browser e2e (WebKit)
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_PROJECT: webkit
+      # The pinned Playwright container, as on the maintainers' machines, under Docker here.
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps: &browser-steps
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - &build-web
+        name: Build web assets
+        run: bun run build
+
+      # One Playwright worker per CPU of the runner.
+      - name: Run browser e2e
+        run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
+
+      - name: Upload browser screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-gate-artifacts
+          name: ade-browser-${{ env.PLAYWRIGHT_PROJECT }}
           path: artifacts/
           if-no-files-found: ignore
+          retention-days: 7
 
-  publish-stand:
-    name: Publish stand
-    needs: gate
-    # The stand shows main only.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, linux, ade-ci, ade-stand]
+  browser-chromium:
+    name: Browser e2e (Chromium)
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_PROJECT: chromium
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps: *browser-steps
+
+  unit:
+    name: Unit tests
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - *restore-bun
+      - *install
+      - &restore-cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run unit tests
+        run: bun run test
+      - &save-cargo
+        name: Save the Cargo download cache from main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+  # `npm run check` is check:source and check:targets; the two run side by
+  # side here.
+  check:
+    name: Check
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - name: Install pinned Bun and the build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - name: Run the source checks, the web build and Clippy
+        run: bun run check:source
+      - name: Check the built UI as a stand publication would
+        run: bash scripts/publish-stand.sh --check-bundle
+
+  cross:
+    name: Check Windows and macOS targets
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - name: Install pinned Bun and the cross toolchains
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun cross
+      - *restore-cargo
+      - name: Check and lint the Windows GNU and both macOS targets
+        run: bun run check:targets
+
+  desktop-smoke:
+    name: Desktop smoke
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: &desktop-env
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *setup-node
+      - &desktop-setup
+        name: Install pinned Bun, the build libraries, Weston, Xvfb, the keyring and locales
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - *build-web
+      - name: Run desktop smoke test
+        run: bun run e2e:desktop
+      - name: Upload smoke logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-desktop-smoke
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  desktop-core:
+    name: Desktop real-core e2e
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *desktop-env
+    steps:
+      - *checkout
+      - *setup-node
+      - *desktop-setup
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - *build-web
+      - name: Run desktop real-core e2e
+        run: bun run e2e:core
+      - name: Upload real-core logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-desktop-core
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  history-and-dependencies:
+    name: History and dependencies
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.lane == 'docs')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout-history
+      - *setup-node
+      - name: Install pinned Bun, gitleaks and cargo-deny
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun gitleaks cargo-deny
+      - *restore-bun
+      - *install
+      - *restore-cargo
+
+      - name: Scan all history reachable from HEAD
+        run: bun run publish:secrets
+
+      - name: Check every commit's e-mail addresses, message and root
+        run: node scripts/check-public.mjs --history
+
+      - name: Check Rust licences, bans and sources
+        run: bun run publish:rust-licenses
+
+      - name: Check npm licences
+        run: bun run publish:npm-licenses
+
+  # Windows and macOS run the OS-dependent part of the check (types, the web
+  # build, Clippy for their own target) and the unit tests natively. The rest of
+  # the check reads only the tree and runs once, on Linux.
+  native:
+    name: ${{ matrix.name }} check and unit tests
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2025
+          - name: macOS
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep LF endings on Windows, as Prettier and rustfmt expect.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - *save-bun
+      - *restore-cargo
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Run Clippy for the native target
+        run: bun run lint:rust
+      - name: Run unit tests
+        run: bun run test
+      - *save-cargo
+
+  gate:
+    name: gate
+    needs:
+      [
+        plan,
+        browser-webkit,
+        browser-chromium,
+        unit,
+        check,
+        cross,
+        desktop-smoke,
+        desktop-core,
+        history-and-dependencies,
+        native,
+      ]
+    if: ${{ always() && github.repository == 'ade-hq/ade' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-
-      - name: Rebuild stand bundle
-        shell: bash
-        run: |
-          [[ "$(bun --version)" == 1.4.5 ]]
-          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci"
-          BUN_INSTALL_CACHE_DIR="$cache/bun" bun install --frozen-lockfile
-          bun run build
-
-      - name: Publish stand
+      - name: Require every job of the lane to pass
         shell: bash
         env:
-          GATE_BUNDLE_DIGEST: ${{ needs.gate.outputs.stand-bundle-digest }}
+          LANE: ${{ needs.plan.outputs.lane }}
+          GREEN_RUN: ${{ needs.plan.outputs.green-run }}
+          PLAN: ${{ needs.plan.result }}
+          HISTORY: ${{ needs.history-and-dependencies.result }}
+          WEBKIT: ${{ needs.browser-webkit.result }}
+          CHROMIUM: ${{ needs.browser-chromium.result }}
+          UNIT: ${{ needs.unit.result }}
+          CHECK: ${{ needs.check.result }}
+          CROSS: ${{ needs.cross.result }}
+          SMOKE: ${{ needs.desktop-smoke.result }}
+          CORE: ${{ needs.desktop-core.result }}
+          NATIVE: ${{ needs.native.result }}
         run: |
-          digest="$(bash scripts/publish-stand.sh --bundle-digest)"
-          if [[ -z "$GATE_BUNDLE_DIGEST" || "$digest" != "$GATE_BUNDLE_DIGEST" ]]; then
-            echo "Stand bundle differs from the gate bundle" >&2
-            exit 1
-          fi
-          bash scripts/publish-stand.sh
+          builds=("$WEBKIT" "$CHROMIUM" "$UNIT" "$CHECK" "$CROSS" "$SMOKE" "$CORE" "$NATIVE")
+          echo "lane: $LANE; plan: $PLAN; history: $HISTORY; builds and tests: ${builds[*]}"
+          [[ $PLAN == success ]]
+          case $LANE in
+            full)
+              [[ $HISTORY == success ]]
+              for result in "${builds[@]}"; do [[ $result == success ]]; done
+              ;;
+            docs)
+              [[ $HISTORY == success ]]
+              for result in "${builds[@]}"; do [[ $result == skipped ]]; done
+              ;;
+            green)
+              [[ $GREEN_RUN =~ ^[0-9]+$ && $HISTORY == skipped ]]
+              for result in "${builds[@]}"; do [[ $result == skipped ]]; done
+              echo "The gate already passed on this commit in run $GREEN_RUN"
+              ;;
+            *)
+              exit 1
+              ;;
+          esac

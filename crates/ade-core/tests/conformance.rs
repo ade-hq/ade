@@ -10,7 +10,7 @@ use ade_core::wire::{
     common::ErrorCode,
     envelope::{Failure, Frame},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
-    projects, session,
+    lan, projects, session,
     telemetry::ProjectCiResponse,
     terminals, worktrees,
 };
@@ -227,6 +227,20 @@ fn response(example: &Example) -> Value {
         "terminals.schema.json#/$defs/respawn_response" => {
             round_trip::<terminals::RespawnResponse>(example)
         }
+        "lan.schema.json#/$defs/status_response" => round_trip::<lan::StatusResponse>(example),
+        "lan.schema.json#/$defs/configure_response" => {
+            round_trip::<lan::ConfigureResponse>(example)
+        }
+        "lan.schema.json#/$defs/pairing_code_response" => {
+            round_trip::<lan::PairingCodeResponse>(example)
+        }
+        "lan.schema.json#/$defs/device_list_response" => {
+            round_trip::<lan::DeviceListResponse>(example)
+        }
+        "lan.schema.json#/$defs/device_revoke_response" => {
+            round_trip::<lan::RevokeResponse>(example)
+        }
+        "lan.schema.json#/$defs/device_pair_response" => round_trip::<lan::PairResponse>(example),
         unknown => panic!(
             "{} has no typed success response for {unknown}",
             example.name
@@ -361,8 +375,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 7);
-    assert_eq!(examples.len(), 10);
+    assert_eq!(schemas.len(), 8);
+    assert_eq!(examples.len(), 12);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));

@@ -1,4 +1,4 @@
-//! Protocol 1 session establishment and dispatch shared by both carriers.
+//! Protocol 1 session establishment and dispatch shared by every carrier.
 
 #[cfg(all(feature = "test-loopback", not(debug_assertions)))]
 compile_error!("test-loopback cannot be enabled in a release build");
@@ -6,7 +6,6 @@ compile_error!("test-loopback cannot be enabled in a release build");
 mod dispatch;
 mod local;
 mod receipts;
-#[cfg(feature = "test-loopback")]
 pub(crate) mod websocket;
 
 use std::{sync::Arc, time::Duration};
@@ -60,6 +59,8 @@ pub(crate) enum Fault {
     ResponseTooLarge(u64),
     ShuttingDown,
     SlowConsumer,
+    /// The owner disconnected the device this connection belongs to (core IPC §4.7).
+    CapabilityRevoked,
 }
 
 impl Fault {
@@ -113,6 +114,12 @@ impl Fault {
                 Code::SlowConsumer,
                 "The connection's outbound queue is full",
                 true,
+                json!({}),
+            ),
+            Self::CapabilityRevoked => (
+                Code::CapabilityRevoked,
+                "This device was disconnected",
+                false,
                 json!({}),
             ),
         };
@@ -227,12 +234,72 @@ impl Decoder {
 
 pub(crate) enum Authentication {
     Peer,
+    /// The LAN listener (core IPC §4.7): a paired device's token, or a browser that is pairing.
+    Lan,
     #[cfg(feature = "test-loopback")]
     Loopback(Arc<str>),
 }
 
+/// What a paired device may call: everything of protocol 1 except the LAN family, which only the
+/// owner at the machine uses, and `core.reload_environment`, which runs the owner's login shell
+/// and no screen of the browser asks for (core IPC §4.7).
+pub(crate) const PHONE_OPS: &[&str] = &[
+    "core.status",
+    "events.subscribe",
+    "events.unsubscribe",
+    "operation.get",
+    "project.list",
+    "project.ci",
+    "project.register",
+    "project.remove",
+    "worktree.list",
+    "worktree.create",
+    "worktree.remove",
+    "terminal.list",
+    "terminal.create",
+    "terminal.attach",
+    "terminal.detach",
+    "terminal.input",
+    "terminal.resize",
+    "terminal.signal",
+    "terminal.rename",
+    "terminal.close",
+    "terminal.respawn",
+    "stream.ack",
+];
+
+/// The one operation a browser that is pairing may call.
+pub(crate) const PAIRING_OPS: &[&str] = &["device.pair"];
+
+/// The grants `welcome` announces; `granted` enforces the same lists.
+pub(crate) fn grants(principal: &Principal) -> Vec<Grant> {
+    let ops: &[&str] = match principal.kind {
+        PrincipalKind::Owner => &["*"],
+        PrincipalKind::Phone => PHONE_OPS,
+        PrincipalKind::Pairing => PAIRING_OPS,
+        _ => &[],
+    };
+    vec![Grant {
+        ops: ops.iter().map(|op| (*op).to_owned()).collect(),
+        scope: Scope::All,
+    }]
+}
+
+/// Whether the principal's grants name `op` (core IPC §2.6 step 5).
+pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
+    match principal.kind {
+        PrincipalKind::Owner => true,
+        PrincipalKind::Phone => PHONE_OPS.contains(&op),
+        PrincipalKind::Pairing => PAIRING_OPS.contains(&op),
+        _ => false,
+    }
+}
+
 impl Authentication {
-    fn principal(&self, hello: &Hello) -> Result<Principal, Fault> {
+    fn principal(&self, service: &Service, hello: &Hello) -> Result<Principal, Fault> {
+        if let Self::Lan = self {
+            return lan_principal(service, hello);
+        }
         let via = match (self, &hello.auth) {
             (Self::Peer, None) => AuthScheme::Peer,
             (Self::Peer, Some(auth)) if auth.scheme == AuthScheme::Peer && auth.proof.is_none() => {
@@ -261,6 +328,31 @@ impl Authentication {
     }
 }
 
+fn lan_principal(service: &Service, hello: &Hello) -> Result<Principal, Fault> {
+    let (kind, via, device_id) = match &hello.auth {
+        Some(auth) if auth.scheme == AuthScheme::PhoneSession => {
+            let proof = auth.proof.as_deref().ok_or(Fault::Unauthenticated)?;
+            let device = service
+                .lan
+                .authenticate(proof)
+                .ok_or(Fault::Unauthenticated)?;
+            (PrincipalKind::Phone, AuthScheme::PhoneSession, Some(device))
+        }
+        Some(auth) if auth.scheme == AuthScheme::PhonePairing && auth.proof.is_none() => {
+            (PrincipalKind::Pairing, AuthScheme::PhonePairing, None)
+        }
+        _ => return Err(Fault::Unauthenticated),
+    };
+    Ok(Principal {
+        kind,
+        via,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id,
+    })
+}
+
 pub(crate) enum Receive {
     Text(String),
     Fault(Fault),
@@ -286,7 +378,7 @@ pub(crate) async fn connection(
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
-    let principal = match hello.and_then(|hello| auth.principal(&hello)) {
+    let principal = match hello.and_then(|hello| auth.principal(&service, &hello)) {
         Ok(principal) => principal,
         Err(fault) => {
             let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
@@ -295,6 +387,25 @@ pub(crate) async fn connection(
     };
 
     let (id, wake) = service.hub.attach();
+    let lan = matches!(auth, Authentication::Lan);
+    if lan {
+        // A device revoked, or the listener turned off, since the token was checked is refused
+        // here; from now on revocation reaches this connection through the hub.
+        let registering = service.clone();
+        let device = principal.device_id.clone();
+        let registered = tokio::task::spawn_blocking(move || {
+            registering
+                .lan
+                .connected(&registering, id, device.as_deref())
+        })
+        .await
+        .unwrap_or(Err(Fault::ShuttingDown));
+        if let Err(fault) = registered {
+            service.hub.detach(id);
+            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+            return;
+        }
+    }
     let abort_write = service.hub.write_abort(id);
     let welcome = Welcome {
         t: WelcomeTag::Welcome,
@@ -303,10 +414,7 @@ pub(crate) async fn connection(
         features: vec![],
         limits: service.limits.clone(),
         principal: principal.clone(),
-        grants: vec![Grant {
-            ops: vec!["*".into()],
-            scope: Scope::All,
-        }],
+        grants: grants(&principal),
         session: None,
     };
     let greeting = serde_json::to_string(&welcome).expect("welcome serializes");
@@ -315,6 +423,11 @@ pub(crate) async fn connection(
         Ok(Ok(()))
     ) {
         service.hub.detach(id);
+        if lan {
+            let leaving = service.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || leaving.lan.disconnected(&leaving, id)).await;
+        }
         return;
     }
 
@@ -435,7 +548,13 @@ pub(crate) async fn connection(
     service.hub.detach(id);
     dispatcher.abort();
     // Detaching terminal streams also shares the renderer and store locks.
-    let _ = tokio::task::spawn_blocking(move || service.pty.disconnect(&service, id)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        service.pty.disconnect(&service, id);
+        if lan {
+            service.lan.disconnected(&service, id);
+        }
+    })
+    .await;
 }
 
 fn service_failure(service: &Service, id: crate::events::ConnectionId) {

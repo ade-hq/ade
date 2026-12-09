@@ -1,5 +1,12 @@
 #!/usr/bin/env node
+// Approves a merge into main of ade-hq/ade only for the reviewed commit whose
+// latest gate check passed on that exact commit, in a GitHub-hosted runner,
+// in a run of this repository's own gate workflow for a push or a manual or
+// scheduled run. A pull request's run does not count: a fork's pull request
+// runs its own copy of the workflow.
 import { execFileSync } from "node:child_process";
+
+const repository = "ade-hq/ade";
 
 function fail(message) {
   console.error(`merge-guard: ${message}`);
@@ -39,7 +46,7 @@ try {
         "api",
         "--paginate",
         "--slurp",
-        `repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100`,
+        `repos/${repository}/commits/${sha}/check-runs?per_page=100`,
       ],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     ),
@@ -57,43 +64,60 @@ const gates = response
   .filter((run) => run.name === "gate");
 gates.sort((a, b) => Number(b.id) - Number(a.id));
 if (!gates.length) fail("no gate check run on exact head");
+function api(endpoint, what) {
+  try {
+    return JSON.parse(
+      execFileSync("gh", ["api", endpoint], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+  } catch {
+    fail(`could not read ${what}`);
+  }
+}
+// The newest gate check whose run is not a pull request's decides.
+let gate;
+let job;
+let run;
+for (const candidate of gates) {
+  if (
+    candidate.app?.slug !== "github-actions" ||
+    !Number.isSafeInteger(candidate.id) ||
+    candidate.id <= 0
+  )
+    fail("gate check is not a GitHub Actions job");
+  job = api(`repos/${repository}/actions/jobs/${candidate.id}`, "gate job");
+  if (!Number.isSafeInteger(job?.run_id) || job.run_id <= 0)
+    fail("gate job has no run");
+  run = api(`repos/${repository}/actions/runs/${job.run_id}`, "gate run");
+  if (run?.event === "pull_request") continue;
+  gate = candidate;
+  break;
+}
+if (!gate) fail("no gate run of this repository on exact head");
 if (
-  gates[0].head_sha !== sha ||
-  gates[0].status !== "completed" ||
-  gates[0].conclusion !== "success"
+  gate.head_sha !== sha ||
+  gate.status !== "completed" ||
+  gate.conclusion !== "success"
 )
   fail("latest gate check is not successful on exact head");
 if (
-  gates[0].app?.slug !== "github-actions" ||
-  !Number.isSafeInteger(gates[0].id) ||
-  gates[0].id <= 0
+  !Array.isArray(job.labels) ||
+  job.labels.length !== 1 ||
+  job.labels[0] !== "ubuntu-24.04" ||
+  job.runner_group_name !== "GitHub Actions" ||
+  typeof job.runner_name !== "string" ||
+  !/^GitHub Actions \d+$/.test(job.runner_name)
 )
-  fail("gate check is not a GitHub Actions job");
-let job;
-try {
-  job = JSON.parse(
-    execFileSync(
-      "gh",
-      ["api", `repos/ade-hq/ade/actions/jobs/${gates[0].id}`],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    ),
-  );
-} catch {
-  fail("could not read gate job");
-}
+  fail("gate job is not on a GitHub-hosted runner");
 if (
-  !Array.isArray(job?.labels) ||
-  !job.labels.includes("self-hosted") ||
-  !job.labels.includes("ade-ci") ||
-  !["ade-ci-01", "ade-ci-02"].includes(job.runner_name) ||
-  typeof job.runner_group_name !== "string" ||
-  !job.runner_group_name ||
-  job.runner_group_name === "GitHub Actions"
+  run.head_sha !== sha ||
+  run.path !== ".github/workflows/gate.yml" ||
+  run.head_repository?.full_name !== repository ||
+  !["push", "workflow_dispatch", "schedule"].includes(run.event)
 )
-  fail("gate job is not on the required self-hosted runner");
+  fail("gate run is not this repository's own gate workflow");
 if (git("status", "--porcelain", "--untracked-files=all"))
   fail("working tree is not clean");
 if (dry) console.log(`git merge --ff-only ${sha}`);

@@ -23,7 +23,7 @@ pub struct RepositoryTurn<'a> {
 
 impl RepositoryQueue {
     #[cfg(test)]
-    pub(super) fn queued(&self, common_dir: &CanonicalPath) -> usize {
+    pub(crate) fn queued(&self, common_dir: &CanonicalPath) -> usize {
         self.waiting
             .lock()
             .unwrap()

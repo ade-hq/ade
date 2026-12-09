@@ -15,7 +15,9 @@ use ade_platform::{
     Containment, Delivery, LaunchSpec, PipedStdio, PlatformError, PtyChild, PtyControl, PtyInput,
     PtyOutput, PtySize, PtySystem, Signal, StopReport, TerminalState, UnitState,
 };
-use suite::harness::{Env, WAIT, bounded, marker_pid, native, wait_marker, wait_until};
+use suite::harness::{
+    Collect, Env, WAIT, bounded, marker_pid, native, size, wait_marker, wait_until,
+};
 
 const SCOPE_RUN: &str = "ADE_LINUX_TEST_CGROUP";
 const NO_PIPES: PipedStdio = PipedStdio {
@@ -26,6 +28,42 @@ const NO_PIPES: PipedStdio = PipedStdio {
 
 crate::pty_tests!(crate::with_write_observation);
 crate::process_tests!(crate::suite::harness::native);
+
+#[test]
+fn cooked_erase_removes_one_utf8_character() {
+    bounded("cooked_erase_removes_one_utf8_character", || {
+        let env = native("cooked_erase_removes_one_utf8_character");
+        let mut spec = env.spec(&[]);
+        spec.program = Path::new("/bin/sh").to_owned();
+        spec.args = [
+            "-ec",
+            "stty icanon -echo erase '^?'; printf 'ready\\n'; \
+             IFS= read -r value; printf '%s' \"$value\" | od -An -tx1",
+        ]
+        .map(Into::into)
+        .into();
+        let sink = Arc::new(Collect::default());
+        let mut child = env
+            .platform
+            .pty
+            .spawn(&spec, size(80, 24), sink.clone())
+            .expect("PTY spawn");
+        assert!(
+            sink.wait_bytes(b"ready", WAIT),
+            "the cooked reader is ready"
+        );
+        let input = "AЖ\u{7f}B\n".as_bytes();
+        assert_eq!(child.input.write(input, WAIT).unwrap(), input.len());
+        assert_eq!(sink.wait_closed(WAIT).as_deref(), Some("eof"));
+        let bytes = sink.snapshot(|state| state.bytes.clone());
+        let output = String::from_utf8(bytes).expect("the hex output is UTF-8");
+        assert_eq!(
+            output.split_whitespace().collect::<Vec<_>>(),
+            ["ready", "41", "42"],
+            "Backspace must erase both bytes of Ж"
+        );
+    });
+}
 
 #[test]
 fn cgroup_contract() {

@@ -2,6 +2,7 @@ mod ci;
 pub mod events;
 pub mod git;
 pub mod ipc;
+mod lan;
 pub mod projects;
 pub mod pty;
 pub mod store;

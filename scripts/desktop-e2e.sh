@@ -4,7 +4,15 @@
 # starts the core under a test root (`root_override`, `instance_suffix`), then runs the window:
 # under headless Weston's kiosk shell at 1440x900 and 390x844, with screenshots, or under Xvfb at
 # the default size without them. The checks run inside the window (ui/e2e/desktop/real-core.js)
-# and print `ADE_E2E pass|fail <check>`; any failure fails this script.
+# and print `ADE_E2E pass|fail <check>`; any failure fails this script. A last window run turns on
+# browser access on the home network (ADE-26) while Playwright's Chromium, started beside it as a
+# second device (ui/e2e-lan), pairs with the code the window shows and is disconnected again.
+#
+# Each window starts with a system locale and no saved language choice (ADE-19): the Russian
+# scenario with LANG=ru_RU.UTF-8, then a short English run with LANG=th_TH.UTF-8, a language ADE
+# has no catalog for, at 390x844, and a short run at 760x600 with Russian messages and an English
+# LC_CTYPE, which WebKit's own language follows, so only the locale the desktop passes makes that
+# window Russian. The two locale runs read nothing the others made and run after a failure too.
 #
 # ADE_E2E_BREAK=<patch> applies one deliberate break to the source tree for this run and reverts
 # it afterwards, to show a check going red.
@@ -12,6 +20,14 @@ set -euo pipefail
 
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+# The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
+# XDG directories set below would hide from it.
+browser_env=(-u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME
+  -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "HOME=$HOME" "PATH=$PATH")
+for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR \
+  DBUS_SESSION_BUS_ADDRESS; do
+  [[ -z ${!name:-} ]] || browser_env+=("$name=${!name}")
+done
 out="$repo/artifacts/desktop-e2e"
 rm -rf -- "$out"
 mkdir -p "$out"
@@ -52,6 +68,8 @@ projects="$home/project"
 suffix="e2e$$"
 core_pid=
 weston_pid=
+browser_pid=
+fixture_pid=
 
 stop_weston() {
   if [[ -n $weston_pid ]]; then
@@ -63,6 +81,14 @@ stop_weston() {
 
 cleanup() {
   stop_weston
+  if [[ -n $fixture_pid ]]; then
+    kill "$fixture_pid" 2>/dev/null || true
+    wait "$fixture_pid" 2>/dev/null || true
+  fi
+  if [[ -n $browser_pid ]]; then
+    kill "$browser_pid" 2>/dev/null || true
+    wait "$browser_pid" 2>/dev/null || true
+  fi
   if [[ -n $core_pid ]]; then
     # The core's ordered stop takes at most 35 s (platform.md 3.2).
     kill -TERM "$core_pid" 2>/dev/null || true
@@ -89,6 +115,8 @@ for name in alpha beta; do
   git -C "$projects/$name" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
     commit -q --allow-empty -m "Start $name"
 done
+# Both the ADE-created and external worktrees share this repository-local ignore rule.
+printf '.env\n' >"$projects/alpha/.git/info/exclude"
 # Replay GitHub responses at the CLI boundary. Alpha checks out main and has a
 # different default branch, with recorded workflow runs for both branches.
 default_branch=team/ci-overview
@@ -125,6 +153,36 @@ export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$work/cache"
   XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 install -d -m 0700 "$XDG_RUNTIME_DIR"
 
+# Keep the agent fixture on the scratch core's PATH without using a real account.
+cat >"$home/bin/claude" <<'EOF'
+#!/bin/sh
+printf 'ADE18-CLAUDE-%s-%s\n' "${PWD##*/}" "$ADE_GENERATION"
+remembered=
+while IFS= read -r line; do
+  case "$line" in
+    remember) remembered=yes; printf 'ADE18-REMEMBERED\n' ;;
+    prove) printf 'ADE18-SAME-%s\n' "$remembered" ;;
+    capture-enter)
+      saved=$(stty -g)
+      stty raw -echo
+      printf 'ADE36-claude-enter-ready\r\n'
+      bytes=$(timeout --foreground 3s dd bs=1 count=2 status=none | od -An -v -tx1)
+      stty "$saved"
+      printf 'ADE36-claude-enter:%s:end\n' "$bytes"
+      ;;
+    exit) exit 0 ;;
+  esac
+done
+EOF
+# Codex resolves on PATH but fails before starting. Record the system opener's URL
+# instead of sending the test runner to the vendor's site.
+printf '#!%s\n' "$work/missing-interpreter" >"$home/bin/codex"
+cat >"$home/bin/xdg-open" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
+EOF
+chmod +x "$home/bin/claude" "$home/bin/codex" "$home/bin/xdg-open"
+
 "$core" --service --test-loopback "$root/port.json" --test-origin http://127.0.0.1 \
   --test-root "$root" --test-instance "$suffix" >"$out/core-stdout.log" 2>&1 &
 core_pid=$!
@@ -143,6 +201,21 @@ export ADE_E2E_ROOT="$root" ADE_E2E_INSTANCE="$suffix" ADE_E2E_OUT="$out" \
   ADE_E2E_SCRIPT="$repo/ui/e2e/desktop/real-core.js"
 status=0
 
+# The locale each window starts with; nothing else from the runner's locale reaches it.
+russian=(-u LANGUAGE -u LC_ALL -u LC_MESSAGES -u LC_CTYPE LANG=ru_RU.UTF-8)
+other=(-u LANGUAGE -u LC_ALL -u LC_MESSAGES -u LC_CTYPE LANG=th_TH.UTF-8)
+messages=(-u LANGUAGE -u LC_ALL -u LC_CTYPE LANG=en_US.UTF-8 LC_MESSAGES=ru_RU.UTF-8)
+english="$work/english.js"
+{
+  printf '%s\n' 'globalThis.ADE_E2E_LANGUAGE = "en";'
+  cat "$ADE_E2E_SCRIPT"
+} >"$english"
+messages_scenario="$work/messages.js"
+{
+  printf '%s\n' 'globalThis.ADE_E2E_MESSAGES = true;'
+  cat "$ADE_E2E_SCRIPT"
+} >"$messages_scenario"
+
 # One window run; the scenario reports through stdout.
 window() {
   local log=$1 run=0 started=$SECONDS
@@ -159,6 +232,61 @@ window() {
   fi
 }
 
+check_install_link() {
+  ((status == 0)) || return 0
+  for ((i = 0; i < 30; i++)); do
+    if [[ -s $out/browser-open.log ]]; then break; fi
+    sleep 0.1
+  done
+  if [[ -f $out/browser-open.log ]] &&
+    [[ $(<"$out/browser-open.log") == https://learn.chatgpt.com/docs/codex/cli ]]; then
+    echo 'pass: the installation link reached the system URL opener'
+  else
+    echo 'FAIL: the installation link did not reach the system URL opener' >&2
+    status=1
+  fi
+}
+
+# The wide window requests these changes after the core reports each new
+# checkout ready. The notes keep filesystem setup out of terminal rendering.
+wait_for_fixture_request() {
+  local note=$1
+  for ((i = 0; i < 1200; i++)); do
+    [[ -f $out/lan/$note ]] && return 0
+    sleep 0.1
+  done
+  echo "Timed out waiting for the window's $note request" >&2
+  return 1
+}
+
+worktree_fixtures() {
+  local checkout="$projects/.worktrees/alpha/e2e-task"
+  wait_for_fixture_request ade37-add-ignored
+  printf 'ignored fixture\n' >"$checkout/.env"
+  git -C "$checkout" check-ignore -q -- .env
+  printf 'ok\n' >"$out/lan/ade37-ignored"
+
+  wait_for_fixture_request ade37-advance
+  git -C "$checkout" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
+    commit --allow-empty -qm 'Advance the test branch'
+  # Let the core remove the checkout with either checkbox choice. The branch
+  # has advanced from its creation base and is now part of the default branch.
+  git -C "$projects/alpha" branch -f "$default_branch" e2e-task
+  printf 'ok\n' >"$out/lan/ade37-advanced"
+}
+
+finish_worktree_fixtures() {
+  if ((status != 0)); then
+    kill "$fixture_pid" 2>/dev/null || true
+  fi
+  if ! wait "$fixture_pid" && ((status == 0)); then
+    echo "Worktree fixture setup failed" >&2
+    tail -n 20 "$out/worktree-fixtures.log" >&2
+    status=1
+  fi
+  fixture_pid=
+}
+
 # Headless Weston with the kiosk shell: the window fills the output, so the output size is the
 # window size, and --debug lets weston-screenshooter capture it.
 start_weston() {
@@ -166,7 +294,7 @@ start_weston() {
   for shell in kiosk kiosk-shell.so; do
     weston --backend=headless --renderer=pixman --shell="$shell" --socket="$socket" \
       --width="$width" --height="$height" --no-config --idle-time=0 --debug \
-      >"$out/weston-$width.log" 2>&1 &
+      >"$out/weston-${socket#ade-e2e-}.log" 2>&1 &
     weston_pid=$!
     for ((i = 0; i < 50; i++)); do
       [[ ! -S $XDG_RUNTIME_DIR/$socket ]] || return 0
@@ -178,34 +306,117 @@ start_weston() {
   return 1
 }
 
+# The LAN run: the window's part is real-core.js with ADE_E2E_LAN, the browser's ui/e2e-lan. They
+# meet through notes in $out/lan, and each bounds its own waits.
+lan_script="$work/lan.js"
+{
+  printf '%s\n' 'globalThis.ADE_E2E_LAN = true;'
+  cat "$ADE_E2E_SCRIPT"
+} >"$lan_script"
+
+start_browser() {
+  mkdir -p "$out/lan"
+  # Always the pinned Playwright container, whatever the calling job sets: the host network it
+  # needs exists only on that path, and the desktop job does not set ADE_PLAYWRIGHT_CONTAINER.
+  env "${browser_env[@]}" ADE_PLAYWRIGHT_CONTAINER=1 ADE_PLAYWRIGHT_NETWORK=host \
+    ADE_PLAYWRIGHT_CONFIG=ui/e2e-lan/playwright.config.ts \
+    timeout --kill-after=10s 270s bash scripts/browser-e2e.sh >"$out/lan-browser.log" 2>&1 &
+  browser_pid=$!
+}
+
+finish_browser() {
+  local run=0
+  # After a failure the window never writes the notes the browser waits for: stop it instead.
+  if ((status != 0)); then
+    kill "$browser_pid" 2>/dev/null || true
+  fi
+  wait "$browser_pid" || run=$?
+  browser_pid=
+  grep -E '(passed|failed|flaky)' "$out/lan-browser.log" || true
+  if ((run != 0)); then
+    echo "LAN browser run ended with exit $run; see $out/lan-browser.log" >&2
+    tail -n 40 "$out/lan-browser.log" >&2
+    status=1
+  fi
+}
+
+# The browser starts now, beside the first window runs, so that its container and Chromium are up
+# by the time the LAN run's window shows the code it waits for.
+start_browser
+worktree_fixtures >"$out/worktree-fixtures.log" 2>&1 &
+fixture_pid=$!
+
 if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
   start_weston 1440 900 ade-e2e-wide; then
   echo "Desktop e2e at 1440x900 under headless Weston"
   ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" window "$out/desktop-1440.log" \
-    env -u DISPLAY WAYLAND_DISPLAY=ade-e2e-wide GDK_BACKEND=wayland "$desktop"
+    env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-wide GDK_BACKEND=wayland "$desktop"
+  finish_worktree_fixtures
+  check_install_link
   stop_weston
   # The phone run reads what the wide run made; after a failure it would only fail again.
   # Before it, Git adds a checkout outside ADE and outside the projects folder: the phone run
   # checks that opening the Worktree tab finds it (worktree.list) and removes it as external.
   if ((status == 0)); then
     git -C "$projects/alpha" worktree add -q -b outside "$work/elsewhere/outside" HEAD
+    printf 'ignored fixture\n' >"$work/elsewhere/outside/.env"
   fi
   if ((status != 0)); then
     echo "Skipping the 390x844 run after the 1440x900 failure"
   elif start_weston 390 844 ade-e2e-phone; then
     echo "Desktop e2e at 390x844 under headless Weston"
     ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" window "$out/desktop-390.log" \
-      env -u DISPLAY WAYLAND_DISPLAY=ade-e2e-phone GDK_BACKEND=wayland "$desktop"
+      env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-phone GDK_BACKEND=wayland "$desktop"
     stop_weston
   else
     echo "Weston did not start at 390x844" >&2
+    status=1
+  fi
+  if start_weston 390 844 ade-e2e-english; then
+    echo "Desktop e2e in English at 390x844 under headless Weston"
+    ADE_E2E_SCRIPT="$english" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/desktop-390-en.log" \
+      env -u DISPLAY "${other[@]}" WAYLAND_DISPLAY=ade-e2e-english GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start at 390x844" >&2
+    status=1
+  fi
+  if start_weston 760 600 ade-e2e-messages; then
+    echo "Desktop e2e with Russian messages and an English LC_CTYPE at 760x600 under headless Weston"
+    ADE_E2E_SCRIPT="$messages_scenario" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/desktop-760-messages.log" \
+      env -u DISPLAY "${messages[@]}" WAYLAND_DISPLAY=ade-e2e-messages GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start at 760x600" >&2
+    status=1
+  fi
+  if ((status != 0)); then
+    echo "Skipping the LAN run after an earlier failure"
+  elif start_weston 1440 900 ade-e2e-lan; then
+    echo "Desktop e2e LAN run at 1440x900 under headless Weston"
+    ADE_E2E_SCRIPT="$lan_script" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/desktop-lan.log" \
+      env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-lan GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start for the LAN run" >&2
     status=1
   fi
 else
   echo "Headless Weston unavailable; desktop e2e under Xvfb without screenshots"
   window "$out/desktop-xvfb.log" \
     xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
-    env -u WAYLAND_DISPLAY GDK_BACKEND=x11 "$desktop"
+    env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+  finish_worktree_fixtures
+  check_install_link
+  ADE_E2E_SCRIPT="$english" window "$out/desktop-xvfb-en.log" \
+    xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
+    env -u WAYLAND_DISPLAY "${other[@]}" GDK_BACKEND=x11 "$desktop"
+  ADE_E2E_SCRIPT="$messages_scenario" window "$out/desktop-xvfb-messages.log" \
+    xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
+    env -u WAYLAND_DISPLAY "${messages[@]}" GDK_BACKEND=x11 "$desktop"
   if ((status == 0)); then
     reopen="$work/reopen.js"
     {
@@ -214,7 +425,13 @@ else
     } >"$reopen"
     ADE_E2E_SCRIPT="$reopen" window "$out/desktop-xvfb-reopened.log" \
       xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
-      env -u WAYLAND_DISPLAY GDK_BACKEND=x11 "$desktop"
+      env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+  fi
+  if ((status == 0)); then
+    ADE_E2E_SCRIPT="$lan_script" window "$out/desktop-xvfb-lan.log" \
+      xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
+      env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
   fi
 fi
+finish_browser
 exit "$status"

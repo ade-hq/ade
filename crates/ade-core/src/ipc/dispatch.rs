@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Fault, error, internal, not_found, object, receipts};
+use super::{Fault, error, granted, internal, not_found, object, receipts};
 use crate::{
     events::{ConnectionId, response_failure},
     git,
@@ -240,13 +240,18 @@ impl Service {
             }
             _ => {}
         }
-        if principal.kind != PrincipalKind::Owner {
+        if !granted(principal, op) {
             return Err(error(
                 ErrorCode::PermissionDenied,
-                "The operation requires the S1 owner grant",
+                "The connection's grants do not name this operation",
                 false,
                 json!({"op": op}),
             ));
+        }
+        // A request its device sent before a revoke gets no further (core IPC §4.7); the effects
+        // below pass the fence again as they take place.
+        if self.lan.fence.pass(principal).is_err() {
+            return Err(Fault::CapabilityRevoked.into_error());
         }
 
         let result =
@@ -295,7 +300,7 @@ impl Service {
                         .contains(&Topic::Machine)
                         .then(|| self.machine_load.lock().expect("machine load poisoned"));
                     if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
-                        snapshot.machine_load = Some(**machine);
+                        snapshot.machine_load = Some((**machine).clone());
                     }
                     self.subscribe_at_core_cut(connection, id, &call.args, |state| {
                         if let Some(snapshot) = &mut snapshot
@@ -349,8 +354,17 @@ impl Service {
                     return Ok(Execution::Replied);
                 }
                 Request::TerminalInput(call) => {
-                    return self.pty.input(connection, &call.args).map(Execution::Input);
+                    return self
+                        .pty
+                        .input(connection, &call.args, &self.lan.fence, principal)
+                        .map(Execution::Input);
                 }
+                Request::LanStatus(_) => object(self.lan.status()),
+                Request::LanConfigure(call) => object(self.lan.configure(self, call.args)?),
+                Request::LanPairingCode(_) => object(self.lan.pairing_code()?),
+                Request::DeviceList(_) => object(self.lan.devices()),
+                Request::DeviceRevoke(call) => object(self.lan.revoke(self, &call.args.device_id)?),
+                Request::DevicePair(call) => object(self.lan.pair(self, &call.args)?),
                 request => {
                     let store = self.store_handle().ok_or_else(internal)?;
                     let receipt = if let Some(op_id) = op_id {
@@ -364,7 +378,14 @@ impl Service {
                     } else {
                         None
                     };
-                    dispatch_module(self, &store, connection, request, receipt.as_ref())?
+                    dispatch_module(
+                        self,
+                        &store,
+                        connection,
+                        principal,
+                        request,
+                        receipt.as_ref(),
+                    )?
                 }
             };
         Ok(Execution::Reply(result))
@@ -422,12 +443,17 @@ fn dispatch_module(
     service: &Arc<Service>,
     store: &Arc<Mutex<Store>>,
     connection: ConnectionId,
+    principal: &Principal,
     request: &Request,
     receipt: Option<&receipts::Receipt>,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     match request {
         Request::WorktreeList(call) => service.with_git_context(store, |context| {
-            git_response(git::list_worktrees(context, call.args.clone()))
+            git_response(if matches!(principal.kind, PrincipalKind::Phone) {
+                git::read_worktrees(context, call.args.clone())
+            } else {
+                git::list_worktrees(context, call.args.clone())
+            })
         }),
         Request::WorktreeCreate(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
@@ -483,10 +509,16 @@ fn dispatch_module(
             .map(object),
         Request::TerminalResize(call) => service
             .pty
-            .resize(service, store, connection, &call.args)
+            .resize(service, store, connection, &call.args, principal)
             .map(object),
-        Request::TerminalSignal(call) => service.pty.signal(connection, &call.args).map(object),
-        Request::TerminalRename(call) => service.pty.rename(service, store, &call.args).map(object),
+        Request::TerminalSignal(call) => service
+            .pty
+            .signal(connection, &call.args, &service.lan.fence, principal)
+            .map(object),
+        Request::TerminalRename(call) => service
+            .pty
+            .rename(service, store, &call.args, principal)
+            .map(object),
         _ => Err(internal()),
     }
 }

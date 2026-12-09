@@ -203,6 +203,7 @@
 
 .project-terminals {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
   gap: var(--space-2);
   margin-block-start: var(--space-5);
@@ -211,6 +212,12 @@
 .project-terminals h4 {
   margin: 0;
   font-size: var(--text-md);
+}
+
+.project-agent-launch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
 }
 
 .project-terminal-actions {
@@ -222,6 +229,7 @@
 
 .project-terminal-actions select {
   min-block-size: var(--touch-target);
+  min-inline-size: 0;
   max-inline-size: 100%;
   padding-inline: var(--space-2);
   border: 1px solid var(--border);
@@ -267,6 +275,33 @@
   flex: 1 1 100%;
   margin: 0;
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.core-worktree > .core-confirm {
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.core-ignored-files {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  max-block-size: 8rem;
+  margin: 0;
+  padding-inline-start: var(--space-6);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.core-confirm-branch {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 

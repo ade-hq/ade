@@ -1,11 +1,22 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use crate::{CpuCounters, MachineCounters, MachineLoadSource, PlatformError};
+use crate::portable::names::DESKTOP_EXE;
+use crate::{
+    BootId, Containment, CpuCounters, MachineCounters, MachineLoadSource, PlatformError,
+    ProcessCounters, ProcessSample, ProcessTicks, RecordedTree,
+};
+
+use super::{
+    cgroup::Cgroup,
+    process::{ProcStat, Tree, proc_snapshot_at, session_members},
+};
 
 pub(super) struct LinuxMachineLoad;
 
@@ -29,6 +40,151 @@ impl MachineLoadSource for LinuxMachineLoad {
             load_1m_hundredths,
         })
     }
+
+    fn read_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        // SAFETY: sysconf takes a constant and does not access caller memory.
+        let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page_bytes = u64::try_from(page_bytes)
+            .map_err(|_| PlatformError::io("read process page size", io::Error::last_os_error()))?;
+        let desktop_exe = std::env::current_exe()
+            .ok()
+            .map(|core| core.with_file_name(DESKTOP_EXE));
+        read_processes(
+            Path::new("/proc"),
+            boot,
+            trees,
+            previous,
+            page_bytes,
+            std::process::id(),
+            desktop_exe.as_deref(),
+        )
+    }
+}
+
+fn read_processes(
+    proc_root: &Path,
+    boot: &BootId,
+    trees: &[RecordedTree],
+    previous: Option<&ProcessTicks>,
+    page_bytes: u64,
+    core_pid: u32,
+    desktop_exe: Option<&Path>,
+) -> Result<ProcessSample, PlatformError> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (stats, complete) = proc_snapshot_at(proc_root, deadline);
+    if !complete {
+        return Err(incomplete_snapshot());
+    }
+    let mut recorded = HashMap::new();
+    let exact_for = |tree: &RecordedTree| -> HashSet<u32> {
+        std::iter::once(&tree.root)
+            .chain(&tree.members)
+            .filter(|identity| {
+                identity.boot == boot.as_str()
+                    && stats.get(&identity.pid).is_some_and(|stat| {
+                        stat.alive && identity.started.parse() == Ok(stat.start)
+                    })
+            })
+            .map(|identity| identity.pid)
+            .collect()
+    };
+    let exact: Vec<_> = trees.iter().map(exact_for).collect();
+    // Recorded identities take precedence over inferred membership. A process can
+    // contribute to only one terminal even if records overlap.
+    for (index, exact) in exact.iter().enumerate() {
+        for pid in exact {
+            recorded.entry(*pid).or_insert(index);
+        }
+    }
+    let mut owners = recorded.clone();
+    for (index, (tree, mut exact)) in trees.iter().zip(exact).enumerate() {
+        if Instant::now() >= deadline {
+            return Err(incomplete_snapshot());
+        }
+        if tree.root.boot != boot.as_str() {
+            continue;
+        }
+        let Ok(start) = tree.root.started.parse::<u64>() else {
+            continue;
+        };
+        exact.retain(|pid| recorded.get(pid) == Some(&index));
+        match &tree.containment {
+            Containment::Session { sid, .. }
+                if !exact.is_empty() && stats.get(sid).is_none_or(|stat| stat.start == start) =>
+            {
+                for stat in session_members(&stats, *sid, start, exact, |pid| {
+                    recorded.get(&pid).is_none_or(|owner| *owner == index)
+                }) {
+                    owners.entry(stat.pid).or_insert(index);
+                }
+            }
+            Containment::Cgroup { path } => {
+                if let Some(path) = Cgroup::path_for_record(path) {
+                    for member in Tree::cgroup_members(&path, deadline).0 {
+                        if stats
+                            .get(&member.pid)
+                            .is_some_and(|stat| stat.start == member.start && stat.start >= start)
+                        {
+                            owners.entry(member.pid).or_insert(index);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(incomplete_snapshot());
+    }
+
+    let mut sample = ProcessSample {
+        ticks: ProcessTicks::with_capacity(stats.len()),
+        trees: trees.iter().map(|_| ProcessCounters::default()).collect(),
+        adehq: ProcessCounters::default(),
+        other: ProcessCounters::default(),
+    };
+    for stat in stats.into_values().filter(|stat| stat.alive) {
+        let key = (stat.pid, stat.start);
+        let cpu_ticks = previous
+            .and_then(|before| before.get(&key))
+            .map_or(0, |before| stat.cpu_ticks.saturating_sub(*before));
+        sample.ticks.insert(key, stat.cpu_ticks);
+        let load = if stat.pid == core_pid
+            || desktop_exe.is_some_and(|exe| is_desktop(proc_root, &stat, exe))
+        {
+            &mut sample.adehq
+        } else if let Some(index) = owners.get(&stat.pid) {
+            &mut sample.trees[*index]
+        } else {
+            &mut sample.other
+        };
+        *load += ProcessCounters {
+            cpu_ticks,
+            rss_bytes: stat.rss_pages.saturating_mul(page_bytes),
+            count: 1,
+        };
+    }
+    Ok(sample)
+}
+
+fn is_desktop(proc_root: &Path, stat: &ProcStat, desktop_exe: &Path) -> bool {
+    stat.desktop_candidate
+        && fs::read_link(proc_root.join(stat.pid.to_string()).join("exe"))
+            .is_ok_and(|exe| exe == desktop_exe)
+        && ProcStat::read_at(proc_root, stat.pid)
+            .is_ok_and(|current| current.alive && current.start == stat.start)
+}
+
+fn incomplete_snapshot() -> PlatformError {
+    PlatformError::io(
+        "read process load",
+        io::Error::other("incomplete process snapshot"),
+    )
 }
 
 fn proc_file(path: &'static str) -> Result<String, PlatformError> {
@@ -90,6 +246,8 @@ fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ProcessIdentity;
+    use std::path::PathBuf;
 
     #[test]
     fn proc_counters_use_available_memory_and_cpu_deltas() {
@@ -103,5 +261,170 @@ mod tests {
         assert_eq!((used, total, load_1m), (10_240_000, 16_384_000, 107));
         assert_eq!(next.percent_since(&next), None);
         assert!(parse_proc("cpu 0", meminfo, load).is_none());
+    }
+
+    struct ProcFixture(PathBuf);
+
+    impl ProcFixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("ade-process-load-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, stats: &[(u32, &str)]) {
+            for (pid, fields) in stats {
+                // Linux permits arbitrary bytes inside the parenthesized command name.
+                self.write_process(*pid, b"fixture)\n\xff", fields);
+            }
+        }
+
+        fn write_process(&self, pid: u32, comm: &[u8], fields: &str) -> PathBuf {
+            let path = self.0.join(pid.to_string());
+            fs::create_dir_all(&path).unwrap();
+            let mut stat = format!("{pid} (").into_bytes();
+            stat.extend_from_slice(comm);
+            stat.extend_from_slice(b") ");
+            stat.extend_from_slice(fields.as_bytes());
+            fs::write(path.join("stat"), stat).unwrap();
+            path
+        }
+    }
+
+    impl Drop for ProcFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn recorded_proc_trees_sum_cpu_deltas_and_rss_without_pid_reuse() {
+        let proc = ProcFixture::new();
+        // Fields from state through rss. Child CPU fields stay nonzero to catch
+        // accidentally adding waited-for children to the process's own CPU.
+        proc.write(&[
+            (
+                100,
+                "S 1 100 100 0 0 0 0 0 0 0 15 5 90 100 0 0 1 0 10 10000 10",
+            ),
+            (
+                101,
+                "R 100 101 100 0 0 0 0 0 0 0 60 20 90 100 0 0 1 0 11 10000 20",
+            ),
+            (
+                102,
+                "R 101 102 102 0 0 0 0 0 0 0 30 10 90 100 0 0 1 0 12 10000 30",
+            ),
+            (
+                104,
+                "S 1 104 104 0 0 0 0 0 0 0 12 3 90 100 0 0 1 0 14 10000 4",
+            ),
+            (
+                105,
+                "R 104 105 105 0 0 0 0 0 0 0 9 2 90 100 0 0 1 0 15 10000 5",
+            ),
+            (
+                106,
+                "S 101 106 106 0 0 0 0 0 0 0 11 4 90 100 0 0 1 0 22 10000 6",
+            ),
+            (
+                107,
+                "R 106 107 107 0 0 0 0 0 0 0 20 5 90 100 0 0 1 0 23 10000 7",
+            ),
+            (
+                200,
+                "R 1 200 200 0 0 0 0 0 0 0 50 10 90 100 0 0 1 0 20 10000 40",
+            ),
+            (
+                300,
+                "R 1 300 300 0 0 0 0 0 0 0 15 5 90 100 0 0 1 0 30 10000 50",
+            ),
+            (
+                301,
+                "S 1 301 301 0 0 0 0 0 0 0 20 4 90 100 0 0 1 0 31 10000 7",
+            ),
+            (
+                400,
+                "R 1 400 400 0 0 0 0 0 0 0 50 20 90 100 0 0 1 0 40 10000 60",
+            ),
+            (
+                401,
+                "Z 400 401 400 0 0 0 0 0 0 0 1 2 90 100 0 0 1 0 41 10000 70",
+            ),
+            (
+                402,
+                "S 1 402 402 0 0 0 0 0 0 0 7 1 90 100 0 0 1 0 42 10000 2",
+            ),
+            (
+                403,
+                "S 400 400 400 0 0 0 0 0 0 0 7 1 90 100 0 0 1 0 43 10000 3",
+            ),
+        ]);
+        let desktop_exe = Path::new("/opt/ade/ade-desktop");
+        let desktop = proc.write_process(
+            302,
+            DESKTOP_EXE.as_bytes(),
+            "S 1 302 302 0 0 0 0 0 0 0 30 10 90 100 0 0 1 0 32 10000 9",
+        );
+        std::os::unix::fs::symlink(desktop_exe, desktop.join("exe")).unwrap();
+        let unrelated = proc.write_process(
+            303,
+            DESKTOP_EXE.as_bytes(),
+            "S 1 303 303 0 0 0 0 0 0 0 3 1 90 100 0 0 1 0 33 10000 3",
+        );
+        std::os::unix::fs::symlink("/home/user/bin/ade-desktop", unrelated.join("exe")).unwrap();
+        let boot = BootId::parse("fixture-boot");
+        let identity = |pid, start: u64| ProcessIdentity {
+            pid,
+            started: start.to_string(),
+            boot: boot.as_str().into(),
+        };
+        let record = |pid: u32, start, members| RecordedTree {
+            tag: pid.to_string(),
+            root: identity(pid, start),
+            containment: Containment::Session {
+                sid: pid,
+                tty: None,
+            },
+            members,
+        };
+        let trees = [
+            record(100, 10, vec![identity(104, 14)]),
+            record(200, 20, vec![identity(104, 14), identity(106, 22)]),
+            record(400, 39, vec![identity(402, 42)]),
+        ];
+        let previous = ProcessTicks::from([
+            ((100, 10), 10),
+            ((101, 11), 40),
+            ((102, 12), 10),
+            ((104, 14), 10),
+            ((105, 15), 1),
+            ((106, 22), 5),
+            ((107, 23), 5),
+            ((200, 20), 30),
+            ((300, 30), 10),
+            ((301, 31), 4),
+            ((302, 32), 10),
+            ((400, 39), 2),
+        ]);
+        let next = read_processes(
+            &proc.0,
+            &boot,
+            &trees,
+            Some(&previous),
+            4096,
+            301,
+            Some(desktop_exe),
+        )
+        .unwrap();
+        let load = |row: &ProcessCounters| (row.count, row.cpu_ticks, row.rss_bytes);
+        assert_eq!(load(&next.trees[0]), (5, 95, 69 * 4096));
+        assert_eq!(load(&next.trees[1]), (3, 60, 53 * 4096));
+        assert_eq!(load(&next.trees[2]), (1, 0, 2 * 4096));
+        assert_eq!(load(&next.adehq), (2, 50, 16 * 4096));
+        assert_eq!(load(&next.other), (4, 10, 116 * 4096));
+        assert_eq!(next.ticks.get(&(400, 40)), Some(&70));
+        assert!(!next.ticks.contains_key(&(401, 41)));
     }
 }

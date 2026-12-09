@@ -266,50 +266,62 @@ function checkProduct() {
   }
 }
 
-// Every job runs on our own machines, so a pull request from a fork must run
-// nothing. The other triggers that can run a fork's code with this
-// repository's rights (pull_request_target, workflow_run, comments) are
-// refused, and each job's `if` is evaluated against fork pull requests: it
-// must come out false. A runner-side hook (scripts/ci-vm/runner.sh) refuses
-// the same events, since a fork's pull request can edit this file.
-// Workflows run for pushes to branches and for pull requests, nothing else:
-// no tag pushes, manual runs, schedules or fork-facing events.
-const allowedTriggers = new Set(["push", "pull_request"]);
+// Workflows run in ade-hq/ade on GitHub-hosted runners only. No job names a
+// runner of ours, a runner group or a secret; tokens are read-only; actions are
+// GitHub's own, pinned by commit, and container images by digest. Each job's
+// `if` is evaluated for events in other repositories (a fork's pushes, a
+// private copy of this tree) and must come out false there, so a copy runs
+// nothing and spends nothing.
+//
+// A fork's pull request can edit these files, so these rules alone do not keep
+// it away from a machine or a secret: the repository's settings do. No
+// self-hosted runner is available to the repository, an outside contributor's
+// run waits for a maintainer's approval, and GitHub gives a fork's pull request
+// a read-only token and no secrets. `pull_request_target`, `workflow_run` and
+// comment triggers, which would run with this repository's rights, are refused.
+const ownRepository = "ade-hq/ade";
+const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "macos-15"]);
+const allowedTriggers = new Set([
+  "push",
+  "pull_request",
+  "schedule",
+  "workflow_dispatch",
+]);
 
-function forkPullRequest(headRepo) {
+function eventIn(repository, eventName, pullRequest = {}) {
   return {
     github: {
-      event_name: "pull_request",
-      repository: "owner/ade",
-      ref: "refs/pull/7/merge",
-      event: {
-        pull_request: {
-          head: { repo: headRepo },
-          base: { repo: { full_name: "owner/ade" } },
-        },
-      },
+      event_name: eventName,
+      repository,
+      ref: "refs/heads/main",
+      event: eventName === "pull_request" ? { pull_request: pullRequest } : {},
     },
+    needs: {},
   };
 }
-const forkEvents = [
-  ["a fork's pull request", forkPullRequest({ full_name: "someone/ade" })],
-  ["a pull request from a deleted fork", forkPullRequest(null)],
-];
-const ownEvents = [
+const forkPullRequest = {
+  head: { repo: { full_name: "someone/ade" } },
+  base: { repo: { full_name: ownRepository } },
+};
+const elsewhere = [
+  ["a push in a fork", eventIn("someone/ade", "push")],
+  ["a push in a private copy", eventIn("owner/ade-private", "push")],
+  ["a schedule in a fork", eventIn("someone/ade", "schedule")],
+  ["a manual run in a fork", eventIn("someone/ade", "workflow_dispatch")],
   [
-    "a pull request from this repository",
-    forkPullRequest({ full_name: "Owner/ADE" }),
+    "a pull request inside a fork",
+    eventIn("someone/ade", "pull_request", {
+      head: { repo: { full_name: "someone/ade" } },
+      base: { repo: { full_name: "someone/ade" } },
+    }),
   ],
+];
+const here = [
+  ["a push", eventIn(ownRepository, "push")],
+  ["a schedule", eventIn(ownRepository, "schedule")],
   [
-    "a push",
-    {
-      github: {
-        event_name: "push",
-        repository: "owner/ade",
-        ref: "refs/heads/main",
-        event: {},
-      },
-    },
+    "a fork's pull request",
+    eventIn(ownRepository, "pull_request", forkPullRequest),
   ],
 ];
 
@@ -449,19 +461,28 @@ function runsFor(condition, context) {
   return evaluate(source, context);
 }
 
-// The guard's own fixtures: if the evaluator stops telling a fork from this
-// repository, the policy fails before it judges any workflow.
+// The guard's own fixtures: if the evaluator stops telling this repository
+// from a copy, the policy fails before it judges any workflow.
 function checkGuardFixtures() {
-  const guard =
-    "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
+  const guard = `github.repository == '${ownRepository}'`;
   const self = "scripts/check-policy.mjs";
-  for (const [event, context] of forkEvents) {
-    if (runsFor(guard, context)) fail(self, `the fork guard runs on ${event}`);
+  for (const [event, context] of elsewhere) {
+    if (runsFor(guard, context)) fail(self, `the guard runs on ${event}`);
     if (!runsFor(undefined, context))
       fail(self, `a job without if skips ${event}`);
   }
-  for (const [event, context] of ownEvents)
-    if (!runsFor(guard, context)) fail(self, `the fork guard skips ${event}`);
+  for (const [event, context] of here)
+    if (!runsFor(guard, context)) fail(self, `the guard skips ${event}`);
+  for (const [condition, names] of [
+    [guard, true],
+    [`${"$"}{{ always() && ${guard} }}`, true],
+    [`(${guard}) && needs.plan.outputs.lane == 'full'`, false],
+    [`${guard} || needs.plan.outputs.lane == 'full'`, false],
+    ["needs.plan.outputs.lane == 'full'", false],
+    [`${guard} && needs.plan.result == 'success'`, true],
+  ])
+    if (namesRepository(condition) !== names)
+      fail(self, `the repository rule misreads ${condition}`);
 }
 
 function checkTriggers(file, on) {
@@ -478,7 +499,7 @@ function checkTriggers(file, on) {
     if (!allowedTriggers.has(trigger))
       fail(
         file,
-        `trigger ${trigger} is not a push to a branch or a pull request`,
+        `trigger ${trigger} is not a push to a branch, a pull request, a schedule or a manual run`,
       );
   if (!triggers.includes("push")) return;
   // Without a branches filter a push trigger also fires for every tag push.
@@ -494,8 +515,55 @@ function checkTriggers(file, on) {
     fail(file, "push must name its branches and no tags");
 }
 
-function checkForkGuard(file, name, condition) {
-  for (const [event, context] of forkEvents) {
+// Read or none for every scope; the workflow must say so itself.
+function checkPermissions(file, where, permissions, required) {
+  if (permissions === undefined && !required) return;
+  if (
+    !permissions ||
+    typeof permissions !== "object" ||
+    Array.isArray(permissions) ||
+    !Object.values(permissions).every(
+      (value) => value === "read" || value === "none",
+    )
+  )
+    fail(file, `${where} permissions must be read or none for each scope`);
+}
+
+// The job's own `if` requires the repository, as a conjunct at the top:
+// then no output of another job can make it run in a copy.
+function namesRepository(condition) {
+  if (typeof condition !== "string") return false;
+  const wrapped = condition.trim().match(/^\$\{\{([\s\S]*)\}\}$/);
+  const source = wrapped ? wrapped[1] : condition;
+  const parts = [""];
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (char === "'") quoted = !quoted;
+    else if (!quoted && char === "(") depth++;
+    else if (!quoted && char === ")") depth--;
+    else if (!quoted && depth === 0 && source.startsWith("||", i)) return false;
+    else if (!quoted && depth === 0 && source.startsWith("&&", i)) {
+      parts.push("");
+      i++;
+      continue;
+    }
+    parts[parts.length - 1] += char;
+  }
+  return parts.some(
+    (part) =>
+      part.replace(/\s+/g, "") === `github.repository=='${ownRepository}'`,
+  );
+}
+
+function checkGuard(file, name, condition) {
+  if (!namesRepository(condition))
+    fail(
+      file,
+      `job ${name}: if must require github.repository == '${ownRepository}'`,
+    );
+  for (const [event, context] of elsewhere) {
     let runs;
     try {
       runs = runsFor(condition, context);
@@ -503,52 +571,210 @@ function checkForkGuard(file, name, condition) {
       fail(file, `job ${name}: if cannot be evaluated: ${error.message}`);
       return;
     }
-    if (runs) fail(file, `job ${name} runs on our machines for ${event}`);
+    if (runs) fail(file, `job ${name} runs for ${event}`);
   }
+}
+
+// A literal GitHub-hosted label, or `${{ matrix.os }}` over such labels.
+function checkRunner(file, name, job) {
+  const runsOn = job?.["runs-on"];
+  if (
+    typeof runsOn === "string" &&
+    /^\$\{\{\s*matrix\.os\s*\}\}$/.test(runsOn)
+  ) {
+    const matrix = job?.strategy?.matrix;
+    const values = [
+      ...(Array.isArray(matrix?.os) ? matrix.os : []),
+      ...(Array.isArray(matrix?.include)
+        ? matrix.include.map((entry) => entry?.os)
+        : []),
+    ];
+    if (!values.length || !values.every((label) => hostedLabels.has(label)))
+      fail(file, `job ${name}: matrix.os must list GitHub-hosted labels only`);
+    return;
+  }
+  const labels = Array.isArray(runsOn) ? runsOn : [runsOn];
+  if (labels.length !== 1 || !hostedLabels.has(labels[0]))
+    fail(
+      file,
+      `job ${name} must run on one GitHub-hosted label: ${[...hostedLabels].join(", ")}`,
+    );
+}
+
+const pinnedImage = /^[a-z0-9][\w./-]*(?::[\w.-]+)?@sha256:[0-9a-f]{64}$/;
+const pinnedAction = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
+
+function checkJob(file, name, job) {
+  if (!job || typeof job !== "object") {
+    fail(file, `job ${name} is not a mapping`);
+    return;
+  }
+  checkGuard(file, name, job.if);
+  checkRunner(file, name, job);
+  checkPermissions(file, `job ${name}`, job.permissions, false);
+  if ("uses" in job) fail(file, `job ${name} calls another workflow`);
+  for (const [kind, value] of [
+    ["container", job.container],
+    ...Object.entries(job.services ?? {}).map(([service, value]) => [
+      `service ${service}`,
+      value,
+    ]),
+  ]) {
+    if (value === undefined) continue;
+    const image = typeof value === "string" ? value : value?.image;
+    if (typeof image !== "string" || !pinnedImage.test(image))
+      fail(file, `job ${name}: ${kind} image must be pinned by digest`);
+  }
+  for (const step of Array.isArray(job.steps) ? job.steps : []) {
+    if (step?.uses === undefined) continue;
+    if (typeof step.uses !== "string" || !pinnedAction.test(step.uses)) {
+      fail(
+        file,
+        `job ${name}: ${step.uses} is not a GitHub action pinned by commit`,
+      );
+      continue;
+    }
+    if (
+      step.uses.startsWith("actions/checkout@") &&
+      step.with?.["persist-credentials"] !== false
+    )
+      fail(file, `job ${name}: checkout must not keep the token`);
+  }
+}
+
+// The quick checks quote what they reject: the formatter and linter print
+// code, the types print source lines, the product policy prints interface
+// text. In a public log the first of them to meet a pasted private line must
+// be the private-content check, whose findings leave the text out. So a step
+// that runs one of them comes after an unconditional step that runs exactly
+// `node scripts/check-public.mjs`, in its own job or in a job it needs and
+// does not outlive (no always(), failure() or cancelled() in its if).
+const quotesSource =
+  /\b(?:check-policy\.mjs|prettier|oxlint|tsc)\b|\bbun run (?:check|check:source|format:check|lint|types)\b/;
+
+function privateCheckOrder(steps) {
+  const list = Array.isArray(steps) ? steps : [];
+  const runs = (step) => (typeof step?.run === "string" ? step.run : "");
+  const quoting = list.findIndex((step) => quotesSource.test(runs(step)));
+  const check = list.findIndex(
+    (step) =>
+      step?.if === undefined &&
+      !step?.["continue-on-error"] &&
+      runs(step).trim() === "node scripts/check-public.mjs",
+  );
+  return { quoting, first: check >= 0 && (quoting < 0 || check < quoting) };
+}
+
+// The jobs that quote source before the private-content check has passed.
+function privateCheckLate(jobs) {
+  const covered = (name, seen) => {
+    const job = jobs[name];
+    if (seen.has(name) || !job || typeof job !== "object") return false;
+    seen.add(name);
+    if (job["continue-on-error"]) return false;
+    if (privateCheckOrder(job.steps).first) return true;
+    if (/\b(?:always|failure|cancelled)\s*\(/.test(String(job.if ?? "")))
+      return false;
+    const needs = [job.needs ?? []].flat();
+    return needs.some((need) => covered(need, seen));
+  };
+  return Object.entries(jobs)
+    .filter(([, job]) => privateCheckOrder(job?.steps).quoting >= 0)
+    .filter(([name]) => !covered(name, new Set()))
+    .map(([name]) => name);
+}
+
+// The order rule's own fixtures, as checkGuardFixtures does for the guard.
+function checkPrivateCheckFixtures() {
+  const self = "scripts/check-policy.mjs";
+  const first = {
+    steps: [
+      { run: "node scripts/check-public.mjs" },
+      { run: "bun run lint\nnode scripts/check-policy.mjs" },
+    ],
+  };
+  const late = {
+    steps: [
+      { run: "bun run format:check\nnode scripts/check-policy.mjs" },
+      { run: "node scripts/check-public.mjs" },
+    ],
+  };
+  const after = (plan, extra = {}) => ({
+    plan,
+    check: {
+      needs: ["plan"],
+      steps: [{ run: "bun run check:source" }],
+      ...extra,
+    },
+  });
+  for (const [what, jobs, refused] of [
+    ["the private check first", { plan: first }, []],
+    ["the policy before the private check", { plan: late }, ["plan"]],
+    ["a job after one that checks first", after(first), []],
+    ["a job after one that checks late", after(late), ["plan", "check"]],
+    [
+      "a job that outlives the check",
+      after(first, { if: "always()" }),
+      ["check"],
+    ],
+    [
+      "a private check that prints the text",
+      {
+        plan: {
+          steps: [
+            { run: "node scripts/check-public.mjs --show-matches" },
+            { run: "bun run types" },
+          ],
+        },
+      },
+      ["plan"],
+    ],
+    [
+      "a private check that may be skipped",
+      {
+        plan: {
+          steps: [
+            {
+              if: "github.event_name == 'push'",
+              run: "node scripts/check-public.mjs",
+            },
+            { run: "bun run lint" },
+          ],
+        },
+      },
+      ["plan"],
+    ],
+  ])
+    if (privateCheckLate(jobs).join() !== refused.join())
+      fail(self, `the private-check order rule misjudges ${what}`);
 }
 
 function checkWorkflows() {
   checkGuardFixtures();
+  checkPrivateCheckFixtures();
   for (const file of files.filter((path) =>
     /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path),
   )) {
     const contents = read(file);
     if (!contents.trim()) continue;
+    if (/self-hosted/i.test(contents))
+      fail(file, "a workflow here never names a self-hosted runner");
+    if (/\bsecrets[ \t]*[.:[]/.test(contents))
+      fail(file, "a workflow here reads no secrets");
     const workflow = parse(contents);
     checkTriggers(file, workflow?.on);
+    checkPermissions(file, "workflow", workflow?.permissions, true);
     const jobs = workflow?.jobs;
     if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) {
-      fail(
-        file,
-        "workflow must declare jobs with literal self-hosted runner labels",
-      );
+      fail(file, "workflow must declare its jobs");
       continue;
     }
-    for (const [name, job] of Object.entries(jobs)) {
-      checkForkGuard(file, name, job?.if);
-      const runsOn = job?.["runs-on"];
-      const value = runsOn?.labels ?? runsOn;
-      const labels = Array.isArray(value) ? value : [value];
-      if (
-        !labels.every(
-          (label) => typeof label === "string" && /^[\w.-]+$/.test(label),
-        )
-      ) {
-        fail(file, `job ${name} must use literal runner labels`);
-        continue;
-      }
-      const normalized = labels.map((label) => label.toLowerCase());
-      if (
-        normalized.some((label) =>
-          /^(ubuntu-|windows-|macos-)|-latest$/.test(label),
-        )
-      ) {
-        fail(file, `job ${name} names a GitHub-hosted runner label`);
-      }
-      if (!normalized.includes("self-hosted")) {
-        fail(file, `job ${name} is missing the self-hosted runner label`);
-      }
-    }
+    for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
+    for (const name of privateCheckLate(jobs))
+      fail(
+        file,
+        `job ${name} runs a check that quotes source before node scripts/check-public.mjs has passed`,
+      );
   }
 }
 

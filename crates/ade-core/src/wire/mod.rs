@@ -16,6 +16,7 @@ pub mod common;
 mod decoder;
 pub mod envelope;
 pub mod events;
+pub mod lan;
 pub mod projects;
 pub mod requests;
 pub mod session;

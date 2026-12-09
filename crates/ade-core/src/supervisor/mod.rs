@@ -1,7 +1,7 @@
 //! Owns the service lifetime, one store connection, and the recovery/shutdown order.
 
 #[cfg(test)]
-mod dispatch_tests;
+pub(crate) mod dispatch_tests;
 mod machine;
 mod recovery;
 mod views;
@@ -9,6 +9,7 @@ mod views;
 use std::{
     ffi::OsStr,
     fmt,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -129,6 +130,7 @@ pub(crate) struct Service {
     git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
+    pub(crate) lan: crate::lan::Lan,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -183,6 +185,7 @@ impl Service {
             },
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
+        let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
         Ok(Self {
             platform,
             decoder,
@@ -196,6 +199,7 @@ impl Service {
             git,
             repositories: RepositoryQueue::default(),
             pty,
+            lan,
             unit_kind,
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -365,7 +369,8 @@ impl Service {
         self.trace("store.open");
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
-        let opened = opened.and_then(|store| {
+        let opened = opened.and_then(|mut store| {
+            store.fence_admissions(self.lan.fence.clone());
             let status = store.status()?;
             let installation_id = store.installation_id();
             // Store recovery observes the same opened connection later lent to the dispatcher.
@@ -523,6 +528,18 @@ pub(crate) fn run_with_limits(
     options: Options,
     limits: Limits,
 ) -> Result<(), StartError> {
+    run_service(platform, options, limits, None, |_| ())
+}
+
+/// `lan_addresses` replaces the machine's home-network addresses for the LAN listener; tests bind
+/// loopback with it. `serving` gets the service once it serves, for tests that hold its queues.
+pub(crate) fn run_service(
+    platform: Platform,
+    options: Options,
+    limits: Limits,
+    lan_addresses: Option<Vec<Ipv4Addr>>,
+    serving: impl FnOnce(&Arc<Service>),
+) -> Result<(), StartError> {
     let guard = platform
         .lifetime
         .acquire_instance()
@@ -563,13 +580,11 @@ pub(crate) fn run_with_limits(
 
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
-    let service = Arc::new(Service::new(
-        platform,
-        guard,
-        config.projects_root,
-        limits,
-        pty,
-    )?);
+    let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
+    if let Some(addresses) = lan_addresses {
+        service.lan.override_addresses(addresses);
+    }
+    let service = Arc::new(service);
     service
         .guard
         .set_phase(InstancePhase::Serving)
@@ -580,6 +595,7 @@ pub(crate) fn run_with_limits(
         .notify_ready()
         .map_err(StartError::platform)?;
     service.trace("endpoint.serving");
+    serving(&service);
 
     let io = Acceptors {
         local: endpoint,
@@ -631,6 +647,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let period = Duration::from_secs(3600);
     let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    service.lan.boot(&service);
+    let lan_period = crate::lan::REFRESH_PERIOD;
+    let mut lan_refresh =
+        tokio::time::interval_at(tokio::time::Instant::now() + lan_period, lan_period);
+    lan_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {
             _ = &mut stop => break Ok(()),
@@ -667,6 +688,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || service.prune_expired_records());
             }
+            _ = lan_refresh.tick() => {
+                let service = service.clone();
+                clients.spawn_blocking(move || service.lan.refresh(&service));
+            }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }
     };
@@ -674,6 +699,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     machine.abort();
     drop(stop);
     service.set_state(CoreState::Stopping, None, None);
+    service.lan.shutdown();
     service.pty.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();

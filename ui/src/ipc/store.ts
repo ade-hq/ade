@@ -186,12 +186,15 @@ export function createCoreStore(
     }
   }
 
-  async function connect(client: CoreClient) {
+  async function connect(
+    client: CoreClient,
+    options: { snapshot?: boolean } = {},
+  ) {
     disconnect();
     const subscription: Subscription = { client, cleanup: [] };
     current = subscription;
     const epoch = client.welcome.core.instance_id;
-    if (cursor?.epoch !== epoch) cursor = undefined;
+    if (options.snapshot || cursor?.epoch !== epoch) cursor = undefined;
     subscription.cleanup.push(
       client.onEvent((event) => {
         if (!("sub" in event) || subscription.sub !== event.sub) return;

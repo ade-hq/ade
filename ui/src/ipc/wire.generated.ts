@@ -222,6 +222,51 @@ export type Wire = {
       result: Terminals_TerminalResult;
       idempotent: true;
     };
+    "lan.status": {
+      args: Record<string, never>;
+      result: Lan_status_result;
+      idempotent: false;
+    };
+    "lan.configure": {
+      args: {
+        enabled: boolean;
+        port: Lan_Port;
+      };
+      result: Lan_status_result;
+      idempotent: false;
+    };
+    "lan.pairing_code": {
+      args: Record<string, never>;
+      result: Lan_Pairing;
+      idempotent: false;
+    };
+    "device.list": {
+      args: Record<string, never>;
+      result: {
+        devices: Lan_Device[];
+      };
+      idempotent: false;
+    };
+    "device.revoke": {
+      args: {
+        device_id: Common_Uuid7;
+      };
+      result: {
+        device_id: Common_Uuid7;
+      };
+      idempotent: false;
+    };
+    "device.pair": {
+      args: {
+        code: Lan_PairingCode;
+        name: Lan_DeviceName;
+      };
+      result: {
+        device_id: Common_Uuid7;
+        token: Common_Base64 & unknown;
+      };
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -471,6 +516,36 @@ export type Terminals_Env = {
   value: string;
 }[];
 
+export type Lan_status_result = {
+  enabled: boolean;
+  port: Lan_Port;
+  state: "off" | "listening" | "failed";
+  urls: string[];
+  failure:
+    ("no_private_address" | "port_in_use" | "unsupported" | "os_error") | null;
+  pairing: Lan_Pairing | null;
+};
+
+export type Lan_Port = number;
+
+export type Lan_Pairing = {
+  code: Lan_PairingCode;
+  expires_at: Common_Timestamp;
+  attempts_left: number;
+};
+
+export type Lan_Device = {
+  id: Common_Uuid7;
+  name: Lan_DeviceName;
+  paired_at: Common_Timestamp;
+  last_seen_at: Common_Timestamp | null;
+  connected: boolean;
+};
+
+export type Lan_PairingCode = string;
+
+export type Lan_DeviceName = string;
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -585,7 +660,8 @@ export type Common_ErrorCode =
   | "shell_not_found"
   | "spawn_failed"
   | "input_busy"
-  | "pty_io";
+  | "pty_io"
+  | "pairing_code_invalid";
 
 export type Common_Cursor = {
   epoch: Common_Uuid7;
@@ -685,6 +761,7 @@ export type Events_machine_load =
       disk_available_bytes: number;
       disk_total_bytes: number;
       load_1m_hundredths: Common_U32;
+      attribution?: Events_load_attribution;
     };
 
 export type Common_OpNameSyntax = string;
@@ -801,22 +878,25 @@ export type Session_AuthScheme =
   | "role-capability"
   | "owner-credential"
   | "cli-approval"
-  | "phone-session";
+  | "phone-session"
+  | "phone-pairing";
 
 export type Common_Principal = {
-  kind: "owner" | "role" | "duty" | "cli" | "phone";
+  kind: "owner" | "role" | "duty" | "cli" | "phone" | "pairing";
   via:
     | "peer"
     | "loopback-token"
     | "role-capability"
     | "owner-credential"
     | "cli-approval"
-    | "phone-session";
+    | "phone-session"
+    | "phone-pairing";
   role_id?: Common_Uuid7;
   project_id?: Common_Uuid7;
   generation?: number;
   device_id?: Common_Uuid7;
 } & unknown &
+  unknown &
   unknown &
   unknown &
   unknown;
@@ -829,6 +909,7 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -1020,6 +1101,13 @@ export type Envelope_sub_notice_base = {
 
 export type Common_CoreState = "starting" | "ready" | "degraded" | "stopping";
 
+export type Events_load_attribution = {
+  projects: Events_project_load[];
+  unassigned: Events_process_load;
+  adehq?: Events_process_load;
+  other: Events_process_load;
+};
+
 export type Common_ExitStatus =
   | {
       kind: "unix_code";
@@ -1133,9 +1221,29 @@ export type Envelope_sub_event_base = {
   data: Record<string, unknown>;
 };
 
+export type Events_project_load = {
+  project_id: Common_Uuid7;
+  name: string;
+  load: Events_process_load;
+  terminals: Events_terminal_load[];
+};
+
+export type Events_process_load = {
+  cpu_hundredths: number | null;
+  rss_bytes: number;
+};
+
 export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Events_terminal_load = {
+  terminal_id: Common_Uuid7;
+  position: Common_Seq;
+  title: string | null;
+  agent: "claude" | "codex" | null;
+  load: Events_process_load;
+};
 
 export type Common_OpName =
   | "core.status"
@@ -1160,7 +1268,13 @@ export type Common_OpName =
   | "terminal.rename"
   | "terminal.close"
   | "terminal.respawn"
-  | "stream.ack";
+  | "stream.ack"
+  | "lan.status"
+  | "lan.configure"
+  | "lan.pairing_code"
+  | "device.list"
+  | "device.revoke"
+  | "device.pair";
 
 export type Common_ErrorV1 = Common_Error & {
   code?: Common_ErrorCode;

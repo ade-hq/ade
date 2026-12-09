@@ -36,6 +36,7 @@ pub const ENV_DUMP_FLAG: &str = "--ade-env-dump";
 
 /// Executables the app bundle places beside each other (9.4).
 pub const CORE_EXE: &str = "ade-core";
+pub const DESKTOP_EXE: &str = "ade-desktop";
 pub const FIXTURE_EXE: &str = "ade-platform-fixture";
 
 /// `base`, or `base-<suffix>` when a test instance suffix is set (`PlatformConfig::instance_suffix`).

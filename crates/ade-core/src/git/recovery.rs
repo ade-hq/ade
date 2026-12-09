@@ -8,8 +8,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::store::{
-    Change, OperationLookup, OperationRecord, OperationRequest, OperationScope, ProjectRecord,
-    UnitKind, WorktreeRecord, hash_arguments,
+    Change, OperationRecord, OperationRequest, OperationScope, ProjectRecord, UnitKind,
+    WorktreeRecord, hash_arguments,
 };
 use crate::wire::JsonObject;
 use crate::wire::common::{AuthScheme, Principal, PrincipalKind};
@@ -390,14 +390,17 @@ pub(super) fn retry_unlock(
     {
         return Ok(());
     }
-    let principal = create_principal(context, row)?.unwrap_or(Principal {
+    // Reconciliation finishes the creation for the owner, whoever created the worktree: a device
+    // revoked since then cannot refuse it (core IPC §4.7), and the row's `created_op` still
+    // names the creation.
+    let principal = Principal {
         kind: PrincipalKind::Owner,
         via: AuthScheme::Peer,
         role_id: None,
         project_id: None,
         generation: None,
         device_id: None,
-    });
+    };
     let request = OperationRequest {
         op_id: Uuid::now_v7(),
         op: UNLOCK_OPERATION.into(),
@@ -449,26 +452,4 @@ pub(super) fn retry_unlock(
         }
     }
     Ok(())
-}
-
-fn create_principal(
-    context: &GitContext<'_>,
-    row: &WorktreeRecord,
-) -> Result<Option<Principal>, Error> {
-    let Some(id) = row.created_op else {
-        return Ok(None);
-    };
-    match context.store()?.operation(id, now()).map_err(store_error)? {
-        OperationLookup::Found(record)
-            if record.request.op == "worktree.create"
-                && record
-                    .request
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.id == row.id) =>
-        {
-            Ok(Some(record.request.principal))
-        }
-        _ => Ok(None),
-    }
 }

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 pub mod api;
 pub mod backup;
 mod build_id;
+mod desktop;
 pub mod error;
 pub mod fake;
 pub mod portable;
@@ -35,6 +36,7 @@ mod windows;
 pub use api::ipc::*;
 pub use api::lifetime::*;
 pub use api::machine::*;
+pub use api::network::*;
 pub use api::paths::*;
 pub use api::process::*;
 pub use api::pty::*;
@@ -43,6 +45,7 @@ pub use api::secrets::*;
 pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
+pub use desktop::{OWN_WINDOW_FRAME, interface_locale};
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;
@@ -57,6 +60,7 @@ pub struct Platform {
     pub lifetime: Arc<dyn CoreLifetime>,
     pub paths: Arc<dyn Paths>,
     pub machine_load: Arc<dyn MachineLoadSource>,
+    pub network: Arc<dyn NetworkSource>,
     pub shells: Arc<dyn Shells>,
     pub secrets: Arc<dyn SecretStore>,
     pub sandbox: Arc<dyn Sandbox>,

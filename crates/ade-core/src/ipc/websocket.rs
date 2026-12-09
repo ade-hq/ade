@@ -1,32 +1,42 @@
-//! The authenticated test WebSocket. The listener can bind only IPv4 loopback.
+//! The WebSocket carrier (core IPC §2.3): connections of the LAN listener (§4.7) and, in test
+//! builds, the authenticated test WebSocket, whose listener can bind only IPv4 loopback.
 
 use std::{
     future::poll_fn,
     io::{self, Read, Write},
+    pin::Pin,
+    task::{Context, Poll, Waker},
+};
+#[cfg(feature = "test-loopback")]
+use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener as StdListener},
     path::PathBuf,
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "test-loopback")]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
-    net::{TcpListener, TcpStream},
-    time::timeout,
+    net::TcpStream,
 };
+#[cfg(feature = "test-loopback")]
+use tokio::{net::TcpListener, time::timeout};
 use tungstenite::{
     Error as WsError, HandshakeError, Message, WebSocket, accept_hdr_with_config,
     handshake::server::{Request, Response},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
 };
 
-use super::{Authentication, Carrier, Fault, HELLO_BYTES, Receive, connection};
+#[cfg(feature = "test-loopback")]
+use super::{Authentication, connection};
+use super::{Carrier, Fault, HELLO_BYTES, Receive};
+#[cfg(feature = "test-loopback")]
 use crate::supervisor::Service;
 
+#[cfg(feature = "test-loopback")]
 pub(crate) struct Listener {
     socket: StdListener,
     authority: String,
@@ -35,6 +45,7 @@ pub(crate) struct Listener {
     port_file: PathBuf,
 }
 
+#[cfg(feature = "test-loopback")]
 impl Listener {
     pub(crate) fn bind(
         options: &crate::supervisor::LoopbackOptions,
@@ -98,7 +109,11 @@ impl Listener {
         let hello_time = Duration::from_millis(service.limits.hello_timeout_ms);
         let accepted = Instant::now();
         tasks.spawn(async move {
-            let Ok(Ok(socket)) = timeout(hello_time, upgrade(stream, authority, origin)).await
+            let allowed = move |headers: &HeaderMap| {
+                exact_header(headers, header::HOST) == Some(authority.as_str())
+                    && exact_header(headers, header::ORIGIN) == Some(origin.as_str())
+            };
+            let Ok(Ok(socket)) = timeout(hello_time, upgrade(stream, Vec::new(), allowed)).await
             else {
                 return;
             };
@@ -113,32 +128,36 @@ impl Listener {
     }
 }
 
+#[cfg(feature = "test-loopback")]
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.port_file);
     }
 }
 
+#[cfg(feature = "test-loopback")]
 pub(super) fn token_matches(expected: &str, supplied: &str) -> bool {
     use subtle::ConstantTimeEq;
     bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
 }
 
-async fn upgrade(
+/// The header's value when the request carries it exactly once.
+pub(crate) fn exact_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+/// Completes the server handshake. `prefix` holds bytes of the request already read from
+/// `stream`; `allowed` judges its `Host` and `Origin`, and a refused upgrade gets HTTP 403.
+pub(crate) async fn upgrade(
     stream: TcpStream,
-    authority: String,
-    origin: String,
+    prefix: Vec<u8>,
+    allowed: impl FnOnce(&HeaderMap) -> bool + Send + 'static,
 ) -> Result<WebSocket<PollIo>, WsError> {
     let callback = move |request: &Request, mut response: Response| {
         let headers = request.headers();
-        let exact_header = |name| {
-            let mut values = headers.get_all(name).iter();
-            let value = values.next()?.to_str().ok()?;
-            values.next().is_none().then_some(value)
-        };
-        if exact_header(header::HOST) != Some(authority.as_str())
-            || exact_header(header::ORIGIN) != Some(origin.as_str())
-        {
+        if !allowed(headers) {
             return Err(tungstenite::http::Response::builder()
                 .status(StatusCode::FORBIDDEN)
                 .body(None)
@@ -162,7 +181,7 @@ async fn upgrade(
         );
         Ok(response)
     };
-    let mut initial = Some((stream, callback));
+    let mut initial = Some((stream, prefix, callback));
     let mut interrupted = None;
     let config = WebSocketConfig::default()
         .read_buffer_size(8192)
@@ -170,11 +189,13 @@ async fn upgrade(
         .max_message_size(Some(HELLO_BYTES as usize))
         .max_frame_size(Some(HELLO_BYTES as usize));
     poll_fn(move |cx| {
-        let result = if let Some((stream, callback)) = initial.take() {
+        let result = if let Some((stream, prefix, callback)) = initial.take() {
             accept_hdr_with_config(
                 PollIo {
                     stream,
                     waker: cx.waker().clone(),
+                    prefix,
+                    offset: 0,
                 },
                 callback,
                 Some(config),
@@ -198,13 +219,26 @@ async fn upgrade(
     .await
 }
 
-struct PollIo {
+pub(crate) struct PollIo {
     stream: TcpStream,
     waker: Waker,
+    /// Request bytes read before the handshake started; served first.
+    prefix: Vec<u8>,
+    offset: usize,
 }
 
 impl Read for PollIo {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.offset < self.prefix.len() {
+            let count = buffer.len().min(self.prefix.len() - self.offset);
+            buffer[..count].copy_from_slice(&self.prefix[self.offset..self.offset + count]);
+            self.offset += count;
+            if self.offset == self.prefix.len() {
+                self.prefix = Vec::new();
+                self.offset = 0;
+            }
+            return Ok(count);
+        }
         let mut read = ReadBuf::new(buffer);
         match Pin::new(&mut self.stream).poll_read(&mut Context::from_waker(&self.waker), &mut read)
         {
@@ -227,7 +261,7 @@ impl Write for PollIo {
     }
 }
 
-struct Socket(WebSocket<PollIo>);
+pub(crate) struct Socket(pub(crate) WebSocket<PollIo>);
 
 impl Socket {
     async fn write(&mut self, message: Message) -> io::Result<()> {
@@ -302,7 +336,7 @@ impl Carrier for Socket {
             return;
         }
         let code = match fault {
-            Fault::Unauthenticated => CloseCode::Policy,
+            Fault::Unauthenticated | Fault::CapabilityRevoked => CloseCode::Policy,
             Fault::FrameTooLarge(_) => CloseCode::Size,
             Fault::ShuttingDown => CloseCode::Library(4001),
             Fault::UnsupportedVersion => CloseCode::Library(4002),
@@ -329,5 +363,5 @@ impl Carrier for Socket {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-loopback"))]
 mod tests;

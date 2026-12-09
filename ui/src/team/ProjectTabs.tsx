@@ -1,7 +1,7 @@
 // The project page's tab bar. The selected tab lives in the address
 // (`&tab=tasks`), so a reload keeps it and a link opens it; changing tabs
 // replaces the history entry, so Back still leaves the project.
-import { For, createSignal, createUniqueId, type Accessor } from "solid-js";
+import { For, createMemo, createUniqueId, type Accessor } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import { strings } from "../strings";
 import {
@@ -72,15 +72,6 @@ export type ProjectTab = ProjectTabEntry["id"];
 /** The ids that tie a tab to its panel. */
 export type TabIds = (tab: ProjectTab) => { tab: string; panel: string };
 
-const tabParam = "tab";
-
-function writeTab(tab: ProjectTab) {
-  const url = new URL(location.href);
-  if (tab === "overview") url.searchParams.delete(tabParam);
-  else url.searchParams.set(tabParam, tab);
-  if (url.href !== location.href) history.replaceState(history.state, "", url);
-}
-
 export interface ProjectTabs {
   entries: readonly ProjectTabEntry[];
   selected: Accessor<ProjectTab>;
@@ -88,20 +79,22 @@ export interface ProjectTabs {
   ids: TabIds;
 }
 
-export function createProjectTabs(): ProjectTabs {
+export function createProjectTabs(
+  tabFromRoute: Accessor<string>,
+  selectTab: (tab: ProjectTab) => void,
+): ProjectTabs {
   const entries = readRegistry("project-tabs", projectTabRegistry);
-  const value = new URLSearchParams(location.search).get(tabParam);
-  const [selected, setSelected] = createSignal<ProjectTab>(
-    entries.find((entry) => entry.id === value)?.id ?? "overview",
-  );
+  const selected = createMemo(() => {
+    const value = tabFromRoute();
+    return entries.find((entry) => entry.id === value)?.id ?? "overview";
+  });
   const base = createUniqueId();
   return {
     entries,
     selected,
     select(tab) {
       if (!entries.some((entry) => entry.id === tab)) return;
-      writeTab(tab);
-      setSelected(tab);
+      selectTab(tab);
     },
     ids: (tab) => ({
       tab: `${base}-tab-${tab}`,

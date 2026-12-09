@@ -17,11 +17,16 @@ import {
   type Worktree,
 } from "../data/projects-source";
 import { folderName } from "../format";
+import { CoreError } from "../ipc/client";
+import { integer } from "../ipc/wire";
 import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon } from "../shell/icons";
-import { ErrorMessage, Progress, createAction, type Action } from "./parts";
-import { ProjectTerminals } from "./ProjectTerminals";
+import { ErrorMessage, Progress, createAction } from "./parts";
+import {
+  ProjectTerminals,
+  type ProjectTerminalActions,
+} from "./ProjectTerminals";
 
 const text = strings.core.worktrees;
 const states = strings.page.worktrees.state;
@@ -29,30 +34,94 @@ const states = strings.page.worktrees.state;
 /** The slug rule of core-ipc.md 4.1, checked again by the core. */
 const slug = "[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?";
 
-function WorktreeRow(props: {
-  core: CoreActions;
-  worktree: Worktree;
-  action: Action;
-}) {
-  const action = props.action;
-  const [confirming, setConfirming] = createSignal(false);
+interface IgnoredFiles {
+  digest: string;
+  count: number;
+  groups: { path: string; files: number }[];
+  truncated: boolean;
+}
+
+function ignoredFiles(error: unknown): IgnoredFiles | undefined {
+  if (!(error instanceof CoreError) || error.code !== "worktree_has_ignored")
+    return;
+  const { digest, count, groups, truncated } = error.payload.details;
+  if (
+    typeof digest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(digest) ||
+    !integer(count, 1) ||
+    !Array.isArray(groups) ||
+    typeof truncated !== "boolean"
+  )
+    return;
+
+  const listed: IgnoredFiles["groups"] = [];
+  for (const group of groups as unknown[]) {
+    if (
+      typeof group !== "object" ||
+      group === null ||
+      !("path" in group) ||
+      typeof group.path !== "string" ||
+      !("files" in group) ||
+      !integer(group.files, 1)
+    )
+      return;
+    listed.push({ path: group.path, files: group.files });
+  }
+  return { digest, count, groups: listed, truncated };
+}
+
+interface RemovalConfirmation {
+  deleteBranch: boolean;
+  ignored?: IgnoredFiles;
+}
+
+function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
+  const action = createAction(props.core);
+  const [confirmation, setConfirmation] = createSignal<RemovalConfirmation>();
+  const [checking, setChecking] = createSignal(false);
+  const ignoredWarning = createUniqueId();
+  let removeButton: HTMLButtonElement | undefined;
   const folder = () => folderName(props.worktree);
   const removable = () =>
     props.worktree.location !== "main" &&
     (props.worktree.state === "ready" || props.worktree.state === "failed");
 
-  const remove = async () => {
-    setConfirming(false);
-    // The confirmation above names the path, so an external removal is confirmed.
-    await action.run((track) =>
+  const review = async () => {
+    setChecking(true);
+    await action.run(async () => {
+      const { id, project_id } = props.worktree;
+      const listed = await props.core.reconcileWorktrees(project_id);
+      const current = listed.find((worktree) => worktree.id === id);
+      if (current)
+        setConfirmation({
+          deleteBranch:
+            !!current.branch &&
+            !!current.head &&
+            current.head === current.base_commit,
+        });
+    });
+    setChecking(false);
+  };
+
+  const remove = async (confirmed: RemovalConfirmation) => {
+    setConfirmation(undefined);
+    const done = await action.run((track) =>
       props.core.removeWorktree(
         {
           worktreeId: props.worktree.id,
           confirmExternal: props.worktree.location === "external",
+          deleteBranch: confirmed.deleteBranch,
+          ignoredDigest: confirmed.ignored?.digest,
         },
         track,
       ),
     );
+    if (done) return;
+    const ignored = ignoredFiles(action.error());
+    if (ignored) {
+      action.clear();
+      setConfirmation({ deleteBranch: confirmed.deleteBranch, ignored });
+    }
   };
 
   return (
@@ -94,38 +163,94 @@ function WorktreeRow(props: {
       <span class="wt-path" translate="no">
         {props.worktree.path}
       </span>
-      <Show when={removable() && !confirming()}>
+      <Show when={removable() && !confirmation()}>
         <button
           type="button"
           class="quiet"
           aria-label={text.removeLabel(folder())}
           disabled={action.running()}
-          onClick={() => setConfirming(true)}
+          ref={(button) => (removeButton = button)}
+          onClick={() => void review()}
         >
           {text.remove}
         </button>
       </Show>
-      <Show when={confirming()}>
-        <div class="core-confirm" role="group" aria-label={text.remove}>
-          <Show when={props.worktree.location === "external"}>
-            <p>{text.external(props.worktree.path)}</p>
-          </Show>
-          <p>{text.confirm(props.worktree.path, props.worktree.branch)}</p>
-          <button type="button" onClick={() => void remove()}>
-            {text.confirmRemove}
-          </button>
-          <button
-            type="button"
-            class="quiet"
-            onClick={() => setConfirming(false)}
-          >
-            {text.cancel}
-          </button>
-        </div>
+      <Show when={confirmation()}>
+        {(draft) => (
+          <div class="core-confirm" role="group" aria-label={text.remove}>
+            <p
+              tabindex="-1"
+              aria-describedby={draft().ignored ? ignoredWarning : undefined}
+              ref={(prompt) => queueMicrotask(() => prompt.focus())}
+            >
+              {text.confirm(props.worktree.path)}
+            </p>
+            <Show when={props.worktree.location === "external"}>
+              <p>{text.external}</p>
+            </Show>
+            <Show when={draft().ignored}>
+              {(ignored) => (
+                <>
+                  <p id={ignoredWarning}>{text.ignored(ignored().count)}</p>
+                  <ul class="core-ignored-files">
+                    <For each={ignored().groups}>
+                      {(item) => (
+                        <li>
+                          <code translate="no">{item.path}</code>
+                          <Show when={item.files > 1}> ({item.files})</Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <Show when={ignored().truncated}>
+                    <p>{text.ignoredTruncated}</p>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.worktree.branch}>
+              {(branch) => (
+                <label class="core-confirm-branch">
+                  <input
+                    type="checkbox"
+                    checked={draft().deleteBranch}
+                    onChange={(event) =>
+                      setConfirmation({
+                        ...draft(),
+                        deleteBranch: event.currentTarget.checked,
+                      })
+                    }
+                  />
+                  <span>{text.deleteBranch(branch())}</span>
+                </label>
+              )}
+            </Show>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={() => void remove(draft())}
+            >
+              {text.confirmRemove}
+            </button>
+            <button
+              type="button"
+              class="quiet"
+              onClick={() => {
+                setConfirmation(undefined);
+                queueMicrotask(() => removeButton?.focus());
+              }}
+            >
+              {text.cancel}
+            </button>
+          </div>
+        )}
       </Show>
-      <Progress action={action} what={text.removing} />
+      <Progress
+        action={action}
+        what={checking() ? text.reconciling : text.removing}
+      />
       <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <ErrorMessage error={error()} plain />}
       </Show>
     </li>
   );
@@ -134,27 +259,11 @@ function WorktreeRow(props: {
 function WorktreeList(props: { core: CoreActions; projectId: string }) {
   const source = useContext(ProjectsSourceContext);
   const worktrees = createMemo(() => source.listWorktrees(props.projectId));
-  // A row is drawn anew for each update of its worktree (`removing`, back to
-  // `ready`); its removal's progress and error outlive the row.
-  const actions = new Map<string, Action>();
-  const actionFor = (id: string) => {
-    let action = actions.get(id);
-    if (!action) {
-      action = createAction(props.core);
-      actions.set(id, action);
-    }
-    return action;
-  };
   return (
     <ul class="wt-list core-worktree-list">
-      <For each={worktrees()}>
-        {(worktree) => (
-          <WorktreeRow
-            core={props.core}
-            worktree={worktree}
-            action={actionFor(worktree.id)}
-          />
-        )}
+      {/* The same row keeps its confirmation across the core's state updates. */}
+      <For each={worktrees()} keyed={(worktree) => worktree.id}>
+        {(worktree) => <WorktreeRow core={props.core} worktree={worktree()} />}
       </For>
     </ul>
   );
@@ -262,7 +371,7 @@ function CreateWorktree(props: { core: CoreActions; project: Project }) {
         )}
       </Show>
       <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <div class="core-form-actions">
         <button type="submit" class="primary" disabled={action.running()}>
@@ -282,6 +391,7 @@ export function CoreWorktreeTab(props: {
   core: CoreActions;
   project: Project;
   open: boolean;
+  terminals: ProjectTerminalActions;
 }) {
   const reconcile = createAction(props.core);
   createEffect(
@@ -295,7 +405,7 @@ export function CoreWorktreeTab(props: {
     <TabPanel title={strings.overview.worktreeTab.title}>
       <Progress action={reconcile} what={text.reconciling} />
       <Show when={reconcile.error()}>
-        {(error) => <ErrorMessage error={error()} />}
+        {(error) => <ErrorMessage error={error()} plain />}
       </Show>
       <Loading
         fallback={
@@ -307,9 +417,7 @@ export function CoreWorktreeTab(props: {
         <WorktreeList core={props.core} projectId={props.project.id} />
       </Loading>
       <CreateWorktree core={props.core} project={props.project} />
-      <Show when={props.open}>
-        <ProjectTerminals core={props.core} projectId={props.project.id} />
-      </Show>
+      <ProjectTerminals controls={props.terminals} open={props.open} />
     </TabPanel>
   );
 }

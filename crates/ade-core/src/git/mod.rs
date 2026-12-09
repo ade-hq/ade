@@ -30,7 +30,9 @@ pub use holders::project_holders;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
-pub use registry::{list_worktrees, probe_registration, reconcile_project, verify_identity};
+pub use registry::{
+    list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
+};
 pub use remove::remove_worktree;
 pub use runner::{GitOutput, GitRunner, refresh_git, run_git_read};
 

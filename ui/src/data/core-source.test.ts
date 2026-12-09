@@ -388,8 +388,8 @@ describe("core-backed projects source", () => {
   });
 });
 
-const own = "0.1.0-8+fc7944e0a1b2";
-const old = "0.1.0-7+20e4cbb1a2b3";
+const own = "0.1.0-8+8e1a3c5b7d9f";
+const old = "0.1.0-7+3c5e7a9b1d2f";
 
 function welcomeOf(build: string | undefined) {
   return {

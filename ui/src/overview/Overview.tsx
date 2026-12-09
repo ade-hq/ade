@@ -122,8 +122,8 @@ function Blocks(props: {
   team: ProjectTeam;
   links: OverviewLinks;
   ci?: ProjectCi;
+  open: boolean;
 }) {
-  const source = useContext(OverviewSourceContext);
   const latest = () =>
     headlineRun(
       props.ci?.runs ?? props.overview.runs,
@@ -190,9 +190,9 @@ function Blocks(props: {
     ),
     load: () => (
       <LoadCard
+        projectId={props.project.id}
         load={props.overview.load}
-        live={source.machineLoad !== undefined}
-        machine={source.machineLoad?.()}
+        open={props.open}
       />
     ),
     deploy: () => (
@@ -252,6 +252,7 @@ export function Overview(props: {
   team: ProjectTeam;
   links: OverviewLinks;
   ci?: ProjectCi;
+  open: boolean;
 }) {
   const source = useContext(OverviewSourceContext);
   const overview = createMemo(() => source.getOverview(props.project.id));
@@ -286,6 +287,7 @@ export function Overview(props: {
             ci={props.ci}
             team={props.team}
             links={props.links}
+            open={props.open}
           />
         </Loading>
       </Errored>

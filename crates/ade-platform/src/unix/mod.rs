@@ -2,6 +2,7 @@
 //! Owned by P0; each module file belongs to its card.
 
 pub(crate) mod lock;
+pub(crate) mod network;
 pub(crate) mod process;
 pub(crate) mod pty;
 pub(crate) mod shell;

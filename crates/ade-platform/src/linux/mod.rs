@@ -31,6 +31,7 @@ pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError>
     let sandbox = sandbox::sandbox(&ctx)?;
     Ok(Platform {
         machine_load: Arc::new(machine::LinuxMachineLoad),
+        network: Arc::new(crate::unix::network::UnixNetwork),
         pty,
         processes,
         ipc,

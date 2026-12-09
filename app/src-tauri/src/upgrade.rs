@@ -132,8 +132,8 @@ mod tests {
     #[test]
     fn the_version_line_names_the_build() {
         assert_eq!(
-            parse_version("ade-core 0.1.0-42+20e4cbb1a2b3\n").as_deref(),
-            Some("0.1.0-42+20e4cbb1a2b3")
+            parse_version("ade-core 0.1.0-42+3c5e7a9b1d2f\n").as_deref(),
+            Some("0.1.0-42+3c5e7a9b1d2f")
         );
         assert_eq!(parse_version("ade-core \n"), None);
         assert_eq!(parse_version("something else 0.1.0\n"), None);

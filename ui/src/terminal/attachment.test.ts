@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { fixtureTerminalId, fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
-import { encodeDataFrame, type Result } from "../ipc/wire";
+import { encodeDataFrame, fromBase64, utf8, type Result } from "../ipc/wire";
 import { TerminalAttachment } from "./attachment";
 
 const epoch = fixtureWelcome.core.instance_id;
@@ -108,6 +108,35 @@ it("returns snapshot and output credit only after xterm completes each write", a
       { stream: 1, snap: 1, seq: 65_541 },
     ]),
   );
+  view.dispose();
+  client.close();
+});
+
+it("delivers input from before attachment ahead of later keys", async () => {
+  const { core, view, display, status, commit } = setup();
+  const client = await core.connect();
+  const onRequest = core.onRequest;
+  const received: string[] = [];
+  core.onRequest = (request) => {
+    if (request.op !== "terminal.input") {
+      onRequest?.(request);
+      return;
+    }
+    const { data } = request.args as { data: string };
+    const bytes = fromBase64(data);
+    received.push(new TextDecoder().decode(bytes));
+    core.reply(request, { written: bytes.length });
+  };
+  const attaching = view.attach(client);
+  const first = view.input(utf8.encode("Ж"));
+  await attaching;
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledOnce());
+  const second = view.input(utf8.encode("b"));
+  expect(received).toEqual([]);
+  commit();
+  await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("attached"));
+  await Promise.all([first, second, view.input(utf8.encode("c"))]);
+  expect(received).toEqual(["Ж", "b", "c"]);
   view.dispose();
   client.close();
 });

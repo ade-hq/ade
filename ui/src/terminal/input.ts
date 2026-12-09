@@ -9,40 +9,48 @@ export class InputWriter {
   private tail = Promise.resolve();
   private queued = 0;
 
+  drained(): Promise<void> {
+    return this.tail;
+  }
+
   write(
     client: InputConnection,
-    target: InputTarget,
+    destination: InputTarget | Promise<InputTarget | undefined>,
     bytes: Uint8Array,
-    isCurrent: () => boolean,
+    isCurrent: (target: InputTarget) => boolean,
   ): Promise<void> {
     const { max_input_bytes, input_queue_bytes, max_frame_bytes } =
       client.welcome.limits;
     if (!bytes.length) return Promise.resolve();
 
-    // Serialize a one-group envelope to determine the space available to base64.
-    const overhead = JSON.stringify({
-      t: "req",
-      id: 0xffff_ffff,
-      op: "terminal.input",
-      args: {
-        stream: target.stream,
-        expect_generation: target.generation,
-        data: "",
-      },
-    }).length;
-    const chunkSize = Math.min(
-      65_536,
-      max_input_bytes,
-      Math.floor((max_frame_bytes - overhead) / 4) * 3,
-    );
-    if (chunkSize < 1 || this.queued + bytes.length > input_queue_bytes)
+    if (this.queued + bytes.length > input_queue_bytes)
       return Promise.reject(new Error("Terminal input queue is full"));
 
     this.queued += bytes.length;
     const item = this.tail
       .then(async () => {
+        const target = await destination;
+        if (!target) throw new Error("Terminal did not attach for input");
+        // Serialize a one-group envelope to find the space available to base64.
+        const overhead = JSON.stringify({
+          t: "req",
+          id: 0xffff_ffff,
+          op: "terminal.input",
+          args: {
+            stream: target.stream,
+            expect_generation: target.generation,
+            data: "",
+          },
+        }).length;
+        const chunkSize = Math.min(
+          65_536,
+          max_input_bytes,
+          Math.floor((max_frame_bytes - overhead) / 4) * 3,
+        );
+        if (chunkSize < 1) throw new Error("Terminal input frame is too small");
         for (let start = 0; start < bytes.length; start += chunkSize) {
-          if (!isCurrent()) return;
+          if (!isCurrent(target))
+            throw new Error("Terminal input target changed");
           const chunk = bytes.subarray(start, start + chunkSize);
           const result = await client.request("terminal.input", {
             stream: target.stream,

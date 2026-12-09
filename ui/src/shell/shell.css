@@ -124,6 +124,86 @@ button.primary .icon {
   box-shadow: 0 0 0 2px var(--canvas);
 }
 
+/* The desktop window's own header (ADE-19): the window buttons hold the top
+   right of the first row, and the header's rows end before them, so wrapping
+   never pushes them down or out. */
+.topbar[data-own-frame] {
+  --window-button: 1.75rem;
+  --window-gap: 0.125rem;
+  --window-reserve: calc(
+    3 * var(--window-button) + 2 * var(--window-gap) + var(--space-2) +
+      var(--space-3)
+  );
+  position: relative;
+  padding-inline-end: var(--window-reserve);
+}
+
+/* The search still takes the row's free space; its smaller basis lets the
+   header stay one row down to about the width where today's top bar wraps. */
+.topbar[data-own-frame] .topbar-search {
+  flex-basis: 10rem;
+}
+
+/* Every control in the first row is 44 px high, the data switch's pill too,
+   so the window buttons centre on that row. */
+.topbar[data-own-frame] .segmented button {
+  min-block-size: calc(var(--touch-target) - 2 * 3px);
+}
+
+.window-controls {
+  position: absolute;
+  inset-block-start: 0.375rem;
+  inset-inline-end: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--window-gap);
+  block-size: var(--touch-target);
+}
+
+/* Breeze's buttons: a circle that fills on hover, red under close. */
+.window-button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--window-button);
+  block-size: var(--window-button);
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.window-glyph {
+  border-radius: 50%;
+  transition: background-color var(--press);
+}
+
+.window-button:hover {
+  color: var(--text);
+}
+
+.window-button:hover .window-glyph {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
+
+.window-button:active .window-glyph {
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.window-button[data-window="close"]:hover {
+  color: var(--canvas);
+}
+
+.window-button[data-window="close"]:hover .window-glyph {
+  background: var(--danger);
+}
+
+.window-button[data-window="close"]:active .window-glyph {
+  background: var(--danger-hover);
+}
+
 @media (min-width: 75rem) {
   .topbar-menu {
     display: none;
@@ -159,11 +239,63 @@ button.primary .icon {
     order: 2;
     flex-basis: 100%;
   }
+
+  /* The search and the data switch take whole rows below the first here, so
+     in the window's own header they run on beneath the buttons' column. */
+  .topbar[data-own-frame] .topbar-search,
+  .topbar[data-own-frame] .topbar-demo {
+    flex-basis: calc(100% + var(--window-reserve) - var(--space-4));
+    margin-inline-end: calc(var(--space-4) - var(--window-reserve));
+  }
+
+  /* So that the icons share the first row with the window buttons, as in the
+     top bar under a system title bar, search collapses into the command
+     palette's button: Ctrl+K opens the palette, and its «Поиск проектов»
+     command opens the project search. */
+  .topbar[data-own-frame] .topbar-search-toggle {
+    display: none;
+  }
 }
 
 @media (max-width: 22rem) {
   .topbar-search-toggle {
     display: none;
+  }
+}
+
+/* The window's title fits beside the controls without the mark. */
+@media (max-width: 25.5rem) {
+  .topbar[data-own-frame] .wordmark {
+    font-size: 1rem;
+  }
+
+  .topbar[data-own-frame] .wordmark > .ade-mark {
+    display: none;
+  }
+}
+
+/* At the minimum window width, keep the mark and the accessible name. */
+@media (max-width: 23.5rem) {
+  .topbar[data-own-frame] .wordmark > .ade-mark {
+    display: block;
+  }
+
+  .topbar[data-own-frame] .wordmark > span {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* At these widths the data switch never fits the first row, so the icons after
+   it sit lower too and may run on beneath the window buttons' column. */
+@media (min-width: 44rem) and (max-width: 52.5rem) {
+  .topbar[data-own-frame]:has(.demo-switch) .topbar-actions {
+    margin-inline-end: calc(var(--space-4) - var(--window-reserve));
   }
 }
 
@@ -704,4 +836,20 @@ article.project-page > .back {
   color: var(--text);
   font: inherit;
   font-size: 16px;
+}
+
+.terminal-screen-reader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+.terminal-screen-reader input {
+  flex-shrink: 0;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  accent-color: var(--accent-primary);
 }

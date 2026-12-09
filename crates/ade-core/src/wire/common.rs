@@ -88,7 +88,8 @@ wire_enum!(ErrorCode {
     ShellNotFound,
     SpawnFailed,
     InputBusy,
-    PtyIo
+    PtyIo,
+    PairingCodeInvalid
 });
 
 /// Clients can decode an error code from a future feature. Use `ErrorCode` as
@@ -255,7 +256,8 @@ wire_enum!(PrincipalKind {
     Role,
     Duty,
     Cli,
-    Phone
+    Phone,
+    Pairing
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +269,7 @@ pub enum AuthScheme {
     OwnerCredential,
     CliApproval,
     PhoneSession,
+    PhonePairing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

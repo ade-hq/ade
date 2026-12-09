@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common::Uuid7, envelope::RequestTag, projects, session, telemetry, terminals, worktrees,
+    common::Uuid7, envelope::RequestTag, lan, projects, session, telemetry, terminals, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,4 +63,10 @@ requests! {
     TerminalRename(Call<terminals::RenameArgs>) => "terminal.rename", "terminals", "rename_request";
     TerminalClose(IdempotentCall<terminals::CloseArgs>) => "terminal.close", "terminals", "close_request";
     TerminalRespawn(IdempotentCall<terminals::RespawnArgs>) => "terminal.respawn", "terminals", "respawn_request";
+    LanStatus(Call<EmptyArgs>) => "lan.status", "lan", "status_request";
+    LanConfigure(Call<lan::ConfigureArgs>) => "lan.configure", "lan", "configure_request";
+    LanPairingCode(Call<EmptyArgs>) => "lan.pairing_code", "lan", "pairing_code_request";
+    DeviceList(Call<EmptyArgs>) => "device.list", "lan", "device_list_request";
+    DeviceRevoke(Call<lan::RevokeArgs>) => "device.revoke", "lan", "device_revoke_request";
+    DevicePair(Call<lan::PairArgs>) => "device.pair", "lan", "device_pair_request";
 }

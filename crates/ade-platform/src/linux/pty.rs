@@ -89,7 +89,16 @@ fn open_pair() -> io::Result<(File, File)> {
         cvt(libc::ioctl(fd, libc::TIOCGPTPEER, flags))?
     };
     // SAFETY: successful TIOCGPTPEER returned a fresh fd.
-    Ok((master, unsafe { File::from_raw_fd(slave) }))
+    let slave = unsafe { File::from_raw_fd(slave) };
+    // SAFETY: both calls use the open slave and an initialized termios.
+    // Preserve the other flags, including canonical mode and its erase key.
+    unsafe {
+        let mut settings: libc::termios = std::mem::zeroed();
+        cvt(libc::tcgetattr(slave.as_raw_fd(), &mut settings))?;
+        settings.c_iflag |= libc::IUTF8;
+        cvt(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &settings))?;
+    }
+    Ok((master, slave))
 }
 
 type Startup = (PtyChild, ControlThread, mpsc::Sender<OutputGate>);

@@ -3,9 +3,19 @@
 // real window against a test core with two scratch repositories, alpha and
 // beta, and reports each check through the e2e commands. Wide windows run the
 // whole scenario; a phone-width window, on the same core afterwards, checks
-// and photographs the list, the page and the Worktree tab. The first failed
+// and photographs the list, the page and the Worktree tab. The last run
+// (`ADE_E2E_LAN`) turns on browser access on the home network and pairs a
+// second browser through notes in the output directory. The first failed
 // check ends the run at once: every wait is bounded, and later checks depend
 // on earlier ones, so going on would only add time.
+//
+// The script starts each window with a system locale and no saved language
+// choice: LANG=ru_RU.UTF-8 for the Russian scenario, LANG=th_TH.UTF-8 with
+// ADE_E2E_LANGUAGE = "en" prepended for a short English run, and Russian
+// LC_MESSAGES with an English LC_CTYPE and ADE_E2E_MESSAGES = true prepended
+// for a short Russian run (ADE-19). The header's window buttons
+// and drags reach the window through window_action, which this e2e build
+// records once the window call returned (e2e_window_actions).
 (async () => {
   const internals = window.__TAURI_INTERNALS__;
   const call = (command, args) => internals.invoke(command, args);
@@ -160,10 +170,53 @@
     );
   }
 
+  async function openOverview() {
+    const tab = await until("the Overview tab", () =>
+      all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
+    );
+    tab.click();
+    return until("the project load card", () => {
+      const card = document.querySelector(".ov-load");
+      return shown(card) ? card : null;
+    });
+  }
+
   async function createWorktree(task) {
     const form = await until("the new worktree form", () => createForm());
     fill(form.querySelector('input[name="task"]'), task);
     await press("Создать", form);
+  }
+
+  async function worktreeFixture(request, ready) {
+    await call("e2e_note", { name: request, text: "go" });
+    await call("e2e_wait", { name: ready, timeoutMs: 10_000 });
+  }
+
+  async function removeWithIgnored(row, folder, width) {
+    await press(`Удалить worktree ${folder}`, row());
+    await press("Да, удалить", row());
+    const confirmation = await until(
+      "confirmation listing the ignored .env file",
+      () => {
+        const current = row();
+        const group = current?.querySelector('.core-confirm[role="group"]');
+        const alert = current?.querySelector('.core-error[role="alert"]');
+        if (alert)
+          throw new Error(`the removal stopped at an error: ${text(alert)}`);
+        if (!current)
+          throw new Error("the worktree was removed without listing .env");
+        return group && text(group).includes(".env") ? group : null;
+      },
+    );
+    confirmation.scrollIntoView({ block: "center" });
+    await shot(`worktree-delete-${width}`);
+    await press("Да, удалить", confirmation);
+    await until(`the ${folder} worktree to go`, () => {
+      const current = row();
+      const issue = current?.querySelector(".core-confirm, .core-error");
+      if (issue && shown(issue)) throw new Error(text(issue));
+      return !current;
+    });
   }
 
   const terminalPanel = () =>
@@ -177,20 +230,18 @@
     });
   }
 
-  function command(input, line) {
+  function paste(input, line) {
     input.focus();
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", line);
     input.dispatchEvent(
       new ClipboardEvent("paste", { clipboardData, bubbles: true }),
     );
-    const enter = new KeyboardEvent("keydown", {
-      key: "Enter",
-      code: "Enter",
-      bubbles: true,
-    });
-    Object.defineProperty(enter, "keyCode", { value: 13 });
-    input.dispatchEvent(enter);
+  }
+
+  function command(input, line) {
+    paste(input, line);
+    keyboard(input, "Enter", "Enter", 13);
   }
 
   function shellOutput(marker) {
@@ -199,6 +250,156 @@
         terminalPanel()?.querySelector(".xterm-accessibility-tree"),
       ).includes(marker),
     );
+  }
+
+  async function alternateScreenInput() {
+    const input = await shellInput();
+    // A foreground child keeps raw mode for one byte capture. Delimiter-based
+    // reads could consume subsequent reports while waiting for a missing byte.
+    const script = [
+      "saved=$(stty -g); stty raw -echo",
+      String.raw`printf '\033[?1049h\033[?1000h\033[?1006hADE36-%s\r\n' ready`,
+      "bytes=$(timeout --foreground 3s dd bs=1 count=80 status=none | od -An -v -tx1 -w80)",
+      String.raw`printf '\033[?1006l\033[?1000l\033[?1049l'; stty "$saved"`,
+      String.raw`printf 'ADE36-%s%s:%s\n' bytes "$bytes" end`,
+    ].join("; ");
+    command(input, "bash -c '" + script.replaceAll("'", "'\\''") + "'");
+    await shellOutput("ADE36-ready");
+    const screen = terminalPanel().querySelector(".xterm-screen");
+    screen.scrollIntoView({ block: "center" });
+    input.focus({ preventScroll: true });
+    keyboard(input, "Enter", "Enter", 13, { shiftKey: true });
+    const bounds = screen.getBoundingClientRect();
+    const pointer = {
+      bubbles: true,
+      cancelable: true,
+      clientX: bounds.left + 20,
+      clientY: bounds.top + 10,
+      button: 0,
+    };
+    screen.dispatchEvent(
+      new MouseEvent("mousedown", { ...pointer, buttons: 1 }),
+    );
+    screen.dispatchEvent(new MouseEvent("mouseup", pointer));
+    screen.dispatchEvent(new WheelEvent("wheel", { ...pointer, deltaY: 100 }));
+    keyboard(input, "K", "KeyK", 75, { ctrlKey: true, shiftKey: true });
+    const hex = await until("the raw PTY capture", () =>
+      text(terminalPanel().querySelector(".xterm-accessibility-tree")).match(
+        /ADE36-bytes([\da-f\s]*):end/,
+      ),
+    );
+    const raw = String.fromCharCode(
+      ...(hex[1].match(/[0-9a-f]{2}/g) ?? []).map((byte) => parseInt(byte, 16)),
+    );
+    const reports = raw.slice(0, -1).split("\x1b[");
+    const [newline, click, release, wheel] = reports;
+    if (
+      reports.length !== 4 ||
+      newline !== "\r" ||
+      !/^<0;\d+;\d+M$/.test(click) ||
+      release !== click.slice(0, -1) + "m" ||
+      !/^<65;\d+;\d+M$/.test(wheel) ||
+      !raw.endsWith("\x0b")
+    ) {
+      throw new Error("raw PTY received " + JSON.stringify(raw));
+    }
+  }
+
+  function keyboard(input, key, code, keyCode, modifiers) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      code,
+      cancelable: true,
+      bubbles: true,
+      ...modifiers,
+    });
+    Object.defineProperty(event, "keyCode", { value: keyCode });
+    input.dispatchEvent(event);
+  }
+
+  async function typeDuringSwitch() {
+    const panel = terminalPanel();
+    const select = panel.querySelector(
+      'select[aria-label="Активный терминал"]',
+    );
+    const first = select.value;
+    await press("Новый терминал", panel);
+    const second = await until("a second terminal selected", () =>
+      select.value !== first ? select.value : null,
+    );
+    const input = await shellInput();
+    const screen = input.closest(".terminal-screen");
+    input.focus();
+    let captured = false;
+    const observe = new MutationObserver(() => {
+      if (captured || screen.dataset.attachment !== "attaching") return;
+      captured = true;
+      paste(input, "printf 'ADE36-switch-%s%s\\n' early");
+    });
+    observe.observe(screen, { attributeFilter: ["data-attachment"] });
+    try {
+      selectOption(select, first);
+      await until("the switch accepted input while attaching", () => captured);
+      if ((await shellInput()) !== input || document.activeElement !== input)
+        throw new Error("changing terminals lost terminal focus");
+      command(input, " late");
+      await shellOutput("ADE36-switch-earlylate");
+    } finally {
+      observe.disconnect();
+    }
+    selectOption(select, second);
+    await shellInput();
+    await press("Завершить терминал", panel);
+    await until(
+      "the first terminal after closing the second",
+      () => select.value === first,
+    );
+  }
+
+  async function terminalLayout(name) {
+    const terminal = terminalPanel().querySelector(".terminal-screen");
+    await until("the terminal renderer", () => terminal.dataset.renderer);
+    const renderer = terminal.dataset.renderer;
+    const screen = terminal.querySelector(".xterm-screen");
+    const rows = screen.querySelector(".xterm-rows");
+    const canvases = all("canvas", screen).map(
+      (canvas) => `${canvas.width}x${canvas.height}`,
+    );
+    const bounds = screen.getBoundingClientRect();
+    await log(
+      `${name}: renderer=${renderer} grid=${terminal.dataset.cols}x${terminal.dataset.rows} screen=${bounds.width}x${bounds.height} rows=${rows?.offsetWidth ?? 0}x${rows?.offsetHeight ?? 0} canvases=${canvases.join(",")}`,
+    );
+    return { renderer, bounds, rows, gridRows: Number(terminal.dataset.rows) };
+  }
+
+  async function agentShot(name, marker) {
+    await document.fonts.ready;
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+    const { renderer, bounds, rows, gridRows } = await terminalLayout(name);
+    if (renderer === "dom") {
+      await until(
+        `visible terminal rows containing ${marker}`,
+        () => rows?.offsetHeight > 0 && text(rows).includes(marker),
+      );
+      await shot(name);
+      return;
+    }
+    // The fixture starts with its marker on row one. Sample that row to exclude the cursor.
+    const paintRegion = {
+      left: Math.max(0, Math.ceil(bounds.left)),
+      top: Math.max(0, Math.ceil(bounds.top)),
+      right: Math.min(window.innerWidth, Math.floor(bounds.right)),
+      bottom: Math.min(
+        window.innerHeight,
+        Math.floor(bounds.top + bounds.height / gridRows),
+      ),
+    };
+    if (!(await call("e2e_shot", { name, paintRegion }))) {
+      throw new Error("a WebGL terminal needs a display capture");
+    }
+    await log(`pass screenshot ${name}`);
   }
 
   async function reopenTerminal() {
@@ -215,14 +416,17 @@
   }
 
   async function overviewTelemetry(width) {
-    let load;
+    const load = await openOverview();
+    await press("Нагрузка ПК", load);
+    const dialog = await until("the computer load dialog", () =>
+      document.querySelector(".ov-machine-dialog[open]"),
+    );
     await check(
       "machine load shows real Linux CPU, RAM, disk and load average",
       async () => {
-        load = await until("populated machine load card", () => {
-          const card = document.querySelector(".ov-load");
-          if (!shown(card) || !text(card).includes("Нагрузка")) return null;
-          const meters = all(".ov-meter-value", card).map(text);
+        await until("populated machine load dialog", () => {
+          if (!shown(dialog) || !text(dialog).includes("Нагрузка")) return null;
+          const meters = all(".ov-meter-value", dialog).map(text);
           const capacity = (value) => {
             const match = value
               ?.replace(/[\u00a0\u202f]/g, "")
@@ -240,14 +444,14 @@
             capacity(meters[1]) &&
             capacity(meters[2]) &&
             /^\d+,\d{2}$/.test(meters[3].replace(/[\u00a0\u202f]/g, ""))
-            ? card
+            ? dialog
             : null;
         });
       },
     );
     if (width === 1440) {
       await check("disk and load average values fit at 1440px", async () => {
-        const [, , disk, average] = all(".ov-meter-value", load);
+        const [, , disk, average] = all(".ov-meter-value", dialog);
         for (const value of [disk, average]) {
           if (
             !shown(value) ||
@@ -259,6 +463,7 @@
         }
       });
     }
+    await press("Закрыть", dialog);
     let ci;
     await check(
       "CI headlines the project default and lists the checked-out branch",
@@ -287,20 +492,365 @@
     );
     ci.scrollIntoView({ block: "center" });
     await shot(`overview-ci-${width}`);
-    load.scrollIntoView({ block: "center" });
-    await shot(`overview-load-${width}`);
+  }
+
+  async function projectLoad(width) {
+    const wide = width === 1440;
+    await check(
+      wide
+        ? "busy terminal load stays with alpha when switching projects"
+        : "phone: alpha still owns the busy terminal after reopening",
+      async () => {
+        if (wide) {
+          // Both window sizes sample the same shell and workload. The deadline
+          // also cleans up the busy child if the second window never opens.
+          command(
+            await shellInput(),
+            `timeout 120s yes >/dev/null & LOAD_PID=$!; printf 'load-%s\\n' started`,
+          );
+          await shellOutput("load-started");
+        }
+        const cpu = (row) =>
+          Number(row?.querySelector(".ov-load-cpu")?.dataset.cpu);
+        const rss = (row) =>
+          Number(row?.querySelector(".ov-load-rss")?.dataset.rss);
+        // A continuously busy child on the ADE runners has ample headroom
+        // above 1% of total CPU. Shell input alone can register a few ticks.
+        const busyCpu = 100;
+        const alpha = await openOverview();
+        await until(
+          "CPU from alpha's busy terminal",
+          () =>
+            cpu(alpha.querySelector(".ov-load-terminal")) >= busyCpu &&
+            cpu(alpha.querySelector(".ov-load-project")) >= busyCpu,
+        );
+        alpha.scrollIntoView({ block: "center" });
+        await shot(`overview-load-${width}`);
+
+        await press("Нагрузка ПК", alpha);
+        const dialog = await until("the computer load dialog", () =>
+          document.querySelector(".ov-machine-dialog[open]"),
+        );
+        await until("alpha above idle beta in the machine load list", () => {
+          const rows = all(".ov-load-machine-project", dialog);
+          const app = all("tbody tr", dialog).find(
+            (row) => text(row.querySelector("th")) === "adehq",
+          );
+          return (
+            rows.map((row) => text(row.querySelector("th"))).join(",") ===
+              "alpha,beta" &&
+            cpu(rows[0]) >= busyCpu &&
+            cpu(rows[1]) === 0 &&
+            rss(rows[1]) > 0 &&
+            rss(app) > 0 &&
+            text(dialog).includes("Остальные процессы")
+          );
+        });
+        const other = all('th[scope="row"] span', dialog).find(
+          (label) => text(label) === "Остальные процессы",
+        );
+        if (!other || other.scrollWidth > other.clientWidth) {
+          throw new Error("clipped label for processes outside ADE");
+        }
+        await shot(`machine-load-${width}`);
+        await press("Закрыть", dialog);
+
+        if (wide) {
+          await openProject("beta");
+          const beta = await openOverview();
+          await until(
+            "beta and its live terminal with RSS and zero CPU",
+            () => {
+              const project = beta.querySelector(".ov-load-project");
+              const terminal = beta.querySelector(".ov-load-terminal");
+              return (
+                text(project?.querySelector("th")) === "beta" &&
+                cpu(project) === 0 &&
+                cpu(terminal) === 0 &&
+                rss(terminal) > 0
+              );
+            },
+          );
+          await openProject("alpha");
+          const resumed = await openOverview();
+          await until(
+            "alpha still owns the same busy terminal",
+            () => cpu(resumed.querySelector(".ov-load-terminal")) >= busyCpu,
+          );
+        }
+
+        await openWorktreeTab();
+        command(
+          await shellInput(),
+          wide
+            ? `kill -0 "$LOAD_PID" && printf 'load-%s-%s\\n' alive "$V"`
+            : `kill "$LOAD_PID"; wait "$LOAD_PID"; printf 'load-%s-%s\\n' stopped "$V"`,
+        );
+        await shellOutput(wide ? "load-alive-ade10p" : "load-stopped-ade10p");
+      },
+    );
+  }
+
+  const expectedLanguage = globalThis.ADE_E2E_LANGUAGE ?? "ru";
+  // The messages run: LC_MESSAGES is Russian, LC_CTYPE English. WebKit's own
+  // language follows LC_CTYPE, so only the locale the desktop passes can make
+  // this window Russian.
+  const messagesRun = globalThis.ADE_E2E_MESSAGES === true;
+  const windowLabels = {
+    ru: { minimize: "Свернуть", close: "Закрыть", palette: "Палитра команд" },
+    en: { minimize: "Minimize", close: "Close", palette: "Command palette" },
+  }[expectedLanguage];
+
+  // The interface follows the system locale the window started with.
+  async function systemLanguage() {
+    const saved = localStorage.getItem("ade.ui.language.v1");
+    if (saved !== null) throw new Error(`a saved language choice: ${saved}`);
+    await until(
+      `the ${expectedLanguage} interface`,
+      () => document.documentElement.lang === expectedLanguage,
+    );
+  }
+
+  const topBar = () => document.querySelector("header.topbar");
+  const windowControls = () => document.querySelector(".window-controls");
+  const windowButtons = () => {
+    const controls = windowControls();
+    return controls ? all("button", controls).filter(shown) : [];
+  };
+
+  /** The window actions recorded since the last read; waits until there are
+   *  as many as expected, then compares them in order. */
+  async function windowActions(expected) {
+    const seen = [...(await call("e2e_window_actions"))];
+    const end = Date.now() + 5_000;
+    while (seen.length < expected.length && Date.now() < end) {
+      await sleep(100);
+      seen.push(...(await call("e2e_window_actions")));
+    }
+    if (seen.join() !== expected.join())
+      throw new Error(
+        `window actions ${JSON.stringify(seen)}, expected ${JSON.stringify(expected)}`,
+      );
+  }
+
+  const middle = (box) => box.top + box.height / 2;
+
+  /** For the report: the header's height at this width. */
+  async function headerHeight() {
+    const { height } = topBar().getBoundingClientRect();
+    await log(`header ${window.innerWidth}px wide is ${height}px high`);
+  }
+
+  /** The window buttons sit at the top right of the header's first row (the
+   *  wordmark's), inside the window and clear of every other header control. */
+  function windowButtonsPlaced() {
+    const controls = windowControls();
+    if (!shown(controls)) throw new Error("no window buttons in the header");
+    const labels = windowButtons().map((item) =>
+      item.getAttribute("aria-label"),
+    );
+    if (
+      labels.length !== 3 ||
+      labels[0] !== windowLabels.minimize ||
+      labels[2] !== windowLabels.close
+    )
+      throw new Error(`window buttons ${labels.join(", ")}`);
+    for (const item of windowButtons())
+      if (item.title !== item.getAttribute("aria-label") || item.tabIndex < 0)
+        throw new Error(`«${item.title}» has no tooltip or no keyboard focus`);
+    const box = controls.getBoundingClientRect();
+    const bar = topBar().getBoundingClientRect();
+    const mark = document.querySelector(".wordmark").getBoundingClientRect();
+    if (
+      box.right > window.innerWidth ||
+      box.top < bar.top ||
+      Math.abs(middle(box) - middle(mark)) > 1
+    )
+      throw new Error(
+        `window buttons at ${JSON.stringify(box)}, wordmark at ${JSON.stringify(mark)}`,
+      );
+    for (const other of all("header.topbar > *").filter(
+      (item) => item !== controls && shown(item),
+    )) {
+      const near = other.getBoundingClientRect();
+      if (
+        near.left < box.right &&
+        box.left < near.right &&
+        near.top < box.bottom &&
+        box.top < near.bottom
+      )
+        throw new Error(`window buttons overlap ${other.className}`);
+    }
+    return { box, bar };
+  }
+
+  function mouse(target, type, x, y, buttons = 1, detail = 1) {
+    target.dispatchEvent(
+      new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons,
+        detail,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+  }
+
+  async function windowFrame() {
+    await check(
+      "the header holds the window buttons at its top right, one row high",
+      async () => {
+        // One 44 px row, 0.375rem of padding above and below, a 1 px border.
+        const { bar } = windowButtonsPlaced();
+        if (bar.height > 57.5)
+          throw new Error(`the header is ${bar.height}px high`);
+        // Nothing earlier in the scenario asked the window for anything.
+        await windowActions([]);
+      },
+    );
+    await headerHeight();
+
+    // The header's own padding beside the window buttons is empty space.
+    const { box } = windowButtonsPlaced();
+    const x = box.left - 6;
+    const y = box.top + box.height / 2;
+
+    await check(
+      "a drag on the header's empty space moves the window",
+      async () => {
+        const space = document.elementFromPoint(x, y);
+        if (space !== topBar())
+          throw new Error(`the point is on ${space?.className ?? "nothing"}`);
+        mouse(space, "mousedown", x, y);
+        mouse(space, "mousemove", x + 2, y);
+        // Within the threshold a press is still a click.
+        await windowActions([]);
+        mouse(space, "mousemove", x + 12, y + 4);
+        await windowActions(["drag"]);
+        // A press on a control never moves the window.
+        const palette = button(windowLabels.palette);
+        const at = palette.getBoundingClientRect();
+        mouse(palette, "mousedown", at.left + 4, at.top + 4);
+        mouse(palette, "mousemove", at.left + 40, at.top + 30);
+        mouse(palette, "mouseup", at.left + 40, at.top + 30, 0);
+        await windowActions([]);
+      },
+    );
+
+    await check(
+      "a double-click on the header maximizes and restores",
+      async () => {
+        for (let i = 0; i < 2; i++) {
+          mouse(topBar(), "dblclick", x, y, 0, 2);
+          await windowActions(["toggle-maximize"]);
+        }
+      },
+    );
+
+    await check(
+      "the header buttons maximize, restore, minimize and close the window",
+      async () => {
+        windowButtons()[1].click();
+        await windowActions(["toggle-maximize"]);
+        windowButtons()[1].click();
+        await windowActions(["toggle-maximize"]);
+        button(windowLabels.minimize, windowControls()).click();
+        await windowActions(["minimize"]);
+        // This e2e build records the close request and keeps the window.
+        button(windowLabels.close, windowControls()).click();
+        await windowActions(["close", "close-requested"]);
+      },
+    );
+  }
+
+  /** The English run: the interface, the header and its window buttons. */
+  async function english() {
+    await check("English: the projects list and the header", async () => {
+      await until("«Projects» in the list", () =>
+        text(document.getElementById("projects-heading")) === "Projects"
+          ? true
+          : null,
+      );
+      windowButtonsPlaced();
+    });
+    await firstRow();
+    await headerHeight();
+    await shot(`header-en-${window.innerWidth}`);
+  }
+
+  /** The messages run after its locale check: the header at this width. */
+  async function messages() {
+    await check("the header with the Russian interface", () =>
+      windowButtonsPlaced(),
+    );
+    await firstRow();
+    await headerHeight();
+    await shot(`header-messages-${window.innerWidth}`);
+  }
+
+  /** At phone width the icons keep the first row beside the window buttons,
+   *  as they do under a system title bar. */
+  async function firstRow() {
+    if (window.innerWidth >= 600) return;
+    await check(
+      "phone: the icons share the first row with the window buttons",
+      () => {
+        const { box } = windowButtonsPlaced();
+        const icons = document
+          .querySelector(".topbar-actions")
+          .getBoundingClientRect();
+        if (Math.abs(middle(icons) - middle(box)) > 1)
+          throw new Error(
+            `icons at ${JSON.stringify(icons)}, window buttons at ${JSON.stringify(box)}`,
+          );
+      },
+    );
+  }
+
+  function selectOption(select, value) {
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  async function reopenAgent() {
+    await check(
+      "reopen the window and reattach to the same Claude process",
+      async () => {
+        const select = terminalPanel().querySelector(
+          'select[aria-label="Активный терминал"]',
+        );
+        const option = [...select.options].find((item) =>
+          text(item).startsWith("Claude Code ·"),
+        );
+        if (!option) throw new Error("the Claude Code terminal is missing");
+        selectOption(select, option.value);
+        await shellOutput("ADE18-CLAUDE-alpha-1");
+        command(await shellInput(), "prove");
+        await shellOutput("ADE18-SAME-yes");
+      },
+    );
+    terminalPanel().scrollIntoView({ block: "start" });
   }
 
   async function wide() {
-    await check("first-run hint lists the scratch repositories", async () => {
-      await until("alpha and beta in the hint", () =>
-        candidates().join(",") === "alpha,beta" ? true : null,
-      );
-    });
+    await check(
+      "first-run hint lists the scratch repositories beside Add existing",
+      async () => {
+        const rail = document.getElementById("projects");
+        await until(
+          "alpha and beta beside «Добавить существующий»",
+          () =>
+            candidates().join(",") === "alpha,beta" &&
+            button("Добавить существующий", rail),
+        );
+      },
+    );
     await shot("first-run-1440");
 
     await check("add a project from the first-run list", async () => {
-      await press("Добавить alpha в ADE");
+      await press("Добавить alpha в adehq");
       await until("alpha in the project list", () =>
         railNames().includes("alpha"),
       );
@@ -313,7 +863,7 @@
         const palette = await until("the open command palette", () =>
           document.querySelector("dialog.command-palette[open]"),
         );
-        await press("Новый проект", palette);
+        await press("Добавить существующий", palette);
         const dialog = await until("the new project dialog", () =>
           document.querySelector("dialog.core-dialog[open]"),
         );
@@ -322,16 +872,19 @@
       },
     );
 
-    await check("add a project by path with «Новый проект»", async () => {
-      await press("Новый проект");
-      const dialog = await until("the new project dialog", () =>
-        document.querySelector("dialog.core-dialog[open]"),
-      );
-      const input = dialog.querySelector('input[name="path"]');
-      fill(input, `${input.value.replace(/\/+$/, "")}/beta`);
-      await press("Добавить", dialog);
-      await until("the dialog to close", () => !dialog.open);
-    });
+    await check(
+      "add a project by path with «Добавить существующий»",
+      async () => {
+        await press("Добавить существующий");
+        const dialog = await until("the new project dialog", () =>
+          document.querySelector("dialog.core-dialog[open]"),
+        );
+        const input = dialog.querySelector('input[name="path"]');
+        fill(input, `${input.value.replace(/\/+$/, "")}/beta`);
+        await press("Добавить", dialog);
+        await until("the dialog to close", () => !dialog.open);
+      },
+    );
 
     await check(
       "the project list shows both projects from the core",
@@ -370,6 +923,14 @@
       },
     );
 
+    await check("open a shell that stays idle in beta", async () => {
+      await openProject("beta");
+      await openWorktreeTab();
+      await press("Новый терминал", terminalPanel());
+      command(await shellInput(), `printf 'beta-%s\\n' idle`);
+      await shellOutput("beta-idle");
+    });
+
     await openProject("alpha");
     await overviewTelemetry(1440);
     await openWorktreeTab();
@@ -386,26 +947,58 @@
     );
     await shot("worktree-1440");
 
-    await check("remove the worktree and see it go", async () => {
-      await press("Удалить worktree e2e-task", worktreePanel());
-      await press("Да, удалить", worktreePanel());
-      await until(
-        "the e2e-task worktree to go",
-        () => !worktreeRow("e2e-task"),
-      );
-    });
+    await check(
+      "confirm removal of an ignored file and its worktree",
+      async () => {
+        await worktreeFixture("ade37-add-ignored", "ade37-ignored");
+        await removeWithIgnored(
+          () => worktreeRow("e2e-task"),
+          "e2e-task",
+          1440,
+        );
+      },
+    );
     await check("the rail and the header count the removal", () =>
       counted("«нет worktree» in the rail and the header", "нет worktree"),
     );
 
-    await check("the core's error shows in Russian", async () => {
-      // The removal kept the branch e2e-task, so a new one by that name fails.
+    await check("recreate the worktree with the same name", async () => {
       await createWorktree("e2e-task");
-      await until("the branch_exists message", () => {
+      await until("the recreated e2e-task worktree, ready", () => {
         const alert = createForm()?.querySelector('.core-error[role="alert"]');
-        return text(alert).includes("Такая ветка уже есть") ? alert : null;
+        if (alert) throw new Error(text(alert));
+        return worktreeRow("e2e-task")?.dataset.state === "ready";
       });
     });
+    await check(
+      "a branch with a new commit stays by default and name reuse has a plain Russian error",
+      async () => {
+        await worktreeFixture("ade37-advance", "ade37-advanced");
+        const row = worktreeRow("e2e-task");
+        await press("Удалить worktree e2e-task", row);
+        const choice = await until("the branch deletion option", () =>
+          row.querySelector('.core-confirm input[type="checkbox"]'),
+        );
+        if (choice.checked)
+          throw new Error(
+            "branch deletion was selected despite the new commit",
+          );
+        await press("Да, удалить", row);
+        await until(
+          "the checkout to go while its branch stays",
+          () => !worktreeRow("e2e-task"),
+        );
+        await createWorktree("e2e-task");
+        const alert = await until("the branch-already-exists message", () => {
+          const alert = createForm()?.querySelector(
+            '.core-error[role="alert"]',
+          );
+          return text(alert).includes("Такая ветка уже есть") ? alert : null;
+        });
+        if (text(alert).includes("branch_exists"))
+          throw new Error("the error exposes the core code");
+      },
+    );
     await shot("error-1440");
 
     await check("open a project shell and read its output", async () => {
@@ -417,7 +1010,113 @@
     terminalPanel()
       ?.querySelector(".terminal-screen")
       ?.scrollIntoView({ block: "center" });
+    await terminalLayout("terminal-1440");
     await shot("terminal-1440");
+    await projectLoad(1440);
+    await check(
+      "input stays in order while switching terminals",
+      typeDuringSwitch,
+    );
+
+    await check(
+      "returning to a project keeps the selected terminal detached",
+      async () => {
+        const selected = () =>
+          terminalPanel()?.querySelector(
+            'select[aria-label="Активный терминал"]',
+          )?.value;
+        const attachment = () =>
+          terminalPanel()?.querySelector(".terminal-screen")?.dataset
+            .attachment;
+        const first = await until("the first selected terminal", selected);
+        await press("Новый терминал", terminalPanel());
+        const second = await until("the second selected terminal", () => {
+          const id = selected();
+          return id && id !== first ? id : null;
+        });
+        await shellInput();
+        await press("Отключить", terminalPanel());
+        await until("the second terminal to detach", () => {
+          return attachment() === "detached";
+        });
+
+        await openProject("beta");
+        await openProject("alpha");
+        const id = await until("the restored terminal selector", selected);
+        const state = await until("the restored attachment state", () => {
+          const value = attachment();
+          return value === "attaching" ? null : value;
+        });
+        if (id !== second || state !== "detached")
+          throw new Error(
+            `expected terminal ${second} detached, got terminal ${id} ${state}`,
+          );
+        await shot("terminal-selection-detached-1440");
+
+        await press("Подключить", terminalPanel());
+        await shellInput();
+        await press("Завершить терминал", terminalPanel());
+        await until("the first terminal after closing the second", () => {
+          return selected() === first;
+        });
+      },
+    );
+
+    const select = terminalPanel().querySelector(
+      'select[aria-label="Активный терминал"]',
+    );
+    const shell = select.value;
+    await check("start Claude from the project terminal controls", async () => {
+      await press("Запустить Claude", terminalPanel());
+      await shellOutput("ADE18-CLAUDE-alpha-1");
+      command(await shellInput(), "remember");
+      await shellOutput("ADE18-REMEMBERED");
+    });
+    terminalPanel().scrollIntoView({ block: "start" });
+    await check("Claude output paints after launch", () =>
+      agentShot("agent-1440", "ADE18-CLAUDE-alpha-1"),
+    );
+    await check(
+      "Shift+Enter differs by launch kind and the alternate screen receives mouse and shell Ctrl+K",
+      async () => {
+        const agent = select.value;
+        selectOption(select, shell);
+        await alternateScreenInput();
+        selectOption(select, agent);
+        const input = await shellInput();
+        command(input, "capture-enter");
+        await shellOutput("ADE36-claude-enter-ready");
+        keyboard(input, "Enter", "Enter", 13, { shiftKey: true });
+        const bytes = await until("the raw Claude Shift+Enter capture", () =>
+          text(
+            terminalPanel().querySelector(".xterm-accessibility-tree"),
+          ).match(/ADE36-claude-enter:([\da-f\s]*):end/),
+        );
+        if (bytes[1].trim() !== "1b 0d")
+          throw new Error("Claude PTY received " + JSON.stringify(bytes[1]));
+      },
+    );
+    await check(
+      "a failed Codex launch offers the vendor installation link",
+      async () => {
+        await press("Запустить Codex", terminalPanel());
+        const link = await until("the Codex installation link", () => {
+          const alert = terminalPanel().querySelector(
+            '.core-error[role="alert"]',
+          );
+          return (
+            text(alert).includes("Codex не найден в PATH") &&
+            alert.querySelector("a")
+          );
+        });
+        link.click();
+      },
+    );
+
+    await open("settings");
+    await shot("settings-terminal-1440");
+    // Last: minimize may hide the window where a compositor honours it.
+    await windowFrame();
   }
 
   async function phone() {
@@ -425,7 +1124,15 @@
       await until("alpha and beta in the list", () =>
         railNames().join(",") === "alpha,beta" ? true : null,
       );
+      await until("«Добавить существующий» in the rail", () =>
+        button("Добавить существующий", document.getElementById("projects")),
+      );
     });
+    await check(
+      "phone: the window buttons stay at the header's top right",
+      () => windowButtonsPlaced(),
+    );
+    await headerHeight();
     await shot("projects-390");
     await openProject("alpha");
     await shot("project-390");
@@ -451,11 +1158,10 @@
     await check(
       "phone: remove an external worktree after confirming its path",
       async () => {
-        await press("Удалить worktree outside", worktreePanel());
-        await press("Да, удалить", worktreePanel());
-        await until(
-          "the outside checkout to go",
-          () => !pathRow("/elsewhere/outside"),
+        await removeWithIgnored(
+          () => pathRow("/elsewhere/outside"),
+          "outside",
+          390,
         );
       },
     );
@@ -471,58 +1177,235 @@
     worktreeRow("phone-task")?.scrollIntoView({ block: "center" });
     await shot("worktree-390");
     await reopenTerminal();
+    await terminalLayout("terminal-reopened-390");
     await shot("terminal-reopened-390");
+    await projectLoad(390);
+    await reopenAgent();
+    await check("phone: agent terminal controls fit the window", () => {
+      const panel = terminalPanel();
+      const bounds = panel.getBoundingClientRect();
+      const controls = all(
+        ".project-terminal-actions button, .project-terminal-actions select",
+        panel,
+      );
+      for (const control of controls) {
+        const rect = control.getBoundingClientRect();
+        if (
+          rect.left < Math.max(0, bounds.left) - 1 ||
+          rect.right > Math.min(window.innerWidth, bounds.right) + 1
+        )
+          throw new Error(`clipped terminal control: ${text(control)}`);
+      }
+    });
+    await check("Claude output paints after switching terminals", () =>
+      agentShot("agent-390", "ADE18-CLAUDE-alpha-1"),
+    );
+    await check("restart the same Claude terminal after it exits", async () => {
+      command(await shellInput(), "exit");
+      await until(
+        "the ended session",
+        () =>
+          text(terminalPanel().querySelector(".terminal-status")) ===
+          "Сеанс завершён",
+      );
+      await press("Запустить снова", terminalPanel());
+      await shellOutput("ADE18-CLAUDE-alpha-2");
+    });
+    terminalPanel().scrollIntoView({ block: "start" });
+    await check("Claude output paints after restart", () =>
+      agentShot("agent-restarted-390", "ADE18-CLAUDE-alpha-2"),
+    );
+    await check(
+      "launch Claude in the selected worktree from Ctrl+K",
+      async () => {
+        const select = terminalPanel().querySelector("select[id]");
+        const option = [...select.options].find((item) =>
+          text(item).endsWith("/phone-task"),
+        );
+        if (!option) throw new Error("the phone-task checkout is missing");
+        selectOption(select, option.value);
+        await press("Обзор");
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "k",
+            code: "KeyK",
+            ctrlKey: true,
+            bubbles: true,
+          }),
+        );
+        await press(
+          "Запустить Claude",
+          document.querySelector(".command-palette"),
+        );
+        await shellOutput("ADE18-CLAUDE-phone-task-1");
+      },
+    );
+    await open("settings");
+    await check("phone: browser access is off by default", async () => {
+      await until("the browser access block, off", () =>
+        lanSection()?.querySelector('.lan-state[data-lan="off"]') &&
+        lanSection().querySelector('input[role="switch"]:not(:checked)')
+          ? true
+          : null,
+      );
+    });
+    await shot("settings-390");
   }
 
-  // The scenario asserts Russian labels independently of the runner locale.
-  async function useRussian() {
-    if (document.documentElement.lang === "ru") return;
-    const open = async (section) => {
-      const link = () =>
-        all(".section-link").find(
-          (element) =>
-            shown(element) &&
-            (new URL(element.href).searchParams.get("section") ??
-              "projects") === section,
-        );
-      if (!link()) {
-        const menu = await until("the closed sections menu", () =>
-          document.querySelector('.topbar-menu[aria-expanded="false"]'),
-        );
-        menu.click();
-      }
-      (await until(`the ${section} rail link`, link)).click();
-    };
+  async function open(section) {
+    const link = () =>
+      all(".section-link").find(
+        (element) =>
+          shown(element) &&
+          (new URL(element.href).searchParams.get("section") ?? "projects") ===
+            section,
+      );
+    if (!link()) {
+      const menu = await until("the closed sections menu", () =>
+        document.querySelector('.topbar-menu[aria-expanded="false"]'),
+      );
+      menu.click();
+    }
+    (await until(`the ${section} rail link`, link)).click();
+  }
+
+  const lanSection = () => document.querySelector("section.lan");
+
+  async function enableTerminalScreenReader() {
+    // The native scenario reads xterm's accessibility tree with either renderer.
     await open("settings");
-    const select = await until("the language control", () =>
-      document.querySelector(".language-setting select"),
-    );
-    select.value = "ru";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await until(
-      "Russian interface",
-      () => document.documentElement.lang === "ru",
-    );
+    const mode = document.querySelector(".terminal-screen-reader input");
+    if (mode && !mode.checked) mode.click();
     await open("projects");
+  }
+  const deviceRow = (name) =>
+    all(".lan-device", lanSection() ?? document).find(
+      (row) => text(row.querySelector(".lan-device-name")) === name,
+    ) ?? null;
+  const device = "Телефон e2e";
+
+  // ADE-26: the second browser is ui/e2e-lan/lan.spec.ts in a container that
+  // scripts/desktop-e2e.sh starts beside this window; they meet through
+  // e2e_note and e2e_wait.
+  async function lanAccess() {
+    await open("settings");
+    let url;
+    await check("turn on browser access on port 47188", async () => {
+      const section = await until("the browser access block", () => {
+        const found = lanSection();
+        return found?.querySelector('input[role="switch"]:not(:disabled)')
+          ? found
+          : null;
+      });
+      const port = section.querySelector(".lan-port input");
+      fill(port, "47188");
+      await press("Сохранить порт", section);
+      // Saved once the core answered: the switch is enabled again and the
+      // field shows the stored port.
+      await until("port 47188 saved", () =>
+        port.value === "47188" &&
+        button("Сохранить порт", section)?.disabled &&
+        section.querySelector('input[role="switch"]:not(:disabled)')
+          ? true
+          : null,
+      );
+      section.querySelector('input[role="switch"]').click();
+      url = await until(
+        "the listener's addresses",
+        () => {
+          const state = section.querySelector(".lan-state");
+          if (state?.dataset.lan === "failed")
+            throw new Error(`the listener failed: ${text(state)}`);
+          const first = text(section.querySelector(".lan-url"));
+          return state?.dataset.lan === "listening" &&
+            /^http:\/\/[0-9.]+:47188\/$/.test(first)
+            ? first
+            : null;
+        },
+        20_000,
+      );
+    });
+    await check("show a one-time pairing code", async () => {
+      await press("Показать код", lanSection());
+      const code = await until("the pairing code", () => {
+        const value = text(
+          lanSection()?.querySelector("[data-lan-code]"),
+        ).replace(/\s/g, "");
+        return /^\d{6}$/.test(value) ? value : null;
+      });
+      await call("e2e_note", {
+        name: "pairing",
+        text: JSON.stringify({ url, code }),
+      });
+    });
+    await shot("lan-code-1440");
+    await check(
+      "a second browser pairs and its device shows online",
+      async () => {
+        const paired = await call("e2e_wait", {
+          name: "paired",
+          timeoutMs: 75_000,
+        });
+        if (paired.trim() !== "ok") throw new Error(`the browser: ${paired}`);
+        await until("the paired device, online", () =>
+          text(deviceRow(device)).includes("сейчас в сети") ? true : null,
+        );
+      },
+    );
+    deviceRow(device)?.scrollIntoView({ block: "center" });
+    await shot("lan-device-1440");
+    await check("disconnect the device", async () => {
+      await press(`Отключить «${device}»`, lanSection());
+      await until("the device to leave the list", () => !deviceRow(device));
+      await call("e2e_note", { name: "revoked", text: "" });
+    });
+    await check(
+      "the second browser is refused after the disconnect",
+      async () => {
+        const outcome = await call("e2e_wait", {
+          name: "refused",
+          timeoutMs: 25_000,
+        });
+        if (outcome.trim() !== "ok") throw new Error(`the browser: ${outcome}`);
+      },
+    );
   }
 
   try {
-    await log(`window ${window.innerWidth}x${window.innerHeight}`);
+    await log(
+      `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
+    );
     await live();
-    await check("Russian interface for the real-core scenario", useRussian);
-    await live();
-    if (globalThis.ADE_E2E_REOPEN_ONLY) {
+    if (messagesRun)
+      await check("WebKit's own language is English (LC_CTYPE)", () => {
+        if (!navigator.language.startsWith("en"))
+          throw new Error(`navigator.language is ${navigator.language}`);
+      });
+    await check(
+      `the interface follows the system locale (${expectedLanguage}) with no saved choice`,
+      systemLanguage,
+    );
+    if (expectedLanguage === "ru" && !messagesRun) {
+      await enableTerminalScreenReader();
+    }
+    if (messagesRun) await messages();
+    else if (expectedLanguage === "en") await english();
+    else if (globalThis.ADE_E2E_REOPEN_ONLY) {
       await openProject("alpha");
       await openWorktreeTab();
       await reopenTerminal();
-    } else if (window.innerWidth < 600) await phone();
+      await reopenAgent();
+    } else if (globalThis.ADE_E2E_LAN) await lanAccess();
+    else if (window.innerWidth < 600) await phone();
     else await wide();
   } catch (error) {
     if (!(error instanceof Stop)) {
       failures += 1;
       await log(`fail scenario: ${error?.message ?? error}`);
     }
-    await shot(`failed-${window.innerWidth < 600 ? 390 : 1440}`);
+    await shot(
+      `failed-${globalThis.ADE_E2E_LAN ? "lan-" : ""}${window.innerWidth}`,
+    );
   }
   await call("e2e_finish", { failures });
 })();
