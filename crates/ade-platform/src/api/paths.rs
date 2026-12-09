@@ -1,0 +1,122 @@
+//! Paths (contract section 4).
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::ipc::Rendezvous;
+use crate::error::PlatformError;
+
+pub trait Paths: Send + Sync {
+    fn home(&self) -> &Path;
+    fn dirs(&self) -> &AdeDirs;
+    /// Lock, endpoint and runtime directory (2.1). The only resolver for them.
+    fn rendezvous(&self) -> Result<Rendezvous, PlatformError>;
+    /// ~/project on every OS (the owner's layout); worktrees go to <root>/.worktrees/<project>/<task>.
+    fn projects_root_default(&self) -> PathBuf;
+    /// Creates `dir` if missing and makes it owner-only (4.6); refuses a link or another owner.
+    fn ensure_private_dir(&self, dir: &Path) -> Result<(), PlatformError>;
+    /// An ADE-owned, private, empty directory, for `git -c core.hooksPath=<it>` (4.7).
+    fn empty_dir(&self) -> Result<PathBuf, PlatformError>;
+    /// 4.3. `path` must be absolute. Resolves links in the part that exists; the rest must be plain
+    /// names and is appended as given.
+    fn canonicalize(&self, path: &Path) -> Result<CanonicalPath, PlatformError>;
+    /// Component-wise: `path` equals `root` or lies below it. Both canonical.
+    fn is_within(&self, root: &CanonicalPath, path: &CanonicalPath) -> bool;
+    /// The identity of an existing file or directory on its volume (4.3).
+    fn file_id(&self, path: &Path) -> Result<FileId, PlatformError>;
+    /// Probes the directory itself.
+    fn case_sensitivity(&self, dir: &Path) -> Result<CaseSensitivity, PlatformError>;
+    /// The task-folder slug rule (4.4).
+    fn check_slug(&self, name: &str) -> Result<(), NameProblem>;
+    /// Blocking. Flushes the file's data and metadata to stable storage by this OS's strongest
+    /// documented call (4.8). Unsupported when the file system refuses that call; nothing weaker is
+    /// tried.
+    fn sync_file(&self, file: &std::fs::File) -> Result<(), PlatformError>;
+    /// Blocking. Renames `from` to `to` in the same directory, refuses to replace an existing `to`, and
+    /// returns once the new directory entry is durable as far as this OS documents (4.8). The caller has
+    /// called `sync_file` on the file. Errors: Conflict (`to` exists; nothing changed), Unsupported
+    /// (nothing changed), NotDurable (renamed, but the directory flush failed).
+    fn durable_rename(&self, from: &Path, to: &Path) -> Result<(), PlatformError>;
+    /// Blocking. Flushes `dir`'s entries as `durable_rename` does; used to finish a publication that
+    /// ended in NotDurable (4.9).
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError>;
+    fn long_paths(&self) -> LongPathSupport;
+    /// The executable `name` (`.exe` added on Windows) beside the running executable, where the app
+    /// bundle places the core and, in the smoke package, the fixture (9.4). NotFound if missing.
+    fn bundled_exe(&self, name: &str) -> Result<PathBuf, PlatformError>;
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AdeDirs {
+    pub config: PathBuf,
+    pub state: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub logs: PathBuf,
+    pub runtime: PathBuf,
+}
+
+/// UTF-8, absolute, no `.` or `..`, links resolved in the existing part. Compared as bytes.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct CanonicalPath(String);
+
+impl CanonicalPath {
+    /// Only `Paths::canonicalize` implementations make one.
+    pub(crate) fn new(path: String) -> Self {
+        CanonicalPath(path)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl fmt::Display for CanonicalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Text form: Unix "<st_dev>:<st_ino>" in decimal; Windows "<volume serial>:<128-bit file id>" in hex.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct FileId(String);
+
+impl FileId {
+    /// Only `Paths::file_id` implementations make one.
+    pub(crate) fn new(id: String) -> Self {
+        FileId(id)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CaseSensitivity {
+    Sensitive,
+    Insensitive,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameProblem {
+    Empty,
+    TooLong { max: usize },
+    BadChar(char),
+    EdgeHyphen,
+    ReservedName,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LongPathSupport {
+    NotLimited,
+    Enabled,
+    Disabled { limit: usize },
+}

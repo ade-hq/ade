@@ -1,0 +1,69 @@
+// Counts and times go through Intl in the strings module (ADE-11 base, lead
+// decision 42): Russian plural forms and the local calendar and clock.
+import { expect, test } from "vitest";
+import { catalogs, systemLanguage } from "./strings";
+
+const strings = catalogs.ru;
+
+const at = (days: number, hours: number, minutes: number) => {
+  const date = new Date(2026, 11, 8, 12, 0);
+  date.setDate(date.getDate() - days);
+  date.setHours(hours, minutes, 0, 0);
+  return date.toISOString();
+};
+const now = new Date(2026, 11, 8, 12, 0);
+
+test("live RAM and disk capacities use localized binary GiB", () => {
+  const bytesPerGiB = 1_073_741_824;
+  expect(
+    catalogs.en.overview.load.capacityValue(
+      1.5 * bytesPerGiB,
+      16 * bytesPerGiB,
+    ),
+  ).toBe("1.5 / 16 GiB");
+  expect(
+    strings.overview.load.capacityValue(7.5 * bytesPerGiB, 8 * bytesPerGiB),
+  ).toBe("7,5 / 8 ГиБ");
+});
+
+test("a run's start reads as a day and a local time", () => {
+  expect(strings.overview.when(at(0, 14, 20), now)).toBe("Сегодня, 14:20");
+  expect(strings.overview.when(at(1, 11, 5), now)).toBe("Вчера, 11:05");
+  expect(strings.overview.when(at(3, 7, 3), now)).toBe("3 дня назад, 07:03");
+  expect(strings.overview.when(at(5, 7, 3), now)).toBe("5 дней назад, 07:03");
+});
+
+test("«ago» follows the plural forms", () => {
+  expect(strings.overview.ago(0)).toBe("только что");
+  expect(strings.overview.ago(5)).toMatch(/^5 мин\.? назад$/);
+  expect(strings.overview.ago(3 * 24 * 60)).toBe("3 дня назад");
+  expect(strings.overview.ago(21 * 24 * 60)).toBe("21 день назад");
+});
+
+test("counts take the noun's plural form", () => {
+  expect(strings.overview.spend.tokens(1)).toBe("1 токен");
+  expect(strings.overview.spend.tokens(3)).toBe("3 токена");
+  expect(strings.overview.spend.tokens(5)).toBe("5 токенов");
+  expect(strings.overview.ci.moreLive(1)).toBe("ещё 1 идёт");
+  expect(strings.overview.ci.moreLive(7)).toBe("ещё 7 идут");
+  expect(strings.projects.runningTerminals(21)).toBe("21 терминал работает");
+});
+
+test("Russian and English have the same catalog keys and leaf types", () => {
+  const keys = (value: object, path = ""): string[] =>
+    Object.entries(value).flatMap(([key, entry]: [string, unknown]) =>
+      typeof entry === "object" && entry !== null
+        ? keys(entry, `${path}${key}.`)
+        : [`${path}${key}: ${typeof entry}`],
+    );
+
+  expect(keys(catalogs.en).sort()).toEqual(keys(catalogs.ru).sort());
+});
+
+test("regional settings select Russian or English and fall back to English", () => {
+  expect(systemLanguage("ru-RU")).toBe("ru");
+  expect(systemLanguage("en-GB")).toBe("en");
+  expect(systemLanguage("th-TH")).toBe("en");
+  expect(catalogs.en.overview.spend.tokens(1)).toBe("1 token");
+  expect(catalogs.en.overview.spend.tokens(3)).toBe("3 tokens");
+});

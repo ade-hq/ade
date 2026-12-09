@@ -1,0 +1,418 @@
+import {
+  Errored,
+  Loading,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  lazy,
+  onSettled,
+  useContext,
+} from "solid-js";
+import { DemoDataSwitch } from "./components/DemoDataSwitch";
+import { CoreStatus } from "./core/CoreStatus";
+import { BackButton, ProjectPage } from "./components/ProjectPage";
+import { ProjectsRail } from "./components/ProjectsRail";
+import type { DataChoice } from "./data/source-choice";
+import { ProjectsSourceContext } from "./data/projects-source";
+import { isRendered } from "./format";
+import { createNavigation } from "./navigation";
+import { CommandPalette } from "./shell/CommandPalette";
+import { createCommands } from "./shell/commands";
+import { NoticeProvider } from "./shell/notice";
+import { SectionPage } from "./shell/SectionPage";
+import { SectionsDrawer, SectionsRail } from "./shell/Sections";
+import { createSections, type Section } from "./shell/sections";
+import { TopBar } from "./shell/TopBar";
+import "./shell/shell.css";
+import { language, strings } from "./strings";
+import { NewProject } from "./wizard/NewProject";
+import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
+
+const TerminalDemo = lazy(() => import("./terminal/demo"));
+
+/**
+ * After the open project changes, put focus where the eye goes when the
+ * control that had it disappeared: the page title on opening, the project's
+ * row in the list on going back. Focus that is still on screen stays.
+ */
+function settleFocus(next: string | null, previous: string | null) {
+  const active = document.activeElement;
+  if (active && active !== document.body && isRendered(active)) return;
+  const row = previous
+    ? document.querySelector<HTMLElement>(
+        `[data-project-id="${CSS.escape(previous)}"]`,
+      )
+    : null;
+  const target = next
+    ? document.getElementById("project-title")
+    : row && isRendered(row)
+      ? row
+      : document.getElementById("projects-heading");
+  target?.focus();
+}
+
+/**
+ * The skip link moves focus past the header to what the view shows first:
+ * the project's title, or the Projects list. It focuses the target itself
+ * instead of following `#id`, which would add a history entry.
+ */
+function skipTo(event: MouseEvent, targetId: string) {
+  const target = document.getElementById(targetId);
+  const element =
+    target && isRendered(target) ? target : document.getElementById("main");
+  if (!element) return;
+  event.preventDefault();
+  element.focus();
+}
+
+function NoProject(props: { title: string; text: string; onBack: () => void }) {
+  return (
+    <section class="no-project" aria-labelledby="no-project-title">
+      <BackButton onBack={props.onBack} />
+      <h2 id="no-project-title">{props.title}</h2>
+      <p class="muted">{props.text}</p>
+    </section>
+  );
+}
+
+function Shell(props: {
+  projectId: string | null;
+  href: (projectId: string, tab?: string) => string;
+  onOpen: (projectId: string, tab?: string) => void;
+  onBack: () => void;
+  query: string;
+  /** «Новый проект», where the source offers it (the demo for now). */
+  wizard: WizardNav | null;
+  onNewProject?: () => void;
+}) {
+  const source = useContext(ProjectsSourceContext);
+  const projects = createMemo(() => source.listProjects());
+  const selected = createMemo(() => {
+    const id = props.projectId;
+    return id
+      ? (projects().find((project) => project.id === id) ?? null)
+      : null;
+  });
+
+  const step = () => props.wizard?.step() ?? null;
+
+  createEffect(
+    () =>
+      strings.documentTitle(
+        step() ? strings.wizard.title : (selected()?.name ?? null),
+      ),
+    (title) => {
+      document.title = title;
+    },
+  );
+
+  return (
+    <>
+      <ProjectsRail
+        projects={projects()}
+        selectedId={step() ? null : (selected()?.id ?? null)}
+        href={props.href}
+        onOpen={(id) => {
+          props.wizard?.dismiss();
+          props.onOpen(id);
+        }}
+        query={props.query}
+        onNewProject={props.onNewProject}
+      />
+      <div class="pane">
+        <Show
+          when={
+            step() && props.wizard ? { nav: props.wizard, step: step() } : null
+          }
+          fallback={
+            <Show
+              when={selected()?.id}
+              keyed
+              fallback={
+                <NoProject
+                  onBack={props.onBack}
+                  title={
+                    props.projectId
+                      ? strings.noProject.notFoundTitle
+                      : projects().length > 0
+                        ? strings.noProject.title
+                        : strings.noProject.noneTitle
+                  }
+                  text={
+                    props.projectId
+                      ? strings.noProject.notFoundText
+                      : projects().length > 0
+                        ? strings.noProject.text
+                        : strings.noProject.noneText
+                  }
+                />
+              }
+            >
+              <ProjectPage project={selected()!} onBack={props.onBack} />
+            </Show>
+          }
+        >
+          {(open) => (
+            <NewProject
+              nav={open().nav}
+              step={open().step ?? "name"}
+              projects={projects()}
+              projectHref={props.href}
+              onOpenProject={(id, tab) => {
+                open().nav.dismiss();
+                props.onOpen(id, tab);
+              }}
+            />
+          )}
+        </Show>
+      </div>
+    </>
+  );
+}
+
+export function App(props: { demo: DataChoice | null }) {
+  const navigation = createNavigation();
+  const core = useContext(ProjectsSourceContext).core;
+  // The wizard is a concept on demo data; the real source adds by path.
+  const wizard = props.demo && props.demo !== "core" ? createWizardNav() : null;
+  const sections = createSections();
+  const terminalDemo =
+    Boolean(props.demo && props.demo !== "core") &&
+    new URLSearchParams(location.search).get("terminal") === "demo";
+  const [query, setQuery] = createSignal("");
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [searchRequest, setSearchRequest] = createSignal(0);
+  const menuId = createUniqueId();
+  const paletteId = createUniqueId();
+  const startWizard = () => {
+    sections.open("projects");
+    wizard?.start();
+    onSettled(() => document.getElementById("wizard-title")?.focus());
+  };
+  const commands = createCommands(
+    new Set(sections.entries.map((entry) => entry.id)),
+    sections.open,
+    {
+      searchProjects: {
+        available: () => !terminalDemo,
+        run: () => {
+          sections.open("projects");
+          setSearchRequest((request) => request + 1);
+        },
+      },
+      newProject: {
+        available: () =>
+          !terminalDemo &&
+          (wizard !== null || core?.connection().state === "live"),
+        run: () => {
+          if (wizard) {
+            startWizard();
+            return;
+          }
+          sections.open("projects");
+          onSettled(() =>
+            document
+              .querySelector<HTMLButtonElement>("[data-new-project]")
+              ?.click(),
+          );
+        },
+      },
+    },
+  );
+  const inProjects = () => sections.section() === "projects";
+  const sectionEntry = () =>
+    sections.entries.find((entry) => entry.id === sections.section());
+
+  createEffect(language, (value) => {
+    document.documentElement.lang = value;
+  });
+  createEffect(
+    () => {
+      const entry = sectionEntry();
+      if (terminalDemo)
+        return strings.documentTitle(strings.terminal.demoTitle);
+      if (entry && entry.id !== "projects")
+        return strings.documentTitle(strings.shell.sections[entry.titleKey]);
+    },
+    (title) => {
+      if (title) document.title = title;
+    },
+  );
+
+  createEffect(
+    () => navigation.projectId(),
+    (next, previous) => {
+      if (previous !== undefined) settleFocus(next, previous);
+    },
+  );
+  createEffect(
+    () => sections.section(),
+    (section, previous) => {
+      if (previous === undefined || section === previous) return;
+      // The section's own title, or the Projects heading on the way back.
+      const target =
+        section === "projects"
+          ? (document.getElementById("project-title") ??
+            document.getElementById("projects-heading"))
+          : document.getElementById("section-title");
+      if (target && isRendered(target)) target.focus();
+    },
+  );
+  const wizardOpen = () => Boolean(wizard?.step());
+  // Leaving the wizard puts focus back on «Новый проект».
+  createEffect(
+    () => wizardOpen(),
+    (open, before) => {
+      if (before !== true || open) return;
+      const button = document.querySelector<HTMLElement>("[data-new-project]");
+      if (button && isRendered(button)) button.focus();
+    },
+  );
+  const skipTarget = () =>
+    terminalDemo
+      ? "terminal-title"
+      : !inProjects()
+        ? "section-title"
+        : wizardOpen()
+          ? "wizard-title"
+          : navigation.projectId()
+            ? "project-title"
+            : "projects-heading";
+  /** Section links keep the open project, so they change with it. */
+  const sectionHref = (section: Section) => {
+    navigation.projectId();
+    return sections.href(section);
+  };
+  const view = () =>
+    !inProjects()
+      ? "section"
+      : navigation.projectId() || wizardOpen()
+        ? "project"
+        : "list";
+
+  return (
+    <NoticeProvider>
+      <div class="workspace" data-ui-ready data-view={view()}>
+        <a
+          class="skip-link"
+          href={`#${skipTarget()}`}
+          onClick={(event) => skipTo(event, skipTarget())}
+        >
+          {terminalDemo
+            ? strings.terminal.skip
+            : !inProjects()
+              ? strings.shell.skipToSection
+              : navigation.projectId() || wizardOpen()
+                ? strings.skipToPage
+                : strings.skipToList}
+        </a>
+        <TopBar
+          query={query()}
+          onQuery={setQuery}
+          searchRequest={searchRequest()}
+          paletteId={paletteId}
+          onPalette={() => setPaletteOpen(true)}
+          menuId={menuId}
+          menuOpen={menuOpen()}
+          onMenu={() => setMenuOpen(true)}
+          demo={
+            props.demo ? (
+              <>
+                <Show when={terminalDemo ? null : props.demo}>
+                  {(dataset) => <DemoDataSwitch current={dataset()} />}
+                </Show>
+                <CoreStatus />
+                <Show when={props.demo !== "core"}>
+                  <a
+                    class="terminal-demo-link"
+                    href={terminalDemo ? "./" : "?terminal=demo"}
+                  >
+                    {terminalDemo
+                      ? strings.projects.heading
+                      : strings.terminal.demoTitle}
+                  </a>
+                </Show>
+              </>
+            ) : undefined
+          }
+        />
+        <CommandPalette
+          id={paletteId}
+          open={paletteOpen()}
+          onOpen={() => setPaletteOpen(true)}
+          onClose={() => setPaletteOpen(false)}
+          commands={commands}
+        />
+        <SectionsRail
+          entries={sections.entries}
+          current={sections.section()}
+          href={sectionHref}
+          onOpen={(section) => sections.open(section)}
+        />
+        <SectionsDrawer
+          id={menuId}
+          open={menuOpen()}
+          onClose={() => setMenuOpen(false)}
+          returnFocus={() =>
+            document.querySelector<HTMLElement>(".topbar-menu")
+          }
+          entries={sections.entries}
+          current={sections.section()}
+          href={sectionHref}
+          onOpen={(section) => sections.open(section)}
+        />
+        {/* One main landmark in every view: on the phone it holds whichever of
+            the list and the page is shown, side by side it holds both. */}
+        <main id="main" class="shell" tabindex="-1">
+          <Errored
+            fallback={(_error, reset) => (
+              <div class="load-error" role="alert">
+                <p>{strings.projects.loadFailed}</p>
+                <button type="button" onClick={() => reset()}>
+                  {strings.projects.retry}
+                </button>
+              </div>
+            )}
+          >
+            <Loading
+              fallback={
+                <p class="loading muted" role="status">
+                  {strings.projects.loading}
+                </p>
+              }
+            >
+              <Show
+                when={terminalDemo}
+                fallback={
+                  <Show
+                    when={inProjects()}
+                    fallback={
+                      <Show when={sectionEntry()}>
+                        {(entry) => <SectionPage entry={entry()} />}
+                      </Show>
+                    }
+                  >
+                    <Shell
+                      projectId={navigation.projectId()}
+                      href={(id, tab) => navigation.href(id, tab)}
+                      onOpen={(id, tab) => navigation.open(id, tab)}
+                      onBack={() => navigation.back()}
+                      query={query()}
+                      wizard={wizard}
+                      onNewProject={wizard ? startWizard : undefined}
+                    />
+                  </Show>
+                }
+              >
+                <TerminalDemo />
+              </Show>
+            </Loading>
+          </Errored>
+        </main>
+      </div>
+    </NoticeProvider>
+  );
+}

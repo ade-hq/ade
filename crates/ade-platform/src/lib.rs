@@ -1,0 +1,263 @@
+//! ADE's platform layer: every OS-specific line of ADE lives in this crate
+//! (`docs/contracts/platform.md`). The core, the desktop shell and later the CLI call it only
+//! through the traits below, so each OS lane can be built and checked on its own.
+//!
+//! Layout (contract section 10): the traits and their types in `api`, shared types in `types`,
+//! errors in `error`, the stage trace in `trace`, store backups in `backup`, in-memory fakes of every
+//! trait in `fake`, pure algorithms in `portable`, and one module per OS (`linux`, `windows`,
+//! `macos`, with `unix` for what Linux and macOS share).
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+pub mod api;
+pub mod backup;
+mod build_id;
+pub mod error;
+pub mod fake;
+pub mod portable;
+pub mod trace;
+pub mod types;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(unix)]
+mod unix;
+#[cfg(target_os = "windows")]
+mod windows;
+
+pub use api::ipc::*;
+pub use api::lifetime::*;
+pub use api::machine::*;
+pub use api::paths::*;
+pub use api::process::*;
+pub use api::pty::*;
+pub use api::sandbox::*;
+pub use api::secrets::*;
+pub use api::shell::*;
+pub use backup::{Published, Verdict, publish_backup};
+pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
+pub use error::{OsCode, PathRefusal, PlatformError};
+pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
+pub use types::*;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One per process (1.1, rule 1).
+pub struct Platform {
+    pub pty: Arc<dyn PtySystem>,
+    pub processes: Arc<dyn ProcessSupervisor>,
+    pub ipc: Arc<dyn LocalIpc>,
+    pub lifetime: Arc<dyn CoreLifetime>,
+    pub paths: Arc<dyn Paths>,
+    pub machine_load: Arc<dyn MachineLoadSource>,
+    pub shells: Arc<dyn Shells>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub sandbox: Arc<dyn Sandbox>,
+    pub trace: Arc<Trace>,
+}
+
+#[derive(Clone, Default)]
+pub struct PlatformConfig {
+    /// Tests only. Every ADE directory, the lock file and the Unix socket go under this root.
+    /// Requires `instance_suffix`; `native` refuses one without the other.
+    pub root_override: Option<PathBuf>,
+    /// Tests only, 1 to 16 characters of [a-z0-9]. Appended to every name that does not live under a
+    /// directory: the Windows pipe and stop event, the systemd unit, the launchd label and the Windows task.
+    pub instance_suffix: Option<String>,
+    /// Extra receivers of stage events (1.7).
+    pub trace_sinks: Vec<Arc<dyn TraceSink>>,
+    /// Tests only, with `root_override`. The `Paths` every other module of `native` uses, and
+    /// `Platform::paths`, in place of this OS's own: the contract rows that are not a paths card's
+    /// own pass `fake::test_paths`, so the IPC and lifetime cards need no paths card (decision 25).
+    pub paths_override: Option<Arc<dyn Paths>>,
+    /// Tests only, with `root_override`. The executable the login-shell probe starts with
+    /// `--ade-env-dump` in place of the core (5.3): the contract suite passes the fixture, which
+    /// dispatches that flag as the core does (decision 25).
+    pub probe_exe: Option<PathBuf>,
+}
+
+impl PlatformConfig {
+    /// The checks `native` makes before it builds anything. The fakes take a `FakeConfig` instead and
+    /// check only that its root is absolute.
+    pub(crate) fn check(&self) -> Result<(), PlatformError> {
+        if self.root_override.is_none()
+            && (self.paths_override.is_some() || self.probe_exe.is_some())
+        {
+            return Err(PlatformError::InvalidInput {
+                what: "paths_override",
+                reason: "paths_override and probe_exe are for tests under root_override".into(),
+            });
+        }
+        match (&self.root_override, &self.instance_suffix) {
+            (None, None) => Ok(()),
+            (Some(root), Some(suffix)) => {
+                if !root.is_absolute() {
+                    return Err(PlatformError::InvalidInput {
+                        what: "root_override",
+                        reason: "the test root must be an absolute path".into(),
+                    });
+                }
+                portable::names::check_instance_suffix(suffix).map_err(|reason| {
+                    PlatformError::InvalidInput {
+                        what: "instance_suffix",
+                        reason,
+                    }
+                })
+            }
+            _ => Err(PlatformError::InvalidInput {
+                what: "root_override",
+                reason: "root_override and instance_suffix are set together or not at all".into(),
+            }),
+        }
+    }
+}
+
+/// The implementation for the OS this crate is compiled for.
+pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
+    config.check()?;
+    let mut file = None;
+    if let Some(path) = std::env::var_os(portable::names::TRACE_ENV) {
+        let sink = trace::FileSink::open(std::path::Path::new(&path))
+            .map_err(|e| PlatformError::io("open the trace file", e))?;
+        file = Some(sink);
+    }
+    let ctx = Arc::new(NativeContext {
+        root_override: config.root_override,
+        instance_suffix: config.instance_suffix,
+        paths_override: config.paths_override,
+        probe_exe: config.probe_exe,
+        trace: Arc::new(Trace::new(config.trace_sinks, file)),
+        shared: Mutex::new(HashMap::new()),
+    });
+    native_for_os(ctx)
+}
+
+#[cfg(target_os = "linux")]
+fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    linux::native(ctx)
+}
+
+#[cfg(target_os = "macos")]
+fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    macos::native(ctx)
+}
+
+#[cfg(target_os = "windows")]
+fn native_for_os(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    windows::native(ctx)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn native_for_os(_ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    Err(PlatformError::unsupported("this operating system"))
+}
+
+/// What every OS module's constructors receive (section 10's hand-over seam): the checked
+/// configuration, the trace, and per-platform shared state, so the cards that split one OS can
+/// share internals without editing a `mod.rs`.
+#[allow(
+    dead_code,
+    reason = "fields and helpers for the OS cards; the P0 stubs read only some of them"
+)]
+pub(crate) struct NativeContext {
+    pub(crate) root_override: Option<PathBuf>,
+    pub(crate) instance_suffix: Option<String>,
+    /// `PlatformConfig::paths_override`: the OS `mod.rs` hands it to every module in place of this
+    /// OS's own `Paths`. A started core (`CoreLifetime::start`) then runs with `--test-paths`, or
+    /// `ADE_PLATFORM_TEST_PATHS=1`, so the fixture core resolves the same rendezvous.
+    pub(crate) paths_override: Option<Arc<dyn Paths>>,
+    /// `PlatformConfig::probe_exe`: the shell card's probe starts it instead of the core.
+    pub(crate) probe_exe: Option<PathBuf>,
+    pub(crate) trace: Arc<Trace>,
+    shared: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+}
+
+#[allow(
+    dead_code,
+    reason = "helpers for the OS cards; the P0 stubs do not call them"
+)]
+impl NativeContext {
+    /// The one `T` of this platform instance, created on first use. Two modules of one OS that need
+    /// common state (the units the instance started, a spawn lock) both ask for the same type.
+    pub(crate) fn shared<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let mut map = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = map
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()));
+        match entry.clone().downcast::<T>() {
+            Ok(value) => value,
+            Err(_) => unreachable!("the map is keyed by the value's own TypeId"),
+        }
+    }
+
+    /// `base`, or `base-<suffix>` under a test suffix.
+    pub(crate) fn suffixed(&self, base: &str) -> String {
+        portable::names::with_suffix(base, self.instance_suffix.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_pairs_root_and_suffix() {
+        let ok = PlatformConfig {
+            root_override: Some(std::env::temp_dir().join("ade-t")),
+            instance_suffix: Some("t1".into()),
+            ..PlatformConfig::default()
+        };
+        assert!(ok.check().is_ok());
+        let probe_only = PlatformConfig {
+            probe_exe: Some(std::env::temp_dir().join("fixture")),
+            ..PlatformConfig::default()
+        };
+        assert_eq!(probe_only.check().unwrap_err().code(), "invalid_input");
+        assert!(PlatformConfig::default().check().is_ok());
+        let root_only = PlatformConfig {
+            instance_suffix: None,
+            ..ok.clone()
+        };
+        assert_eq!(root_only.check().unwrap_err().code(), "invalid_input");
+        let suffix_only = PlatformConfig {
+            root_override: None,
+            ..ok.clone()
+        };
+        assert_eq!(suffix_only.check().unwrap_err().code(), "invalid_input");
+        let bad_suffix = PlatformConfig {
+            instance_suffix: Some("Bad".into()),
+            ..ok
+        };
+        assert_eq!(bad_suffix.check().unwrap_err().code(), "invalid_input");
+    }
+
+    #[test]
+    fn shared_state_is_one_per_type() {
+        let ctx = NativeContext {
+            root_override: None,
+            instance_suffix: Some("x".into()),
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::new(HashMap::new()),
+        };
+        let a = ctx.shared::<Mutex<Vec<u32>>>();
+        a.lock().unwrap().push(1);
+        assert_eq!(*ctx.shared::<Mutex<Vec<u32>>>().lock().unwrap(), vec![1]);
+        assert_eq!(
+            *ctx.shared::<Mutex<Vec<u8>>>().lock().unwrap(),
+            Vec::<u8>::new()
+        );
+        assert_eq!(ctx.suffixed("ade-core"), "ade-core-x");
+    }
+}

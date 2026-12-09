@@ -1,0 +1,1330 @@
+# ADE core service and IPC contract (S1)
+
+Core IPC contract card of stage S1 (task ADE-9b), written against the binding decisions shared with the platform contract, cited below as "lead decision N". Protocol version 1, store schema version 1. Every S1 implementation card builds against this contract: the core service, the desktop bridge, the store, Git and worktrees, the PTY manager and the UI client.
+
+Ownership (lead decisions). This document owns the wire protocol, operation semantics, the SQLite store and its migrations, Git and worktree procedures, terminal semantics above the PTY (emulator, replay, views, replies), retries, idempotency and errors. `docs/contracts/platform.md` (ADE-9c) owns the OS primitives: the core's lifetime under each service manager, the single-instance lock, the local endpoint and its peer check, process start, process trees, containment and survivors, PTY creation, input, resize and close, paths with canonical identity, shells and environment, the secret store and traces. Where this contract needs an OS primitive it names the platform interface (`Trait::method`) and does not restate how it works. Section 8 lists every interface used and every assumption made about it; names are those of platform.md. Items that implementation cards close are in section 12.
+
+Machine-readable schemas (JSON Schema 2020-12) are in `contracts/core-ipc/`: one file per message family (`session`, `projects`, `worktrees`, `terminals`, `events`), plus `envelope.schema.json` and `common.schema.json`. Each family has `<family>.valid.json` and `<family>.invalid.json` with at least one valid and one invalid case per operation and event (section 2.10).
+
+Words: "must" is a requirement on the implementation; "client" is any program on the other end of a connection (the desktop UI through the bridge, the phone UI from S7, the CLI from S12); "core" is the ADE core service; "admitted" is defined in 2.8.
+
+## 1. Process model
+
+### 1.1 The core
+
+- One core per OS user: `ade-core`, an unprivileged per-user process that the OS service manager starts and supervises as platform.md section 3 describes (`CoreLifetime`).
+- The core owns every PTY and every child process it starts (through `PtySystem` and `ProcessSupervisor`), every Git command ADE runs, the SQLite store (section 6), the event journal (section 7) and the output rings (section 5). No other ADE process holds these. The desktop window, the phone browser and the CLI are views and requesters.
+- The core is ADE's terminal holder (`docs/product.md` item 12). A holder process separate from the core is open choice O1.
+- `ade-core --ade-env-dump` is the platform's environment probe (platform.md 5.1). `main()` checks for it first and calls `env_dump_main()` before it takes the lock, opens a log or reads configuration.
+
+### 1.2 Starting, a refused second start, readiness
+
+There are two ways to start the core.
+
+- A raw start runs the `ade-core` binary. The service manager does this, and so can a person or a test.
+- A supervisor start is `CoreLifetime::start(StartWait::No)`, called by the desktop bridge (later the CLI). It is idempotent: with a live core it returns `Started::AlreadyRunning`, and contention with a core that is still starting is retried by `start()` within `START_BOUND` (10 s, platform.md 3.2). The lock itself does not wait (lead decision 1). The caller then connects with `LocalIpc::connect(timeout)` and reads the core's state from `welcome`. The running-instance handle of lead decision 1 is that pair (platform.md 3.1): `Started::AlreadyRunning { record }` carries the platform's `InstanceRecord` (process identity, endpoint, core version, phase), `LocalIpc::connect` gives the channel to that endpoint, and `welcome.core.instance_id` names the instance on the connection. No client signals or waits on a bare pid (lead decision 19). On Linux and Windows the bridge compares the server pid its server check reads (platform.md 2.4) with `record.process.pid` and drops the connection when they differ; on macOS, where that pid may not be readable, the uid check and the record's identity check stand alone (platform.md 3.1).
+
+A raw start that cannot run writes exactly one JSON line to stderr and exits with a fixed status. The service manager must not restart the core after status 3, 4 or 5 (assumption A4 in section 8).
+
+| Exit status | stderr line | When |
+| --- | --- | --- |
+| 0 | none | Ordered stop finished (1.5). |
+| 3 | `{"error":"already_running","pid":<number or null>,"endpoint":"<address>"}` | `CoreLifetime::acquire_instance` returned `PlatformError::AlreadyRunning { pid, endpoint }`: another live core holds the lock. `endpoint` is the socket path or the pipe name. This process touches neither the store nor the endpoint (lead decision 1). |
+| 4 | `{"error":"runtime_dir_unavailable","detail":"..."}` | `Paths::rendezvous` or `acquire_instance` returned `RuntimeDirUnavailable` or `PathTooLong`. On Linux an unset `XDG_RUNTIME_DIR` is refused this way; there is no `/tmp` fallback (lead decision 2, platform.md 2.1). |
+| 4 | `{"error":"endpoint_unavailable","detail":"..."}` | `LocalIpc::bind` failed, for example `Conflict` for a leftover path that is not our socket (platform.md 2.3). |
+| 5 | `{"error":"state_dir_unavailable","dir":"<role>","detail":"..."}` | `Paths::ensure_private_dir` refused one of the core's directories (6.1). |
+| 1 | `{"error":"internal","incident":"<id>"}` | Any other fatal error before the endpoint serves. |
+
+Readiness has two levels (lead decision 3):
+
+- Service readiness: after `acquire_instance` and `LocalIpc::bind` the core calls `CoreLifetime::notify_ready()`. From then on clients can connect, and `welcome.core.state` is `starting`.
+- Application readiness: after the store is open and start-up recovery (1.7) has finished, the state becomes `ready` and the core publishes `core.updated`. Clients learn it from `welcome` or from the `core` topic, never from the service manager.
+
+### 1.3 Core states
+
+| State | Meaning | What clients get |
+| --- | --- | --- |
+| `starting` | Endpoint bound; store opening or migrating; recovery running (1.7). | `core.status`, `events.unsubscribe`, and `events.subscribe` with `topics` exactly `["core"]` work. Every other operation returns `not_ready` (not admitted, retryable, `details.retry_after_ms`). |
+| `ready` | Normal operation. | Everything. |
+| `degraded` | The store cannot be used: `store.state` is `store_too_new`, `migration_failed`, `foreign` or `unavailable` (6.2). | `core.status`, `core.reload_environment`, `events.unsubscribe` and `events.subscribe` to `["core"]` work. Every other operation returns `store_unavailable` with `details.state`. The core stays degraded until it is restarted. |
+| `stopping` | Ordered stop in progress (1.5). | New requests get `shutting_down`; then `bye`. |
+
+A missing Git is not a core state: `git.available` is false, Git operations return `unavailable` with `details.dependency: "git"`, and terminals work.
+
+### 1.4 Window or phone closes: detach
+
+Closing or reloading the desktop window ends the bridge's connection; closing the phone tab ends its WebSocket. Both are a detach: the core drops that connection's subscriptions and attachments and nothing else. Terminals, their children and their rings keep running, and a later `terminal.attach` gets a replay or a snapshot (section 5). The core never stops a child because a view went away. platform.md 3.3 confirms this on all three systems.
+
+### 1.5 Ordered stop
+
+When `CoreLifetime::stop_requested()` resolves (a `CoreLifetime::stop` call, the service manager's stop, or the session ending, platform.md 3.3) the core:
+
+1. switches to `stopping`, calls `InstanceGuard::set_phase(Stopping)` and `CoreLifetime::notify_stopping()`, and answers new requests with `shutting_down`;
+2. gives accepted requests up to 1 s to finish, then ends every running generation in parallel by the close procedure of 4.5.9, with grace `stop_grace_ms` from the configuration (default 3,000, at most 10,000), and records each with `end_reason: core_stop`;
+3. leaves running operations for the next start to settle (4.6);
+4. commits, sends `bye` with `shutting_down` to every connection, closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0.
+
+Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 8,000 ms`, at most 18 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
+
+### 1.6 Crash, logout, reboot: what is lost, what is restored
+
+platform.md 3.3 states that a core crash, a logout without lingering and a reboot end every terminal on all three systems, because the core holds the PTYs and the containment units, and that the restarted core has only its records. `ProcessSupervisor::find_survivors` reports processes that escaped, expected only where containment is incomplete (4.5.10).
+
+| Event | What happens | Restored | Not restorable |
+| --- | --- | --- | --- |
+| Core crash | Every terminal ends. Who restarts the core differs (platform.md 3.3): on Linux the user unit's `Restart=on-failure` when the core runs under systemd; a detached core (no user manager) and the core on Windows and macOS are started again by the app's next `CoreLifetime::start`. | Store: projects, worktrees, terminal rows (tabs) and generations, operations. Terminal rows come back `lost`, ready for `terminal.respawn` in the same tab, cwd, shell and size. | Running processes, their screens and scrollback (output is not persisted, open choice O2), input queued but not yet written (4.5.5). |
+| Ordered stop (logout, service stop, upgrade) | 1.5. | As for a crash. | As for a crash. |
+| Logout | The core lives as long as the user's service manager does (platform.md 3.3): on Linux it ends with the last session unless an administrator turned lingering on, in which case the core and its terminals keep running. ADE does not turn lingering on (open choice O3). | As for an ordered stop. | As for a crash. |
+| Reboot or power loss | Nothing runs. A reboot counts only when `BootId::proves_reboot_since` says so: the generation's recorded boot (`BootId::parse` of its `ProcessIdentity.boot`) and `ProcessSupervisor::boot_id()` are both `Known` and differ (lead decision 18, platform.md 1.3). Then the generation ends with `reboot` and its survivor flag clears, because nothing survives a reboot. When either is `Unknown` the core assumes no reboot: the generation ends with `core_crash` and keeps its flag. Windows reports `Unknown` always, so there a reboot looks like a crash; its Job Objects end every tree with the old core anyway (platform.md 1.5.2). | As for a crash. | As for a crash, plus store transactions not yet synced (6.3 uses `synchronous=FULL`). |
+
+Clients treat a lost connection the same on every OS: start through `CoreLifetime::start`, connect, compare `welcome.core.instance_id` with the one they had, and resubscribe (7.4). S2 adds agent recovery (resume the same vendor session in the same tab); S1 gives it the tab, the generation history and the `lost` state.
+
+### 1.7 Start-up and recovery order
+
+1. Handle `--ade-env-dump` (1.1).
+2. Build the platform, take the instance lock, which writes the instance record in phase `Starting` (status 3), create directories (status 5), bind (status 4), `InstanceGuard::set_phase(Serving)`, `notify_ready`. State `starting`; connections are accepted.
+3. Store: inspect, initialize or back up and migrate, and open (6.2, 6.4); check that the newest recorded backup exists (6.4). On failure the core becomes `degraded` and skips steps 4-6.
+4. Processes: the `RecordedTree` of every generation without `ended_at`, of every running operation's Git step, and of every record still flagged go to `ProcessSupervisor::find_survivors`; all of them come from earlier core instances. A step or generation whose tree was never recorded is judged by its recorded unit kind (4.5.10). Each survivor in `exact` is killed with `ProcessSupervisor::kill_survivor`, except on macOS; `related` processes are evidence, never killed (4.5.10, platform.md 1.5.2). Flags are set by the evidence rule of 4.5.10 (lead decision 16). The generations end with `reboot` when a reboot is proven (1.6), else `core_crash`, and their terminals become `lost`.
+5. Projects, in parallel, each inside its repository queue (4.4.7): check the project's identity (4.3), read Git's worktree list once, settle the project's running `worktree.create` and `worktree.remove` operations (4.4.8) using that list, then reconcile the remaining rows (4.4.6).
+6. Settle the remaining running operations (4.6).
+7. State `ready`; publish `core.updated`.
+
+Git-dependent recovery runs in step 5 with the list it needs; nothing settles worktree operations before Git has been read, and no Git step is settled by its table while its tree may still run (4.4.8).
+
+## 2. Transport and framing
+
+### 2.1 One protocol, three carriers
+
+| Carrier | Used by | Stage | Message boundary |
+| --- | --- | --- | --- |
+| Local endpoint (`LocalIpc`: a Unix socket, a named pipe on Windows) | Desktop bridge; later the CLI (S12) | S1 | Length-prefixed frames (2.2) |
+| WebSocket over the LAN listener (TLS) | Phone browser | S7 | One WebSocket message per frame (2.3) |
+| WebSocket on 127.0.0.1, test builds only | Playwright e2e of the built UI | S1 | As 2.3 |
+
+The core has one dispatcher (2.6). Every carrier delivers the same frames to it, and an operation behaves the same on every carrier except for the principal and grants that authentication gives (section 3).
+
+The loopback test carrier:
+
+- exists only in builds with the cargo feature `test-loopback`; ADE-9a's `check` fails if a release profile enables it, and a core without the feature answers its auth scheme with `unauthenticated`;
+- starts with `--test-loopback <port-file> --test-origin <origin>` and with the platform's test isolation (`PlatformConfig.root_override` and `instance_suffix`), so a test core never touches the owner's store, lock or endpoint;
+- binds `127.0.0.1` on port 0 and writes `{"port": <n>, "token": "<base64 of 32 random bytes>"}` to `<port-file>` inside a directory made by `Paths::ensure_private_dir`;
+- accepts an upgrade only with `Origin` equal to `--test-origin` and the subprotocol `ade-core.1`; `hello.auth` must be `{"scheme": "loopback-token", "proof": "<token>"}`, compared in constant time; the principal is `{"kind": "owner", "via": "loopback-token"}`;
+- uses the limits, frames and operations of the local endpoint.
+
+### 2.2 Local endpoint and the desktop bridge
+
+The core binds `LocalIpc::address()` with `LocalIpc::bind(&InstanceGuard)` and takes connections from `IpcListener::accept`. Location, owner-only access and the peer and server checks are platform.md section 2; on Linux that is a 0700 directory, a 0600 socket and a mandatory peer UID check (lead decision 2). Each connection is an ordered, reliable byte stream without message boundaries (platform.md 2.5), and the `hello` deadline starts when `accept` returns (platform.md 2.4). Framing:
+
+```
+u32 length (big-endian)   number of bytes that follow: 1 + payload length
+u8  type                  0x00 = JSON text frame (UTF-8), 0x01 = binary data frame (2.5)
+    payload
+```
+
+`length` is at least 1. Before `welcome` it is at most 65,537 (one `hello` of up to 64 KiB); after it, at most `limits.max_frame_bytes + 1` in both directions. A longer frame closes the connection after `bye` with `frame_too_large`; an unknown type, invalid UTF-8 or invalid JSON closes it after `bye` with `bad_frame`.
+
+The desktop bridge is the Tauri shell process (`app/src-tauri`). It holds one endpoint connection per window, never parses frames and adds no authentication. Its contract with the webview:
+
+| Call | What the bridge does |
+| --- | --- |
+| `core_open()` returns `{conn}` and takes a channel | `CoreLifetime::start(StartWait::No)`, then `LocalIpc::connect(10 s)`. Every frame read from the core becomes one channel message: the type byte followed by the payload. Failure fails the command with `{code: "core_unreachable", detail}`, a bridge error outside the protocol. |
+| `core_send(conn, body)` | `body` is a raw request body: type byte 0x00 and one JSON frame. The bridge writes it as one socket frame and resolves the call after the write. The client library sends one `core_send` at a time per connection and awaits it, so frames keep their order. |
+| `core_close(conn)` | Closes the socket. |
+| End of stream | When the core closes the connection or the socket fails, the bridge sends a last channel message, type byte 0xFF followed by UTF-8 JSON `{"reason": "eof" or "error", "detail"}`, and nothing after it. |
+
+Tauri documents that channels "are designed to be fast and deliver ordered data", that the event system is not suited to large amounts of data, and that commands can read "the raw body payload" of a request ([calling the frontend](https://v2.tauri.app/develop/calling-frontend/#channels), [calling Rust](https://v2.tauri.app/develop/calling-rust/)). Its pages show channels carrying serialised values and `tauri::ipc::Response` returning array buffers from commands; raw bytes through a channel are not documented there. So the bridge card qualifies raw channel messages and otherwise sends base64 text of the same bytes (open choice O9). The protocol does not change either way. The webview's client library has two transports with one interface, bridge and WebSocket, and nothing above them knows which one it uses.
+
+### 2.3 WebSocket mapping
+
+A text WebSocket message carries exactly one JSON text frame; a binary message carries exactly one binary data frame (without the 5-byte prefix of 2.2). The client offers the subprotocol `ade-core.1` in `Sec-WebSocket-Protocol`, the server must select it, and the digit is the protocol major version ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), sections 1.3 and 11.3.4). The server checks `Origin` and `Host` and answers an unacceptable origin with HTTP 403, as RFC 6455 section 10.2 recommends. Close codes: 1008 (policy violation) for authentication failures, 1009 for an oversized message, and from the private range 4000-4999: 4001 `shutting_down`, 4002 `unsupported_version`, 4003 `bad_frame`, 4004 `slow_consumer`. A `bye` precedes every close the core starts while the connection still drains. Pairing, TLS and sessions are S7's (3.3).
+
+### 2.4 JSON frames, limits
+
+Every JSON frame is an object with `t` (frame type). Schemas: `envelope.schema.json`.
+
+| `t` | Direction | Fields | Purpose |
+| --- | --- | --- | --- |
+| `hello` | client to core, first frame | `protocol` (versions the client speaks), `client` (name, version), `features`, `auth` (section 3) | Open the session. The core waits at most `hello_timeout_ms` (5,000) and accepts no other frame before it. |
+| `welcome` | core to client | `protocol` (chosen), `core` (version, `instance_id`, `installation_id`, `build`, `boot`, state, `started_at`), `features`, `limits`, `principal`, `grants`, `session` (S7) | Session open. |
+| `req` | client to core | `id`, `op`, `args`, `op_id` (operations with idempotency `op_id`), `approval` (reserved, S12) | One operation. |
+| `res` | core to client | `id`, `ok`, `ev`, then `result` or `error` | Exactly one per `req`. `ev` is required on success and failure. |
+| `evt` | core to client | subscription event: `sub`, `ev`, `name`, `data`; subscription notice: `sub`, `name`, `data` (no `ev`); stream event: `stream`, `name`, `data` | Sections 5 and 7. |
+| `ntf` | client to core | `op`, `args` | Fire and forget; only `stream.ack` in protocol 1. No response; an unknown or invalid `ntf` is dropped and logged. |
+| `bye` | core to client, last frame | `code`, `message`, `reconnect_after_ms`, `details` | The core is closing this connection. |
+
+Rules:
+
+- `core.installation_id` is the store's UUIDv7, created once on initialization or migration to schema 2. It survives restarts and updates. The field is absent until the store is ready or if it cannot open. Clients that connect during startup can read it from `core.updated` or `core.status` once the store is ready.
+- `core.build` is the build id compiled into the core (ADE-10r): `<version>-<release>+<commit>`, such as `0.1.0-42+20e4cbb1a2b3`, with the RPM's release number and the first 12 characters of the commit; a build outside the packaging script reads `<version>-dev+unknown`. `welcome`, `core.status` and `core.updated` carry it, and the instance record's `core_version` holds the same string (platform.md 3.1). The desktop window compares it with its own build id and, when they differ, offers to restart the core (stop, then start through `CoreLifetime`). A core older than ADE-10r omits the field, which a client treats as another build.
+- `id` is chosen by the client, an integer from 0 to 2^32-1. A `req` whose `id` equals one still waiting for its `res` on the same connection closes the connection with `bye` `bad_frame`, `details.reason: "duplicate_id"`. Responses may arrive in any order.
+- Integers in JSON are at most 2^53-1. Timestamps are RFC 3339 `date-time` strings in UTC with milliseconds, such as `2026-12-08T09:12:03.120Z` ([RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), section 5.6).
+- No secret is placed in any frame the core logs. The core logs `op`, `id`, `op_id`, the error code and timing, never `args` values, environment values or terminal data.
+
+Limits, sent in `welcome.limits` and in `core.status`:
+
+| Limit | Default | Meaning |
+| --- | --- | --- |
+| `max_frame_bytes` | 4,194,304 | Largest JSON or binary frame after `welcome`, both directions. A read whose response would exceed it fails with `response_too_large` (7.3). |
+| `max_inflight` | 64 | Requests waiting for a response per connection; more gives `too_many_requests`. |
+| `max_input_bytes` | 65,536 | Decoded bytes per `terminal.input`. |
+| `input_queue_bytes` | 1,048,576 | Input waiting to be written, per terminal (4.5.5). |
+| `max_snapshot_bytes` | 2,097,152 | Largest snapshot (5.2). |
+| `journal_events`, `journal_ms` | 10,000; 600,000 | Event journal window (7.3). |
+| `max_sub_pending` | 2,000 | Events queued for one subscription before it is dropped as lagged (7.3). |
+| `max_outbound_bytes` | 16,777,216 | Everything queued for one connection; over it the core closes the connection (7.3). |
+| `hello_timeout_ms` | 5,000 | Wait for `hello`. |
+
+### 2.5 Binary data frames
+
+Terminal output and snapshots travel as binary frames, never as JSON. Layout (all integers big-endian):
+
+```
+offset size  field
+0      1     kind      0x01 = OUTPUT, 0x02 = SNAPSHOT
+1      1     flags     SNAPSHOT: bit 0 = last chunk; OUTPUT: 0
+2      2     reserved  0
+4      4     stream    stream number from terminal.attach (connection-local, never reused)
+8      8     seq       OUTPUT: ring position of the first payload byte; SNAPSHOT: the snapshot's cut position
+16     n     payload   1 to 65,536 bytes
+```
+
+A snapshot of 0 bytes has no SNAPSHOT frame: its `stream.snapshot` event (5.2) completes it.
+
+A binary frame from a client closes the connection with `bad_frame`; clients send input through `terminal.input` (4.5.5). A client ignores binary frames for a stream number it has detached.
+
+### 2.6 Dispatch and validation
+
+The envelope is extensible and each operation is strict (lead decision 9). For every `req` the dispatcher runs these steps in order, and the first that fails decides the response:
+
+1. Frame and base envelope (`envelope.schema.json#/$defs/request_base`): `op` must match the operation name syntax `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` and unknown top-level fields are allowed. Failure: `bad_frame`, connection closed.
+2. Look up `op` among the operations of the negotiated version and features. Not there: `unknown_op` with `details.op`, connection kept.
+3. Validate the whole `req` against the operation's request schema (strict: `unevaluatedProperties: false`). Failure: `invalid_argument` with `details.pointer`.
+4. Core state (1.3): `not_ready`, `store_unavailable` or `shutting_down`.
+5. Coarse authorization: the principal's grants (3.2) must name `op` in some scope. Failure: `permission_denied`.
+6. Receipt, for operations with an `op_id` (2.8): look the `op_id` up in the store. If it is stored, the request is a retry. A different `op` or argument hash gives `op_id_conflict`. Otherwise the core authorizes the stored receipt, not the live target: the caller's current grants must cover the scope recorded at admission (`permission_denied` otherwise), and the answer is the stored outcome, or `op_in_progress` while the operation runs. Nothing about the target is checked again, because a successful operation may have changed or deleted it: a retried `worktree.remove` whose first response was lost gets its stored success, not `not_found`. If the `op_id` is not stored and its timestamp lies outside the window of 2.8, the answer is `op_id_expired` or `invalid_argument`; otherwise the request is new.
+7. Resolve the target (project, worktree, terminal or stream) and authorize again against its scope and generation. A target that does not exist gives `not_found` only when the principal holds an `all` scope for `op`; otherwise `permission_denied`, so an S12 role cannot probe for ids outside its grant.
+8. The operation's checks and admission (2.8), then the operation. An operation that runs inside a repository queue or a terminal's serial order looks its `op_id` up once more after entering it, so two requests racing with one new `op_id` are admitted once.
+
+Request schemas are the core's input contract and are strict. Response and event schemas describe what a protocol-1 core sends with the negotiated features; they leave objects open, so a client that validates them, or decodes with them, never rejects a field it does not know. The core's conformance test adds the strict check for its own output: every object the core encodes carries only properties the schema declares (2.10).
+
+### 2.7 Version negotiation and features
+
+`hello.protocol.versions` lists the major versions the client speaks; the core picks the highest one it also speaks and returns it in `welcome.protocol`. None in common: `bye` with `unsupported_version` and `details.supported`. Within a major version, additions are opt-in by feature name: `hello.features` lists what the client understands, `welcome.features` what the core enables, which is the intersection. A core sends a field, event, error code or operation that a feature adds only to a connection that negotiated that feature. Protocol 1 defines no optional features; S7 and S12 add theirs without a new major version. A major version changes only for a breaking change to the envelope, the framing or an existing operation's meaning.
+
+### 2.8 Operation ids: admission, idempotency, expiry
+
+Operations whose idempotency column in 4.1 says `op_id` require `op_id`, a UUIDv7 chosen by the client. UUIDv7 carries "the number of milliseconds since midnight 1 Jan 1970 UTC" in its first 48 bits ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), section 5.7), which is what lets the core tell an expired id from an unseen one.
+
+- Admission is the commit of the operation row (`running`, the operation name, the hash of its canonical arguments, its target, the target's scope as resolved then, and its plan) in the store. The scope is the project, the task and, for terminal operations, the terminal and generation, which is what an S12 grant names (3.2); a retry is authorized against it (2.6 step 6). It happens after every precondition check the operation lists, inside the repository queue for Git operations (4.4.7) and inside the terminal's own serial order for terminal operations, and before any side effect.
+- A request rejected before admission stores nothing. The client may send the same request again, with the same `op_id`; `error.admitted` is false.
+- Once an `op_id` is admitted, every request with it returns that operation's stored outcome until it expires: the stored `result` exactly as first sent, or the stored `error`, with the current `ev`. While it runs the answer is `op_in_progress`. It never runs twice (lead decision 12). Such failures carry `admitted: true`. The lookup comes before the target is resolved (2.6 step 6), so the outcome is returned even when the operation itself removed its target.
+- The same `op_id` with a different `op` or a different argument hash gives `op_id_conflict`. Two requests with one new `op_id` racing on two connections both reach admission; the store's primary key admits one, and the other gets the first one's answer by the rules above.
+- Canonical arguments: `args` with every `env[].value` replaced by `""`, serialised by the JSON Canonicalization Scheme ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), hashed with SHA-256. Environment values are left out so the store keeps no hash of a secret; a retry that differs only in an environment value counts as the same request.
+- Expiry: the receipt of a finished operation expires 30 days after it finished; from then on its `op_id` gets `op_id_expired`, whether or not the row is still stored. The row is deleted then too, unless its Git step still carries survivor evidence (4.4.8): such a row keeps its trees, plan and flag until the flag clears by 4.5.10 (6.6). Running rows are never deleted. The core admits a new `op_id` only if its timestamp lies between 28 days ago and 1 day ahead of the core's clock: older gives `op_id_expired`, further ahead `invalid_argument`. So an `op_id` that is not stored and whose timestamp is inside that window was never admitted (a row is kept at least 29 days past its id's timestamp), and `operation.get` answers `not_found`, meaning "send it". Outside the window `operation.get` answers `op_id_expired`, meaning "it may have run; do not send it again".
+- Ambiguous outcome: when a connection breaks before the `res`, the client reconnects and either calls `operation.get {op_id}` or resends the same request. Both are safe.
+- The final state of every operation is committed in the same transaction as its last durable effect, so a stored `succeeded` always matches the entities.
+- `terminal.input` and `terminal.signal` are at most once and carry no `op_id`: after an ambiguous failure a client must not resend them.
+
+### 2.9 Errors
+
+Every failed `res` carries `error: {code, message, retryable, admitted, details}`.
+
+- `code` is stable. A protocol-1 core sends only the codes below and the codes of negotiated features; a client treats a code it does not know as a failure described by the two flags.
+- `message` is English text for logs and is never parsed.
+- `admitted` is true when the failure is the stored outcome of an admitted operation (2.8), false when nothing was stored.
+- `retryable` with `admitted: false`: sending the same request again, unchanged, may succeed later. With `admitted: true`: the same `op_id` returns this failure again, and a new operation with a new `op_id` may succeed later.
+- `details` is required, `{}` when the code defines no fields. Every field a code may carry, required or optional, is declared once in `DetailsByCode` (`common.schema.json`), which both `ErrorV1` and `bye` use, so the strict copy (2.10) closes them.
+
+Unless the table says otherwise, `admitted` is false.
+
+| Code | Retryable | Meaning; required `details` |
+| --- | --- | --- |
+| `bad_frame` | no | Frame or base envelope unusable; the connection closes. `reason`: `syntax`, `utf8`, `type`, `client_binary`, `duplicate_id`, `before_welcome`. |
+| `frame_too_large` | no | `limit`. |
+| `unsupported_version` | no | `supported`. |
+| `unknown_op` | no | `op` is not an operation of the negotiated version and features. `op`. |
+| `invalid_argument` | no | Request fails its schema or a check the schema cannot express. `pointer` (JSON Pointer into the request), optional `reason`. |
+| `too_many_requests` | yes | `limit`. |
+| `not_ready` | yes | Core `starting`. `retry_after_ms`. |
+| `shutting_down` | yes | Core `stopping`; reconnect. |
+| `store_unavailable` | no | Core `degraded`. `state` (`store_too_new`, `migration_failed`, `foreign`, `unavailable`). |
+| `slow_consumer` | yes | Only in `bye`: the connection's outbound queue passed `max_outbound_bytes`. |
+| `response_too_large` | no | A read's response would exceed `max_frame_bytes`; narrow it (7.3). `limit`. |
+| `unauthenticated` | no | `hello.auth` not accepted. |
+| `permission_denied` | no | Grants do not cover `op` on this target. `op`. |
+| `capability_revoked`, `approval_required`, `approval_invalid`, `session_expired` | no | Reserved for S12 and S7 (section 3); never sent in S1. |
+| `op_id_conflict` | no | `op`. |
+| `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. |
+| `op_id_expired` | no | 2.8. |
+| `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
+| `not_found` | no | `kind`, `id`. |
+| `already_exists` | no | `kind`, `id` of the existing entity. |
+| `conflict` | no | The entity's state does not allow the operation. `state`. |
+| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
+| `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). |
+| `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
+| `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
+| `internal` | no | Bug. `incident`. |
+| `cursor_expired` | no | 7.3. |
+| `path_not_found` | no | `path`. |
+| `path_outside_root` | no | Not inside the projects root, or inside `<root>/.worktrees`. `root`. |
+| `path_unsupported` | no | S1 refuses the path (lead decision 10, `PlatformError::UnsupportedPath`). `reason`: `non_utf8`, `unc`, `device`, `dot_component`. |
+| `path_too_long` | no | `len`, `max`. |
+| `not_a_repository` | no | `reason`: `no_git`, `bare`. |
+| `not_main_worktree` | no | A linked worktree or a subdirectory was given. `toplevel`. |
+| `project_key_taken` | no | `project_id`. |
+| `project_has_live_terminals` | no | `terminal_ids`. |
+| `repository_identity_mismatch` | no | The repository no longer matches the registry (4.3). `expected`, `actual`. |
+| `worktree_identity_mismatch` | no | The checkout at the path is not the one recorded (4.4). `expected`, `actual`. |
+| `base_not_found` | no | `ref`. |
+| `base_moved` | no | `actual`. |
+| `branch_exists`, `branch_not_found` | no | `branch`. |
+| `branch_checked_out` | no | `branch`, `worktree_path`. |
+| `invalid_branch_name` | no | Refused by `git check-ref-format --branch`. `branch`. |
+| `worktree_path_taken` | no | `path`. |
+| `worktree_is_main` | no | The main worktree cannot be removed. |
+| `worktree_locked` | no | Locked by someone other than ADE's own creation. `reason`. |
+| `worktree_dirty` | no | `modified`, `untracked` (counts). |
+| `worktree_has_ignored` | no | Always admitted. The last check before Git's removal found ignored files that removal would delete and that the request's `ignored_digest` does not match (4.4.5, "Last check"); the worktree is as it was. `count` (files), `digest` (SHA-256 of their list), `groups` (up to 100 `{path, files}`: each top-level entry below the worktree with its file count), `truncated`. |
+| `worktree_has_holders` | no | `holders`. |
+| `worktree_has_survivors` | no | Possible survivors (4.5.10): in S1 such a worktree cannot be removed through ADE until they are proven ended (lead decision 21). `terminal_ids` (generations of terminals whose cwd was inside), `op_ids` (Git steps run in it, 4.4.8). |
+| `branch_not_merged_or_pushed` | no | `branch`, `head`, `checked` (the refs compared, with their commits). |
+| `branch_not_merged` | no | `delete_branch` asked for a branch whose head is not in the local default branch; publication alone never deletes a branch (4.4.5). `branch`, `head`, `default_branch` (null when the project has none). |
+| `external_needs_confirm` | no | Removing an external worktree needs `confirm_external: true`. |
+| `git_failed` | no | Git exited non-zero where no other code applies. `exit_code`, `stderr_tail` (4.4.3); an admitted Git step also carries the settlement details of 4.4.8. |
+| `terminal_not_running` | no | `state`; for input, also `written`. |
+| `terminal_running` | no | `terminal.respawn` on a running terminal. |
+| `generation_mismatch` | no | `current`. |
+| `stream_not_found` | no | `stream`. |
+| `stream_view_only` | no | Input, resize or signal through a `view` attachment. `stream`. |
+| `cwd_invalid` | no | `path`. |
+| `shell_not_found` | no | `program`. |
+| `spawn_failed` | no | The platform refused the PTY or the child. `platform_code`. Admitted for `terminal.create` and `terminal.respawn`. |
+| `input_busy` | yes | The terminal's input queue is full; nothing of this request was written. `queued_bytes`, `limit`. |
+| `pty_io` | no | A PTY write or resize failed. `platform_code`; for input also `written`, the bytes that reached the PTY, and on Windows `unsettled`, the bytes of a cancelled write whose outcome is unknown (4.5.5). |
+
+Platform errors map by `PlatformError::code()` (platform.md 1.2). platform.md 1.2.1 says what each code means and leaves the wire mapping to this table, which is the only one.
+
+| Platform code | Wire code |
+| --- | --- |
+| `unsupported` | `unsupported` with `what` |
+| `not_found` | the operation's own code (`path_not_found`, `shell_not_found`, `cwd_invalid`), otherwise `not_found` |
+| `invalid_input` | `invalid_argument` |
+| `unsupported_path` | `path_unsupported` with `reason` from `PathRefusal::wire_reason()` (platform.md 1.2), which spells the values out so that no mechanical enum conversion decides them: `NotUtf8` gives `non_utf8`, `Unc` `unc`, `Device` `device`, `DotComponent` `dot_component`. `NotAbsolute` has none and is `invalid_argument` with `reason: "not_absolute"` |
+| `path_too_long` | `path_too_long` |
+| `containment` | `spawn_failed` |
+| `closed` | `terminal_not_running` |
+| `conflict` | `conflict` |
+| `timeout` | `timeout` |
+| `io`, `os`, `permission_denied` | `spawn_failed` from a spawn, `pty_io` from a PTY write or resize, otherwise `os_error` |
+| `input_unsettled` | `pty_io` with `written` and `unsettled` (4.5.5) |
+| `not_durable`, `backup` | never reach a request: the store is `migration_failed` (6.4) |
+| `already_running`, `runtime_dir_unavailable` | never reach a request: the core does not start (1.2) |
+| `peer_rejected` | never reaches a request: the connection closes before any frame (3.1) |
+| `secret_store`, `user_denied` | not used in S1 |
+
+A platform code added later maps to `os_error` until this table names it.
+
+### 2.10 Conformance examples
+
+`contracts/core-ipc/<family>.valid.json` and `<family>.invalid.json` each hold `{"$comment", "cases": [...]}`; a case is `{"name", "ref", "message"}` plus `"why"` in invalid cases. `ref` is a schema location relative to `contracts/core-ipc/`, such as `projects.schema.json#/$defs/register_request`. All schema `$id`s live under `https://ade.invalid/core-ipc/v1/` (the `.invalid` top-level domain never resolves), so a test loads every schema file into one registry and resolves `ref` against it. The S1 core card turns these into tests: each valid case validates against its `ref` and against the base envelope; each invalid case fails its `ref`; the core's own encoder output for each operation and event validates against its `ref` and against the strict copy below. Failed responses use `envelope.schema.json#/$defs/error_response_v1`, which pins the closed v1 error vocabulary; clients use the open `error_response`.
+
+The strict copy closes each object where its declaration is complete, not at every node that lists properties (lead decision 9). It is made mechanically from the seven files:
+
+- Add `"unevaluatedProperties": false` to every schema object in value position: a message definition the core sends (every response, `welcome`, `bye`, every subscription event and notice and every stream event), the value of a `properties` entry, or the value of `items`, when that object reaches at least one `properties` keyword through itself or its in-place applicators (`$ref`, `allOf`, `anyOf`, `oneOf`, `then`, `else`).
+- Change nothing inside an `if` or a `not`, which test a value and declare nothing, and change nothing else.
+
+In JSON Schema 2020-12 the properties `unevaluatedProperties` treats as known "can also result from any and all adjacent in-place applicator" keywords ([JSON Schema 2020-12 core](https://json-schema.org/draft/2020-12/json-schema-core), section 11.3). So a response closed at its top level still accepts `t`, `id`, `ok` and `ev` from the envelope it references, and an `allOf` operand that only narrows a few fields is never closed on its own. Objects that declare no properties stay open in the copy: `Error.details` outside `ErrorV1` (in `Operation.error` and `Worktree.failure`), and `Operation.result` with everything in it. Request and notification schemas are strict already (2.6) and are left as they are. Clients keep decoding with the open schemas.
+
+The schema generator ran this transformation on the committed cases: every valid case the core sends passes its strict copy, except the cases whose name says they carry an extension field; and adding an unknown field to any object of those cases makes the strict copy fail, except inside the open objects just named.
+
+Behaviour cases. Some guarantees concern sequences, which a schema cannot check. The card named runs each as a test:
+
+| Case | Card | Expected |
+| --- | --- | --- |
+| R1: `worktree.remove` succeeds, the connection drops before the `res`, the client sends the same request with the same `op_id` | core service | the stored success with the current `ev`, not `not_found` (2.6 step 6) |
+| R2: a subscription overflows while a response for the same connection is queued behind its events | core service | `events.lagged` arrives before that response, and the client keeps the lagged subscription's cursor at the notice (7.2, 7.3) |
+| R3: a view stops acknowledging during a snapshot and the ring laps it twice | PTY manager | no second snapshot until the first is acknowledged by its `snap` (5.3) |
+| R4: the core is killed after committing `adding` and before Git starts, run twice: under the systemd user unit (cgroup containment) and with session containment | Git and worktrees | the store holds `adding`, no tree and the unit kind (4.4.4), and the outcome follows the kind (4.5.10, "Unrecorded launches"): with `cgroup` start-up deletes the row and fails the operation `interrupted`, with nothing left behind; with `session` the step is fenced: `interrupted` with `details.survivors: "possible"`, the row `failed` with a `possible_git_survivors` holder (4.4.8). The same holds when the core dies after Git started but before its tree was stored |
+| R5: `git worktree add` exits non-zero after the checkout is complete | Git and worktrees | the table decides: the operation succeeds (4.4.4) |
+| R6: a terminal in session containment whose shell started a child is closed | PTY manager | survivors `possible`; `worktree.remove` is refused with `worktree_has_survivors` naming that terminal until a proven reboot (4.5.10, lead decision 21) |
+| R7: an empty state directory, and the core killed during the first initialization | SQLite store | the next start finds the empty file, initializes again and reaches `ready` (6.2) |
+| R8: a migration whose backup cannot be published | SQLite store | no migration step runs; the store is `migration_failed` (6.4) |
+| R9: removal with `delete_branch` when only a remote-tracking ref contains the head | Git and worktrees | `branch_not_merged` before admission; nothing is removed (4.4.5) |
+| R10: the owner confirms a removal; then an ignored `.env` is written in the worktree, once before the request and once after its admission but before the last check | Git and worktrees | both times the operation fails with a stored `worktree_has_ignored` (admitted) whose `groups` name `.env` under a new `digest`; the worktree is back in its prior state and nothing is removed (4.4.5, "Last check") |
+| R11: after a crash in session containment a process holds a recorded session number by reuse, and the owner asks to remove the worktree | Git and worktrees | `worktree_has_survivors` naming the terminal; no process is signalled, the `related` one included; nothing is removed (4.4.5 step 4, lead decision 21) |
+| R12: the first `worktree.create` on a projects root that has no `.worktrees` directory | Git and worktrees | `ready`; Git created `.worktrees/<key>/` (4.4.4 check 4) |
+
+R4, R6 and R11 need session containment, which on Linux is the platform's fallback without a user manager (platform.md 1.5).
+
+## 3. Authentication hooks
+
+### 3.1 S1: the owner's endpoint and the peer check
+
+- Every connection the core accepts comes from a process of the same OS user, checked by the platform before the core reads a frame (`IpcListener::accept`, platform.md 2.5 items 2 and 3); the bridge's `LocalIpc::connect` checks the server the same way. The core also compares `PeerIdentity.user` with `ProcessSupervisor::current_user()` and drops a connection that differs. `PeerIdentity.pid` is for audit and display only and never authorizes anything.
+- `hello.auth` is absent or `{"scheme": "peer"}`. `welcome.principal` is `{"kind": "owner", "via": "peer"}` and `welcome.grants` is `[{"ops": ["*"], "scope": {"kind": "all"}}]`. Any other scheme gives `unauthenticated`, except `loopback-token` in test builds (2.1).
+- Limit: every process of the same user is the owner on the endpoint, including anything typed into an ADE terminal. ADE launches no agents in S1.
+- Cutoff: the peer-to-owner mapping is S1's only. Before any ADE-launched role process can reach the endpoint (S2 starts launching roles), the core must refuse it: the runtime directory stays outside role sandboxes until S12 replaces `peer` with its schemes, and a core build that launches roles on an OS without a role sandbox (Windows and macOS before S9) maps `peer` to no grants and requires `owner-credential`. Superseded for S2 by decision 45 (no sandboxes): section 13.6.
+- What S12 needs beyond the S1 check: proof that the peer belongs to an active role generation (on Linux, `SO_PEERPIDFD` and generation cgroup membership, refusing ambiguous identity) and a capability passed on an explicitly inherited descriptor. platform.md keeps `PeerIdentity` non-exhaustive so S12 can add a stable peer handle (2.2) and lets S12 add an inherited capability descriptor as a new `LaunchSpec` field (1.3); S1 relies on neither.
+
+### 3.2 Reserved for S12: role capabilities and operation sets
+
+These fields exist in the schemas now. S1 accepts only the values of 3.1 and refuses the rest, so S12 enables them without changing the envelope.
+
+| Field | Where | S12 meaning |
+| --- | --- | --- |
+| `hello.auth.scheme` = `role-capability`, `owner-credential`, `cli-approval` | hello | The connection authenticates with a role's capability (handed over on an inherited descriptor, never in the environment), the desktop's owner credential, or an owner-approved CLI session (S12). `hello.auth.proof` is a base64 field reserved for whatever material S12 chooses. |
+| `welcome.principal` kinds `role`, `duty`, `cli`, `phone`, and future `participant`, with `role_id`, `project_id`, `generation`, `device_id` | welcome | Who the core believes is calling. `via` is always present. A `participant` has per-project grants. |
+| `welcome.grants` | welcome | A list of `{ops, scope}`: `ops` holds operation names or `*`, `scope` is `all`, `project` with `project_id`, `task` with `project_id` and `task`, or `generation` with `terminal_id` and `generation`. |
+| `req.approval` `{approval_id}` | req | A single-use owner approval for exactly this operation and target. |
+| Codes `capability_revoked`, `approval_required`, `approval_invalid`, `session_expired`; `stream.ended` reason `revoked` | res, bye, evt | As named. |
+
+How S12 fits. The dispatcher already authorizes a new request twice, before and after resolving the target (2.6 steps 5 and 7), and a retry against its stored scope (step 6), so S12 replaces only how grants are computed. Approval is separate from idempotency: it depends on the operation's class in 4.1, not on whether it carries an `op_id`. A `cli` principal needs `req.approval` for every operation whose class is `write`, `input` or `control`, including `terminal.resize`, `terminal.signal`, `terminal.rename` and `core.reload_environment`, which carry no `op_id`. Requests, responses and events keep their shapes, and operations S12 adds (mail, roles, receipts) are new names under the same envelope.
+
+The same grants filter everything a principal receives, checked when it is delivered, not only when it was requested: subscription snapshots, journal replay and live events; stream frames of existing attachments; `operation.get` and the stored outcome an idempotent retry returns (both give `permission_denied` when the caller's current grants do not cover the scope stored with the operation at admission, 2.8). On revocation the core queues nothing more for the connection, discards what is still queued, sends `bye` with `capability_revoked` and closes. In-flight requests get no response; operations already admitted finish, and their outcomes stay readable only by principals whose grants cover them. When a `generation` scope's generation ends, attachments held under it end with `stream.ended` reason `revoked`.
+
+Default grants. The S12 card owns the final sets; this table shows only that each row is expressible with the reserved fields. A caller with no S1 operation gets none.
+
+| Caller | S1 operations | Scope |
+| --- | --- | --- |
+| Worker | `worktree.list`, `terminal.list` (reads of its assigned task) | `task` |
+| Reviewer | `worktree.list`, `terminal.list` (reads of the assigned task) | `task` |
+| Lead | `worktree.list`, `worktree.create`, `worktree.remove`, `terminal.list` (worktrees for its own project's tasks, with the core's base, holder and target checks) | `project` |
+| PM | none (task and mail operations are S12's) | |
+| Duty runner | none (typed compact, recover and resume operations are S12's; no raw input) | |
+| Owner, desktop credential | `*`; raw input only through the desktop's own `control` attachments to the live generation | `all` |
+| Owner, CLI | reads after an approved session; each `write`, `input` or `control` operation with its own `req.approval` | `all` |
+| Missing, revoked or mismatched capability | nothing: refused before dispatch, lists, reads and subscriptions included | |
+
+### 3.3 Named for S7: phone pairing and sessions
+
+S7 defines pairing and the LAN listener; this contract only names the fields it needs. The session credential travels in a `Secure`, `HttpOnly`, `SameSite` cookie on the WebSocket upgrade, never in a frame or a URL. `hello.auth` is `{"scheme": "phone-session"}`; `welcome.principal` is `{"kind": "phone", "via": "phone-session", "device_id": ...}`; `welcome.session` is `{"id", "expires_at", "permissions"}`. Permissions: `terminal.input` (typing on the phone, a separate owner permission), `terminal.resize`, and `cli.approve` (confirming S12 CLI sessions and operations from a paired phone).
+
+How they combine: a phone attachment is `view` unless the session holds `terminal.input`, which allows `mode: "control"`; `terminal.resize` needs its own permission; grants still apply on top of permissions; `cli.approve` only lets the phone answer an S12 approval request. The LAN listener accepts only `phone-session` and never proxies the local endpoint; the local endpoint never accepts `phone-session`.
+
+## 4. S1 operations
+
+### 4.1 Conventions and the operation table
+
+- Entity ids are UUIDv7 strings issued by the core.
+- Paths in requests (lead decision 10). A request path is a UTF-8 string. A relative path is `invalid_argument`. `Paths::canonicalize` refuses, and the core answers `path_unsupported` with the reason: a path that is not valid UTF-8 (`non_utf8`), a UNC path, `\\server\share` or `\\?\UNC\`, or a drive mapped to a share (`unc`), a device path `\\.\` (`device`), and `.` or `..` in the part that does not exist yet (`dot_component`). A local extended path `\\?\C:\...` is accepted, and its prefix is not part of the canonical form (platform.md 4.3). A path the platform cannot handle at its length gets `path_too_long`.
+- Paths the core sends have two types (`common.schema.json`). `DisplayPath` is any string of 1 to 32,767 characters without NUL: the spelling the user gave, an extended `\\?\C:\...` path included, the path as Git reports it, or, for an entry listed only for information, a refused path (a UNC path; a non-UTF-8 path with each undecodable byte shown as U+FFFD). `AbsPath` is a path the core can act on: canonical, starting with `/` or with a drive such as `C:\`. Every project, worktree and terminal carries its display path; a worktree also carries its canonical path, which is null exactly when `path_issue` is set.
+- Stored per project and worktree: the display path, the canonical path (`Paths::canonicalize`: links resolved in the existing part, UTF-8, compared as bytes) and the file id (`Paths::file_id`).
+- Identity. Two paths name the same object when their canonical paths are equal and their file ids are equal. A changed file id at an unchanged canonical path is never accepted inside an operation that deletes or rewrites something (`worktree.remove` and its branch step): there it gives `repository_identity_mismatch` or `worktree_identity_mismatch`, before admission. Only reconciliation re-verifies it (4.3, 4.4.6), with Git's own links as the second piece of evidence, then stores the new file id and publishes the entity, so the UI shows the re-verified state before the owner can act on it. On Linux `st_dev` may change after a reboot or a remount (platform.md 4.3), which a Fedora btrfs subvolume can do; this rule covers both without reading the boot. Containment is `Paths::is_within(root, path)` on canonical forms. A target that disappears keeps its last canonical path and file id and shows as `missing`.
+- New folder names, project keys and task slugs alike, follow one rule: lowercase ASCII letters, digits and `-`, 1 to 64 characters, no leading or trailing `-`, and not a Windows device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`). `Paths::check_slug` checks exactly this rule (platform.md 4.4). Existing repository folders keep their names.
+- Process identity on the wire is the platform's `ProcessIdentity`, `{pid, started, boot}`. `started` is a decimal string, because a Windows creation time does not fit in 2^53.
+- Exit status on the wire is the platform's `ExitStatus` in its serde form, forwarded unchanged (lead decision 6, platform.md 1.3): `{"kind": "unix_code", "code": <0 to 255>}`, `{"kind": "unix_signal", "signal": <n>, "name": <"SIGTERM" or null>, "core_dumped": <bool>}`, `{"kind": "windows_code", "code": <0 to 4294967295>}` or `{"kind": "unknown"}`. Signal numbers differ between Linux and macOS, so clients show `name` when present.
+
+Columns: Class is `read` (changes nothing), `write` (changes stored state), `input` (bytes or a signal to a child) or `control` (changes live state that is not stored). Target is what the dispatcher resolves and authorizes in 2.6 step 7. Idempotency is `op_id` (2.8), `at most once`, `by value` (sending it twice leaves the same state), `connection` (affects only this connection) or `none needed` (reads).
+
+| Operation | Family | Class | Target | Idempotency | Request / response `$defs` |
+| --- | --- | --- | --- | --- | --- |
+| `core.status` | session | read | none | none needed | `status_request` / `status_response` |
+| `core.reload_environment` | session | control | none | by value | `reload_env_request` / `reload_env_response` |
+| `events.subscribe` | session | read | topics, project | connection | `subscribe_request` / `subscribe_response` |
+| `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
+| `operation.get` | session | read | operation | none needed | `operation_get_request` / `operation_get_response` |
+| `project.list` | projects | read | none | none needed | `list_request` / `list_response` |
+| `project.ci` | projects | read | project | none needed | `ci_request` / `ci_response` |
+| `project.register` | projects | write | none | `op_id` | `register_request` / `register_response` |
+| `project.remove` | projects | write | project | `op_id` | `remove_request` / `remove_response` |
+| `worktree.list` | worktrees | read | project | none needed | `list_request` / `list_response` |
+| `worktree.create` | worktrees | write | project | `op_id` | `create_request` / `create_response` |
+| `worktree.remove` | worktrees | write | worktree | `op_id` | `remove_request` / `remove_response` |
+| `terminal.list` | terminals | read | project or none | none needed | `list_request` / `list_response` |
+| `terminal.create` | terminals | write | project, worktree or none | `op_id` | `create_request` / `create_response` |
+| `terminal.attach` | terminals | read | terminal | connection | `attach_request` / `attach_response` |
+| `terminal.detach` | terminals | read | stream | connection | `detach_request` / `detach_response` |
+| `terminal.input` | terminals | input | stream | at most once | `input_request` / `input_response` |
+| `terminal.resize` | terminals | control | stream | by value | `resize_request` / `resize_response` |
+| `terminal.signal` | terminals | input | stream | at most once | `signal_request` / `signal_response` |
+| `terminal.rename` | terminals | write | terminal | by value | `rename_request` / `rename_response` |
+| `terminal.close` | terminals | write | terminal | `op_id` | `close_request` / `close_response` |
+| `terminal.respawn` | terminals | write | terminal | `op_id` | `respawn_request` / `respawn_response` |
+| `stream.ack` (`ntf`) | terminals | read | stream | by value | `ack_ntf` / none |
+
+Each operation below lists its arguments, its result, its errors beyond those any operation can return, and the events it causes. Any operation can return `bad_frame`, `unknown_op`, `invalid_argument`, `not_ready`, `store_unavailable`, `shutting_down`, `permission_denied`, `too_many_requests` and `internal`; `op_id` operations can also return `op_id_conflict`, `op_in_progress`, `op_id_expired` and `interrupted`.
+
+### 4.2 Session family (`session.schema.json`)
+
+**`core.status`** `{}` returns `{core, store, git, environment, projects_root, limits}`. `store` is `{state, schema_version, path, last_backup, last_backup_missing}` (6.4); `git` is `{available, version}`; `environment` is `{source, warning, read_at}` from `Shells::base_environment`: `source` is `login_shell` (Linux and macOS probe), `user_profile_block` (Windows) or `inherited` (the probe failed and the platform fell back), and `warning` is null or the text the UI shows, built from the platform's `EnvWarning` list (platform.md 5.1, 5.3). Works in every core state. Events: none.
+
+**`core.reload_environment`** `{}` returns `{environment}`. Calls `Shells::base_environment(true)` and resolves `git` again with `Shells::resolve_program`. On Linux and macOS new terminals and Git commands use the result, which the platform caches until the next reload; on Windows the platform builds a fresh user profile block for every call anyway (platform.md 5.3). Running terminals keep what they started with. Errors: `timeout` (`what: "environment"`). Events: `core.updated`.
+
+**`events.subscribe`** `{topics, project_id?, cursor?, snapshot?}` returns `{sub, cursor, snapshot?}`. `topics` is a non-empty subset of `core`, `projects`, `worktrees`, `terminals`, `operations`, `machine`; `project_id` filters `worktrees` and `terminals`; `cursor` (`{epoch, ev}`) and `snapshot` exclude each other. For a request with `cursor`, `result.cursor` equals the request's `cursor` and names where the replay starts. Section 7 gives the ordering and limits. Errors: `cursor_expired`, `not_found` (project), `response_too_large`.
+
+**`events.unsubscribe`** `{sub}` returns `{sub}`. Errors: `not_found`.
+
+**`operation.get`** `{op_id}` returns `{operation}`: `op_id`, `op`, `state` (`running`, `succeeded`, `failed`), `phase` (the last recorded phase, for progress), `result` or `error`, `created_at`, `updated_at`. Errors: `not_found` (never admitted; safe to send), `op_id_expired` (2.8).
+
+### 4.3 Projects family (`projects.schema.json`)
+
+The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows), read from `config.toml` at start, when the core also records its canonical path. It cannot be changed through the protocol in S1 (open choice O5). Every project is a Git main worktree inside the root, at any depth, but not inside `<root>/.worktrees`.
+
+`Project`: `id`, `key`, `name`, `path` (display), `canonical_path`, `common_dir` (canonical), `default_branch`, `state` (`ok`, `missing`, `not_a_repository`, `identity_changed`), `origin`, `summary` (`worktrees: {total, sibling, external, missing, possible_survivors}`, `terminals: {running}`), `added_at`. `key` is the portable folder key used in worktree paths `<root>/.worktrees/<key>/<task>`. The display `name` defaults to the directory's own name for a new project.
+
+`origin` is `{kind: "local"}` or `{kind: "invited", inviter_installation_id}`, with the inviter's UUIDv7. All projects created or migrated in S1 have local origin. Results recorded before schema 2 may omit the field when replayed.
+
+Repository identity is the main worktree's canonical path and file id together with the canonical path and file id of Git's common directory, recorded at registration. Before any Git operation the core checks, inside the project's queue, that `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` run in the registered path still gives the recorded canonical paths and file ids; Git's output paths go through `Paths::canonicalize` before the comparison ([git rev-parse](https://git-scm.com/docs/git-rev-parse)). Different canonical paths give `repository_identity_mismatch` and set `state: identity_changed`; a path that no longer exists sets `missing`. Equal canonical paths with a changed file id (4.1): `worktree.remove` refuses with `repository_identity_mismatch` and changes nothing, while reconciliation (start-up, `project.register`, `worktree.list`) re-verifies: Git run in the path names the recorded top level and common directory, and each linked worktree Git still lists for the project points back to the administrative directory recorded for its row. Then the core stores the new file ids, logs `identity_reverified` and publishes `project.updated`; otherwise the project becomes `identity_changed`. ADE never follows a repository to a new place by itself.
+
+**`project.list`** `{}` returns `{root, projects}`. The summary is what the collapsed worktree row shows. Events: none.
+
+**`project.ci`** `{project_id}` returns `{state}` or `{state: "ready", runs}`. The core reads GitHub Actions for the fetch URL of Git remote `origin`, up to five recent runs per branch, the project default branch first and then the branch checked out in the registered main worktree if it differs. With no default branch the core requests only the checked-out branch, if any. Detached HEAD limits the request to the default branch. Each run carries its workflow name, run number, branch, head SHA, status, start time and nullable duration in seconds. Results are held in memory for 60 seconds. The core starts at most one refresh at a time and spaces starts by at least three seconds. A request during that interval without a cached result returns `loading`. `not_github` means the checkout lacks a GitHub origin. `connect_github` means the GitHub CLI or its token is unavailable. `unavailable` means the checkout or GitHub request could not be read. The core asks `gh auth token` at refresh time for a GitHub origin and passes the token only to its GitHub CLI subprocess. Errors include `not_found` for an unknown or removed project. Events are listed under repository identity above.
+
+**`project.register`** (`op_id`) `{path, key?, name?}` returns `{project, outcome}`, where `outcome` is `registered`, `restored` (a removed project came back) or `relocated` (a project whose path had gone missing was found at this path). Checks, in order, all before admission:
+
+1. `Paths::canonicalize(path)` succeeds (`invalid_argument` for a relative path, `path_unsupported`, `path_too_long`).
+2. `Paths::file_id` of the canonical path succeeds, so the directory exists (`path_not_found`).
+3. `Paths::is_within(root, canonical)` holds and `Paths::is_within(<root>/.worktrees, canonical)` does not (`path_outside_root`, open choice O4).
+4. Git, run in the path: `rev-parse --is-bare-repository --path-format=absolute --show-toplevel --git-dir --git-common-dir`. No repository: `not_a_repository` with `reason: "no_git"`. Bare: `not_a_repository` with `reason: "bare"`. A top level whose canonical path differs from the given one, or a `--git-dir` that differs from `--git-common-dir` (a linked worktree): `not_main_worktree`.
+5. Identity, by Git's common directory. A live project whose common directory has the same canonical path gives `already_exists` with its id; that catches the same repository reached through a symlink or another spelling. A removed project whose common directory is the same object by the rule of 4.1 is restored. A live project whose common directory has the same file id at another path is relocated if its state is `missing` or its recorded canonical checkout path no longer exists. Both keep their old id and origin and take the new display and canonical paths. Anything else is a new project: a repository moved to another file system, one whose file id changed with its move (after a remount, for example), or a new clone at a removed project's old path.
+6. `key`: as given, the stored key on restore or relocation, or derived from the directory's name for a new project (ASCII letters lowercased, digits kept, every other run of characters turned into one `-`, trimmed, cut to 64). It must follow the rule of 4.1 (`invalid_argument` at `/key`; a name with nothing to derive, such as one written in Cyrillic, gives `reason: "cannot_derive"` and the client asks the owner for a key) and must be free of conflicts with other live projects (`project_key_taken`).
+7. `name`: as given (1 to 255 characters), the stored name on restore or relocation, or the directory's name for a new project.
+8. `default_branch`: the target of `refs/remotes/origin/HEAD`; else `main` or `master` when exactly one of them exists; else the branch the main worktree's `HEAD` names, which also works before the first commit; else null.
+
+Admission happens inside the repository queue (4.4.7) of the canonical common directory. The project row and the operation's success are committed together, then the project's worktrees are reconciled (4.4.6). Errors: the codes above, `git_failed`, `timeout`, `unavailable`. Events: `project.added` (`project.updated` when restored or relocated), `worktree.added` for each worktree found, `operation.updated`.
+
+**`project.remove`** (`op_id`) `{project_id}` returns `{project_id}`. It removes the project from ADE's list only: no file, branch or worktree is touched, and the worktree rows stay with the soft-deleted project so a later `project.register` restores them. Refused while any terminal of the project is `starting` or `running` (`project_has_live_terminals`); its `exited` and `lost` terminals become `closed`. Errors: `not_found`, `project_has_live_terminals`. Events: `terminal.removed` for each terminal closed, `project.removed`, `operation.updated`.
+
+### 4.4 Worktrees family (`worktrees.schema.json`)
+
+`Worktree`: `id`, `project_id`, `path` (`DisplayPath`, as Git reports it), `canonical_path` (`AbsPath`; null exactly when `path_issue` is set), `location` (`main`; `sibling`, inside `<root>/.worktrees/<key>/`; `external`, anywhere else; decided with `Paths::is_within`), `origin` (`ade`, created by `worktree.create`; `discovered`, found in Git), `task` (sibling worktrees only: the directory name under `<root>/.worktrees/<key>/`, a slug when ADE created it, as found otherwise), `branch` (short name; null when detached), `head` (null before the first commit), `base_commit` (ADE-created only), `state` (`creating`, `ready`, `missing`, `removing`, `failed`), `locked` (`{reason}` or null), `prunable` (Git's reason or null), `path_issue` (null, `non_utf8`, `unc`, `too_long`: such a worktree is listed for information with its display path, and operations on it give `path_unsupported` or `path_too_long`), `failure` (an `Error`, present only when `failed`), `holders`, `status` (on request), `created_at`, `updated_at`.
+
+`holders` lists `{kind: "terminal", terminal_id, state}` for each `starting` or `running` terminal whose cwd is inside the worktree, `{kind: "possible_survivors", terminal_id, generation}` for each generation flagged by 4.5.10 whose cwd was inside it, and `{kind: "possible_git_survivors", op_id}` for each Git step run in it whose tree is flagged (4.4.8).
+
+#### 4.4.1 `worktree.list`
+
+`{project_id, status?}` returns `{worktrees}`. Runs reconciliation (4.4.6) inside the project's queue, then returns every worktree Git lists for the project, the main worktree first, external ones included. With `status: true` each `ready` worktree carries `status: {modified, untracked, ignored, upstream, ahead, behind, computed_at}` from `git status --porcelain=v2 -z --branch --untracked-files=normal --ignored=traditional` ([git status](https://git-scm.com/docs/git-status), "Porcelain Format Version 2"), run without optional locks (4.4.3). `ignored` counts the `!` entries; in this mode Git shows a wholly ignored directory as one entry ("Show ignored files and directories, unless --untracked-files=all is specified"), so `node_modules` counts once. It is a hint for the list view only; what removal may delete is decided by the last check of 4.4.5. Errors: `not_found`, `repository_identity_mismatch`, `unavailable`, `git_failed`, `timeout`. Events: `worktree.added`, `worktree.updated`, `worktree.removed` for the differences found.
+
+#### 4.4.2 Reading Git's list
+
+The core runs `git worktree list --porcelain -z` in the project's main worktree. Git states the porcelain format "will remain stable across Git versions and regardless of user configuration" and recommends `-z`, which ends each line with NUL so paths containing a newline parse ([git worktree](https://git-scm.com/docs/git-worktree)). A record starts with `worktree <path>` and ends with an empty line; `bare` and `detached` appear as a bare label only when true; `locked` and `prunable` appear with or without a reason. Rules:
+
+- The first record is the main worktree. If it says `bare`, the project becomes `not_a_repository` and nothing else changes.
+- A missing or all-zero `HEAD` means no commit yet: `head` is null.
+- `branch refs/heads/<b>` gives the branch; `detached` gives null.
+- A path that is not UTF-8, or a UNC path, sets `path_issue` and leaves `canonical_path` null; the display path shows undecodable bytes as U+FFFD.
+- Labels the parser does not know are ignored.
+
+#### 4.4.3 How the core runs Git
+
+- Program: `Shells::resolve_program("git", env)` at start and on `core.reload_environment`. Not found: `git.available: false`.
+- Each command is a `ProcessSupervisor::spawn_piped` child: its own containment unit and no console window (platform.md 1.5), `cwd` the project's main worktree or the target worktree, `PipedStdio { stdin: false, stdout: true, stderr: true }`, `tag` `git:<op_id>:<n>` for the n-th command of an operation and `git:read:<UUIDv7>` for a read, so no two spawns share a tag (platform.md 1.3 derives a cgroup's name from it). A mutating command's step is committed with its tag and the core instance's unit kind before the spawn (4.5.10, "Unrecorded launches"), and its `ProcessTree::record()` is stored with the running operation as soon as the spawn returns, so a restart can find a survivor (1.7 step 4).
+- Environment: `Shells::base_environment(false)` plus `LC_ALL=C.UTF-8` for stable diagnostics, with `LANGUAGE` removed, and `GIT_TERMINAL_PROMPT=0`, with which Git "will not prompt on the terminal", and for read commands `GIT_OPTIONAL_LOCKS=0`, which means "Do not perform optional operations that require locks" ([git](https://git-scm.com/docs/git)); git status warns that the lock a background refresh takes "may conflict with other simultaneous processes" (git status, "Background refresh").
+- Configuration on every command line: `-c core.hooksPath=<dir>` with `<dir>` from `Paths::empty_dir()`, an ADE-owned empty private directory, so Git finds no hook file on any OS (platform.md 4.7; git-config documents `/dev/null` for the same purpose on Unix only; `git worktree add` would otherwise run `post-checkout`, [githooks](https://git-scm.com/docs/githooks#_post_checkout)); hooks defined in configuration (`hook.<name>.event`) ignore that directory, so also `-c hook.post-checkout.enabled=false`, `-c hook.post-index-change.enabled=false` and `-c hook.reference-transaction.enabled=false`, each of which switches off every hook of its event ([git-config](https://git-scm.com/docs/git-config), `hook.<event>.enabled`); this covers Git 2.55 and later, which added the per-event switch. Git 2.54, the first release with configuration hooks, reads `hook.<x>.enabled` only as the switch of the hook named `<x>`, so there a configuration hook with another name can still run; the core does not refuse that version (lead decision 54); these are the events the core's commands trigger (probed with Git 2.56.1 against every documented event, 2026-12-09; a new Git command needs the probe again); `-c core.fsmonitor=false`; `-c submodule.recurse=false` (it "Defaults to false", [git-config](https://git-scm.com/docs/git-config); the override stops a user setting from making checkout recurse); `-c core.longpaths=true`. Git for Windows enables long paths "by setting the core.longpaths option to true" and warns that "Scripted git commands may still fail with this option" ([Git for Windows](https://gitforwindows.org/git-cannot-create-a-file-or-directory-with-a-long-path)). Upstream Git does not use that variable, so the core passes it on every OS and needs no OS condition.
+- What this leaves open, stated: Git still reads the owner's system, global and repository configuration and runs the filter drivers configured there at checkout, Git LFS for example; a filter driver's commands come from configuration ([gitattributes](https://git-scm.com/docs/gitattributes#_filter)). In S1 every repository was registered by the owner and nothing sandboxed writes its configuration, so `worktree add` runs what `git checkout` in that repository would run. S12 restricts ADE's Git to approved configuration sources.
+- Bounds: read commands 30 s, mutating commands 120 s, from spawn. On expiry the core calls `ProcessTree::stop(Signal::Terminate, 2 s)` (on Windows a piped tree gets no signal and is killed after the grace, platform.md 1.6) and fails with `timeout`, `what: "git"`. The returned `StopReport` decides whether the tree is proven ended, by the rule of 4.5.10 (lead decision 16); a mutating step is settled by 4.4.8.
+- Output: stdout is parsed and never logged. stderr is kept up to 64 KiB; `stderr_tail` is its last 2 KiB with the home directory written `~` and user information in URLs (`https://user:secret@host`) replaced by `***`. A non-zero exit that no step names gives `git_failed`.
+
+#### 4.4.4 `worktree.create` (`op_id`)
+
+`{project_id, task, branch: {name, mode}, base?: {ref, expect_commit?}}` returns `{worktree}`. `mode` is `new` (create the branch at the base; `base` required) or `existing` (check out a branch that exists and is not checked out elsewhere; `base` not allowed). The path is always `<root>/.worktrees/<key>/<task>`; the client cannot choose another.
+
+Checks, all before admission:
+
+1. `task` follows the rule of 4.1 (schema, then `Paths::check_slug`); the branch name passes `git check-ref-format --branch`, which checks that a name "can be used as a valid branch name" ([git check-ref-format](https://git-scm.com/docs/git-check-ref-format)) (`invalid_branch_name`); the path is not too long (`path_too_long`).
+2. Enter the project's queue (4.4.7) and look the `op_id` up again.
+3. Repository identity (4.3).
+4. Target T: `Paths::canonicalize(<root>/.worktrees/<key>/<task>)`, which resolves the longest existing prefix, links included, and appends the missing components as given (platform.md 4.3); `.worktrees` and `<key>` need not exist yet, as on a projects root where no worktree was ever made. `Paths::is_within(canonical <root>, T)` (`path_outside_root`), so a link anywhere in the existing part that leads out of the root is refused; T does not exist (`worktree_path_taken`). The core creates no directory: `git worktree add` creates the missing ones, because it calls `safe_create_leading_directories_const` on `<path>/.git` before it writes the checkout ([git builtin/worktree.c](https://github.com/git/git/blob/master/builtin/worktree.c), `add_worktree`). A same-user process that swaps in a link between this check and Git's run is outside what ADE defends (platform.md 1.5.1, "Cgroup mode, the scope of complete"); the `verified` phase checks the checkout's canonical path against T again.
+5. Base: `git rev-parse --verify --end-of-options <ref>^{commit}` (`base_not_found`), equal to `expect_commit` when given (`base_moved`). For `existing`: the branch exists (`branch_not_found`) and no worktree has it checked out (`branch_checked_out`). For `new`: it does not exist (`branch_exists`).
+
+Phases. Each is written into the operation row's plan and committed before the step it names.
+
+| Phase | Recorded | Step |
+| --- | --- | --- |
+| `prepared` | target path, branch, mode, base commit, and for `mode: existing` the branch's tip | Admission: the operation row and a worktree row in `creating`; publish `worktree.added` and `operation.updated`. |
+| `adding` | the spawn's tag and the unit kind (4.4.3) | `git worktree add --lock --reason ade:creating:<op_id> [-b <branch>] <path> <base commit or branch>`, and its tree record as soon as it is spawned (4.4.3). `--lock` is "the equivalent of git worktree lock after git worktree add, but without a race condition" (git worktree). |
+| `verified` | evidence: the checkout's canonical path and file id, Git's administrative directory for it (`git rev-parse --git-dir` inside it), branch, head | Recorded after Git's list shows the path with this lock reason and the planned branch and head, the checkout's canonical path equals T (check 4), `--git-common-dir` inside the checkout is the project's common directory, and `git status --porcelain=v2 -z --untracked-files=no` inside it lists nothing, so the checkout is complete. |
+| done | | `git worktree unlock <path>`; then the row becomes `ready` and the operation `succeeded`, in one transaction; publish. If the unlock fails, the row is still `ready`, shows ADE's lock, and reconciliation retries the unlock (4.4.6). |
+
+The settlement table below is the only judge of what happened, for a live failure and at start-up alike (4.4.8). When `git worktree add` exits non-zero or times out, or the core restarts during the operation, the core reads Git's list and takes the first row that matches; Git's exit status only names the cause.
+
+| Phase | Git and disk | Outcome |
+| --- | --- | --- |
+| `prepared` or `adding` | not listed | Row deleted; failed. With `mode: new` and the branch now present, `details.leftover_branch` (the branch stays; a retry can use `mode: existing`); with the directory present, `details.leftover_path` (ADE deletes nothing). With neither, nothing happened, as after a crash between the commit of `adding` and Git's start, and a retry with a new `op_id` is safe. |
+| `adding` | listed with lock `ade:creating:<op_id>`, branch and head as planned, checkout complete | The effect is complete, whatever Git's exit status was: record the evidence, unlock, `ready`, `succeeded`. |
+| `adding` | listed with that lock, but branch or head differ, the checkout cannot be read, or it is incomplete (Git killed during checkout) | Row `failed`; failed with `details.finding`; the lock stays. |
+| `verified` | listed with that lock, evidence matches | Unlock, `ready`, `succeeded`. |
+| `verified` | listed without a lock, evidence matches (crash after the unlock) | `ready`, `succeeded`. |
+| `verified` | listed, evidence differs | Row `failed`; failed with `details.finding: "identity_mismatch"`. |
+| `verified` | not listed | Row deleted; failed with `details.found: "gone"`. |
+| `adding` or `verified` | listed with another lock or none, and no matching evidence | Not ours: the row becomes a `discovered` row for what Git lists; failed with `details.found: "foreign"`. |
+
+"Failed" means the live cause in a live failure (`git_failed` with Git's exit code and stderr tail, or `timeout`) and `interrupted` at start-up, admitted in both cases, with the details the row names. A `failed` row that still carries ADE's creation lock is removed by `worktree.remove` once it is clean (4.4.5). ADE never discards changes in it: an incomplete checkout shows as changed in `git status`, and the owner clears it by hand.
+
+Errors: `not_found`, `path_outside_root`, `path_too_long`, `worktree_path_taken`, `invalid_branch_name`, `branch_exists`, `branch_not_found`, `branch_checked_out`, `base_not_found`, `base_moved`, `repository_identity_mismatch`, `git_failed`, `timeout`, `unavailable`. Events: `worktree.added` (`creating`), `worktree.updated` (`ready` or `failed`), `operation.updated`.
+
+#### 4.4.5 `worktree.remove` (`op_id`)
+
+`{worktree_id, delete_branch?, confirm_external?, ignored_digest?}` returns `{removed_path, evidence, branch}`. `removed_path` is the display path. `evidence` is `{kind, ref, commit}` with `kind` `merged`, `pushed` or `unborn`. `branch` is `{outcome, reason?, detail?}`: `outcome` is `not_requested`, `deleted`, `kept` or `not_found`, and `kept` always names its `reason`.
+
+Preconditions, checked in this order inside the project's queue, all before admission (lead decision 11):
+
+1. Not the main worktree (`worktree_is_main`); state `ready` or `failed` (`conflict`); no `path_issue` (`path_unsupported`); `location: "external"` needs `confirm_external: true` (`external_needs_confirm`).
+2. Repository identity (4.3). Worktree identity: Git lists the path, and its canonical path and file id equal the row's (`worktree_identity_mismatch`). A changed file id is re-verified only by reconciliation (4.1), never here.
+3. No live holder: no `starting` or `running` terminal has its cwd inside the worktree (`worktree_has_holders`). Holders are reserved in the same queue (4.4.7), so none can appear while the removal holds it. Processes ADE did not start, such as an editor or a shell outside ADE, are not seen; Git does not check for them either.
+4. No possible survivors: no generation whose cwd was inside the worktree (4.5.10) and no Git step run in it (4.4.8) is flagged `possible`, after the core has tried to clear each flag by the rules of 4.5.10. Otherwise `worktree_has_survivors`, which names the terminals and operations whose trees may still run. In S1 nothing overrides this (lead decision 21): the core neither stops nor kills anything for a removal, and the worktree can be removed once the flags clear, which in session containment means after a proven reboot. The UI shows the error with the terminals and operations it names and says why. A forced removal by the owner is a later stage's, with its own contract (open item OI6).
+5. Not locked, except by ADE's own `ade:creating:<op_id>` lock on a `failed` row (`worktree_locked`).
+6. Clean: `git status --porcelain=v2 -z --untracked-files=all` lists no modified or untracked entry (`worktree_dirty`). Git itself removes only clean worktrees, "no untracked files and no modification in tracked files", unless forced (git worktree). ADE passes `--force` twice only for its own creation lock on a `failed` row, because Git requires that to remove a locked worktree. Ignored files do not make a worktree dirty, in Git or here, but the removal deletes them with the checkout; the last check below decides whether it may.
+7. Merged or pushed, judged against refs outside the worktree being removed, where H is the worktree's head:
+   - merged: the default branch D exists as `refs/heads/D`, the worktree's branch is not D, and `git merge-base --is-ancestor H refs/heads/D` exits 0 ([git merge-base](https://git-scm.com/docs/git-merge-base): 0 if an ancestor, 1 if not, other values are errors);
+   - pushed: the worktree's branch has an upstream that is a remote-tracking ref of a configured remote, and H is its ancestor; an upstream that is another local branch does not count;
+   - unborn: H is null, so nothing was ever committed in the worktree.
+
+   Otherwise `branch_not_merged_or_pushed`, listing every ref checked with its commit. Remote-tracking refs are used as last fetched, and S1 does not fetch (open choice O6), so "pushed" can be stale after a force push or a deletion on the remote. Removing the worktree on that evidence loses no commit, because its branch stays and still names H. The result's `evidence` names the ref and commit that decided.
+8. Branch deletion, when `delete_branch` is true and the worktree has a branch: the evidence of step 7 is `merged`, so every commit of the branch is in the local default branch (`branch_not_merged` otherwise). Publication alone never deletes a branch: a remote-tracking ref can be stale, and deleting a branch deletes its reflog with it ([git branch](https://git-scm.com/docs/git-branch)), so the branch may be the last local name for its commits. A detached worktree has no branch to delete; its outcome is `not_found`.
+
+Last check (lead decision 21). Ignored files do not make a worktree dirty, but `git worktree remove` deletes them with the checkout, so the core checks them as the last step immediately before it spawns that command, after admission, in the `removing_tree` phase: `git status --porcelain=v2 -z --untracked-files=all --ignored=traditional`. With `--untracked-files=all`, Git lists the individual files inside ignored directories ("individual files in ignored directories are displayed", [git status](https://git-scm.com/docs/git-status)), so every file the removal would delete is named. A modified or untracked entry now gives `worktree_dirty`. If there are `!` entries, their digest is the SHA-256 of the paths in Git's order, each ended by NUL, as `-z` prints them, and the request's `ignored_digest` must equal it; otherwise `worktree_has_ignored`, with the count, the digest and the files grouped by their top-level entry. Either refusal ends the admitted operation with that stored failure, Git is not spawned, and the worktree row goes back to its prior state with nothing on disk changed. The client shows the groups in the confirmation and, once the owner agrees, sends a new request, with a new `op_id`, carrying that `ignored_digest`. A file that appears after the confirmation changes the digest, so the core refuses again instead of deleting it unseen (R10). Only a write in the moment between this check and Git's own walk of the directory is not covered, the same window Git's clean check has.
+
+Phases:
+
+| Phase | Recorded | Step |
+| --- | --- | --- |
+| `checked` | evidence, the row's prior state, both identities, the branch and its tip T, `delete_branch` | Admission; row `removing`; publish. |
+| `removing_tree` | | The last check (above); then `git worktree remove <path>`, and its tree record as soon as it is spawned. If the last check refuses: Git is not spawned, the row goes back to its prior state and the operation fails with that refusal, in one transaction. |
+| `tree_removed` | | Git no longer lists the path and the directory is gone. |
+| `deleting_branch` | | Only with `delete_branch` and a branch. In the same queue turn the core checks again that no worktree Git lists has the branch checked out (`checked_out`) and that T is still an ancestor of `refs/heads/D` (`not_merged`), then runs `git update-ref -d refs/heads/<branch> <T>`, which "deletes the named <ref> after verifying that it still contains <old-oid>" ([git update-ref](https://git-scm.com/docs/git-update-ref)), so a branch that moved after the check is never deleted (`moved`). Then `git config --remove-section branch.<branch>` drops its upstream settings; a failure there is only logged. ADE never runs `git branch -D` and does not rely on `git branch -d`, whose own check accepts a branch merged into a possibly stale upstream. |
+| done | | Row deleted and operation `succeeded` with the result, in one transaction. |
+
+Branch outcomes: `deleted`; `not_found` (already gone, or a detached worktree); `not_requested`; `kept` with `reason` `not_tried` (the step never ran), `interrupted` (it may have run and the branch is still at T), `moved`, `checked_out`, `not_merged` or `git_failed` (`detail` holds the stderr tail). The branch step never fails the operation, because the worktree is already gone by then.
+
+Settlement, live and at start-up alike (4.4.8):
+
+| Phase | Git and disk | Outcome |
+| --- | --- | --- |
+| `checked` | listed | Git never ran: row back to its prior state (`ready` or `failed`); failed. Reconciliation then compares the row with what Git lists (4.4.6). |
+| `checked` | not listed | Row deleted; failed with `details.found: "gone"`. |
+| `removing_tree` | listed, with the recorded file id | Nothing removed: row back to its prior state; failed. |
+| `removing_tree` | not listed, directory gone | The removal happened, whatever Git's exit status was: row deleted; `succeeded`; branch `kept` with `not_tried` if it was requested. |
+| `removing_tree` | not listed and the directory present, or listed with another file id | Row deleted; failed with `details.leftover_path`. |
+| `tree_removed` | any | `succeeded`; branch `kept` with `not_tried` if requested. |
+| `deleting_branch` | branch absent | `succeeded`, branch `deleted`. |
+| `deleting_branch` | branch at T | `succeeded`, branch `kept` with `interrupted` at start-up, or with the live cause (`git_failed`, or `moved` when `update-ref` found another commit). |
+| `deleting_branch` | branch at another commit | `succeeded`, branch `kept` with `moved`. |
+
+"Failed" is as in 4.4.4.
+
+Errors: the precondition codes, `worktree_dirty` and `worktree_has_ignored` from the last check (admitted), `not_found`, `git_failed`, `timeout`, `unavailable`. Events: `worktree.updated` (`removing`), `worktree.removed`, `operation.updated`.
+
+#### 4.4.6 Reconciliation
+
+Runs at start-up (1.7 step 5), after `project.register`, on `worktree.list` and after a failed Git step, always inside the project's queue. It compares Git's list with the registry. The only change it ever makes on disk is finishing ADE's own creation (the unlock in 4.4.4); it never moves, prunes, repairs or deletes anything. Before comparing, it checks flagged survivor records of the project again (4.5.10).
+
+Rows apply in order; the first that matches decides.
+
+| Git says | Registry says | Result |
+| --- | --- | --- |
+| Anything | `creating` or `removing` | Settled only by the operation's table (4.4.8). |
+| Anything | `failed` with a `possible_git_survivors` holder | Unchanged until the flag clears; then the step's table is applied to the row only (4.4.8). |
+| First record `bare`, or the main worktree's identity changed (4.3) | | Project `not_a_repository` or `identity_changed`; worktree rows left as they are. |
+| Listed | No row | New row, `origin: discovered`, `location` by `is_within`, `task` for sibling rows, `path_issue` where needed. Event `worktree.added`. |
+| Listed at the recorded canonical path with another file id | `ready` or `missing` | If `git rev-parse --git-dir` inside it gives the recorded administrative directory: re-verified (4.1), the new file id is stored and logged as `identity_reverified`, and the row is `ready`. Otherwise it is a different worktree: the row is deleted and a `discovered` row added. Events `worktree.updated`, or `worktree.removed` and `worktree.added`. |
+| Listed with ADE's lock `ade:creating:<op_id>` | `ready` (the unlock of 4.4.4 failed) | `git worktree unlock`; row updated. Event `worktree.updated`. |
+| Listed, not `prunable` | `ready` or `missing`, and something differs (head, branch, lock, or it was `missing`) | Row updated, `ready`. Event `worktree.updated`. |
+| Listed as `prunable` | `ready`, `missing` or `failed` | Row `missing` with Git's reason. ADE runs neither `git worktree prune` nor `repair`; a moved directory stays `missing` until the owner acts. |
+| Not listed | `ready`, `missing` or `failed` | Row deleted. Event `worktree.removed`. |
+
+#### 4.4.7 Repository queue and holders
+
+Git commands and holder reservations of one project run through one FIFO queue keyed by the canonical path of the project's common directory. A request waits at most 60 s for its turn; then `timeout` with `what: "repo_queue"`, not admitted and retryable, so the same request may be sent again. Reads that consult only the registry do not queue. Projects do not block each other.
+
+`terminal.create` and `terminal.respawn` with a cwd inside a worktree enter that project's queue, check that the worktree is `ready` (`conflict` otherwise), commit the terminal row in `starting` together with the operation's admission, and leave the queue before spawning. `worktree.remove` holds the queue from its first check until its row is deleted. So no terminal starts in a worktree being removed, and no worktree is removed while a terminal in it is starting.
+
+#### 4.4.8 Settling a Git step
+
+A running `worktree.create` or `worktree.remove` is settled by its table (4.4.4, 4.4.5) when its Git step fails or times out, and at start-up (1.7 step 5). Before any row is applied, the step's process tree must be proven ended, so that no Git process is still changing the checkout while the core decides (lead decision 16):
+
+1. Evidence. Live, after Git exits or after `ProcessTree::stop` on a timeout (4.4.3): the tree is `none` only when `UnitState::proves_empty()` holds for `StopReport::unit`, or for `ProcessTree::unit()` after a normal exit; otherwise it is `possible`, and the core keeps the tree so that a later `unit()` can clear it. At start-up: by `find_survivors` on the stored record (1.7 step 4, rule of 4.5.10). A step whose record was never stored, because the core died after committing the step and before storing `record()`, is judged by the unit kind committed with it (4.5.10, "Unrecorded launches"): `none` for `job`, and for `cgroup` when this instance's trees are cgroups too; `possible` otherwise.
+2. `none`: read Git's list and apply the first matching row.
+3. `possible`: no row is applied and nothing on disk changes. The operation fails (the live cause, or `interrupted`) with `details.survivors: "possible"`; the worktree row becomes `failed` with that error, and its `holders` show `{kind: "possible_git_survivors", op_id}`. ADE's creation lock, if any, stays.
+
+The flag clears as a generation's does, by the clearing rules of 4.5.10. The operation row keeps its trees, plan and flag until then, whatever its receipt's age (2.8, 6.6). When the flag clears, the next reconciliation applies the step's table to the row only; the operation's stored outcome does not change. So a creation that failed this way can still end with a `ready` worktree, which `worktree.updated` announces.
+
+Settlement details on the operation's error (`interrupted`, `git_failed` or `timeout`): `phase`, and where they apply `leftover_branch`, `leftover_path`, `found` (`foreign` or `gone`), `finding`, and `survivors` (`possible`).
+
+### 4.5 Terminals family (`terminals.schema.json`)
+
+#### 4.5.1 The terminal
+
+`Terminal`: `id`, `project_id` and `worktree_id` (the project and the most specific worktree whose canonical path contains the canonical cwd; null outside projects), `cwd`, `shell` (`program`, `args`), `title`, `title_user`, `title_program` (the last OSC 0 or 2 title from the program), `size` (`cols`, `rows`), `state` (`starting`, `running`, `exited`, `lost`, `closed`), `generation`, `process` (the current generation's `ProcessIdentity` or null), `exit` (or null), `survivors` (`none` or `possible`, 4.5.10), `output_epoch`, `seq_head`, `attached` (number of attachments), `position` (tab order), `created_at`. `title` is `title_user`, else `title_program`, else the shell's name and the cwd's base name.
+
+`exit` is `{status, reason, forced, at}`: `status` is the `ExitStatus` of 4.1; `reason` is `exited` (the program ended by itself), `closed` (`terminal.close`), `core_stop`, `core_crash`, `reboot` or `spawn_failed`; `forced` is true when the platform had to kill after the grace time (`StopReport::forced`).
+
+Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,000, at most 10,000.
+
+#### 4.5.2 `terminal.list`
+
+`{project_id?, include_closed?}` returns `{terminals}`. Errors: `not_found`. Events: none.
+
+#### 4.5.3 `terminal.create` (`op_id`)
+
+`{cwd, shell?, env?, size?, title?}` returns `{terminal}`.
+
+- `cwd` is `{kind: "worktree", worktree_id}`, `{kind: "project", project_id}` (its main worktree) or `{kind: "path", path}`. It must be an existing directory (`cwd_invalid`); the path rules of 4.1 apply.
+- `shell` absent: `Shells::default_shell()`, program and arguments. `shell.program` given: it must exist (`shell_not_found`), and the arguments are `shell.args` or none. `shell.args` without `shell.program` is refused by the schema.
+- `env`: up to 64 `{name, value}` pairs. Names match `^[A-Za-z_][A-Za-z0-9_]{0,127}$`, do not start with `ADE_` in any letter case, and are unique ignoring case (`invalid_argument`). The prefix check is `Environment::is_reserved`, which refuses `ADE_` in any letter case on every OS (platform.md 1.3), so one request means the same everywhere. The child's environment, built anew for each start, is `Shells::base_environment(false).env`, which already carries the locale fallback (platform.md 5.4), so Git and agents started through `spawn_piped` get it too, and which on Windows is a fresh user profile block (platform.md 5.3); then `TERM`, `COLORTERM` and `TERM_PROGRAM` with platform.md 5.4's values, which the core sets and `base_environment` does not; then ADE's own `ADE_*` variables; then `env`, merged with `Environment::set`. Values are never stored, logged or returned; names are stored.
+
+Order:
+
+1. The checks above.
+2. With a cwd inside a worktree, enter the project's queue (4.4.7).
+3. Admission: one transaction commits the operation, the terminal row (`starting`, generation 1) and the generation row (`spawning`, no process, with the unit kind of 4.5.10).
+4. Leave the queue.
+5. `PtySystem::spawn(spec, size, sink)` with a new sink for this generation (5.1). The sink exists before the call, so output and end of output that arrive before step 6 are handled as usual.
+6. One transaction: the generation's `ProcessIdentity` and `RecordedTree`, terminal `running`, operation `succeeded`. Publish.
+
+The terminal's supervisor task, which waits for the process to exit, starts only after step 6 has committed, so a child that exits at once is still recorded before its exit (4.5.10). A spawn failure ends the generation with `spawn_failed` and the terminal as `exited`, and fails the operation with `spawn_failed` (admitted), in one transaction.
+
+Errors: `not_found`, `cwd_invalid`, `path_unsupported`, `path_too_long`, `shell_not_found`, `conflict` (worktree not `ready`), `spawn_failed`, `timeout` (`what: "spawn"`), `unavailable` (`shell`). Events: `terminal.added`, `terminal.updated` (`running` or `exited`), `operation.updated`.
+
+#### 4.5.4 `terminal.attach` and `terminal.detach`
+
+**`terminal.attach`** `{terminal_id, mode?, resume?, window_bytes?}` returns `{stream, mode, mode_used, generation, state, size, output_epoch, seq_head}`. `mode` is `control` (may send input, resize and signals; the desktop default) or `view` (the phone default, 3.3). `mode_used` is `replay` or `snapshot`, and the stream frames of section 5 follow the response. Attaching to an `exited` or `lost` terminal gives its last screen while this core instance still has it, else an empty snapshot. Errors: `not_found`, `conflict` (`closed`), `permission_denied` (a phone `control` attachment without `terminal.input`). Events: `terminal.updated` (`attached`).
+
+**`terminal.detach`** `{stream}` returns `{stream}`. After its `res` no frame for that stream follows. Errors: `stream_not_found`. Events: `terminal.updated` (`attached`).
+
+#### 4.5.5 `terminal.input`
+
+`{stream, expect_generation, data}` returns `{written}`. `stream` is a `control` attachment of this connection (`stream_not_found`, `stream_view_only`), the generation is current (`generation_mismatch`) and running (`terminal_not_running`). `data` is base64, 1 to 65,536 bytes decoded.
+
+The request becomes one item in the terminal's writer queue (5.4) if the queue stays within `input_queue_bytes`, else `input_busy` and nothing is written. The writer passes the item to `PtyInput::write(bytes, wait)`, which writes a prefix and returns its length (platform.md 1.4), until every byte is written; then the response is `{written}`. If writing stops after part of the item was written, the response is `pty_io`, `terminal_not_running` (the generation ended; the platform's `Closed`) or `timeout` (`what: "input"`: 5 s in which `write` accepted nothing, and the rest of the item is dropped), each with `details.written`. On Windows a write cut at its deadline whose outcome the OS has not reported within 100 ms gives `InputUnsettled { len }` (platform.md 1.4.3), and the terminal's input is over for good: the item fails with `pty_io` with `details.written` (the bytes known written) and `details.unsettled` (`len`, bytes that may or may not have reached the child), pending items fail with `pty_io` and their counts, and the core closes the terminal by 4.5.9. A later `Settled::Input { written }` from the sink is logged with the terminal; a response already sent does not change. Input is at most once (2.8). Events: none.
+
+#### 4.5.6 `terminal.resize`
+
+`{stream, expect_generation, cols, rows}` returns `{size}`. Needs a `control` attachment. The core calls `PtyControl::resize`, which runs on the platform's control thread, bounded by 2 s, never on the reader path (platform.md 1.1 rule 3). On success the terminal's size changes, every attachment gets a `stream.resized` mark at the current `seq_head` (5.3), and `terminal.updated` is published. On `pty_io` the size stays as it was. On `timeout` (`what: "resize"`) the resize may still take effect. The platform later delivers exactly one `Settled::Resize { size, applied }` for that call through the generation's sink, and a later resize waits behind it, with only the newest pending size applied (platform.md 1.4.3). The published size stays the last confirmed one. The core takes as the terminal's size the newest size that returned Ok or settled with `applied: true`; when that differs from the published size, it publishes it with a `stream.resized` mark at the `seq_head` where the settlement arrived. So views only ever get sizes the OS accepted. Last writer wins among `control` attachments (open choice O8). Errors: `stream_not_found`, `stream_view_only`, `generation_mismatch`, `terminal_not_running`, `pty_io`, `timeout`.
+
+#### 4.5.7 `terminal.signal`
+
+`{stream, expect_generation, signal}` returns `{}`. Needs a `control` attachment. S1 has `INT`, `TERM`, `HUP` and `KILL` only (lead decision 5); `QUIT`, `TSTP` and `CONT` are left out, and the enum can grow. Their platform calls (platform.md 1.6):
+
+- `INT`: `PtyControl::interrupt_foreground()`, to the terminal's foreground process group. `Delivery::Sent` means the OS delivered `SIGINT`. `Delivery::AsInput(b)` (Windows, `0x03`) means the core writes that byte through the terminal's writer with reply priority (5.4); a program that turned processed input off reads it as a byte. No foreground group: `unsupported`.
+- `HUP`: `ProcessTree::signal(Hangup)`. On Windows this closes the pseudoconsole, so the terminal ends.
+- `TERM`: `ProcessTree::signal(Terminate)`. On Windows: `unsupported`; use `HUP` or `KILL`.
+- `KILL`: `ProcessTree::signal(Kill)`, which kills the whole containment unit.
+
+A signal the platform cannot deliver gives `unsupported` with `what: "signal"`. Errors: `stream_not_found`, `stream_view_only`, `generation_mismatch`, `terminal_not_running`, `unsupported`, `os_error`. Events: `terminal.updated` and `terminal.exited` when the process ends.
+
+#### 4.5.8 `terminal.rename`
+
+`{terminal_id, title}` returns `{terminal}`. `title` is 1 to 200 characters, or null to go back to the program's title. Errors: `not_found`, `conflict` (`closed`). Events: `terminal.updated`.
+
+#### 4.5.9 `terminal.close` (`op_id`)
+
+`{terminal_id, expect_generation?, grace_ms?}` returns `{terminal, outcome}`; the terminal is `closed`. `outcome` is `graceful`, `forced`, `already_exited` (it was `exited` or `lost`), `already_closed` (nothing changed), `ended_by_restart` (4.6) or `spawn_failed` (it was `starting` and the spawn failed). Before admission: the terminal exists (`not_found`) and `expect_generation`, when given, is current (`generation_mismatch`). Admission records the current generation in the plan. A `starting` terminal is closed after its spawn has an outcome, in the terminal's serial order.
+
+The close procedure for a running generation, also used by the ordered stop (1.5) and after a root exit (4.5.10):
+
+1. `PtyControl::close(grace)` with `grace` = `grace_ms` (default `stop_grace_ms`, at most 10,000). The platform runs its close sequence: hangup, up to `grace` for the root to exit, kill of the containment unit, drain of the output, then `PtyOutput::closed` (platform.md 1.4.3). It is bounded by `grace + 4 s` and returns a `StopReport { root, forced, unit }`.
+2. The core calls `PtyControl::detach_output()` (the generation fence of 5.1), and `final_seq` is `seq_head` when it returns; normally `closed` has arrived by then. If `close` returned `Timeout` (state `Wedged`), the core does not wait longer: the status is what `ProcessTree::try_wait` has, else `{"kind": "unknown"}`, `forced` is true, survivors are `possible`, and `final_seq` is `seq_head` when `detach_output` returns. The platform finishes the sequence later on its own thread and drops what it still reads; the core logs that.
+3. Survivors by the evidence rule of 4.5.10, from the `StopReport`.
+4. One transaction: the generation ends (`reason: closed`, the status, `forced`), the terminal becomes `closed`, and the operation `succeeded`. Then `terminal.exited`, `terminal.removed`, `operation.updated`, and `stream.ended` with `reason: closed` to each attachment.
+
+Closed terminals leave `terminal.list` unless `include_closed`. Errors: `not_found`, `generation_mismatch`. Events: as listed.
+
+#### 4.5.10 Exit, draining and survivors
+
+When the first process exits (the supervisor task sees it through `ProcessTree::wait`), the core waits up to 2 s for `PtyOutput::closed` and then reads `ProcessTree::unit()`. If output is still open, because descendants hold the terminal, or the unit does not prove empty (`UnitState::proves_empty()`), it runs steps 1 to 3 of the close procedure with `stop_grace_ms`, so the survivor evidence comes from that `StopReport`; otherwise it calls `detach_output`, and the `Empty` answer is the evidence. Then one transaction ends the generation (`reason: exited`, the first process's own status, which `StopReport::root` keeps, and `forced`) and marks the terminal `exited`, and `terminal.exited` carries `final_seq` as in 4.5.9. The core drops the generation's `PtyControl`. It keeps the `ProcessTree` while the generation is flagged from `Live` or `Unknown`, so that a later `unit()` can clear the flag (below), and drops it only once the flag clears, also when the terminal is closed meanwhile; dropping a tree repeats the kill of whatever is left (platform.md 1.1 rule 5, 1.5.1).
+
+Survivors (lead decisions 8 and 16). Each generation stores the platform's `RecordedTree` (`tag` `<terminal id>:<generation>`, `containment`, `root`, `members`), taken with `ProcessTree::record()` at spawn, every 10 s while the terminal runs and at close; each refresh replaces the member list (platform.md 1.5.2). A generation's flag is `none` only on proof that nothing of it runs; `Containment::proves_completeness()` is true for a cgroup or a job and false for a session, so on Linux without a systemd user manager and on macOS ADE can rarely prove it, and the contract says so on the wire:
+
+- When a generation ends while the core watches: `none` only when `UnitState::proves_empty()` holds for the state read after the stop (`StopReport::unit`, or `ProcessTree::unit()` after a root exit with output closed), which takes a cgroup or a job (platform.md 1.5.1, "Evidence"). Everything else is `possible`: session containment (`NoneFound`, `Found`) even when no descendant was ever seen, because a child can leave between two records; `Live`; `Unknown`; any error or timeout from `stop`, `close` or `unit`; and a close that timed out (`Wedged`).
+- After a crash (1.7 step 4): `find_survivors` returns `Survivors { tag, exact, related, complete }` per record. `exact` processes match a recorded identity; `related` ones are tied to the record only by a session or terminal number that a crash may have freed for reuse, so they are evidence and are never killed. On Linux and Windows each `exact` process is killed with `kill_survivor` (`Killed`, `AlreadyGone` and `NotSameProcess` all count as done), and `find_survivors` is asked once more. On macOS the core never kills a survivor in S1: a pid can be reused between the check and the kill there (platform.md 1.5.2), so a macOS `exact` survivor stays evidence (lead decision 21). The generation is `none` only when the last answer is `complete` with no `exact` and no `related` process; otherwise it is `possible`. A generation whose tree was never recorded follows the next rule.
+- Unrecorded launches (lead decision 16). Every spawn is committed before it happens: a generation in `spawning`, a Git step in its phase, each with its tag and the unit kind of the core instance that launches it. The unit kind is the `Containment` kind (`cgroup`, `job` or `session`) of the first tree that core instance spawned, or `unknown` before its first tree; every tree of one platform instance gets the same kind, and a launch that cannot be contained fails instead of falling back (platform.md 1.2, 1.5.1). Start-up reads Git's list (1.7 step 5) before it settles a Git step, so this instance's own kind is known by then. If the core dies after that commit and before it stores `record()`, the store looks the same whether the child never started or started and was not recorded. The unit kind decides, the same way for both: `job` is `none`, because the old core's job handles closed with it and "closing the last job object handle terminates all associated processes", with no breakaway allowed (platform.md 1.5.2); `cgroup` is `none` when this core instance's own kind is `cgroup` too, because it then runs in the systemd user unit, which systemd stopped, killing its processes, before starting it again (platform.md 1.5.2, 3.3); `session` and `unknown`, and `cgroup` while this instance's kind is unknown or `session`, are `possible`. R4 checks both outcomes.
+- Clearing, with the evidence the platform can give for whose tree it is (lead decision 16). A tree this core instance started and still holds clears only when `ProcessTree::unit()` returns `Empty`: `find_survivors` leaves out units the running platform instance started (platform.md 1.5.2), so it is never asked about them. A record of an earlier core instance clears when `find_survivors` answers `complete` with no `exact` and no `related` process. A flag set by the unrecorded-launch rule clears when that rule gives `none` as this instance's kind becomes known. The core tries these at start-up, on each reconciliation of the project (4.4.6) and right before precondition 4 of `worktree.remove`. Any flag also clears on a proven reboot (1.6, lead decision 18); a `BootId::Unknown` never clears one. With session containment no answer is complete, so there only a proven reboot clears a flag.
+- Evidence is kept: a flagged generation keeps its `ProcessTree` while the core holds one, and its row, tree record and flag stay in the store until the flag clears, whatever happens to its tab (6.6).
+- On the wire: `Terminal.survivors` is `possible` when any of its generations is; `Worktree.holders` lists those generations and Git steps; `Project.summary.worktrees.possible_survivors` counts the worktrees concerned. The UI says that processes started from that terminal may still run and that ADE cannot see them.
+
+#### 4.5.11 `terminal.respawn` (`op_id`)
+
+`{terminal_id, expect_generation, env?}` returns `{terminal}`. Only for `exited` or `lost` (`terminal_running`; `conflict` for `closed`). It starts generation n+1 with the same cwd, shell, size and title in the same tab, in the order of 4.5.3 (queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record). Environment values are not stored, so `env` must be sent again if needed. Output positions continue, and a `stream.generation` mark sits at the new generation's first position (5.3). Errors: `not_found`, `terminal_running`, `conflict`, `generation_mismatch`, `cwd_invalid`, `shell_not_found`, `spawn_failed`, `timeout`. Events: `terminal.updated` (new generation, `running`), `operation.updated`.
+
+#### 4.5.12 `stream.ack`
+
+`ntf` `{stream, snap, seq}`: section 5.3, including the acknowledgement of an empty snapshot. Never answered.
+
+### 4.6 Settling operations left running at start-up
+
+| Operation | Settled as |
+| --- | --- |
+| `project.register`, `project.remove` | Their last transaction includes the effect, so a running row means nothing was applied: failed `interrupted`. |
+| `worktree.create`, `worktree.remove` | By their tables (4.4.4, 4.4.5) in start-up step 5, only once their Git step's tree is proven ended (4.4.8). |
+| `terminal.create`, `terminal.respawn` | A running row means the process was never recorded: the generation ends with `core_crash` and survivors by the unrecorded-launch rule of 4.5.10 (`possible` unless its unit kind proves the launch ended), the terminal becomes `lost`, the operation fails `interrupted` with `phase: "spawning"`. |
+| `terminal.close` | Admission checked the terminal and recorded its generation, and the restart has ended that generation in any case: the terminal becomes `closed` and the operation `succeeded` with `outcome: ended_by_restart`. If the terminal's current generation is not the recorded one, failed `interrupted`. |
+
+## 5. Terminal streams
+
+### 5.1 Output path: sink, ring, emulator, marks
+
+- One platform thread reads each terminal and calls the core's `PtyOutput` sink (platform.md 1.1 rule 3 and 1.4). The sink never blocks and never touches the store. `bytes(chunk)` appends to the ring and wakes the terminal's emulator task. `closed(end)` records the end of output at `seq_head`. `settled(result)` carries the late result of a resize (4.5.6) or, on Windows, of an unsettled write (4.5.5) to the terminal's task. The platform does not scan output for queries; the emulator is the parser of record (5.5).
+- Generation fence (platform.md 1.4.3). Each spawn gets a new sink. Before the core fixes a generation's `final_seq` (4.5.9, 4.5.10) it calls that spawn's `PtyControl::detach_output()`: when it returns, the platform is in no sink call and makes none afterwards, `closed` and `Settled` included, and it drops what it still reads (traced as `DroppedAfterDetach`). A spawn that returned `Timeout` is abandoned by the platform: its sink gets `closed(OutputEnd::Abandoned)` and never `bytes`, and the core has already failed that spawn (4.5.3). So no output of a generation lands after its `final_seq` or among the next generation's bytes.
+- Every terminal has one output position `seq`: the number of bytes read from its PTY since `output_epoch` began. `output_epoch` is the core's `instance_id`; positions restart at 0 in a new core instance and continue across generations within one.
+- The ring holds the last `ring_bytes` of output (default 2 MiB, configurable from 256 KiB to 64 MiB). `seq_base` is the position of its oldest byte, `seq_head` the position after its newest.
+- Each terminal has one headless terminal emulator (the MIT-licensed `vt100` crate, lead decision 62), fed from the ring in order: screen, modes, cursor, 10,000 lines of scrollback. It records the last position at which its parser was in the ground state, with no escape sequence or UTF-8 character begun and unfinished. If the ring overwrites bytes it has not read, it resets, goes on from `seq_base`, and the core logs `emulator_overrun`; later snapshots show what the program draws after that. The PTY card measures that the emulator keeps up.
+- Marks: beside the ring the core keeps the position of every size change and every generation start, up to 1,024 per terminal. `replay_base` is the oldest position replay can start from: `seq_base`, raised past any mark the core has dropped.
+
+### 5.2 Snapshots
+
+- The client starts at home on a reset screen of `meta.rows` rows.
+- Encoding `vt-replay-1`: a byte string that, written into a terminal that was just reset and sized to `cols` x `rows`, reproduces the visible screen, the cursor, the active modes (alternate screen, bracketed paste, application cursor keys, mouse reporting) and up to `snapshot_lines` lines of scrollback (default 1,000, from 0 to 10,000). At most `max_snapshot_bytes` (2 MiB).
+- Cut: a snapshot reflects position S, the latest ground-state position at or below `seq_head` that the emulator has processed. Output from S on follows as OUTPUT, so no escape sequence or UTF-8 character is split by the cut.
+- Delivery: `stream.snapshot {snap, seq: S, generation, cols, rows, encoding, bytes}`, then SNAPSHOT chunks carrying `seq` S, the last with flag bit 0. `snap` numbers the attachment's snapshots from 1. A snapshot of 0 bytes, such as an empty screen, has no chunk and is complete with its event (2.5).
+- Applying it in a view: reset the terminal, resize it to `cols` x `rows`, write the snapshot bytes, then write OUTPUT from S. Queries inside a snapshot are swallowed (5.5).
+
+### 5.3 Attachments: state machine, credit, acknowledgements
+
+Lead decision 13. Each attachment keeps `acked` (the highest position the client reported processed), `sent` (the position after the last OUTPUT byte queued for the connection), `window` (`window_bytes`, default 1 MiB, from 64 KiB to 8 MiB), `snap` (the number of the last snapshot sent, 0 before the first) and `snap_acked` (whether the client has acknowledged snapshot `snap`; true while `snap` is 0). The credit baseline and the snapshot's acknowledgement are kept apart: sending a snapshot resets the first, and only the client's ack naming that snapshot sets the second.
+
+| State | Entered | What the core sends | Leaves for |
+| --- | --- | --- | --- |
+| `opening` | `terminal.attach` | nothing yet | `replaying` with `acked = sent = R` when `resume.epoch` is the current `output_epoch` and `replay_base <= R <= seq_head` (R is `resume.seq`); else `snapshotting` |
+| `snapshotting` | attach without a usable resume point, or from `lagged` | `snap` + 1, then `stream.snapshot` with that `snap` and its chunks at cut S; sets `acked = sent = S` and `snap_acked = false` | `live` |
+| `replaying`, `live` | | OUTPUT from `sent` while `sent - acked < window`, with the marks (`stream.resized`, `stream.generation`) at their positions | `paused` when the window is full; `ended` |
+| `paused` | `sent - acked >= window` | nothing | `live` when an ack opens the window; `lagged` when the next byte to send falls below `replay_base` |
+| `lagged` | the ring moved past `sent` | If `snap_acked`: drop the OUTPUT still queued in the core for this attachment, send `stream.resync {reason: "lagged"}`, go to `snapshotting` at the current cut. If not, send nothing until the client acknowledges snapshot `snap`. | `snapshotting` |
+| `ended` | close, core stop, revocation, detach | `stream.ended`, except after a detach | |
+
+Rules:
+
+- The client sends `stream.ack {stream, snap, seq}` after its terminal has processed the bytes up to `seq`: xterm.js's `write` callback "fires when the data was processed by the parser" ([xterm.js Terminal.write](https://xtermjs.org/docs/api/terminal/classes/terminal/#write)). `snap` is the number of the last snapshot the view has applied, 0 if none. Once it has applied a snapshot, the client acks it at once with `seq` S, even when no OUTPUT followed.
+- An ack whose `snap` is lower than the attachment's refers to a screen the client has been told to drop (`stream.resync`) and is ignored whole. An ack with the attachment's `snap` sets `snap_acked` and, when `acked < seq <= sent`, sets `acked = seq`; with `seq <= acked` only the flag changes. An ack with a higher `snap`, or with `seq > sent`, is ignored and logged.
+- Credit counts OUTPUT payload bytes only. Snapshots, marks and stream events take no credit; they stay bounded because a new snapshot waits until the client has acknowledged the previous one by its number, which it can do only after applying it. So one attachment never has more than `window` + `max_snapshot_bytes` + its marks queued or in flight anywhere between the core and the view, the bridge and the Tauri channel included, which push back nothing.
+- Frames already written to the socket cannot be recalled. They reach the client before `stream.resync`, which tells it to drop its screen and apply the snapshot that follows.
+- `stream.resized {seq, cols, rows}`: after writing output up to `seq`, the view resizes its terminal. `stream.generation {seq, generation}`: the new generation's output starts at `seq`; the view may draw a divider. Replay includes every mark between the resume point and `seq_head`; a resume point below `replay_base` gets a snapshot instead.
+- Reading the PTY never waits for a client: the ring keeps moving. A view that stops rendering, such as a window on powered-down displays, holds at most one window and one snapshot, and costs one fresh snapshot when it wakes.
+- After the `res` of `terminal.detach` no frame for that stream follows, and the core drops what it still had queued for it.
+- `stream.ended {reason, final_seq}`: `closed` (the terminal was closed; the OUTPUT up to `final_seq` that the window allowed was queued before it), `core_stopping`, or `revoked` (reserved for S12). A generation's exit does not end the attachment: the tab stays, and a respawn continues on the same stream.
+
+### 5.4 Input: one serialized writer per terminal
+
+Lead decision 7. The platform's `PtyInput` has one owner: it is not `Clone` and its `write(bytes, wait)` takes `&mut self`, writes a prefix of `bytes` within `wait` and returns how many bytes the OS accepted, never reordering or repeating them (platform.md 1.1 rule 4, 1.4). The platform has no separate reply path (platform.md 1.4.1).
+
+- Each terminal has one writer task in the core. It owns the generation's `PtyInput` and is the only code that writes to the PTY. It has two lanes: the priority lane holds emulator replies (5.5) and the byte of an `INT` the platform returned as `Delivery::AsInput` (4.5.7); the input lane holds one item per `terminal.input`.
+- Order: the writer takes the next priority entry before the next input item that has not started, and never inside an item, so a reply never lands inside a paste. A partly written item is finished first.
+- Each `write` call passes `wait` of at most 100 ms, so a priority entry waits at most that long behind the current call plus the rest of the current item.
+- Bounds: queued input at most `input_queue_bytes`; an item fails with `timeout` after 5 s in which `write` accepted nothing (4.5.5).
+- When the generation ends (`write` returns `Closed`, within 100 ms of the close sequence starting), pending items fail with `terminal_not_running` and their `written` counts, and pending priority entries are dropped. When `write` returns `InputUnsettled` (Windows), pending items fail with `pty_io` as in 4.5.5 and the core closes the terminal.
+
+### 5.5 Terminal replies
+
+Lead decision 7: the core's headless emulator is the only source of replies to terminal queries, whether views are attached or not.
+
+- The emulator answers, from its state at the query's position in the stream, at least four queries: cursor position `CSI 6 n`, status `CSI 5 n`, primary attributes `CSI c` and secondary attributes `CSI > c`. Other queries get no answer in S1, as from a terminal that does not support them; open choice O12 covers adding more. The PTY card fixes the reply strings in its tests.
+- Each query in the live output is answered once, when the emulator processes it. Replay and snapshots go only to views and never cause a reply.
+- Views never reply. The UI registers xterm.js parser handlers that return true for every query xterm.js would otherwise answer itself (CSI `n`; CSI `c` with and without `>`; CSI `q` with `>`; CSI `p` with `$`; the DCS and OSC query forms). xterm.js documents that a handler should "Return true if the sequence was handled, false if the parser should try a previous handler" and that "The most recently added handler is tried first" ([xterm.js IParser](https://xtermjs.org/docs/api/terminal/interfaces/iparser/)), so its built-in reply never runs. A view's only input is keyboard and paste.
+- The core marks each query it sees and each reply the writer has written in the platform's stage trace, `Stage::Core("query_seen")` and `Stage::Core("reply_written")` through `Trace::emit` (platform.md 1.7), so a CI run that hangs shows which side stopped.
+- Acceptance fixtures for the PTY card, with platform.md's fixture child: (a) no view attached, the child writes `CSI 6 n` and waits: exactly one reply within 200 ms; (b) two `control` views attached: exactly one reply; (c) a view detaches between the query and the reply: exactly one reply; (d) attaching by replay and by snapshot to a ring that holds a query sends nothing to the child; (e) on Windows, a cursor query in a terminal's first output is answered with no view attached (platform.md 11.1; the platform does not set `PSEUDOCONSOLE_INHERIT_CURSOR`, platform.md 1.4.1).
+
+## 6. Store
+
+### 6.1 Locations
+
+The core takes its directories from `Paths::dirs()` (platform.md 4.2 places each role on Linux, Windows and macOS) and creates each with `Paths::ensure_private_dir`.
+
+| Role | S1 contents |
+| --- | --- |
+| config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`. Read at start. |
+| state | `ade.sqlite3` with its `-wal` and `-shm`; `backups/`. |
+| logs | The core's log, with no argument values, environment values or terminal data (2.4). |
+| data | the platform's `empty/` from `Paths::empty_dir()` (4.4.3); nothing else in S1 (S6 puts speech models here). |
+| cache | Nothing in S1; anything there may be deleted. |
+| runtime | The platform's lock and endpoint; the core writes nothing else there. |
+
+The state directory must be on a local file system. SQLite: with WAL "All processes using a database must be on the same host computer; WAL does not work over a network filesystem" ([SQLite WAL](https://sqlite.org/wal.html)). The core does not detect network file systems; if `PRAGMA journal_mode = WAL` does not answer `wal`, the store is `unavailable` and the core degraded.
+
+### 6.2 Opening the store
+
+1. Inspect before writing anything. No `ade.sqlite3`: go to step 3. Otherwise open it read-only (`mode=ro`, [URI filenames](https://sqlite.org/uri.html)), read `application_id`, `user_version` and whether `sqlite_schema` has any row, and close. A WAL database can be read this way since SQLite 3.22.0, and SQLite may create the `-shm` and `-wal` files "if there is write permission on the directory" (wal.html, "Read-Only Databases"); no data changes. No pragma that writes runs before this check: the WAL journal mode, for one, "is persistent; after being set it stays in effect" ([PRAGMA journal_mode](https://sqlite.org/pragma.html#pragma_journal_mode)).
+2. Decide. `application_id` 0, `user_version` 0 and no schema object: an empty file, which is what a first start leaves when it is killed before its commit; the core deletes it with its `-wal` and `-shm` and goes to step 3. `application_id` ADE's and `user_version` greater than the newest the core knows: `store_too_new`, untouched; a downgraded core never writes to a newer store. Lower: migrate (6.4). Equal: open (step 4). Anything else: `foreign`, file untouched, core degraded.
+3. Initialize (lead decision 17). Open a new `ade.sqlite3` read-write and set `PRAGMA journal_mode = WAL` outside any transaction: it must answer `wal`, and SQLite refuses to "change into wal mode from within a transaction" ([SQLite vdbe.c, journal mode](https://www3.sqlite.org/matrix/ev/src/vdbe.html#l7945)). Then one `BEGIN IMMEDIATE` transaction sets `application_id`, creates the current schema, inserts the installation id and sets `user_version = 2`. Killed anywhere before that commit, the core finds an empty file at the next start (step 2) and initializes again, so an interrupted first start always ends in a fresh store.
+4. Every read-write connection sets `foreign_keys = ON` and `synchronous = FULL` and checks that `journal_mode` is `wal`. All tables are `STRICT` (SQLite 3.37.0 and later, [STRICT tables](https://sqlite.org/stricttables.html)). Times are integer milliseconds since the Unix epoch. The core is the only writer.
+
+### 6.3 Schema version 1
+
+```sql
+PRAGMA application_id = 1094993201;  -- 0x41444531, 'ADE1'
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  key TEXT NOT NULL,                  -- folder key, rule of 4.1
+  name TEXT NOT NULL,                 -- display name
+  path TEXT NOT NULL,                 -- display path
+  canonical_path TEXT NOT NULL,
+  file_id TEXT NOT NULL,              -- Paths::file_id in its text form (platform.md 4.1)
+  common_dir TEXT NOT NULL,           -- canonical; repository identity (4.3)
+  common_dir_file_id TEXT NOT NULL,
+  default_branch TEXT,
+  state TEXT NOT NULL CHECK (state IN ('ok','missing','not_a_repository','identity_changed')),
+  added_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  removed_at INTEGER                  -- soft delete: removed from the list, files untouched
+) STRICT;
+CREATE UNIQUE INDEX projects_live_key ON projects(key) WHERE removed_at IS NULL;
+CREATE UNIQUE INDEX projects_identity ON projects(common_dir) WHERE removed_at IS NULL;
+CREATE INDEX projects_common_dir_file_id ON projects(common_dir_file_id);
+CREATE TABLE operations (
+  op_id TEXT PRIMARY KEY,             -- UUIDv7 chosen by the client
+  op TEXT NOT NULL,
+  args_hash TEXT NOT NULL,            -- SHA-256 of the canonical arguments (2.8)
+  target_kind TEXT,
+  target_id TEXT,
+  scope TEXT NOT NULL,                -- JSON: the target's project, task, terminal, generation at admission (2.8)
+  principal TEXT NOT NULL,            -- JSON Principal; owner via peer in S1
+  state TEXT NOT NULL CHECK (state IN ('running','succeeded','failed')),
+  phase TEXT,
+  plan TEXT,                          -- JSON: recorded phases and evidence
+  trees TEXT,                         -- JSON array of RecordedTree of its Git steps (4.4.8)
+  unit_kind TEXT CHECK (unit_kind IN ('cgroup','job','session','unknown')),  -- of the instance that launched its Git step (4.5.10)
+  survivors TEXT NOT NULL DEFAULT 'none' CHECK (survivors IN ('none','possible')),
+  result TEXT,                        -- JSON result, exactly as first sent
+  error TEXT,                         -- JSON Error
+  core_instance TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  finished_at INTEGER
+) STRICT;
+CREATE INDEX operations_running ON operations(state) WHERE state = 'running';
+CREATE INDEX operations_finished ON operations(finished_at) WHERE finished_at IS NOT NULL;
+CREATE INDEX operations_survivors ON operations(survivors) WHERE survivors <> 'none';
+CREATE TABLE worktrees (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  path TEXT NOT NULL,                 -- display path, as Git reports it
+  canonical_path TEXT,                -- null exactly when path_issue is set
+  file_id TEXT,
+  admin_dir TEXT,                     -- Git's administrative directory of a linked worktree
+  location TEXT NOT NULL CHECK (location IN ('main','sibling','external')),
+  origin TEXT NOT NULL CHECK (origin IN ('ade','discovered')),
+  task TEXT,
+  branch TEXT,
+  head TEXT,
+  base_commit TEXT,
+  state TEXT NOT NULL CHECK (state IN ('creating','ready','missing','removing','failed')),
+  prior_state TEXT,                   -- the state before 'removing'
+  locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0,1)),
+  locked_reason TEXT,
+  prunable_reason TEXT,
+  path_issue TEXT CHECK (path_issue IN ('non_utf8','unc','too_long')),
+  failure TEXT,                       -- JSON Error when state = 'failed'
+  created_op TEXT REFERENCES operations(op_id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  seen_at INTEGER                     -- last time Git listed it
+) STRICT;
+CREATE INDEX worktrees_project ON worktrees(project_id);
+CREATE UNIQUE INDEX worktrees_canonical ON worktrees(project_id, canonical_path) WHERE canonical_path IS NOT NULL;
+CREATE TABLE terminals (
+  id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES projects(id),
+  worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,
+  cwd TEXT NOT NULL,
+  cwd_canonical TEXT NOT NULL,
+  shell_program TEXT NOT NULL,
+  shell_args TEXT NOT NULL,           -- JSON array
+  env_names TEXT NOT NULL,            -- JSON array of names; values are never stored
+  title_user TEXT,
+  cols INTEGER NOT NULL CHECK (cols BETWEEN 2 AND 500),
+  rows INTEGER NOT NULL CHECK (rows BETWEEN 1 AND 500),
+  state TEXT NOT NULL CHECK (state IN ('starting','running','exited','lost','closed')),
+  generation INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  closed_at INTEGER
+) STRICT;
+CREATE INDEX terminals_project ON terminals(project_id);
+CREATE INDEX terminals_worktree ON terminals(worktree_id);
+CREATE TABLE generations (
+  terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL,
+  op_id TEXT REFERENCES operations(op_id) ON DELETE SET NULL,
+  state TEXT NOT NULL CHECK (state IN ('spawning','running','ended')),
+  boot TEXT NOT NULL,                 -- boot identity when it started (1.6, A18)
+  process TEXT,                       -- JSON ProcessIdentity
+  tree TEXT,                          -- JSON RecordedTree (platform.md 1.5.2), last record() taken
+  unit_kind TEXT NOT NULL CHECK (unit_kind IN ('cgroup','job','session','unknown')),  -- of the launching instance (4.5.10)
+  cwd_canonical TEXT NOT NULL,
+  core_instance TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  end_reason TEXT CHECK (end_reason IN ('exited','closed','core_stop','core_crash','reboot','spawn_failed')),
+  exit_status TEXT,                   -- JSON ExitStatus, serde form (4.1)
+  forced INTEGER CHECK (forced IN (0,1)),
+  final_seq INTEGER,
+  survivors TEXT NOT NULL DEFAULT 'none' CHECK (survivors IN ('none','possible')),
+  PRIMARY KEY (terminal_id, n)
+) STRICT;
+CREATE INDEX generations_open ON generations(terminal_id) WHERE ended_at IS NULL;
+CREATE INDEX generations_survivors ON generations(survivors) WHERE survivors <> 'none';
+
+CREATE TABLE backups (
+  path TEXT PRIMARY KEY,              -- final name in backups/ (6.4)
+  from_version INTEGER NOT NULL,
+  to_version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+PRAGMA user_version = 1;
+```
+
+Removed rows keep their identity columns, so registering the same repository again restores the soft-deleted row (4.3). `ProcessIdentity`, `RecordedTree`, `ExitStatus`, `CanonicalPath` and `FileId` are stored in the serde or text forms platform.md defines; the core does not re-encode them.
+
+Schema 2 adds the singleton `installation` table with the installation's UUIDv7 and the `projects.origin` JSON column. Migration from schema 1 creates the id and gives existing projects local origin in the same transaction.
+
+### 6.4 Migrations and backups
+
+The schema version is `PRAGMA user_version`, an integer SQLite keeps in the file header and "makes no use of" itself; `application_id` marks the file as ADE's ([PRAGMA](https://sqlite.org/pragma.html)). For each step from version v to v+1, after the read-only inspection of 6.2 (lead decisions 12 and 17):
+
+1. Back up with the platform's `publish_backup(paths, final, write, verify)` (platform.md 4.9, lead decision 17), with `final` = `<state>/backups/ade-v<v>-<UTC time>.sqlite3`. The core holds the instance guard, as the procedure requires, and supplies two steps:
+   - `write(temp)`: on a read-write connection with `synchronous = FULL` that has written nothing, `VACUUM INTO '<temp>'`. SQLite documents that the output "is a consistent snapshot of the original database", that an interrupted run "might be incomplete and corrupt", and that with `synchronous` NORMAL or FULL "SQLite invokes fsync() or FileFlushBuffers() to sync the output database to disk after it has been written" ([VACUUM](https://sqlite.org/lang_vacuum.html#vacuuminto)).
+   - `verify(path)`: open it read-only; `PRAGMA integrity_check` returns the single row `ok`, `application_id` is ADE's, and `user_version` equals the version in the file's own name (`ade-v<v>-…`). So a leftover from an earlier run that `publish_backup` checks before publishing it (platform.md 4.9, step 1) is judged by the version it was taken at, not by the version being migrated now.
+
+   The platform orders the rest: it settles temporary files an earlier run left, writes under a temporary name in the same directory, flushes the file (`sync_file`, which is `F_FULLFSYNC` on macOS), verifies it, and publishes it with `durable_rename`. A migration step starts only when `publish_backup` returned Ok. On `Backup`, `Conflict`, `Unsupported` or any other error there is no new backup under `final`, the step does not run, the database is untouched, the store is `migration_failed` and the core degraded. On `NotDurable` the backup exists under `final` but its name may not survive a power loss; the platform keeps it, the step does not run either, and the next start makes a new backup under a new name. A file system without a no-replace rename or a file flush gives `Unsupported`: the state directory has to be on a local file system that supports them (6.1).
+2. Migrate: one `BEGIN IMMEDIATE` transaction, which takes the write lock at once ([transactions](https://sqlite.org/lang_transaction.html)), ending with `PRAGMA foreign_key_check` returning no rows and `PRAGMA user_version = v+1`, then `COMMIT`. The same transaction inserts the backup's row into `backups`, so a later start can tell whether the newest recorded backup still exists: `store.last_backup` names it and `store.last_backup_missing` is true when its file is gone, which the UI shows (platform.md 4.9: on Windows a backup's final name is not documented as durable). `PRAGMA foreign_keys` is a no-op inside a transaction, so a step that rebuilds a table turns it off before `BEGIN` and back on after `COMMIT`. A failed step rolls back; the store is `migration_failed` and `store.last_backup` names the backup.
+
+A two-step upgrade leaves two backups. The five newest are kept, and never one made in the current run.
+
+### 6.5 Restore
+
+Restoring is an offline step of the owner; S1 has no restore operation.
+
+1. Stop the core and keep it stopped with `CoreLifetime::stop_and_hold(budget)` (platform.md 3.1). The platform finds the core through the instance record its lock holder wrote, checks that record's process identity before it signals anything (lead decision 19), and then takes the instance lock for the restoring tool, so no core can start until the tool drops the guard. Any error stops the restore here, before a file is moved: a core this caller cannot open (a Windows core in another session of the same user) gives `PermissionDenied` before anything is signalled, and a core that took the lock first gives `Conflict`; neither is guessed at.
+2. Move `ade.sqlite3`, `ade.sqlite3-wal` and `ade.sqlite3-shm` together into a dated folder. Never leave an old `-wal` beside another main file: SQLite calls the WAL "part of the persistent state of the database", and a database file "separated from its WAL file" may lose committed transactions or "become corrupted" (wal.html).
+3. Copy the chosen backup to `ade.sqlite3`. A backup is a whole database on its own, the output of `VACUUM INTO`, and needs no WAL.
+4. Drop the guard and start the core. It inspects the file and, when the backup is older, backs up and migrates as in 6.4.
+
+The store card's CI case: take a backup written before a migration, restore it by these steps into a test state directory, start a test core, and check that `core.status` reports the expected `schema_version` and that the row counts per table match the source.
+
+### 6.6 Retention
+
+Finished operations are deleted 30 days after they finish (2.8); running ones never. Closed terminals and their generations are deleted 90 days after closing. Survivor evidence is the exception to both: an operation whose `survivors` is not `none`, and a closed terminal with any generation whose `survivors` is not `none`, stay with their tree records and plans until every flag has cleared by 4.5.10; then the usual age applies. The receipt and the tab do not come back: the `op_id` still expires after 30 days (2.8), and a closed terminal stays out of `terminal.list` unless `include_closed`. Removed projects stay as soft-deleted rows.
+
+## 7. Events and subscriptions
+
+The S3 task journal contract will carry the originating installation's `installation_id` on every agent message, including messages forwarded by another installation.
+
+### 7.1 Topics and names (`events.schema.json`)
+
+Subscription events carry whole entities, not deltas, so applying one twice is harmless. Removal events carry ids.
+
+| Topic | Event | `data` | S1 screen |
+| --- | --- | --- | --- |
+| `core` | `core.updated` | `{core, store, git, environment}` | status line, "core starting" and "degraded" banners, environment warning |
+| `machine` | `machine.load_updated` | `machine_load` | system load card on project overviews |
+| `projects` | `project.added`, `project.updated` | `{project}` | Projects list |
+| `projects` | `project.removed` | `{project_id}` | Projects list |
+| `worktrees` | `worktree.added`, `worktree.updated` | `{worktree}` | worktree row, collapsed by default: the project's `summary` gives its counts, and the list loads on expand |
+| `worktrees` | `worktree.removed` | `{worktree_id, project_id}` | worktree row |
+| `terminals` | `terminal.added`, `terminal.updated` | `{terminal}` | terminal tabs and view |
+| `terminals` | `terminal.exited` | `{terminal_id, generation, exit, final_seq}` | exit banner in the view |
+| `terminals` | `terminal.removed` | `{terminal_id}` | tabs |
+| `operations` | `operation.updated` | `{operation}` | progress of worktree creation, errors |
+
+`events.lagged {cursor}` is a subscription notice: it carries `sub` and no `ev` (7.3). Stream events go only to the attachment named by `stream`, carry no `ev` and are not in the journal: `stream.snapshot`, `stream.resized`, `stream.generation`, `stream.resync` and `stream.ended` (section 5).
+
+Any change to a project's worktree or terminal counts also publishes `project.updated` with the new `summary`. Title changes from the program are coalesced to at most four `terminal.updated` per second per terminal.
+
+### 7.2 Ordering guarantees
+
+1. Every subscription event has `ev`, from one counter per core instance, strictly increasing. A subscription receives its events in `ev` order; filtering leaves gaps and never reorders.
+2. `events.subscribe`: the `res` comes before every event of the new subscription. With `snapshot: true` the snapshot reflects at least the position in the result's `cursor`, and the events that follow have a higher `ev`. For projects, worktrees and operations, the snapshot may already contain the effect of subsequent whole-entity events. For a request with `cursor`, `result.cursor` equals the request's `cursor` and names where the replay starts. With `cursor` the core first replays the journal after it, then sends live events.
+3. Responses: before it writes a `res`, the core has written, for each subscription the connection had when the operation finished, either every journal event with `ev <= res.ev` that matches it, or that subscription's `events.lagged` notice (rule 8). A mutation's own events have `ev <= res.ev`, so they reach that connection before its response unless the subscription lagged.
+4. The cursor a client keeps is, per subscription, `{epoch, ev}` of the last event it applied. Once it has applied everything received before a `res`, it may raise the cursor of each subscription that is still active to that `res.ev` (rule 3), and never the cursor of a subscription it has received `events.lagged` for.
+5. Within one attachment, OUTPUT arrives in `seq` order without gaps; a gap comes only after `stream.resync` and a snapshot; marks arrive at their positions (5.3).
+6. `terminal.exited` carries `final_seq`: on each attachment the output up to it has arrived, is still queued, or is covered by the next snapshot.
+7. JSON and binary frames share one ordered connection, and the bridge keeps that order (2.2).
+8. Lag fence. When a subscription overflows (7.3), its `events.lagged` notice takes the place of the first event dropped, in the connection's frame order: every frame the core writes to the connection after that point, responses included, follows the notice. The notice's cursor names the last event of that subscription the core wrote, or the subscription's starting cursor if it wrote none. The subscription ends with the notice. The client resubscribes with the notice's cursor, which wins over every `res.ev` it has seen, and the journal replays what the subscription missed. So a notice and a response never cross: a response written before the overflow has all its events in front of it (rule 3), and one written after it arrives after the notice. A response that raised the cursor before the notice did so past events that had all arrived, so going back to the notice's cursor loses nothing; events carry whole entities (7.1), and applying one twice is harmless.
+
+### 7.3 Journal, subscription states and limits
+
+- The journal keeps the last `journal_events` (10,000) events or `journal_ms` (10 minutes), whichever is less, and is not persisted. A cursor from another core instance or older than that window gives `cursor_expired`; the client subscribes again with `snapshot: true`.
+- A subscription is `active` until it is unsubscribed, its connection ends, or it overflows. Overflow: more than `max_sub_pending` of its events are queued in the core because the client reads slowly. The core then drops those events, puts one `events.lagged {cursor}` in the place of the first of them (7.2 rule 8), and removes the subscription. The client subscribes again with that cursor (journal replay) or, if the journal no longer reaches it, with a snapshot.
+- When everything queued for one connection passes `max_outbound_bytes`, the client is not reading at all. The core closes the connection, with a `bye` `slow_consumer` if it can still be written (WebSocket close 4004). It can abort a frame already being written and close without a `bye` if another full frame cannot be sent. A paused reader whose outbox stays within the byte limit can continue reading on the same connection. For the core this is a detach (1.4).
+- A subscribe snapshot, a list or any other read whose response would pass `max_frame_bytes` fails with `response_too_large`; the client narrows the request (`project_id`, fewer topics). S1's expected sizes (tens of projects, a few hundred worktrees, tens of terminals) fit well within 4 MiB.
+
+The `machine` topic is system-wide. A snapshot carries `machine_load` at the subscription cut. The Linux core samples every five seconds and publishes changed samples. `ready` carries nullable CPU utilization (aggregate percent between two samples), used and total RAM in bytes, available and total filesystem bytes for the projects root, and one-minute load average in hundredths. CPU is null while only one sample is available. The other states are `sampling`, `unavailable` for a failed read and `unsupported` on Windows and macOS.
+
+### 7.4 Client store pattern
+
+On connect: `hello`, then `events.subscribe {topics: [...], snapshot: true}`; load the snapshot into section-level stores and apply the events that follow. On reconnect to the same `instance_id`: subscribe with the last cursor. On `events.lagged`: subscribe with the notice's cursor (7.2 rule 8). On `cursor_expired` or a new `instance_id`: subscribe with a snapshot. Terminal views attach with `resume` when they still hold the screen, else without.
+
+## 8. Platform interfaces used, and assumptions about ADE-9c
+
+### 8.1 Interfaces used
+
+Names are platform.md's, matching its section 14. This contract calls them and does not restate how they work; where its text describes a mechanism, platform.md's section binds.
+
+| Interface | Used for | Here |
+| --- | --- | --- |
+| `native(PlatformConfig)`; `PlatformConfig.root_override`, `instance_suffix`, `trace_sinks`; `Platform.trace` | one platform per core; test isolation; stage trace | 1.7, 2.1, 5.5 |
+| `CoreLifetime::acquire_instance`, `InstanceGuard` (`set_phase`, `record`), `InstanceRecord`, `InstancePhase`, `notify_ready`, `notify_stopping`, `stop_requested` | lock, instance record, service readiness, ordered stop | 1.2, 1.5, 1.7 |
+| `CoreLifetime::start(StartWait)`, `running`, `stop(budget)`, `stop_and_hold(budget)`, `status`; `Started`, `Stopped` | bridge start; offline restore | 1.2, 2.2, 6.5 |
+| `Paths::rendezvous`; `LocalIpc::address`, `bind`, `connect`; `IpcListener::accept`; `IpcConnection`, `PeerIdentity` | the local endpoint | 1.2, 2.2, 3.1 |
+| `PtySystem::spawn`; `PtyChild { control, input, tree }`; `PtyOutput::bytes`, `settled`, `closed`; `Settled`, `OutputEnd` | terminals, their output and late results | 4.5.3, 4.5.6, 5.1 |
+| `PtyInput::write` | the serialized writer | 4.5.5, 5.4 |
+| `PtyControl::resize`, `size`, `interrupt_foreground`, `close`, `detach_output`, `state`; `Delivery`, `StopReport`, `TerminalState` | resize, `INT`, close, the generation fence | 4.5.6, 4.5.7, 4.5.9, 5.1 |
+| `ProcessTree::identity`, `containment`, `signal`, `try_wait`, `wait`, `unit`, `stop`, `record`; `UnitState::proves_empty` | exit, signals, Git bounds, survivor evidence | 4.4.3, 4.4.8, 4.5.7, 4.5.10 |
+| `ProcessSupervisor::spawn_piped`, `find_survivors`, `kill_survivor`, `current`, `boot_id`, `current_user`; `PipedStdio`, `RecordedTree`, `Survivors`, `KillOutcome` | Git, recovery, survivors, reboot evidence, the peer check | 1.6, 1.7, 3.1, 4.4.3, 4.4.8, 4.5.10 |
+| `ProcessIdentity`, `BootId` (`parse`, `proves_reboot_since`), `ExitStatus`, `Signal`, `Containment`, `LaunchSpec`, `Environment::set`, `Environment::is_reserved` | wire and store records; reboot evidence; the child's environment | 1.6, 4.1, 4.5.3, 6.3 |
+| `Paths::dirs`, `projects_root_default`, `ensure_private_dir`, `empty_dir`, `canonicalize`, `is_within`, `file_id`, `check_slug`, `long_paths`; `CanonicalPath`, `FileId`, `PathRefusal::wire_reason` | paths and identity | 2.9, 4.1, 4.3, 4.4, 6.1 |
+| `publish_backup` (with `Paths::sync_file`, `durable_rename`, `sync_dir` inside it) | the migration backup | 6.4 |
+| `Shells::default_shell`, `base_environment`, `resolve_program`; `BaseEnvironment`, `EnvSource`, `EnvWarning`; `env_dump_main` | shell, environment, the Git program | 1.1, 4.2, 4.4.3, 4.5.3 |
+| `PlatformError::code()` | error mapping | 2.9 |
+| `Trace::emit`, `Trace::flush`, `TraceMark`, `Stage::Core` | query and reply markers; the last flush of the ordered stop | 1.5, 5.5 |
+
+Not used by the core in S1: `SecretStore`, `Sandbox`, `Paths::case_sensitivity`, `Paths::bundled_exe` (the desktop shell card's), `Shells::available`, `ProcessTree::members` (records, `unit` and `StopReport` carry what 4.5.10 needs). `CoreLifetime::install`, `uninstall`, `autostart` and `set_autostart` belong to the desktop shell card.
+
+### 8.2 Assumptions and their status
+
+Each is a lead decision that platform.md had to apply, or a need this contract adds. "Met" names the platform.md section that meets it.
+
+| # | Assumption | Source | Status |
+| --- | --- | --- | --- |
+| A1 | `acquire_instance` does not wait; `AlreadyRunning` carries the holder's pid when readable and the endpoint. | lead decision 1 | met (1.2, 3.1); `Started::AlreadyRunning` now carries the whole `InstanceRecord` |
+| A2 | `CoreLifetime::start` is idempotent and retries contention within a stated bound. | lead decision 1 | met (`START_BOUND` 10 s, 3.1, 3.2) |
+| A3 | A missing runtime directory is a typed error with no `/tmp` fallback; on Linux a 0700 directory, a 0600 socket and a mandatory peer UID check. | lead decision 2 | met (`RuntimeDirUnavailable`, 2.1, 2.3, 2.4) |
+| A4 | Linux unit `Type=notify` and `KillMode=mixed`; a stop timeout above 1.5's 18 s; no restart after exit status 3, 4 or 5. | lead decision 4; this contract | met (`RestartPreventExitStatus=3 4 5`, `TimeoutStopSec=45`, 3.2, 3.3) |
+| A5 | Signals `Interrupt`, `Hangup`, `Terminate`, `Kill` on every OS, with `INT` reaching the foreground process group. | lead decision 5 | met (1.6); Windows `TERM` is `Unsupported` and Windows `INT` is `Delivery::AsInput(0x03)`, both handled in 4.5.7 |
+| A6 | One tagged `ExitStatus`. | lead decision 6 | met (1.3); forwarded with its four variants (4.1) |
+| A7 | A bounded input write with one owner; views never reply. | lead decision 7 | met (`PtyInput::write` with `wait`, 1.4, 1.4.1); replies go through that writer (5.4) |
+| A8 | Serialisable `RecordedTree`; `find_survivors` and `kill_survivor`; completeness stated per containment. | lead decision 8 | met (1.5, 1.5.2); on macOS the core kills no survivor in S1 (4.5.10) |
+| A9 | `canonicalize`, `is_within`, a stable text form of `FileId`, and a slug check equal to 4.1's rule. | lead decision 10 | met (4.1, 4.3, 4.4); a changed file id at the same path is unverified on every OS (platform.md 4.3), and the core re-verifies it by reconciliation only (4.1) |
+| A10 | Non-UTF-8, UNC and device paths refused with a typed `PathRefusal`. | lead decision 10 | met (`UnsupportedPath`, 4.3); the wire reason comes from `PathRefusal::wire_reason` (1.2), as 2.9 says |
+| A11 | `base_environment` reports whether it fell back, and why. | this contract (4.2) | met (`BaseEnvironment`, 5.1) |
+| A12 | A durable publication of a new file in the state directory. | this contract (6.4) | met by `publish_backup` (4.9) over `durable_rename` (4.8); on Windows the final name is not documented as durable, which 6.4 covers with `last_backup_missing` |
+| A13 | Who sets the terminal variables of platform.md 5.4. | this contract | met (5.4): the core sets `TERM`, `COLORTERM` and `TERM_PROGRAM`; `base_environment` applies the locale fallback and sets no terminal variable; 4.5.3 follows |
+| A14 | `PtyOutput` calls come from one thread in output order, `closed` once and last. | platform.md 1.4 | met |
+| A15 | `PtyControl::close` is bounded by `grace + 4 s` and includes the drain, from which 1.5's 18 s (trace flush included) is built. | platform.md 1.4.3 | met |
+| A16 | One mapping from platform codes to wire codes. | platform.md 1.2.1 | met: platform.md 1.2.1 gives meanings only, and 2.9 is the one mapping |
+| A17 | `SHUTDOWN_BUDGET` is derived from this contract's stop bound. | platform.md 3.2 | met: 35 s is above 1.5's bound of 18 s, the final `Trace::flush` included |
+| A18 | A boot identity whose change proves a reboot, with an explicit unknown. | lead decision 18 | met: `BootId { Known, Unknown }`, `ProcessSupervisor::boot_id()`, `BootId::proves_reboot_since` (1.3, 1.5); Windows is always `Unknown` |
+| A19 | The lock holder writes one instance record (pid, process identity, endpoint, core version), and stopping checks that identity before signalling, including for a core in another session of the same user. | lead decision 19 | met: `InstanceRecord` with `InstancePhase`, `running`, `stop`, `stop_and_hold` (3.1); a Windows core in another session gives `PermissionDenied` before any signal (3.3), and whether the global stop event reaches it is platform.md's open item for W2 |
+| A20 | The backup procedure of lead decision 17 is defined once in platform.md, with the file flush each OS needs. | lead decision 17 | met: `publish_backup` (4.9), with the core's `VACUUM INTO` and verification as callbacks (6.4) |
+| A21 | `PtyInput::write` reports exactly the bytes the OS accepted, also when a Windows write is cancelled at its deadline; when the outcome cannot be known, the terminal's input ends with a defined error. | this contract (4.5.5, `written`) | met: exact counts, `InputUnsettled { len }` and a late `Settled::Input` (1.4, 1.4.3); how long a cancel takes to settle is platform.md's open item for W1 |
+| A22 | `none` only on proof (a cgroup or a job), never in session mode; recovery separates what may be killed from what is only evidence. | lead decision 16 | met: `UnitState::proves_empty` and the evidence table (1.5.1); `Survivors { exact, related, complete }` (1.5) |
+| A23 | Nothing of an old generation reaches the core after its `final_seq`, and a late resize result is reported. | this contract (4.5.6, 5.1) | met: `PtyControl::detach_output` and `PtyOutput::settled` with `Settled::Resize` (1.4, 1.4.3) |
+| A24 | Every tree of one platform instance gets the same containment kind, and a launch that cannot be contained fails instead of falling back; after a core crash every tree the old instance had in a job has ended, and every tree it had in a cgroup has ended before the systemd user unit runs again. | lead decision 16; this contract (4.5.10, "Unrecorded launches") | met by platform.md 1.2 (`Containment` is fatal for a launch), 1.5.1 (one mode per OS and supervisor) and 1.5.2 (`Job`: closing the last handle terminates all associated processes, no breakaway; `Cgroup`: "a crashed core's unit is stopped, its processes killed, before the restart"). platform.md 1.5.1 sets when a recorded cgroup counts as empty; this rule does not use a recorded cgroup |
+
+## 9. Mapping to the build plan
+
+### 9.1 S1 cards and the sections they implement
+
+| S1 card (platform cards from platform.md section 10) | Sections |
+| --- | --- |
+| Core service and supervisor | 1, 2, 3.1, 4.1, 4.2, 4.6, 7 |
+| PTY manager with replay | 4.5, 5 |
+| SQLite store | 6, 2.8 |
+| Git and worktrees | 4.4, 1.7 step 5 |
+| Projects registry | 4.3 |
+| UI shell and terminal view | 2.2 (the client side of the bridge), 2.3, 5.2-5.5 (client rules), 7.4 |
+| e2e harness | 2.1 (loopback carrier), 2.10, the fixtures of 5.5 |
+| Contract and repository skeleton, gate and CI, `cfg` guard | ADE-9a; the examples of 2.10 feed its conformance job |
+| Platform cards P0, L1, L2, W1-W4, M1-M4 | section 8; platform.md section 10 lists eleven. |
+
+Supervisor and Git cards share only 2.8 and section 6; the UI cards need 2.2-2.4, section 5 and section 7.
+
+### 9.2 Requirements covered
+
+Each S1 requirement this contract covers is stated in the section that implements it. 9.1 maps the cards to those sections, and 9.3 lists the checks this contract leaves to other cards.
+
+### 9.3 Prerequisites and checks this contract does not perform
+
+| Item | Owner | Evidence or status |
+| --- | --- | --- |
+| Build go | the owner; recorded by the PM | given |
+| Prototype measurements before S1 | development | done |
+| Reviews | the lead: a fresh-context review of each S1 critical and implementation card | every S1 card is reviewed on its own before it merges |
+| The gate: static checks, unit tests, e2e on the built app, a secret scan of the whole history, Rust and npm licence checks | ADE-9a (skeleton, gate and CI) | on the self-hosted Linux runner; no GitHub-hosted runners |
+| Fresh checkout | ADE-9a: a clean clone builds and passes the gate on CI | this contract's part: an empty state directory creates store version 1 (6.2 step 1) |
+| Responsive project shell: Playwright captures in Chromium and WebKit at phone, tablet and desktop widths, with the e2e harness's phone checks | UI shell card and e2e harness card | runs over the loopback carrier (2.1); unchanged by this contract |
+| Native smoke through WebdriverIO's Tauri service | e2e harness card on Linux; W4 on Windows; M4 prepares the macOS script, which does not run until a Mac exists (platform.md section 10) | unchanged |
+| Real TUI rendering and keyboard on the native lane | PTY card and e2e harness, on the test machine | this contract gives the snapshot fidelity test (O11) and the reply fixtures (5.5) |
+| Rendering with the display off and after it wakes | e2e harness on the test machine, in a real session | this contract gives the per-view bound (5.3) |
+| macOS: children's LAN access attributed to ADE | M4 writes the test; it runs when a Mac with a signed build exists, S9 at the latest (platform.md 11.2 and 14) | not part of this contract; terminal children start from the core (4.5.3), which is what the test needs |
+| Platform card count | the lead | eleven, platform.md section 10 |
+| Windows ten-terminal smoke (ADE-9d; lead decision 15) | W1 and W4 | this contract's part: the reply path, fixture (e) of 5.5 |
+
+## 10. Open choices
+
+| # | Choice | Recommendation |
+| --- | --- | --- |
+| O1 | A terminal holder process separate from the core, so terminals survive a core crash or upgrade (`docs/product.md` item 12). | Not in S1: the core holds the PTYs. Before S7 ships upgrades, add a handover of PTYs to the new core on upgrade, because a package upgrade restarts the core and today that ends every terminal. |
+| O2 | Persist terminal output (last screen or scrollback) across a core restart. | Off in S1, since output can hold secrets. Later as an opt-in bounded history in the state directory, per terminal. |
+| O3 | Lingering, so agents keep running after logout. | ADE does not enable it. The UI says that logout stops terminals unless an administrator has turned lingering on (platform.md 3.3). The owner decides whether ADE offers it. |
+| O4 | Registering a repository outside the projects root. | Refused in S1 (`path_outside_root`), keeping one projects folder (`docs/product.md`); S5's "existing code" path can move or clone it in. |
+| O5 | Changing the projects root at runtime. | Config file only, read at start; an operation later if the owner wants it in settings. |
+| O6 | "Pushed" judged from remote-tracking refs as last fetched (4.4.5). | S1 stays offline and names the ref and commit in the evidence. Removing a worktree on cached evidence keeps its branch, so no commit becomes unreachable; deleting the branch needs `merged` into the local default branch (4.4.5 step 8). A later card adds a fetch with the owner's Git credentials before removal; with it, "pushed" can be verified against the remote and could also allow branch deletion. |
+| O8 | Who may resize a PTY two views share. | `control` attachments only, last writer wins; phone attachments are `view` by default. |
+| O9 | Raw bytes across the Tauri bridge (2.2). | Raw request bodies into the bridge; raw channel messages out if the bridge card qualifies them in every webview engine, else base64 text inside the bridge only. The protocol does not change. |
+| O12 | Answering more terminal queries (colour queries OSC 10 and 11, mode reports, XTVERSION). | Only the four of 5.5 in S1; add each with a fixture when a program ADE runs needs it. |
+| O13 | With session containment (macOS, Linux without systemd) every generation ends `possible` (lead decision 16), so in S1 every worktree that had a terminal cannot be removed through ADE until the next proven reboot (lead decision 21), and on macOS the core kills no survivor (4.5.10). | Accept in S1, where macOS has no runtime lane and Linux runs under the user unit; revisit with platform.md 12.1 option (c) in S9. |
+
+O7 (the e2e transport) is settled in 2.1; O10 (`XDG_RUNTIME_DIR` unset) is settled by lead decision 2.
+
+Two rules stated here on purpose. Page events, terminal streams and requests share one connection, because the desktop path is a local socket through the Tauri bridge, where server-sent events do not apply, and one ordered connection is what gives guarantee 3 of 7.2; the three kinds stay separate inside it (`evt`, binary frames, `req` and `res`). A worktree is removed only when its branch is merged or pushed, judged offline in S1 (4.4.5, O6), while deleting the branch as well needs it merged into the local default branch, because cached push evidence could otherwise delete the last name of commits that were never published.
+
+## 12. Open items
+
+Items an implementation card closes, each named as an acceptance item of that card (lead decision 20). None of them can lose stored data, weaken a security check or block an S1 acceptance path; those are settled in the sections above.
+
+| # | Item | Card | Acceptance item |
+| --- | --- | --- | --- |
+| OI1 | The removal confirmation shows the ignored files that `worktree_has_ignored` names and sends a new request with its `digest` (4.4.5, "Last check"). | UI shell | A UI test with a worktree holding an ignored `.env`: the confirmation lists it, and removal happens only after the owner agrees. |
+| OI2 | The behaviour cases R1-R12 of 2.10. | the card named in each row | Each case is a test in that card's suite and passes on the self-hosted Linux runner. |
+| OI3 | An unsettled Windows write (4.5.5). | PTY manager with W1 | The Windows fixture that cancels writes (platform.md section 15, `pty_input_cancel_races`) also checks that an unsettled write fails with `pty_io` and `details.unsettled`, that the core closes the terminal, and that a late `Settled::Input` is logged. |
+| OI4 | Where a late `Settled::Input` count is accounted when the response already reported `written` and `unsettled` (4.5.5). The error response stays as sent. | PTY manager with W1 | The terminal's log entry and its input counter (the count the PTY card keeps for the terminal's diagnostics) add the settled count; the W1 cancel fixture checks both. |
+| OI5 | A visible recovery path for a Git step that stays `possible` in session containment. In S1 the only path is a proven reboot, which clears the flag (4.5.10); a forced removal is OI6. | Git and worktrees with L1 and M1 | The worktree view names the fenced operation, says what the owner can do, and a test in session containment reaches a removable or `ready` row without editing the store. |
+| OI6 | Owner-forced removal of a worktree whose survivor evidence is `possible` (lead decision 21). S1 has none: `force_survivors`, the forced stop and kill and any waived flag were dropped. | A later stage with its own contract (team controls, S3) | That contract binds the owner's consent to one admitted operation, keeps the survivor guard while the checkout remains, kills only `exact` identities, and runs the ignored-file check after any stop and immediately before Git. |
+
+## 11. Sources read on 2026-12-08
+
+Every source below was read on that day.
+
+- Git: [git](https://git-scm.com/docs/git) (`GIT_TERMINAL_PROMPT`, `GIT_OPTIONAL_LOCKS`, `--no-optional-locks`), [git-worktree](https://git-scm.com/docs/git-worktree) (porcelain format, `-z`, `--lock`, `remove`), [githooks](https://git-scm.com/docs/githooks) (`post-checkout` after `worktree add`), [git-config](https://git-scm.com/docs/git-config) (`core.hooksPath`, `submodule.recurse`), [gitattributes](https://git-scm.com/docs/gitattributes#_filter) (filter drivers from configuration), [git-rev-parse](https://git-scm.com/docs/git-rev-parse), [git-status](https://git-scm.com/docs/git-status) (porcelain v2, background refresh), [git-merge-base](https://git-scm.com/docs/git-merge-base) (`--is-ancestor` exit codes), [git-branch](https://git-scm.com/docs/git-branch) (`-d`, deletion with the reflog), [git-update-ref](https://git-scm.com/docs/git-update-ref) (`-d` with the old value), [git-check-ref-format](https://git-scm.com/docs/git-check-ref-format) (`--branch`); Git for Windows, [long paths](https://gitforwindows.org/git-cannot-create-a-file-or-directory-with-a-long-path) (`core.longpaths`).
+- SQLite: [VACUUM INTO](https://sqlite.org/lang_vacuum.html#vacuuminto) (consistent snapshot, fsync with `synchronous` NORMAL or FULL), [PRAGMA](https://sqlite.org/pragma.html) (`user_version`, `application_id`, `integrity_check`, `foreign_keys`, `foreign_key_check`, `synchronous`, `journal_mode`), [WAL](https://sqlite.org/wal.html) (network file systems, read-only databases, the WAL as part of the database), [URI filenames](https://sqlite.org/uri.html) (`mode=ro`), [STRICT tables](https://sqlite.org/stricttables.html), [transactions](https://sqlite.org/lang_transaction.html); source: [vdbe.c](https://www3.sqlite.org/matrix/ev/src/vdbe.html#l7945) (no change into WAL inside a transaction).
+- Tauri 2: [calling the frontend (channels, event system)](https://v2.tauri.app/develop/calling-frontend/), [calling Rust (raw request, `ipc::Response`)](https://v2.tauri.app/develop/calling-rust/).
+- xterm.js: [Terminal.write](https://xtermjs.org/docs/api/terminal/classes/terminal/#write) (the callback), [IParser](https://xtermjs.org/docs/api/terminal/interfaces/iparser/) (`registerCsiHandler`, handler order and return value).
+- Protocols and formats: [RFC 6455 WebSocket](https://www.rfc-editor.org/rfc/rfc6455), [RFC 9562 UUID](https://www.rfc-editor.org/rfc/rfc9562) (UUIDv7 layout), [RFC 8785 JSON Canonicalization Scheme](https://www.rfc-editor.org/rfc/rfc8785), [RFC 3339 date and time](https://www.rfc-editor.org/rfc/rfc3339), [JSON Schema 2020-12](https://json-schema.org/draft/2020-12) (core section 11.3, `unevaluatedProperties` and in-place applicators).
+- Platform behaviour is cited from `docs/contracts/platform.md` (ADE-9c), which carries its own primary sources; this contract does not restate the Linux, systemd and XDG mechanisms.
+
+## 13. S2 additions: feature `agents` (ADE-15)
+
+Task ADE-15, 2026-12-09. `docs/contracts/adapters.md` gives the meaning of everything below; this section names what changes in this contract. The definitions are in `common.schema.json`, in the block whose names start with `Adapter` or `adapter_`. The request, response and notification wrappers, the event definitions and their conformance examples are not in the schemas yet: they come with the S2 core card (adapters.md 11, S2-1), together with the Rust types, because the conformance test needs both for every wrapper.
+
+### 13.1 Feature and operations
+
+The feature name is `agents` (2.7). A core sends nothing of this section, and dispatches none of these operations, on a connection that did not negotiate it; there they stay `unknown_op` (2.6 step 2). Columns as in 4.1.
+
+| Operation | Family | Class | Target | Idempotency | Args / result `$defs` (common) |
+| --- | --- | --- | --- | --- | --- |
+| `agent.start` | agents | write | project | `op_id` | `adapter_start_args` / `adapter_start_result` |
+| `agent.relaunch` | agents | write | role | `op_id` | `adapter_relaunch_args` / `adapter_relaunch_result` |
+| `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
+| `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
+| `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
+| `role.remove` | agents | write | role | `op_id` | `adapter_role_remove_args` / `adapter_role_remove_result` |
+| `adapter.report` (`ntf`) | agents | input | terminal | at most once | `adapter_report_args` / none |
+
+A role's operations run in its serial order, and their spawn and close steps are those of 4.5.3 and 4.5.9; admission records the role, its terminal and the generation in the scope (2.8). The role is a new scope kind for S12's grants (3.2); S2 adds no grant kinds, since every S2 principal is the owner.
+
+### 13.2 Entities and events
+
+- `Terminal.agent` (`AdapterBinding`): present exactly when the terminal is a role tab (adapters.md 1.1). `Terminal.accounts` is ADE-14's.
+- `Project.agent_mode` (`AdapterAgentMode`): `single` or `team` (adapters.md 9).
+- `AdapterRole`: the role entity.
+- Topic `roles` (`AdapterTopic`): `role.added` and `role.updated` with `adapter_role_data`, `role.removed` with `adapter_role_removed_data`. Agent state changes publish `terminal.updated` and `role.updated`, coalesced to at most four per second per role (7.1).
+
+### 13.3 Errors
+
+`AdapterErrorCode`:
+
+- `role_running`: not retryable, not admitted.
+- `single_agent_project`: not retryable, not admitted.
+- `not_resumable`: not retryable. `details.reason` is `pending`, `unverified`, `missing` or `lease_held` (adapters.md 5.1, I4). Not admitted when a check before the stop fails. `lease_held` at the spawn after an `agent.relaunch` stop is admitted: the stop took effect, and the tab stays `exited`.
+- `session_busy`: retryable once the other generation ends, not admitted.
+- `role_tab`: not retryable, not admitted. Returned by `terminal.close` and `terminal.respawn` on a role tab, which `role.remove` and `agent.relaunch` replace.
+- `not_idle`: retryable, admitted. `agent.relaunch` with `wait_ms` above 0 saw no confirmed idle in time, and the generation keeps running (adapters.md 6.1, 8).
+
+ A launch that fails after admission fails the operation with `spawn_failed` (4.5.3) and leaves the role's binding unchanged.
+
+### 13.4 Store
+
+One migration step to schema version 4, after ADE-14's version 3 (accounts.md 7), under the rules of 6.4:
+
+```sql
+CREATE TABLE roles (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  key TEXT NOT NULL,                  -- slug rule of 4.1
+  title TEXT NOT NULL,
+  client TEXT NOT NULL CHECK (client IN ('claude_code','codex','qwen_code','antigravity')),
+  model TEXT,                         -- saved accounts per client: role_accounts (accounts.md 3.4)
+  effort TEXT,
+  worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL,  -- null: the main worktree
+  session TEXT,                       -- JSON AdapterSession, the bound vendor session
+  history TEXT NOT NULL DEFAULT '[]', -- JSON array of AdapterSession, newest first, at most 20
+  state TEXT NOT NULL,                -- AdapterState or 'never_started'
+  state_since INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  removed_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX roles_live_key ON roles(project_id, key) WHERE removed_at IS NULL;
+ALTER TABLE terminals ADD COLUMN role_id TEXT REFERENCES roles(id);
+CREATE UNIQUE INDEX terminals_role ON terminals(role_id) WHERE role_id IS NOT NULL;  -- adapters.md I1
+ALTER TABLE generations ADD COLUMN launch TEXT;  -- JSON: client, account_id, program, args with the prompt as <prompt>,
+                                                 -- env names, model, effort, session mode and id (adapters.md 2.1 step 5)
+ALTER TABLE projects ADD COLUMN agent_mode TEXT NOT NULL DEFAULT 'single' CHECK (agent_mode IN ('single','team'));
+CREATE TABLE usage_buckets (
+  terminal_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',  -- '' before the session is bound
+  model TEXT NOT NULL DEFAULT '',
+  hour INTEGER NOT NULL,                -- start of the UTC hour, ms
+  project_id TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  client TEXT NOT NULL,
+  account_id TEXT,
+  input_tokens INTEGER NOT NULL,
+  cache_read_tokens INTEGER NOT NULL,
+  cache_write_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  reasoning_tokens INTEGER,
+  cost_usd_estimate REAL,
+  source TEXT NOT NULL CHECK (source IN ('transcript','session_file','statusline','hook')),
+  PRIMARY KEY (terminal_id, generation, session_id, model, hour)
+) STRICT;
+CREATE INDEX usage_buckets_project_hour ON usage_buckets(project_id, hour);
+-- role_accounts (accounts.md 7) gains its foreign key: SQLite cannot add one to an existing table,
+-- so the step rebuilds it by https://sqlite.org/lang_altertable.html#otheralter. It copies nothing:
+-- before this step no role exists, so the table must be empty (below).
+DROP TABLE role_accounts;
+CREATE TABLE role_accounts (
+  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  client TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  PRIMARY KEY (role_id, client)
+) STRICT;
+CREATE TABLE usage_records (            -- adapters.md 7 rule 4: each vendor record counted once
+  client TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  record_id TEXT NOT NULL,              -- Claude message.id, Codex TokenUsageRecord.response_id
+  counted_at INTEGER NOT NULL,
+  PRIMARY KEY (client, session_id, record_id)
+) STRICT;
+CREATE TABLE adapter_cursors (
+  terminal_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  path TEXT NOT NULL,                   -- the session file read (adapters.md 5.1)
+  boundary INTEGER NOT NULL,            -- the file's length before the spawn (adapters.md 7 rule 3)
+  read_bytes INTEGER NOT NULL,          -- bytes read so far, starting at boundary
+  PRIMARY KEY (terminal_id, generation, path),
+  FOREIGN KEY (terminal_id, generation) REFERENCES generations(terminal_id, n) ON DELETE CASCADE
+) STRICT;
+```
+
+The migration gives every existing project `agent_mode = 'single'` and creates no roles.
+
+Invariant for `role_accounts`: in schema version 3 only an S2 role or a role's account move writes it (accounts.md 3.4, 5.4), and no role exists before this step. Before the rebuild the step runs `SELECT EXISTS (SELECT 1 FROM role_accounts)`. If a row exists, the migration fails like any failed step of 6.4: the transaction rolls back, the store stays at version 3 and the core is degraded. No rows are filtered away. S2-1 tests this with a populated version 3 store, and with a version 3 store whose `role_accounts` has a row.
+
+One transaction per batch adds the `usage_records` rows, adds to `usage_buckets` and advances `adapter_cursors.read_bytes` (adapters.md 7 rule 5). A generation's reader covers its file from its `boundary` to the next generation's `boundary` on the same path, or to the end of the file for the current one. The final drain (adapters.md 7 rule 3) reads the rest of that range before the next `boundary` is recorded, when a generation ends, and at start-up for `lost` generations; a cursor whose range is not fully read is retried at each start-up.
+
+Retention:
+
+- `usage_buckets` and `usage_records` rows stay 400 days, independent of the 90 days of closed terminals (6.6), because «Расход» compares months.
+- `adapter_cursors` rows go with their generation (the foreign key). A role tab is not closed while its role exists (adapters.md I3), so 6.6 never deletes it early.
+
+### 13.5 Locations
+
+`state/agents/<terminal id>/<generation>/` holds the per-generation files of adapters.md 2.2, created with `Paths::ensure_private_dir` before the spawn and deleted when the generation ends; start-up deletes those of generations that ended. Nothing else is added to the directories of 6.1.
+
+### 13.6 Changes to S1 rules
+
+- 2.4, frame kinds: `adapter.report` is a second `ntf` beside `stream.ack`, only on a connection with the feature; without it the core drops it as an unknown `ntf`.
+- 2.7: `agents` is an optional feature of protocol 1, like those S7 and S12 add.
+- 4.5.1: a terminal whose `agent` field is present is a role tab; adapters.md 1.2 adds its invariants.
+- 6.1: the state directory gains `agents/` (13.5).
+- 7.1: the topic `roles` (13.2) joins the table.
+- 1.1: `ade-core --ade-hook <source>` is a second probe-like mode, dispatched by `main()` before the lock, like `--ade-env-dump` (adapters.md 3).
+- 1.6 and 1.7: role tabs come back `lost` with their role, binding and vendor session id. Start-up resumes no agent, and it drains the session-file readers of `lost` generations (adapters.md 7 rule 3); the owner's Resume is `agent.relaunch` (adapters.md 10). A `lost` generation whose survivors are `possible` (4.5.10) keeps the session lease of adapters.md I4 until the flag clears.
+- 4.3, `project.remove`: its refusal while any terminal of the project is `starting` or `running` (`project_has_live_terminals`) already covers running roles. When it proceeds, it also marks the project's roles removed in the same transaction that closes their tabs, so no role outlives its tab (adapters.md I3, 8). This holds whether or not the connection negotiated the feature, since the rule protects the store.
+- 2.4 and 2.6 for `adapter.report`: the core accepts it only while the named generation is live; one that arrives after the generation ended is dropped and counted (adapters.md 3).
+- 3.1, "Cutoff": superseded by decision 45 (no security machinery beyond the real need). S2 launches role processes without a role sandbox on every OS, and they reach the endpoint as the owner through `peer`, as anything typed into an ADE terminal already does. They gain little by it: they run as the owner's user and can already read and change what the owner can. S12's per-role operation sets, where S12 still wants them, replace `peer` for roles with S12's own schemes.
+- 4.5.9 and 4.5.11: `terminal.close` and `terminal.respawn` on a role tab give `role_tab` (13.3) on a connection with the feature, and `conflict` without it.

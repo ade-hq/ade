@@ -1,0 +1,37 @@
+{
+  "workflow_runs": [
+    {
+      "conclusion": null,
+      "created_at": "2026-03-02T11:01:35Z",
+      "head_branch": "main",
+      "head_sha": "9a9b4723066d43c690ea876f07f52ab2325f32c0",
+      "name": "ADE gate",
+      "run_number": 42,
+      "run_started_at": "2026-03-02T11:01:35Z",
+      "status": "in_progress",
+      "updated_at": "2026-03-02T11:01:39Z"
+    },
+    {
+      "conclusion": "success",
+      "created_at": "2026-03-02T10:28:32Z",
+      "head_branch": "main",
+      "head_sha": "8ab93ce9d3c3c744ac3ba09f03ac71acd6b2757f",
+      "name": "ADE gate",
+      "run_number": 40,
+      "run_started_at": "2026-03-02T10:28:32Z",
+      "status": "completed",
+      "updated_at": "2026-03-02T10:53:02Z"
+    },
+    {
+      "conclusion": "success",
+      "created_at": "2026-03-02T09:06:40Z",
+      "head_branch": "main",
+      "head_sha": "d059098549bd30f25ca05c7ff448c4e904aebaa4",
+      "name": "ADE gate",
+      "run_number": 36,
+      "run_started_at": "2026-03-02T09:06:40Z",
+      "status": "completed",
+      "updated_at": "2026-03-02T09:26:23Z"
+    }
+  ]
+}

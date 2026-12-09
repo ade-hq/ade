@@ -1,0 +1,132 @@
+use serde::{Deserialize, Serialize};
+
+use super::{
+    common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
+    envelope::EventTag,
+    projects::Project,
+    telemetry::MachineLoad,
+    terminals::Terminal,
+    worktrees::Worktree,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreData {
+    pub core: CoreInfo,
+    pub store: StoreInfo,
+    pub git: GitInfo,
+    pub environment: EnvInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionEvent {
+    pub t: EventTag,
+    pub sub: u32,
+    pub ev: Seq,
+    #[serde(flatten)]
+    pub event: SubscriptionData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "data")]
+pub enum SubscriptionData {
+    #[serde(rename = "core.updated")]
+    CoreUpdated(CoreData),
+    #[serde(rename = "machine.load_updated")]
+    MachineLoadUpdated(MachineLoad),
+    #[serde(rename = "project.added")]
+    ProjectAdded { project: Project },
+    #[serde(rename = "project.updated")]
+    ProjectUpdated { project: Project },
+    #[serde(rename = "project.removed")]
+    ProjectRemoved { project_id: Uuid7 },
+    #[serde(rename = "worktree.added")]
+    WorktreeAdded { worktree: Worktree },
+    #[serde(rename = "worktree.updated")]
+    WorktreeUpdated { worktree: Worktree },
+    #[serde(rename = "worktree.removed")]
+    WorktreeRemoved {
+        worktree_id: Uuid7,
+        project_id: Uuid7,
+    },
+    #[serde(rename = "terminal.added")]
+    TerminalAdded { terminal: Terminal },
+    #[serde(rename = "terminal.updated")]
+    TerminalUpdated { terminal: Terminal },
+    #[serde(rename = "terminal.exited")]
+    TerminalExited {
+        terminal_id: Uuid7,
+        generation: u64,
+        exit: Exit,
+        final_seq: Seq,
+    },
+    #[serde(rename = "terminal.removed")]
+    TerminalRemoved { terminal_id: Uuid7 },
+    #[serde(rename = "operation.updated")]
+    OperationUpdated { operation: Operation },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoticeName {
+    #[serde(rename = "events.lagged")]
+    EventsLagged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionNotice {
+    pub t: EventTag,
+    pub sub: u32,
+    pub name: NoticeName,
+    pub data: Lagged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lagged {
+    pub cursor: Cursor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamEvent {
+    pub t: EventTag,
+    pub stream: u32,
+    #[serde(flatten)]
+    pub event: StreamData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "data")]
+pub enum StreamData {
+    #[serde(rename = "stream.snapshot")]
+    Snapshot {
+        snap: u32,
+        seq: Seq,
+        generation: u64,
+        cols: u16,
+        rows: u16,
+        encoding: SnapshotEncoding,
+        bytes: u32,
+    },
+    #[serde(rename = "stream.resized")]
+    Resized { seq: Seq, cols: u16, rows: u16 },
+    #[serde(rename = "stream.generation")]
+    Generation { seq: Seq, generation: u64 },
+    #[serde(rename = "stream.resync")]
+    Resync { reason: ResyncReason },
+    #[serde(rename = "stream.ended")]
+    Ended {
+        reason: StreamEndReason,
+        final_seq: Seq,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapshotEncoding {
+    #[serde(rename = "vt-replay-1")]
+    VtReplay1,
+}
+
+wire_enum!(ResyncReason { Lagged });
+wire_enum!(StreamEndReason {
+    Closed,
+    CoreStopping,
+    Revoked
+});

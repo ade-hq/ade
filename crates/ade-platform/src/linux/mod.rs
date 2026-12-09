@@ -1,0 +1,44 @@
+//! Linux: assembles the platform from the OS cards' modules (contract section 10). Owned by P0;
+//! each card replaces only its own files, whose constructors keep the signatures called here.
+//! The systemd unit template `ade-core.service.in` (L2) sits beside these files.
+mod cgroup;
+mod ipc;
+mod lifetime;
+mod machine;
+mod paths;
+mod pidfd;
+mod process;
+mod pty;
+mod sandbox;
+mod secrets;
+mod shell;
+
+use std::sync::Arc;
+
+use crate::{NativeContext, Platform, PlatformError};
+
+pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    let processes = process::supervisor(&ctx)?;
+    let pty = pty::pty_system(&ctx)?;
+    let paths = match ctx.paths_override.clone() {
+        Some(paths) => paths,
+        None => paths::paths(&ctx)?,
+    };
+    let ipc = ipc::local_ipc(&ctx, &paths, &processes)?;
+    let lifetime = lifetime::core_lifetime(&ctx, &paths, &processes)?;
+    let shells = shell::shells(&ctx, &paths, &processes)?;
+    let secrets = secrets::secret_store(&ctx)?;
+    let sandbox = sandbox::sandbox(&ctx)?;
+    Ok(Platform {
+        machine_load: Arc::new(machine::LinuxMachineLoad),
+        pty,
+        processes,
+        ipc,
+        lifetime,
+        paths,
+        shells,
+        secrets,
+        sandbox,
+        trace: ctx.trace.clone(),
+    })
+}

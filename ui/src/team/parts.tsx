@@ -1,0 +1,226 @@
+// Small pieces the team views share: status badges, the agent mark, a back
+// button, text with `code` spans and the handoff path.
+import { For, Show } from "solid-js";
+import { ChevronLeft } from "../components/icons";
+import { initial } from "../format";
+import { strings } from "../strings";
+import { blockedStates, type TeamSession } from "./session";
+import {
+  taskSteps,
+  type Agent,
+  type AgentState,
+  type CheckStatus,
+  type MergeStatus,
+  type ReviewVerdict,
+  type Task,
+  type TaskStatus,
+  type TaskStep,
+} from "./team-source";
+
+const text = strings.team;
+
+export type Tone = "ok" | "warn" | "danger" | "accent" | "muted";
+
+export const taskTone: Record<TaskStatus, Tone> = {
+  working: "accent",
+  waiting: "muted",
+  owner: "warn",
+  returned: "warn",
+  failed: "danger",
+  merged: "ok",
+};
+
+export const agentTone: Record<AgentState, Tone> = {
+  working: "ok",
+  reviewing: "accent",
+  waiting: "muted",
+  idle: "muted",
+  restarting: "warn",
+  stuck: "warn",
+  stopped: "muted",
+  limit: "warn",
+  no_account: "danger",
+  starting: "warn",
+  paused: "muted",
+};
+
+export const checkTone: Record<CheckStatus, Tone> = {
+  queued: "muted",
+  running: "accent",
+  passed: "ok",
+  failed: "danger",
+};
+
+export const verdictTone: Record<ReviewVerdict, Tone> = {
+  in_progress: "accent",
+  approved: "ok",
+  changes: "danger",
+};
+
+export const mergeTone: Record<MergeStatus, Tone> = {
+  not_ready: "muted",
+  ready: "accent",
+  merged: "ok",
+};
+
+export function Badge(props: { tone: Tone; children: string }) {
+  return (
+    <span class="team-badge" data-tone={props.tone}>
+      {props.children}
+    </span>
+  );
+}
+
+/** Why the task's agent cannot move it now, if it cannot. */
+export function holderProblem(session: TeamSession, task: Task): string | null {
+  if (task.status === "merged") return null;
+  const state = session.agent(task.holder)?.state;
+  if (!state || !blockedStates.includes(state)) return null;
+  return text.holderProblem[state as keyof typeof text.holderProblem] ?? null;
+}
+
+/** "работает", or "завис · нет вывода 47 мин" with the detail a state has. */
+export function agentStateText(agent: Agent): string {
+  const label = text.agentState[agent.state];
+  if (agent.state === "stuck" && agent.stateMinutes !== null)
+    return text.stateDetail(label, text.stuckFor(agent.stateMinutes));
+  if (agent.state === "limit" && agent.limitReset)
+    return text.stateDetail(label, text.limitUntil(agent.limitReset));
+  if (agent.state === "paused" && agent.pausedAt)
+    return text.roster.pausedAt(agent.pausedAt);
+  return label;
+}
+
+export function AgentState(props: { agent: Agent }) {
+  return (
+    <span class="agent-state" data-tone={agentTone[props.agent.state]}>
+      <span class="state-dot" aria-hidden="true" />
+      <span>{agentStateText(props.agent)}</span>
+    </span>
+  );
+}
+
+/** A square with the agent's short name: "ПМ", "В1", "Р2". */
+export function agentShort(name: string): string {
+  const trimmed = name.trim();
+  if ([...trimmed].length <= 3) return trimmed;
+  const number = trimmed.match(/\d+$/)?.[0] ?? "";
+  return `${initial(trimmed)}${number}`;
+}
+
+export function AgentMark(props: { agent: Agent; large?: boolean }) {
+  return (
+    <span
+      class={["agent-mark", { large: props.large }]}
+      data-tone={agentTone[props.agent.state]}
+      aria-hidden="true"
+    >
+      {agentShort(props.agent.name)}
+    </span>
+  );
+}
+
+/** Text with `code` spans, as agents write it. */
+export function RichText(props: { text: string }) {
+  const parts = () => props.text.split("`");
+  return (
+    <For each={parts()}>
+      {(part, index) =>
+        index() % 2 === 1 ? <code translate="no">{part}</code> : <>{part}</>
+      }
+    </For>
+  );
+}
+
+export function TeamBack(props: { label: string; onBack: () => void }) {
+  return (
+    <button type="button" class="team-back" onClick={() => props.onBack()}>
+      <ChevronLeft />
+      {props.label}
+    </button>
+  );
+}
+
+export type StepState = "done" | "current" | "next";
+
+export function stepState(
+  task: Pick<Task, "step" | "status">,
+  step: TaskStep,
+): StepState {
+  if (task.status === "merged") return "done";
+  const index = taskSteps.indexOf(step);
+  const current = taskSteps.indexOf(task.step);
+  return index < current ? "done" : index === current ? "current" : "next";
+}
+
+export function stepPosition(task: Pick<Task, "step">): string {
+  return text.stepPosition(
+    taskSteps.indexOf(task.step) + 1,
+    taskSteps.length,
+    text.steps[task.step],
+  );
+}
+
+/** The handoff path drawn inside a task row; the row's text says the step. */
+export function StepperInline(props: { task: Task }) {
+  return (
+    <span class="stepper" data-status={props.task.status} aria-hidden="true">
+      <For each={taskSteps}>
+        {(step) => (
+          <span class="stepper-step" data-state={stepState(props.task, step)}>
+            <span class="stepper-dot" />
+            <span class="stepper-label">{text.steps[step]}</span>
+          </span>
+        )}
+      </For>
+    </span>
+  );
+}
+
+/** Who held each step last, from the task's handoffs. */
+function stepHolders(session: TeamSession, task: Task): Map<TaskStep, string> {
+  const holders = new Map<TaskStep, string>();
+  for (const handoff of task.handoffs) {
+    if (handoff.to) holders.set(handoff.step, session.partyName(handoff.to));
+  }
+  return holders;
+}
+
+/** The handoff path in a task's detail: a list with the current step marked. */
+export function PathSteps(props: {
+  session: TeamSession;
+  task: Task;
+  label: string;
+}) {
+  const holders = () => stepHolders(props.session, props.task);
+  return (
+    <ol
+      class="stepper large"
+      data-status={props.task.status}
+      aria-label={props.label}
+    >
+      <For each={taskSteps}>
+        {(step) => (
+          <li
+            class="stepper-step"
+            data-step={step}
+            data-state={stepState(props.task, step)}
+            aria-current={
+              stepState(props.task, step) === "current" ? "step" : undefined
+            }
+          >
+            <span class="stepper-dot" aria-hidden="true" />
+            <span class="stepper-label">{text.steps[step]}</span>
+            <Show
+              when={
+                stepState(props.task, step) !== "next" && holders().get(step)
+              }
+            >
+              {(name) => <span class="stepper-holder">{name()}</span>}
+            </Show>
+          </li>
+        )}
+      </For>
+    </ol>
+  );
+}

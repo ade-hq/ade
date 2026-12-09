@@ -1,0 +1,1294 @@
+import type { ProjectState, WorktreeState } from "../data/projects-source";
+import type {
+  AgentRole,
+  AgentState,
+  RoleArea,
+  StandingReason,
+  CheckStatus,
+  ClientId,
+  FindingSeverity,
+  HandoffKind,
+  MergeStatus,
+  ReviewVerdict,
+  TaskStatus,
+  TaskStep,
+} from "../team/team-source";
+import type { CiStatus, WaitingKind } from "../overview/overview-source";
+
+import { createFormatters } from "./formatters";
+
+const locale = "en-US";
+const averageLoad = new Intl.NumberFormat(locale, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const {
+  numbers,
+  compact,
+  percent,
+  gigabytes,
+  gibibytes,
+  dollars,
+  percentOf,
+  clock,
+  ago,
+  when,
+  counted,
+} = createFormatters(locale, "just now");
+
+/** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
+const phaseNames: Partial<Record<string, string>> = {
+  prepared: "Preparing",
+  adding: "Git is creating the folder",
+  verified: "Checking the result",
+  checked: "Checks passed",
+  removing_tree: "Git is removing the folder",
+  tree_removed: "Folder removed",
+  deleting_branch: "Deleting the branch",
+};
+
+export const en = {
+  locale,
+  appName: "ADE",
+  documentTitle: (project: string | null) =>
+    project ? `${project} | ADE` : "Projects | ADE",
+  skipToPage: "Skip to the project",
+  skipToList: "Skip to the project list",
+  number: (value: number) => numbers.format(value),
+
+  demo: {
+    real: "My projects",
+    label: "Demo data",
+    datasets: {
+      demo: "Demo",
+      worst: "Worst case",
+      one: "One project",
+      empty: "Empty",
+    },
+  },
+
+  /** The desktop window's real source: the core's connection, actions and errors. */
+  core: {
+    connecting: "Connecting to the ADE core…",
+    failed: (seconds: number) =>
+      `Could not connect to the ADE core. Retrying in ${numbers.format(seconds)} sec.`,
+    retry: "Retry now",
+    errorCode: (code: string) => `Response code: ${code}`,
+    working: (what: string, phase: string | null) =>
+      phase ? `${what}: ${phaseNames[phase] ?? phase}…` : `${what}…`,
+    firstRun: {
+      title: "Repositories in the projects folder",
+      text: (root: string) =>
+        `ADE found these Git repositories directly under ${root}. Add the ones you want to see in the project list.`,
+      loading: "Finding repositories…",
+      none: (root: string) =>
+        `No Git repositories found in ${root}. Use New project to add one by path.`,
+      readFailed: "Could not read the projects folder.",
+      add: "Add",
+      addLabel: (name: string) => `Add ${name} to ADE`,
+      adding: "Adding",
+      hide: "Hide",
+    },
+    newProject: {
+      title: "New project",
+      path: "Project folder path",
+      hint: (root: string) =>
+        `Choose a Git repository under ${root}, outside .worktrees.`,
+      submit: "Add",
+      cancel: "Cancel",
+      adding: "Adding project",
+    },
+    worktrees: {
+      remove: "Delete",
+      removeLabel: (folder: string) => `Delete worktree ${folder}`,
+      confirm: (path: string, branch: string | null) =>
+        branch
+          ? `Delete folder ${path}? The ${branch} branch will be kept.`
+          : `Delete folder ${path}?`,
+      external: (path: string) =>
+        `This folder is outside the projects folder: ${path}. Confirm to delete it.`,
+      confirmRemove: "Yes, delete",
+      cancel: "Cancel",
+      removing: "Deleting worktree",
+      reconciling: "Checking the list against Git",
+      createTitle: "New worktree",
+      task: "Task folder",
+      taskHint:
+        "Use up to 64 lowercase Latin letters, digits, and hyphens. The folder will appear in .worktrees beside the project.",
+      branch: "New branch",
+      branchHint: (task: string) =>
+        task
+          ? `Leave blank to use ${task}.`
+          : "Leave blank to use the task folder name.",
+      base: "Base branch",
+      create: "Create",
+      creating: "Creating worktree",
+      created: (folder: string) => `Created worktree ${folder}.`,
+    },
+    settings: {
+      remove: "Remove from ADE",
+      confirm: (name: string) =>
+        `Remove ${name} from ADE? Your folder, branches, and worktrees stay on disk. You can add the project again.`,
+      confirmRemove: "Yes, remove",
+      cancel: "Cancel",
+      removing: "Removing project",
+    },
+    /** ADE-10r: the window and the running core come from different builds. */
+    build: {
+      other: "The ADE core is from another build.",
+      builds: (own: string, core: string | null) =>
+        `Window: ${own}, core: ${core ?? "no build number"}.`,
+      restart: "Restart core",
+      counting: "Asking the core how many terminals are running…",
+      confirm: (running: number) =>
+        `${
+          running === 0
+            ? "No terminals are running in the core."
+            : `${counted(running, {
+                one: "terminal is running",
+                few: "terminals are running",
+                many: "terminals are running",
+                other: "terminals are running",
+              })} in the core.`
+        } Restarting closes every terminal, including any opened before it.`,
+      confirmRestart: "Yes, restart",
+      cancel: "Cancel",
+      restarting: "Restarting the core and waiting for the new one…",
+      development:
+        "This window is a development build working with the installed core. There is no need to restart the core from here.",
+      reopen:
+        "There is no core of this window's build next to it. Close this window and open the installed ADE again; the core keeps running.",
+      failed: "The core did not restart.",
+      reconnect: "Reconnect",
+      incomplete: (reason: "timeout" | "other_build", build: string | null) =>
+        reason === "timeout"
+          ? "The new core did not connect within a minute."
+          : `The new core is from another build: ${build ?? "no build number"}.`,
+    },
+    system: {
+      connecting: "Core connecting",
+      failed: "Core unavailable",
+      starting: "Core starting",
+      ready: "Core online",
+      degraded: "Core running with limited features",
+      stopping: "Core stopping",
+    },
+    errors: {
+      core_unreachable: "The ADE core could not start or is not responding",
+      connection_closed: "Lost connection to the ADE core",
+      not_connected: "No connection to the ADE core",
+      unsupported: "The core does not support this action yet",
+      not_ready: "The core is still starting",
+      store_unavailable: "The core store is unavailable",
+      shutting_down: "The core is shutting down",
+      invalid_argument: "The core rejected the input",
+      not_found: "This item is no longer available",
+      already_exists: "This project is already in the list",
+      conflict: "The state changed. Try again.",
+      timeout: "The core timed out",
+      unavailable: "The required program is unavailable",
+      internal: "Internal core error",
+      os_error: "Operating system error",
+      too_many_requests: "Too many requests at once",
+      op_in_progress: "This operation is still in progress",
+      interrupted: "The core restarted before the operation finished",
+      path_not_found: "Folder not found",
+      path_outside_root: "Folder is outside the projects folder",
+      path_unsupported: "ADE does not support this path",
+      path_too_long: "Path is too long",
+      not_a_repository: "Not a Git repository",
+      not_main_worktree:
+        "This is a worktree. Choose the repository's main checkout.",
+      project_key_taken: "Another project uses this key",
+      project_has_live_terminals: "This project has running terminals",
+      repository_identity_mismatch:
+        "This path now points to a different repository",
+      worktree_identity_mismatch: "The worktree folder was replaced",
+      base_not_found: "The worktree base branch was not found",
+      base_moved: "The worktree base branch has moved",
+      branch_exists: "This branch already exists",
+      branch_not_found: "Branch not found",
+      branch_checked_out:
+        "This branch is already checked out in another worktree",
+      invalid_branch_name: "Git rejected the branch name",
+      worktree_path_taken: "The worktree folder is already in use",
+      worktree_is_main: "The main checkout cannot be removed",
+      worktree_locked: "Git has locked this worktree",
+      worktree_dirty: "The worktree has uncommitted changes or new files",
+      worktree_has_ignored:
+        "Deleting this worktree would remove its ignored files",
+      worktree_has_holders: "This worktree has running terminals",
+      worktree_has_survivors: "This worktree may still have running processes",
+      branch_not_merged_or_pushed:
+        "Deleting this branch would lose commits that were neither merged nor pushed",
+      branch_not_merged:
+        "The branch has not been merged into the default branch",
+      external_needs_confirm:
+        "Confirm before removing a worktree outside the projects folder",
+      git_failed: "Git returned an error",
+      scan_failed: "Could not read the folder",
+    } as Partial<Record<string, string>>,
+    unknownError: (code: string) => `The core returned error ${code}`,
+    unexpected: "Unexpected error",
+  },
+
+  terminal: {
+    projectTitle: "Project terminals",
+    create: "New terminal",
+    creating: "Opening terminal…",
+    close: "Close terminal",
+    closing: "Closing terminal…",
+    select: "Active terminal",
+    option: (title: string, position: number) => `${title} · ${position + 1}`,
+    demoTitle: "Terminal demo",
+    screen: "Terminal input",
+    skip: "Skip to the terminal",
+    keyboardExit: "Press Shift+Tab to leave the terminal.",
+    attach: "Attach",
+    detach: "Detach",
+    state: {
+      detached: "Detached",
+      attaching: "Attaching…",
+      attached: "Attached",
+      ended: "Session ended",
+      error: "Could not attach the terminal.",
+    },
+    inputError: "The terminal rejected input or a resize.",
+  },
+
+  projects: {
+    heading: "Projects",
+    newProject: "New project",
+    listLabel: "Project list",
+    loading: "Loading projects…",
+    loadFailed: "Could not load projects.",
+    retry: "Retry",
+    emptyTitle: "No projects yet",
+    emptyText: "Your projects and their teams will appear here.",
+    state: {
+      ok: "",
+      missing: "Folder not found",
+      not_a_repository: "Not a Git repository",
+      identity_changed: "This path points to a different repository",
+    } satisfies Record<ProjectState, string>,
+    worktreeCount: (count: number) =>
+      count === 0
+        ? "no worktrees"
+        : counted(count, {
+            one: "worktree",
+            few: "worktrees",
+            many: "worktrees",
+            other: "worktrees",
+          }),
+    runningTerminals: (count: number) =>
+      counted(count, {
+        one: "terminal running",
+        few: "terminals running",
+        many: "terminals running",
+        other: "terminals running",
+      }),
+  },
+
+  noProject: {
+    title: "No project selected",
+    text: "Select a project from the list.",
+    noneTitle: "No project to show",
+    noneText: "A project will open here once it appears in the list.",
+    notFoundTitle: "Project not found",
+    notFoundText: "This project is no longer in the list. Select another one.",
+  },
+
+  page: {
+    back: "All projects",
+    defaultBranch: (branch: string | null) =>
+      branch ? `default branch ${branch}` : "no default branch",
+    pm: {
+      title: "PM",
+      qualifier: "(agent)",
+      empty: "No PM assigned",
+      text: "The project manager, their model, account, and conversation will appear here.",
+    },
+    team: {
+      title: "Team",
+      empty: "No team yet",
+      text: "Project roles, models, accounts, and tasks.",
+    },
+    ci: {
+      title: "CI",
+      empty: "CI is not connected",
+      text: (branch: string | null) =>
+        branch
+          ? `The latest CI run for ${branch} will appear here.`
+          : "The latest CI run will appear here.",
+    },
+    limits: {
+      title: "Project limits",
+      empty: "No limits to show",
+      text: "Usage limits for the agents working on this project.",
+    },
+    load: {
+      title: "System load",
+      qualifier: "(computer)",
+      summary: "no data",
+    },
+    deploy: {
+      title: "Deploy",
+      qualifier: "(server)",
+      summary: "no server configured",
+      hide: "Hide",
+      hideLabel: "Hide the Deploy block",
+      hiddenNote: "The Deploy block is hidden for this project.",
+      show: "Show Deploy",
+    },
+    worktrees: {
+      title: "Worktree",
+      none: "none",
+      loading: "Loading worktrees…",
+      noBranch: "no branch",
+      external: "outside the projects folder",
+      state: {
+        creating: "creating",
+        ready: "",
+        missing: "folder missing",
+        removing: "removing",
+        failed: "failed",
+      } satisfies Record<WorktreeState, string>,
+    },
+    teamWork: {
+      title: "Team activity",
+      empty: "Nothing here yet",
+      text: "Follow task handoffs and progress, agent conversations, terminals, reviews, checks, and merges.",
+    },
+    terminals: {
+      title: "Terminals",
+      empty: "No terminals",
+      text: "Terminals for this project's agents will open here.",
+    },
+  },
+
+  projectTabs: {
+    label: "Project tabs",
+    tabs: {
+      overview: "Overview",
+      tasks: "Tasks",
+      agents: "Agents",
+      code: "Code",
+      worktree: "Worktree",
+      ci: "CI",
+      settings: "Settings",
+    },
+    placeholder: {
+      code: "Project files and changes will appear here.",
+      worktree: "Project worktrees and actions will appear here.",
+      ci: "Project CI runs will appear here.",
+      settings: "Project settings will appear here.",
+    },
+  },
+
+  team: {
+    loading: "Loading team activity…",
+    loadFailed: "Could not load team activity.",
+    retry: "Retry",
+    owner: "You",
+    unknownAgent: "unknown agent",
+    missing: "This item is no longer in the project team.",
+    /** Local time of an event the concept adds, `HH:MM`. */
+    now: () => clock.format(new Date()),
+    ago,
+
+    cards: {
+      loading: "Loading…",
+      failed: "Could not load the team.",
+      account: (name: string) => `account ${name}`,
+      states: "Agents by status",
+      stateCount: (state: string, count: number) =>
+        `${state}: ${numbers.format(count)}`,
+    },
+
+    summary: {
+      open: "Open tasks",
+      line: (agents: string, tasks: string, owner: number) =>
+        [
+          agents,
+          tasks,
+          ...(owner > 0 ? [`${numbers.format(owner)} waiting for you`] : []),
+        ].join(" · "),
+    },
+    back: {
+      board: "All tasks",
+      roster: "All agents",
+      task: (id: string) => `Back to task ${id}`,
+      agent: (name: string) => `Back to ${name}`,
+    },
+    steps: {
+      pm: "PM",
+      lead: "Lead",
+      worker: "Worker",
+      review: "Review",
+      merge: "Merge",
+    } satisfies Record<TaskStep, string>,
+    stepPosition: (index: number, total: number, step: string) =>
+      `step ${numbers.format(index)} of ${numbers.format(total)}: ${step}`,
+    taskStatus: {
+      working: "in progress",
+      waiting: "waiting",
+      owner: "waiting for you",
+      returned: "changes requested",
+      failed: "checks failed",
+      merged: "merged",
+    } satisfies Record<TaskStatus, string>,
+    /** Shown on a task whose agent cannot move it now. */
+    holderProblem: {
+      stopped: "agent stopped",
+      stuck: "agent stalled",
+      no_account: "agent has no account",
+      limit: "agent reached its usage limit",
+      paused: "role paused",
+    } satisfies Partial<Record<AgentState, string>>,
+    tasks: {
+      title: "Tasks",
+      count: (count: number) =>
+        counted(count, {
+          one: "task",
+          few: "tasks",
+          many: "tasks",
+          other: "tasks",
+        }),
+      pipeline: "Tasks by stage",
+      onStep: (step: string, count: number) =>
+        `${step}: ${counted(count, {
+          one: "task",
+          few: "tasks",
+          many: "tasks",
+          other: "tasks",
+        })}`,
+      empty: "No tasks yet",
+      emptyText: "Tasks will appear here once the PM assigns them.",
+      active: "In progress",
+      merged: "Merged",
+      holder: (name: string) => `now: ${name}`,
+      showAll: (count: number) => `Show all (${numbers.format(count)})`,
+      showFewer: "Show less",
+      round: (round: number) => `review round ${numbers.format(round)}`,
+    },
+    task: {
+      branch: "Branch",
+      holder: "Assigned to",
+      updated: "Updated",
+      path: "Task path",
+      history: "Handoffs",
+      handoff: {
+        assign: "assigned",
+        return: "returned",
+        replace: "agent replaced",
+        merge: "merged",
+      } satisfies Record<HandoffKind, string>,
+      mergedInto: "into the default branch",
+      /** A replacement: the same role goes on in a new session. */
+      newSession: (name: string) => `${name}: new session`,
+      replaced: (from: string, to: string) => `${from} → ${to}`,
+      messages: "Agent messages",
+      messagesEmpty: "No messages about this task yet.",
+      review: "Review",
+      reviewNone: "No review yet.",
+      reviewRound: (name: string, round: number) =>
+        `${name}, round ${numbers.format(round)}`,
+      verdict: {
+        in_progress: "in progress",
+        approved: "approved",
+        changes: "changes requested",
+      } satisfies Record<ReviewVerdict, string>,
+      findings: "Findings",
+      noFindings: "No findings.",
+      severity: {
+        blocking: "blocking",
+        minor: "minor",
+      } satisfies Record<FindingSeverity, string>,
+      checks: "Checks",
+      checksNone: "Checks have not run yet.",
+      checksRun: (run: string, head: string) => `run ${run}, commit ${head}`,
+      checkStatus: {
+        queued: "queued",
+        running: "running",
+        passed: "passed",
+        failed: "failed",
+      } satisfies Record<CheckStatus, string>,
+      checkItem: {
+        queued: "queued",
+        running: "in progress",
+        passed: "passed",
+        failed: "failed",
+      } satisfies Record<CheckStatus, string>,
+      merge: "Merge",
+      mergeStatus: {
+        not_ready: "not ready",
+        ready: "ready to merge",
+        merged: "merged",
+      } satisfies Record<MergeStatus, string>,
+      mergeNote: {
+        not_ready:
+          "The latest commit needs an approved review and passing checks.",
+        ready:
+          "Review approved and checks passed. The lead will merge the task.",
+        merged: "Merged after this commit passed its checks.",
+      } satisfies Record<MergeStatus, string>,
+      mergeCommit: (commit: string) => `commit ${commit}`,
+    },
+    roster: {
+      title: "Agents",
+      count: (count: number) =>
+        counted(count, {
+          one: "agent",
+          few: "agents",
+          many: "agents",
+          other: "agents",
+        }),
+      columns: {
+        agent: "Agent",
+        model: "Client and model",
+        account: "Account",
+        state: "Status",
+        task: "Task",
+      },
+      noTask: "no task",
+      add: "Add role",
+      manage: (name: string) => `Manage ${name}`,
+      pausedAt: (time: string) => `paused since ${time}`,
+      pauseHint:
+        "Pausing stops supervision and closes the terminal. The brief and history are kept.",
+      pausedHint:
+        "This role is idle and uses no quota. Resume it when you need it again.",
+      leadStays:
+        "The development lead assigns tasks and stays on the team. You can pause the role.",
+      removed: "Removed roles",
+      removedAt: (time: string) => `removed at ${time}`,
+    },
+    roles: {
+      pm: "PM",
+      lead: "Lead",
+      worker: "Worker",
+      reviewer: "Reviewer",
+      standing: "Standing role",
+    } satisfies Record<AgentRole, string>,
+    clients: {
+      claude: "Claude",
+      codex: "Codex",
+      antigravity: "Antigravity",
+      qwen: "Qwen",
+    } satisfies Record<ClientId, string>,
+    clientModel: (client: string, model: string) => `${client} · ${model}`,
+    agentState: {
+      working: "working",
+      reviewing: "reviewing",
+      waiting: "waiting",
+      idle: "idle",
+      restarting: "restarting",
+      stuck: "stalled",
+      stopped: "stopped",
+      limit: "limit reached",
+      no_account: "no account",
+      starting: "starting",
+      paused: "paused",
+    } satisfies Record<AgentState, string>,
+    noAccount: "no account",
+    stateDetail: (state: string, detail: string) => `${state} · ${detail}`,
+    stuckFor: (minutes: number) =>
+      `no output for ${numbers.format(minutes)} min`,
+    limitUntil: (time: string) => `resets at ${time}`,
+    agent: {
+      role: "Role",
+      model: "Model",
+      account: "Account",
+      task: "Task",
+      noTask: "no task",
+      hint: {
+        stuck: (minutes: number) =>
+          `No output for ${numbers.format(minutes)} min. Restarting usually helps and keeps the same session and tab.`,
+        limit: (account: string, reset: string | null) =>
+          reset
+            ? `Account ${account} reached its limit. It resets at ${reset}. You can switch accounts.`
+            : `Account ${account} reached its limit. You can switch accounts.`,
+        no_account: "Choose an account to let this agent work.",
+        stopped:
+          "This agent is stopped. Its task will wait until you start or replace it.",
+        starting:
+          "The role is starting and reading its brief and first assignment.",
+        paused: (time: string) =>
+          `Paused since ${time}. This role uses no quota. Resume it from the agent list.`,
+        removed: (time: string) =>
+          `Removed at ${time}. Its terminal recording and conversation are here. Add a role with the same name to resume its history.`,
+      },
+      controls: "Manage agent",
+      stop: "Stop",
+      start: "Start",
+      restart: "Restart",
+      replace: "Replace",
+      changeModel: "Change model",
+      changeAccount: "Switch account",
+      chooseAccount: "Choose account",
+      views: "Agent view",
+      terminal: "Terminal",
+      dialogue: "Conversation",
+      screen: "Terminal screen",
+      replay: "Replay",
+      replayLabel: "Replay the terminal recording from the start",
+      recording: "demo recording",
+      busy: "working…",
+      dialogueEmpty: "No messages yet.",
+      composer: (name: string) => `Message ${name}`,
+      send: "Send",
+    },
+    confirm: {
+      note: "This demo updates sample data only.",
+      cancel: "Cancel",
+      stop: {
+        title: (name: string) => `Stop ${name}?`,
+        text: (task: string | null) =>
+          task
+            ? `The agent will stop working on ${task}. The task stays assigned until you start or replace the agent.`
+            : "The agent will stop its current work.",
+        confirm: "Stop",
+      },
+      restart: {
+        title: (name: string) => `Restart ${name}?`,
+        text: "The current step will stop. The agent will keep its session, tab, history, and task.",
+        confirm: "Restart",
+      },
+      replace: {
+        title: (name: string) => `Replace ${name}?`,
+        text: (task: string | null) =>
+          task
+            ? `A new session will take over the role, task ${task}, its messages, and branch. This session will stop.`
+            : "A new session will take over the role. This session will stop.",
+        choice: "Replace with",
+        confirm: "Replace",
+      },
+      model: {
+        title: (name: string) => `Model for ${name}`,
+        text: "The new model will be used for the next reply.",
+        choice: "Model",
+        current: "current",
+        confirm: "Change model",
+      },
+      account: {
+        title: (name: string) => `Account for ${name}`,
+        text: "The agent will restart with this account in the same tab.",
+        choice: "Account",
+        usage: (fiveHour: number, week: number) =>
+          `5h: ${numbers.format(fiveHour)}% · week: ${numbers.format(week)}%`,
+        none: "This agent's client has no accounts.",
+        exhausted: (reset: string | null) =>
+          reset ? `limit reached, resets at ${reset}` : "limit reached",
+        confirm: "Switch account",
+      },
+    },
+    done: {
+      stop: (name: string) => `${name} stopped.`,
+      start: (name: string) =>
+        `${name} is starting in the same session and tab.`,
+      started: (name: string) => `${name} started in the same session and tab.`,
+      restart: (name: string) =>
+        `${name} is restarting in the same session and tab.`,
+      restarted: (name: string) =>
+        `${name} restarted in the same session and tab.`,
+      replace: (name: string, from: string, to: string) =>
+        `${name}: new session, ${from} → ${to}.`,
+      limit: (name: string, account: string) =>
+        `${name} stopped because account ${account} reached its limit.`,
+      noAccount: (name: string) =>
+        `${name} could not start without an account.`,
+      model: (name: string, model: string) => `Model for ${name}: ${model}.`,
+      account: (name: string, account: string) =>
+        `Account for ${name}: ${account}.`,
+      sent: (name: string) => `Message sent to ${name}.`,
+      queued: (name: string) => `${name} is offline. Your message is queued.`,
+      roleAdded: (name: string) => `${name} is starting.`,
+      roleStarted: (name: string) => `${name} is running.`,
+      rolePaused: (name: string) => `${name} is paused.`,
+      roleResumed: (name: string) => `${name} resumed and is starting.`,
+      roleRemoved: (name: string) =>
+        `${name} was removed. Its history is under Removed roles.`,
+    },
+    events: {
+      stop: "■ Stopped by owner",
+      start: "▶ Starting the same session",
+      restart: "↻ Restarting the same session in the same tab",
+      resumed: "✓ Session resumed",
+      replace: (from: string, to: string) => `⇄ Replacing ${from} with ${to}`,
+      replaced: "✓ New session took over the task and messages",
+      limit: (account: string, reset: string | null) =>
+        reset
+          ? `Account ${account} reached its limit. Resets at ${reset}.`
+          : `Account ${account} reached its limit.`,
+      noAccount: "Could not sign in. Choose an account for this agent.",
+      model: (from: string, to: string) => `Model: ${from} → ${to}`,
+      account: (from: string, to: string) => `Account: ${from} → ${to}`,
+      message: (text: string) => `› Message from owner: ${text}`,
+      roleStart: (model: string) => `▶ Starting role: ${model}, brief read`,
+      roleBack: "▶ Role restored with its history",
+      rolePause: "■ Role paused: supervision ended and terminal closed",
+      roleResume: "▶ Role resumed from its restart file",
+      roleRemove: "■ Role removed from the team and terminal closed",
+      started: "✓ Role running",
+    },
+
+    roleForm: {
+      title: "Add role",
+      intro:
+        "A standing role works continuously in its own area. The lead starts workers as tasks come up.",
+      area: "Area",
+      areas: {
+        design: "Design",
+        marketing: "Marketing",
+        content: "Content",
+        outreach: "Communications",
+        devops: "DevOps",
+        other: "Other",
+      } satisfies Record<RoleArea, string>,
+      areaHints: {
+        design: "screen designs and approvals",
+        marketing: "ads, campaigns, and results",
+        content: "copy, images, and posts",
+        outreach: "conversations with people outside the team",
+        devops: "servers, deployments, and checks",
+        other: "enter a custom area below",
+      } satisfies Record<RoleArea, string>,
+      name: "Role name",
+      nameHint: "Up to 40 characters, such as Support.",
+      model: "Client and model",
+      modelHint:
+        "ADE uses Claude Opus for standing roles unless you choose another model.",
+      account: "Account",
+      accountHint: "Usage matches the Limits page.",
+      accountHintPlanned:
+        "Usage matches Limits and includes the roles already planned for this project.",
+      usage: (fiveHour: number, week: number) =>
+        `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
+      left: (week: number) =>
+        `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
+      spent: (reset: string | null) =>
+        reset ? `limit reached, resets at ${reset}` : "limit reached",
+      noAccounts: (client: string) =>
+        `No accounts for ${client}. Choose a different model.`,
+      reason: "Why this role is ongoing",
+      reasons: {
+        account: "Its own account, such as an ad platform, store, or service",
+        channel: "Its own chat, inbox, or social channel",
+        schedule: "Scheduled work, such as reports, posts, or checks",
+        queue: "A work queue from other roles",
+        approval: "Your approval for designs, copy, or budgets",
+      } satisfies Record<StandingReason, string>,
+      reasonNote:
+        "If none apply, the lead can assign the work to a worker when it comes up.",
+      instruction: "First assignment",
+      instructionHint:
+        "Optional. The role gets this assignment as soon as it starts.",
+      plan: "What happens next",
+      by: {
+        pm: "Project PM",
+        newPm: "New project PM",
+        ade: "ADE",
+      },
+      steps: {
+        brief: "Role brief: area, reason, and first assignment",
+        launch: (model: string, account: string | null) =>
+          account ? `Start: ${model}, account ${account}` : `Start: ${model}`,
+        roster: "Add the role to the team",
+        watch: "ADE restarts the role after a crash or reboot",
+      },
+      withProject:
+        "This role starts with the project when you select Yes, create.",
+      cost: "Estimated cost",
+      week: (account: string, before: number, after: number) =>
+        `${account}: ${percentOf(before)} of weekly quota used, about ${percentOf(after)} with this role`,
+      weekUnknown: (account: string) =>
+        `${account}: no weekly usage estimate for this role yet`,
+      reset: (time: string) => `resets at ${time}`,
+      money: (usd: number) =>
+        `About ${dollars.format(usd)} per 7 days at API prices, based on median usage for standing roles on this model.`,
+      moneyUnknown:
+        "No cost estimate for this model yet. There is no usage data.",
+      idle: "A standing session uses tokens even when idle.",
+      noRoom: (account: string, reset: string | null) =>
+        reset
+          ? `No room on ${account} until it resets at ${reset}. Choose another account.`
+          : `${account} has too little weekly quota left. Choose another account.`,
+      tight: (account: string) =>
+        `${account} is near its limit and may run out before the week ends.`,
+      revive: (name: string, time: string) =>
+        `${name} was removed at ${time}. A new session will reuse its folder and history.`,
+      errors: {
+        empty: "Enter a role name.",
+        long: "The name must be 40 characters or fewer.",
+        taken: (name: string) => `The team already has a role named ${name}.`,
+        paused: (name: string) =>
+          `${name} is paused. Resume it from the agent list.`,
+        reason: "Choose why this role is ongoing.",
+        account: "Choose an account with quota available.",
+      },
+      confirm: "Yes, add role",
+      cancel: "Cancel",
+      note: "This demo only adds the role to sample data.",
+    },
+
+    roleActions: {
+      pause: "Pause role",
+      resume: "Resume role",
+      remove: "Remove role",
+      steps: "In order",
+      pauseTitle: (name: string) => `Pause ${name}?`,
+      pauseText:
+        "The role will stop working and using quota. Its brief, restart file, and history will be kept.",
+      holdsTask: (task: string) =>
+        `Task ${task} will wait until you resume the role.`,
+      leadPause:
+        "Workers will get no new assignments while the lead is paused.",
+      resumeTitle: (name: string) => `Resume ${name}?`,
+      resumeText:
+        "A new session will start from the role's restart file and continue its history.",
+      removeTitle: (name: string) => `Remove ${name}?`,
+      removeText:
+        "The role will leave the team. Its folder and history will stay under Removed roles.",
+      removeBack: "Add a role with the same name to continue its history.",
+      unwatch: "Stop supervising the role so ADE does not restart it",
+      mark: "Mark the role paused on the team roster with the check date",
+      close: "Close the role's terminal and keep the restart file",
+      unlist: "Remove the role from the team and keep its folder",
+      restore: "Start the role from its restart file",
+      unmark: "Clear the paused status on the team roster",
+      watch: "Restore supervision",
+      order:
+        "Supervision stops before the terminal closes so ADE does not treat it as a crash and restart it.",
+      notMember:
+        "This pauses the role. To stop only the current agent, use its agent card.",
+      confirmPause: "Pause",
+      confirmResume: "Resume role",
+      confirmRemove: "Remove role",
+    },
+  },
+
+  wizard: {
+    title: "New project",
+    stepOf: (step: number, total: number) =>
+      `Step ${numbers.format(step)} of ${numbers.format(total)}`,
+    stepsLabel: "New project steps",
+    steps: {
+      name: "Name",
+      code: "Code",
+      agents: "Agents",
+      plan: "Plan",
+    },
+    stepDone: (name: string) => `${name}: done`,
+    cancel: "Cancel",
+    back: "Back",
+    next: "Next",
+    fix: "Check the highlighted field.",
+    name: {
+      question: "What is the project called?",
+      field: "Project name",
+      folder: "Folder name in Latin characters",
+      folderHint: (path: string) => `Project folder: ${path}`,
+      errors: {
+        empty: "Enter a project name.",
+        folder:
+          "Use up to 40 letters, digits, and hyphens. Use Latin letters only.",
+        taken: (folder: string) =>
+          `The folder ${folder} belongs to another project.`,
+      },
+      existing: (name: string) =>
+        `This is the folder for ${name}. Add roles and agents in that project's Agents tab.`,
+      openAgents: (name: string) => `Open the Agents tab for ${name}`,
+    },
+    code: {
+      question: "Where is the code?",
+      new: "New repository",
+      newHint: "ADE will create the folder and repository",
+      existing: "Existing repository",
+      existingHint: "Enter a local folder or repository URL",
+      folder: "Project folder",
+      worktrees: "Task worktrees",
+      source: "Folder or URL",
+      layout: "Projects share one folder, with worktrees beside them.",
+      errors: {
+        source: "Enter a folder or repository URL.",
+      },
+    },
+    agents: {
+      question: "Who is on the team?",
+      team: "Team",
+      always: "always on the team",
+      pm: "PM",
+      pmHint: "runs the project and talks to you",
+      development: "Development",
+      developmentHint: "lead assigns tasks to workers",
+      added: "starts after you confirm",
+      remove: (name: string) => `Remove ${name} from the team`,
+      removeShort: "Remove",
+      removed: (name: string) => `${name} was removed from the team.`,
+      joined: (name: string) => `${name} was added to the team.`,
+      workers: "The lead starts workers when tasks come up.",
+      cost: (usd: number) => `about ${dollars.format(usd)} per 7 days`,
+      total: (roles: number, usd: number) =>
+        `${counted(roles, {
+          one: "standing role",
+          few: "standing roles",
+          many: "standing roles",
+          other: "standing roles",
+        })} · about ${dollars.format(usd)} per 7 days`,
+      loading: "Loading your accounts…",
+      loadFailed: "Could not load accounts.",
+      retry: "Retry",
+    },
+    plan: {
+      question: (name: string) => `Create ${name}?`,
+      answers: "Your choices",
+      edit: "Edit",
+      change: (step: string) => `Edit ${step}`,
+      repoNew: (path: string) => `New repository in ${path}`,
+      repoExisting: (source: string) => `Code from ${source}`,
+      plan: "Plan",
+      folder: "Folder and repository",
+      pm: "Start the project PM and prepare its files",
+      roles: (names: string) => `Roles: ${names}`,
+      ready: "Readiness check",
+      cost: (usd: number) =>
+        `Cost: about ${dollars.format(usd)} per 7 days for the team. Standing sessions use tokens even when idle.`,
+      create: "Yes, create",
+      demo: "This demo does not create a project.",
+    },
+  },
+
+  shell: {
+    skipToSection: "Skip to the section",
+    sectionsLabel: "Sections",
+    sections: {
+      projects: "Projects",
+      waiting: "Waiting for you",
+      limits: "Limits",
+      spend: "Usage",
+      models: "Models",
+      teams: "Teams",
+      settings: "Settings",
+    },
+    sectionText: {
+      projects: "",
+      waiting:
+        "Plans, questions, reviews, and permissions waiting for you across all projects.",
+      limits:
+        "Usage limits and reset times for each account's 5-hour, weekly, and monthly windows.",
+      spend: "Weekly and monthly token usage by project and account.",
+      models:
+        "Compare models by completed tasks and how often they were sent back.",
+      teams: "See each project team, its members, clients, and accounts.",
+      settings: "Change the language for this device.",
+    },
+    language: { label: "Language", names: { ru: "Русский", en: "English" } },
+    sectionLater: "No data yet",
+    system: "System online",
+    user: "Owner",
+    userHint: "this computer",
+    menu: "Menu",
+    search: {
+      label: "Search",
+      placeholder: "Search projects, tasks, and agents…",
+      open: "Open search",
+      noResults: (query: string) => `No results for “${query}”`,
+      scope: "Search currently covers projects only.",
+    },
+    palette: {
+      title: "Command palette",
+      search: "Search commands",
+      shortcut: "Ctrl+K",
+      close: "Close",
+      empty: "No matching commands.",
+      actions: {
+        searchProjects: "Search projects",
+        newProject: "New project",
+      },
+    },
+    voice: "Voice input",
+    notifications: "Notifications",
+    notificationsNew: "Notifications: unread",
+    later: {
+      voice: "Voice input is coming later.",
+      notifications: "Notifications are coming later.",
+      profile: "Profiles and accounts are coming later.",
+      ide: "Open in IDE is coming later.",
+      run: "Start is coming later.",
+      more: "More project actions are coming later.",
+      remove: "Removing projects from the list is coming later.",
+    },
+    filter: {
+      label: "Filter projects",
+      all: "All",
+      active: "Active",
+      archive: "Archive",
+      noneActive: "No active projects",
+      noneActiveText: "Projects are active while they have a running terminal.",
+      archiveEmpty: "Archive is empty",
+      archiveText: "Projects removed from the list will appear here.",
+    },
+    card: {
+      counts: (worktrees: string, terminals: string) =>
+        `${worktrees} · ${terminals}`,
+      noTerminals: "no running terminals",
+      tooltip: (name: string, path: string) => `${name}\n${path}`,
+    },
+    badge: {
+      active: "Active",
+      idle: "Idle",
+    },
+    header: {
+      openIde: "Open in IDE",
+      run: "Start",
+      more: "More actions",
+      defaultBranch: (branch: string | null) =>
+        branch ? `branch ${branch}` : "no branch set",
+    },
+    tabs: {
+      label: "Project tabs",
+      overview: "Overview",
+      tasks: "Tasks",
+      agents: "Agents",
+      code: "Code",
+      worktree: "Worktree",
+      ci: "CI",
+      settings: "Settings",
+    },
+    teamTab: {
+      empty: "Team activity will appear here",
+      text: "Find tasks and agents in their tabs.",
+    },
+  },
+
+  overview: {
+    label: "Project overview",
+    loading: "Loading overview…",
+    loadFailed: "Could not load the project overview.",
+    retry: "Retry",
+    noData: "no data",
+    more: (count: number) => `${numbers.format(count)} more`,
+    ago,
+    when,
+    percent: (value: number) => percent.format(value / 100),
+    pm: {
+      title: "PM",
+      qualifier: "(agent)",
+      noTeam: "This project has no team yet.",
+      noPm: "No agent has the PM role.",
+      model: "PM model",
+      modelLabel: (current: string) => `PM model: ${current}`,
+      dialog: "Conversation",
+      team: (count: number) => `Team ${numbers.format(count)}`,
+      flags: "Agents keeping work moving",
+      modelChanged: (model: string) => `PM model: ${model}.`,
+    },
+    waiting: {
+      title: "Waiting for you",
+      all: "See all items waiting for you in Tasks",
+      empty: "Nothing waiting",
+      noTeam: "This project has no team yet.",
+      emptyText: "Items will appear here when the team needs a decision.",
+      kind: {
+        plan: "Approve plan",
+        question: "PM question",
+        review: "Review",
+        permission: "Grant permission",
+      } satisfies Record<WaitingKind, string>,
+    },
+    ci: {
+      title: "CI",
+      none: "CI is not connected",
+      noneText: "The latest CI run on the default branch will appear here.",
+      open: "Open CI",
+      currentBranch: "Current branch runs",
+      empty: {
+        loading: { title: "Loading workflow runs", detail: "" },
+        not_github: {
+          title: "CI is not connected",
+          detail:
+            "Set origin to a GitHub repository to see GitHub Actions runs.",
+        },
+        connect_github: {
+          title: "Connect GitHub",
+          detail:
+            "Install GitHub CLI (gh) and run gh auth login --hostname github.com on the computer running the ADE core.",
+        },
+        unavailable: {
+          title: "CI is unavailable",
+          detail: "Could not read GitHub Actions runs.",
+        },
+        ready: {
+          title: "No runs yet",
+          detail:
+            "GitHub Actions returned no runs for the default or current branch.",
+        },
+      },
+      status: {
+        queued: "Queued",
+        running: "Running",
+        passed: "Passed",
+        failed: "Failed",
+        skipped: "Skipped",
+        cancelled: "Cancelled",
+        neutral: "Neutral",
+        unknown: "Unknown",
+      } satisfies Record<CiStatus, string>,
+      stagesLabel: "Run stages",
+      stage: (name: string, status: string, detail: string) =>
+        `${name}: ${status}, ${detail}`,
+      headline: (branch: string, run: string) => `${branch} ${run}`,
+      state: {
+        queued: "queued",
+        running: "in progress",
+        passed: "passed",
+        failed: "failed",
+        skipped: "skipped",
+        cancelled: "cancelled",
+        neutral: "neutral",
+        unknown: "unknown",
+      } satisfies Record<CiStatus, string>,
+      step: (stage: string, step: number, total: number) =>
+        `${stage}, step ${numbers.format(step)} of ${numbers.format(total)}`,
+      failedAt: (stage: string) => `failed at ${stage}`,
+      duration: (seconds: number) => {
+        const minutes = Math.floor(seconds / 60);
+        const remainder = seconds % 60;
+        return minutes
+          ? `${numbers.format(minutes)} min ${String(remainder).padStart(2, "0")} sec`
+          : `${numbers.format(remainder)} sec`;
+      },
+      noErrors: "0 errors",
+      notRun: "not run",
+      packages: (count: number) =>
+        counted(count, {
+          one: "package",
+          few: "packages",
+          many: "packages",
+          other: "packages",
+        }),
+      failedTests: (count: number, total: number) =>
+        `${numbers.format(count)} of ${numbers.format(total)} failed`,
+      took: (duration: string) => `in ${duration}`,
+      moreLive: (count: number) => `${numbers.format(count)} more running`,
+      liveTitle: "Running now",
+      allRuns: "All runs",
+    },
+    limits: {
+      title: "Project limits",
+      period: "Limit window",
+      periods: { fiveHour: "5h", week: "week", month: "month" },
+      none: "No accounts",
+      noneText: "Usage limits will appear once the project has agents.",
+      reset: (time: string) => `resets ${time}`,
+      spent: "limit reached",
+      noMonth: "No clients report monthly limits yet.",
+    },
+    deploy: {
+      title: "Deploy",
+      qualifier: "(server)",
+      text: "The latest version and deployment time will appear once ADE deploys.",
+      hide: "Hide block",
+      hideLabel: "Hide the Deploy block",
+      hidden: "Deploy is hidden. You can show it again in Settings.",
+    },
+    worktree: {
+      title: "Worktree",
+      all: (count: number) => `All ${numbers.format(count)}`,
+      main: "Main",
+      noBranch: "no branch",
+      changes: (count: number) =>
+        count === 0
+          ? "no changes"
+          : counted(count, {
+              one: "change",
+              few: "changes",
+              many: "changes",
+              other: "changes",
+            }),
+    },
+    load: {
+      title: "System load",
+      qualifier: "(computer)",
+      cpu: "CPU",
+      ram: "RAM",
+      gpu: "GPU",
+      disk: "Free disk space",
+      average: "One-minute load average",
+      sampling: "Collecting system load.",
+      unsupported: "System load is currently available on Linux.",
+      unavailable: "Could not read system load.",
+      pendingCpu: "Measuring",
+      averageValue: (value: number) => averageLoad.format(value),
+      noGpu: "none",
+      noDataText: "ADE does not read system load yet.",
+      ramValue: (used: number, total: number) =>
+        `${gigabytes.format(used)} / ${gigabytes.format(total)} GB`,
+      capacityValue: (bytes: number, totalBytes: number) =>
+        `${gibibytes(bytes)} / ${gibibytes(totalBytes)} GiB`,
+    },
+    models: {
+      title: "Models",
+      qualifier: "(ranking)",
+      noDataText: "Rankings will appear once agents complete tasks.",
+      closed: (count: number) =>
+        counted(count, {
+          one: "task",
+          few: "tasks",
+          many: "tasks",
+          other: "tasks",
+        }),
+    },
+    spend: {
+      title: "Usage",
+      periods: { week: "(week)", month: "(month)" },
+      qualifier: "(period)",
+      noDataText: "Usage will appear once agents start work.",
+      tokens: (count: number) =>
+        count < 1000
+          ? counted(count, {
+              one: "token",
+              few: "tokens",
+              many: "tokens",
+              other: "tokens",
+            })
+          : `${compact.format(count)} tokens`,
+    },
+    code: {
+      title: "Project code",
+      path: "Folder",
+      branch: "Default branch",
+      worktrees: "Worktrees beside the project",
+      later: "File browsing and changes are coming later.",
+    },
+    worktreeTab: {
+      title: "Project worktrees",
+      text: "The main checkout and nearby worktrees, with changes for each.",
+      ahead: (count: number) => `${numbers.format(count)} ahead`,
+      behind: (count: number) => `${numbers.format(count)} behind`,
+      external: "outside the projects folder",
+    },
+    ciTab: {
+      title: "CI runs",
+      latest: "Latest run",
+      history: "Default branch runs",
+      duration: (value: string | null) => value ?? "in progress",
+    },
+    settings: {
+      title: "Project settings",
+      name: "Project name",
+      key: "Folder key",
+      path: "Folder",
+      branch: "Default branch",
+      overview: "Overview",
+      showDeploy: "Show Deploy on the overview",
+      showDeployHint:
+        "Deploy appears once the project has a deployment configured.",
+      resetLayout: "Reset layout",
+      resetLayoutHint:
+        "Restore the default order, size, and visibility of overview blocks.",
+      layoutReset: "Overview layout reset.",
+      remove: "Remove from list",
+    },
+  },
+};

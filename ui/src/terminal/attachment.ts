@@ -1,0 +1,346 @@
+import type { CoreClient } from "../ipc/client";
+import { integer, type DataFrame, type Result } from "../ipc/wire";
+import type { Wire } from "../ipc/wire.generated";
+import { InputWriter } from "./input";
+
+type Attach = Result<"terminal.attach">;
+type StreamEvent = Wire["streamEvent"];
+type Snapshot = Extract<StreamEvent, { name: "stream.snapshot" }>["data"];
+type Packet = StreamEvent | DataFrame;
+type Mode = Attach["mode"];
+type Status = "detached" | "attaching" | "attached" | "ended" | "error";
+type Resume = { epoch: string; seq: number };
+
+export interface TerminalDisplay {
+  reset(): void;
+  resize(cols: number, rows: number): void;
+  write(bytes: Uint8Array, done: () => void): void;
+}
+
+type Segment = {
+  creditUsed: number;
+  snap: number;
+  seq?: number;
+  snapshot?: { meta: Snapshot; buffer: Uint8Array; offset: number };
+};
+
+type Attachment = {
+  client: CoreClient;
+  server: Attach;
+  generation: number;
+  segment: Segment;
+  ended?: true;
+};
+
+const WINDOW_BYTES = 65_536;
+
+export class TerminalAttachment {
+  private active?: Attachment;
+  private resume?: Resume;
+  private tail = Promise.resolve();
+  private unlisten: (() => void)[] = [];
+  private revision = 0;
+  private recovered = false;
+  private readonly writer = new InputWriter();
+
+  constructor(
+    private readonly terminalId: string,
+    private readonly display: TerminalDisplay,
+    private readonly status: (state: Status, error?: unknown) => void,
+    private readonly mode?: Mode,
+  ) {}
+
+  async attach(client: CoreClient): Promise<void> {
+    if (this.active || this.unlisten.length) await this.detach();
+    this.recovered = false;
+    await this.open(client);
+  }
+
+  private async open(client: CoreClient) {
+    const revision = ++this.revision;
+    const resume = this.resume;
+    this.status("attaching");
+    try {
+      await client.request(
+        "terminal.attach",
+        {
+          terminal_id: this.terminalId,
+          window_bytes: WINDOW_BYTES,
+          ...(this.mode ? { mode: this.mode } : {}),
+          ...(resume ? { resume } : {}),
+        },
+        (server) => {
+          const validStream = integer(server.stream, 0, 0xffff_ffff);
+          if (this.revision !== revision) {
+            if (validStream) void this.release(client, server.stream);
+            return;
+          }
+          const replay = server.mode_used === "replay";
+          if (
+            !validStream ||
+            !integer(server.seq_head) ||
+            !integer(server.generation, 1) ||
+            typeof server.output_epoch !== "string" ||
+            (!replay && server.mode_used !== "snapshot") ||
+            (replay &&
+              (!resume ||
+                resume.epoch !== server.output_epoch ||
+                resume.seq > server.seq_head))
+          ) {
+            if (validStream) void this.release(client, server.stream);
+            throw new Error("Invalid terminal attachment result");
+          }
+
+          const segment: Segment = {
+            snap: 0,
+            creditUsed: 0,
+            seq: replay ? resume?.seq : undefined,
+          };
+          const active = {
+            client,
+            server,
+            segment,
+            generation: server.generation,
+          };
+          this.active = active;
+          if (!replay) this.resume = undefined;
+          this.unlisten = [
+            client.onEvent((event) => {
+              if ("stream" in event && event.stream === server.stream)
+                this.receive(active, event);
+            }),
+            client.onData((frame) => {
+              if (frame.stream === server.stream) this.receive(active, frame);
+            }),
+            client.onClose((error) => {
+              if (this.active !== active) return;
+              this.clear();
+              this.status("error", error);
+            }),
+          ];
+          if (replay && resume?.seq === server.seq_head)
+            this.status("attached");
+        },
+      );
+    } catch (error) {
+      if (this.revision === revision) this.status("error", error);
+    }
+  }
+
+  private receive(active: Attachment, packet: Packet) {
+    if (this.active !== active) return;
+    if ("name" in packet && packet.name === "stream.ended") {
+      // Disconnect can clear the attachment before queued writes finish.
+      active.ended = true;
+      this.resume = undefined;
+    }
+    if ("name" in packet && packet.name === "stream.resync") {
+      active.segment = { snap: active.segment.snap, creditUsed: 0 };
+      this.resume = undefined;
+      this.status("attaching");
+      return;
+    }
+
+    const segment = active.segment;
+    if ("kind" in packet && packet.kind === "output") {
+      segment.creditUsed += packet.bytes.length;
+      if (segment.creditUsed > WINDOW_BYTES) {
+        this.recover(
+          active,
+          new Error("Terminal output exceeded stream credit"),
+        );
+        return;
+      }
+    }
+    this.tail = this.tail
+      .then(async () => {
+        if (!this.isCurrent(active, segment)) return;
+        await this.apply(active, segment, packet);
+      })
+      .catch((error: unknown) => {
+        if (this.isCurrent(active, segment)) this.recover(active, error);
+      });
+  }
+
+  private async apply(active: Attachment, segment: Segment, packet: Packet) {
+    if ("name" in packet) {
+      switch (packet.name) {
+        case "stream.snapshot": {
+          const meta = packet.data;
+          if (
+            segment.seq !== undefined ||
+            segment.snapshot ||
+            meta.snap <= segment.snap ||
+            meta.bytes > active.client.welcome.limits.max_snapshot_bytes
+          )
+            throw new Error("Unexpected terminal snapshot");
+          segment.snapshot = {
+            meta,
+            buffer: new Uint8Array(meta.bytes),
+            offset: 0,
+          };
+          if (!meta.bytes) await this.applySnapshot(active, segment);
+          return;
+        }
+        case "stream.resized":
+          this.expectPosition(segment, packet.data.seq);
+          this.display.resize(packet.data.cols, packet.data.rows);
+          return;
+        case "stream.generation":
+          this.expectPosition(segment, packet.data.seq);
+          active.generation = packet.data.generation;
+          return;
+        case "stream.ended":
+          this.clear();
+          this.status("ended");
+          return;
+        case "stream.resync":
+          return;
+      }
+    }
+
+    if (packet.kind === "snapshot") {
+      const snapshot = segment.snapshot;
+      if (
+        !snapshot ||
+        packet.seq !== snapshot.meta.seq ||
+        snapshot.offset + packet.bytes.length > snapshot.buffer.length
+      )
+        throw new Error("Unexpected terminal snapshot chunk");
+      snapshot.buffer.set(packet.bytes, snapshot.offset);
+      snapshot.offset += packet.bytes.length;
+      if (packet.last !== (snapshot.offset === snapshot.buffer.length))
+        throw new Error("Invalid terminal snapshot boundary");
+      if (packet.last) await this.applySnapshot(active, segment);
+      return;
+    }
+
+    this.expectPosition(segment, packet.seq);
+    await this.write(packet.bytes);
+    if (!this.isCurrent(active, segment)) return;
+    segment.creditUsed -= packet.bytes.length;
+    await this.applied(active, segment, packet.seq + packet.bytes.length);
+  }
+
+  private async applySnapshot(active: Attachment, segment: Segment) {
+    const snapshot = segment.snapshot;
+    if (!snapshot) throw new Error("Missing terminal snapshot");
+    const { meta, buffer } = snapshot;
+    this.display.reset();
+    this.display.resize(meta.cols, meta.rows);
+    if (buffer.length) await this.write(buffer);
+    if (!this.isCurrent(active, segment)) return;
+    segment.snapshot = undefined;
+    segment.snap = meta.snap;
+    active.generation = meta.generation;
+    await this.applied(active, segment, meta.seq);
+  }
+
+  private async applied(active: Attachment, segment: Segment, seq: number) {
+    segment.seq = seq;
+    if (!active.ended) this.resume = { epoch: active.server.output_epoch, seq };
+    await active.client.ack({
+      stream: active.server.stream,
+      seq,
+      snap: segment.snap,
+    });
+    if (this.isCurrent(active, segment) && seq >= active.server.seq_head) {
+      this.recovered = false;
+      this.status("attached");
+    }
+  }
+
+  private expectPosition(segment: Segment, seq: number) {
+    if (segment.seq !== seq) throw new Error("Gap in terminal output");
+  }
+
+  private write(bytes: Uint8Array): Promise<void> {
+    // A detach during a write must request a new snapshot. The completion can
+    // no longer prove where the retained display ends.
+    this.resume = undefined;
+    return new Promise((done) => this.display.write(bytes, done));
+  }
+
+  private isCurrent(active: Attachment, segment: Segment): boolean {
+    return this.active === active && active.segment === segment;
+  }
+
+  private recover(active: Attachment, error: unknown) {
+    if (this.active !== active) return;
+    this.resume = undefined;
+    this.clear();
+    const revision = this.revision;
+    const released = this.release(active.client, active.server.stream);
+    if (this.recovered) {
+      this.status("error", error);
+      return;
+    }
+    this.recovered = true;
+    this.status("attaching");
+    void released.then(() => {
+      if (this.revision === revision) return this.open(active.client);
+    });
+  }
+
+  private clear() {
+    this.revision++;
+    this.active = undefined;
+    for (const cleanup of this.unlisten) cleanup();
+    this.unlisten = [];
+  }
+
+  private async release(client: CoreClient, stream: number) {
+    await client.request("terminal.detach", { stream }).catch(() => undefined);
+  }
+
+  async detach() {
+    const active = this.active;
+    this.clear();
+    this.status("detached");
+    if (active) await this.release(active.client, active.server.stream);
+  }
+
+  /** Use a fresh display buffer after destroying the view. */
+  dispose() {
+    this.resume = undefined;
+    void this.detach();
+  }
+
+  input(bytes: Uint8Array): Promise<void> {
+    const active = this.writable();
+    if (!active) return Promise.resolve();
+    const { generation } = active;
+    const { stream } = active.server;
+    return this.writer.write(
+      active.client,
+      { stream, generation },
+      bytes,
+      () => this.writable() === active && active.generation === generation,
+    );
+  }
+
+  async resize(size: Wire["size"]): Promise<void> {
+    const active = this.writable();
+    if (!active) return;
+    const { generation } = active;
+    const { stream } = active.server;
+    await active.client.request("terminal.resize", {
+      stream,
+      expect_generation: generation,
+      ...size,
+    });
+  }
+
+  private writable() {
+    const active = this.active;
+    const seq = active?.segment.seq;
+    return active &&
+      seq !== undefined &&
+      seq >= active.server.seq_head &&
+      active.server.mode === "control" &&
+      (active.server.state === "running" ||
+        active.generation > active.server.generation)
+      ? active
+      : undefined;
+  }
+}

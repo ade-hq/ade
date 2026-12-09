@@ -1,0 +1,252 @@
+//! Headless terminal state, updated only from live PTY output.
+
+use std::{collections::VecDeque, num::NonZeroU16};
+
+use crate::wire::common::Size;
+
+const HISTORY: usize = 10_000;
+
+#[derive(Default)]
+struct Callbacks {
+    replies: VecDeque<Vec<u8>>,
+    title: Option<String>,
+}
+
+impl vt100::Callbacks for Callbacks {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = Some(String::from_utf8_lossy(title).chars().take(200).collect());
+    }
+
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        prefix: Option<u8>,
+        intermediate: Option<u8>,
+        params: &[&[u16]],
+        command: char,
+    ) {
+        let response = match (prefix, intermediate, params, command) {
+            (None, None, [[5]], 'n') => b"\x1b[0n".to_vec(),
+            (None, None, [[6]], 'n') => {
+                let (row, col) = screen.cursor_position();
+                format!("\x1b[{};{}R", row + 1, col + 1).into_bytes()
+            }
+            (None, None, [[]] | [[0]] | [], 'c') => b"\x1b[?1;2c".to_vec(),
+            (Some(b'>'), None, [[]] | [[0]] | [], 'c') => b"\x1b[>0;0;0c".to_vec(),
+            _ => return,
+        };
+        self.replies.push_back(response);
+    }
+}
+
+pub(super) struct Screen {
+    parser: vt100::Parser<Callbacks>,
+    scan: u64,
+    cut: u64,
+    boundary: Boundary,
+    pending: Vec<u8>,
+}
+
+impl Screen {
+    pub fn new(size: Size) -> Self {
+        let (rows, cols) = dimensions(size);
+        Self {
+            parser: vt100::Parser::new_with_callbacks(rows, cols, HISTORY, Callbacks::default()),
+            scan: 0,
+            cut: 0,
+            boundary: Boundary::Ground,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn scan(&self) -> u64 {
+        self.scan
+    }
+
+    pub fn cut(&self) -> u64 {
+        self.cut
+    }
+
+    pub fn new_generation(&mut self, seq: u64, size: Size) {
+        *self = Self::new(size);
+        self.scan = seq;
+        self.cut = seq;
+    }
+
+    pub fn resize(&mut self, size: Size) {
+        let (rows, cols) = dimensions(size);
+        self.parser.set_size(rows, cols);
+    }
+
+    pub fn render(&mut self, base: u64, head: u64, bytes: &[u8], size: Size) -> bool {
+        let overrun = self.cut < base;
+        if overrun {
+            self.new_generation(base, size);
+        }
+        let mut end = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            self.boundary = self.boundary.advance(byte);
+            if self.boundary == Boundary::Ground {
+                end = index + 1;
+            }
+        }
+        if end != 0 {
+            self.parser.process(&self.pending);
+            self.parser.process(&bytes[..end]);
+            self.pending.clear();
+            self.cut = self.scan + end as u64;
+        }
+        self.pending.extend_from_slice(&bytes[end..]);
+        self.scan = head;
+        // With an overwritten partial sequence, resume from the first retained
+        // byte. A snapshot is taken only when the new parser is back in ground.
+        overrun
+    }
+
+    pub fn take_replies(&mut self) -> VecDeque<Vec<u8>> {
+        std::mem::take(&mut self.parser.callbacks_mut().replies)
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.parser.callbacks().title.as_deref()
+    }
+
+    pub fn snapshot(&mut self, lines: usize, limit: usize) -> Vec<u8> {
+        if self.cut == 0 {
+            return Vec::new();
+        }
+        let active = self.parser.screen();
+        let active_state = active.state_formatted();
+        let mut normal = active.alternate_screen().then(|| {
+            let (rows, cols) = active.size();
+            let mut copy = vt100::Parser::new(rows, cols, 0);
+            *copy.screen_mut() = active.clone();
+            copy.process(b"\x1b[?47l");
+            copy
+        });
+        let mut viewport = if let Some(normal) = &normal {
+            format!(
+                "{}\x1b[?1049h{active_state}",
+                normal.screen().contents_formatted()
+            )
+        } else {
+            active_state
+        };
+        let plain_viewport = viewport.len() > limit;
+        if plain_viewport {
+            viewport = active.contents();
+        }
+        if viewport.len() > limit {
+            // Extremely dense styled screens can exceed the wire limit even
+            // without history. Keep the newest complete UTF-8 text that fits.
+            let start = viewport.ceil_char_boundary(viewport.len() - limit);
+            return viewport.as_bytes()[start..].to_vec();
+        }
+
+        let history = match &mut normal {
+            Some(normal) => normal.screen_mut(),
+            None => self.parser.screen_mut(),
+        };
+        let (rows, cols) = history.size();
+        // Start at home on the reset client. The trailing line feeds push
+        // the last history row out of view before restoring the viewport.
+        let home: &[u8] = if plain_viewport { b"\x1b[H" } else { b"" };
+        let flush = usize::from(rows.get() - 1);
+        let mut budget = (limit - viewport.len()).saturating_sub(flush + home.len());
+        let mut output = VecDeque::new();
+        let mut remaining = lines.min(history.scrollback_len());
+        let mut newest_offset = 0;
+        while remaining > 0 && budget >= 2 {
+            let count = remaining.min(usize::from(rows.get()));
+            history.set_scrollback(newest_offset + count);
+            let mut chunk: Vec<_> = history.rows(0, cols.get()).take(count).collect();
+            while let Some(line) = chunk.pop() {
+                let length = line.len() + 2;
+                if length > budget {
+                    budget = 0;
+                    break;
+                }
+                budget -= length;
+                output.push_front(line);
+            }
+            remaining -= count;
+            newest_offset += count;
+        }
+        history.set_scrollback(0);
+        let mut bytes = Vec::new();
+        if !output.is_empty() {
+            for line in output {
+                bytes.extend_from_slice(line.as_bytes());
+                bytes.extend_from_slice(b"\r\n");
+            }
+            bytes.resize(bytes.len() + flush, b'\n');
+            bytes.extend_from_slice(home);
+        }
+        bytes.extend_from_slice(viewport.as_bytes());
+        bytes
+    }
+}
+
+fn dimensions(size: Size) -> (NonZeroU16, NonZeroU16) {
+    (
+        NonZeroU16::new(size.rows).expect("validated PTY rows"),
+        NonZeroU16::new(size.cols).expect("validated PTY columns"),
+    )
+}
+
+// Track only whether a byte is a legal snapshot cut. vt100 still interprets
+// every complete sequence, including queries, modes and character widths.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    Ground,
+    Utf8(u8),
+    Escape,
+    Intermediate,
+    Csi,
+    String { osc: bool, escaped: bool },
+}
+
+impl Boundary {
+    fn advance(self, byte: u8) -> Self {
+        use Boundary::*;
+        if let Utf8(left) = self {
+            return if (0x80..=0xbf).contains(&byte) {
+                if left == 1 { Ground } else { Utf8(left - 1) }
+            } else {
+                Ground.advance(byte)
+            };
+        }
+        match (self, byte) {
+            (_, 0x18 | 0x1a) => Ground,
+            (String { escaped: true, .. }, b'\\') | (String { osc: true, .. }, 7) => Ground,
+            (String { osc, .. }, 0x1b) => String { osc, escaped: true },
+            (
+                String {
+                    escaped: false,
+                    osc,
+                },
+                _,
+            ) => String {
+                osc,
+                escaped: false,
+            },
+            (_, 0x1b) => Escape,
+            (Ground, 0xc2..=0xdf) => Utf8(1),
+            (Ground, 0xe0..=0xef) => Utf8(2),
+            (Ground, 0xf0..=0xf4) => Utf8(3),
+            (Escape, b'[') => Csi,
+            (Escape, b']') => String {
+                osc: true,
+                escaped: false,
+            },
+            (Escape, b'P' | b'X' | b'^' | b'_') => String {
+                osc: false,
+                escaped: false,
+            },
+            (Escape | Intermediate, 0x20..=0x2f) => Intermediate,
+            (Escape | Intermediate, 0x30..=0x7e) | (Csi, 0x40..=0x7e) => Ground,
+            (String { escaped: true, .. }, _) => Escape.advance(byte),
+            (state, _) => state,
+        }
+    }
+}

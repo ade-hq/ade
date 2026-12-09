@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/projects.schema.json",
+  "title": "ADE core IPC v1: projects family",
+  "description": "project.list, project.register, project.remove, project.ci (section 4.3).",
+  "$defs": {
+    "ci_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.ci" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "ci_run": {
+      "type": "object",
+      "required": ["number", "workflow", "branch", "head_sha", "status", "started_at", "duration_seconds"],
+      "properties": {
+        "number": { "type": "integer", "minimum": 1 },
+        "workflow": { "type": "string" },
+        "branch": { "type": "string" },
+        "head_sha": { "type": "string" },
+        "status": { "enum": ["queued", "running", "passed", "failed", "skipped", "cancelled", "neutral", "unknown"] },
+        "started_at": { "type": "string", "format": "date-time" },
+        "duration_seconds": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "ci_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["state"],
+              "properties": { "state": { "enum": ["loading", "not_github", "connect_github", "unavailable"] } }
+            },
+            {
+              "type": "object",
+              "required": ["state", "runs"],
+              "properties": {
+                "state": { "const": "ready" },
+                "runs": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/ci_run" } }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "project.list" }, "args": { "type": "object", "maxProperties": 0 }, "op_id": false },
+      "unevaluatedProperties": false
+    },
+    "list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["root", "projects"],
+          "properties": {
+            "root": { "$ref": "common.schema.json#/$defs/AbsPath" },
+            "projects": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Project" } }
+          }
+        }
+      }
+    },
+    "register_args": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": { "$ref": "common.schema.json#/$defs/PathArg" },
+        "key": { "$ref": "common.schema.json#/$defs/Slug" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 }
+      },
+      "additionalProperties": false
+    },
+    "register_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "project.register" }, "args": { "$ref": "#/$defs/register_args" } },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "register_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["project", "outcome"],
+          "properties": {
+            "project": { "$ref": "common.schema.json#/$defs/Project" },
+            "outcome": { "enum": ["registered", "restored", "relocated"] }
+          }
+        }
+      }
+    },
+    "remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.remove" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+        }
+      }
+    }
+  }
+}

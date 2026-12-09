@@ -1,0 +1,234 @@
+import { createSignal } from "solid-js";
+import { CoreClient, CoreError } from "./client";
+import type { Args, Result } from "./wire";
+import type { Wire } from "./wire.generated";
+
+type Snapshot = NonNullable<Result<"events.subscribe">["snapshot"]>;
+type Cursor = Wire["cursor"];
+
+function upsert<T>(
+  entities: readonly T[],
+  value: T,
+  key: (item: T) => string,
+): readonly T[] {
+  const index = entities.findIndex((entity) => key(entity) === key(value));
+  if (index === -1) return [...entities, value];
+  const updated = [...entities];
+  updated[index] = value;
+  return updated;
+}
+
+const id = (entity: { id: string }) => entity.id;
+
+type Subscription = {
+  client: CoreClient;
+  sub?: number;
+  cleanup: (() => void)[];
+};
+
+export function createCoreStore(
+  scope: Pick<Args<"events.subscribe">, "topics" | "project_id">,
+) {
+  const [core, setCore] = createSignal<Snapshot["core"]>();
+  const [machineLoad, setMachineLoad] =
+    createSignal<Snapshot["machine_load"]>();
+  const [projects, setProjects] = createSignal<
+    Readonly<NonNullable<Snapshot["projects"]>>
+  >([]);
+  const [worktrees, setWorktrees] = createSignal<
+    Readonly<NonNullable<Snapshot["worktrees"]>>
+  >([]);
+  const [terminals, setTerminals] = createSignal<
+    Readonly<NonNullable<Snapshot["terminals"]>>
+  >([]);
+  const [operations, setOperations] = createSignal<
+    Readonly<NonNullable<Snapshot["operations"]>>
+  >([]);
+  const [lastExit, setLastExit] =
+    createSignal<
+      Extract<Wire["subscriptionEvent"], { name: "terminal.exited" }>["data"]
+    >();
+  const [status, setStatus] = createSignal<
+    "offline" | "syncing" | "live" | "failed"
+  >("offline");
+  const [error, setError] = createSignal<unknown>();
+  const topics = [...scope.topics];
+  const projectId = scope.project_id;
+  let cursor: Cursor | undefined;
+  let current: Subscription | undefined;
+
+  function load(snapshot: Snapshot) {
+    setCore(snapshot.core);
+    setMachineLoad(snapshot.machine_load);
+    setProjects(snapshot.projects ?? []);
+    setWorktrees(snapshot.worktrees ?? []);
+    setTerminals(snapshot.terminals ?? []);
+    setOperations(snapshot.operations ?? []);
+    setLastExit(undefined);
+  }
+
+  function apply(event: Wire["subscriptionEvent"]) {
+    switch (event.name) {
+      case "core.updated":
+        setCore(event.data);
+        break;
+      case "machine.load_updated":
+        setMachineLoad(event.data);
+        break;
+      case "project.added":
+      case "project.updated":
+        setProjects((items) => upsert(items, event.data.project, id));
+        break;
+      case "project.removed":
+        setProjects((items) =>
+          items.filter(({ id }) => id !== event.data.project_id),
+        );
+        break;
+      case "worktree.added":
+      case "worktree.updated":
+        setWorktrees((items) => upsert(items, event.data.worktree, id));
+        break;
+      case "worktree.removed":
+        setWorktrees((items) =>
+          items.filter(({ id }) => id !== event.data.worktree_id),
+        );
+        break;
+      case "terminal.added":
+      case "terminal.updated":
+        setTerminals((items) => upsert(items, event.data.terminal, id));
+        break;
+      case "terminal.removed":
+        setTerminals((items) =>
+          items.filter(({ id }) => id !== event.data.terminal_id),
+        );
+        break;
+      case "terminal.exited":
+        setLastExit(event.data);
+        break;
+      case "operation.updated":
+        setOperations((items) =>
+          upsert(items, event.data.operation, (operation) => operation.op_id),
+        );
+        break;
+    }
+  }
+
+  function unsubscribe(client: CoreClient, sub: number) {
+    void client.request("events.unsubscribe", { sub }).catch(() => undefined);
+  }
+
+  function disconnect() {
+    const subscription = current;
+    current = undefined;
+    if (subscription) {
+      for (const cleanup of subscription.cleanup) cleanup();
+      if (subscription.sub !== undefined)
+        unsubscribe(subscription.client, subscription.sub);
+    }
+    setStatus("offline");
+  }
+
+  async function subscribe(
+    subscription: Subscription,
+    resume?: Cursor,
+  ): Promise<void> {
+    const { client } = subscription;
+    setStatus("syncing");
+    const filter = {
+      topics,
+      ...(projectId === undefined ? {} : { project_id: projectId }),
+    };
+    try {
+      await client.request(
+        "events.subscribe",
+        {
+          ...filter,
+          ...(resume ? { cursor: resume } : { snapshot: true }),
+        },
+        (result) => {
+          if (current !== subscription) {
+            unsubscribe(client, result.sub);
+            return;
+          }
+          const epoch = client.welcome.core.instance_id;
+          if (
+            result.cursor?.epoch !== epoch ||
+            (resume && resume.epoch !== epoch)
+          ) {
+            unsubscribe(client, result.sub);
+            throw new Error(
+              "Subscription cursor epoch does not match the core",
+            );
+          }
+          if (!resume && !result.snapshot)
+            throw new Error("Core did not send a subscription snapshot");
+          // The journal starts after the requested cursor. Its events advance it.
+          cursor = resume ?? result.cursor;
+          subscription.sub = result.sub;
+          if (!resume && result.snapshot) load(result.snapshot);
+          setError(undefined);
+          setStatus("live");
+        },
+      );
+    } catch (problem) {
+      if (current !== subscription) return;
+      if (
+        resume &&
+        problem instanceof CoreError &&
+        problem.code === "cursor_expired"
+      ) {
+        cursor = undefined;
+        await subscribe(subscription);
+        return;
+      }
+      setError(problem);
+      setStatus("failed");
+    }
+  }
+
+  async function connect(client: CoreClient) {
+    disconnect();
+    const subscription: Subscription = { client, cleanup: [] };
+    current = subscription;
+    const epoch = client.welcome.core.instance_id;
+    if (cursor?.epoch !== epoch) cursor = undefined;
+    subscription.cleanup.push(
+      client.onEvent((event) => {
+        if (!("sub" in event) || subscription.sub !== event.sub) return;
+        if (event.name === "events.lagged") {
+          subscription.sub = undefined;
+          cursor = event.data.cursor;
+          void subscribe(subscription, cursor);
+        } else if ("ev" in event && cursor && event.ev > cursor.ev) {
+          apply(event);
+          cursor = { epoch, ev: event.ev };
+        }
+      }),
+      client.onResponse((ev) => {
+        if (subscription.sub !== undefined && cursor && ev > cursor.ev)
+          cursor = { epoch, ev };
+      }),
+      client.onClose(() => {
+        if (current === subscription) {
+          subscription.sub = undefined;
+          disconnect();
+        }
+      }),
+    );
+    if (current === subscription) await subscribe(subscription, cursor);
+  }
+
+  return {
+    core,
+    machineLoad,
+    projects,
+    worktrees,
+    terminals,
+    operations,
+    lastExit,
+    status,
+    error,
+    connect,
+    disconnect,
+  };
+}

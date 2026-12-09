@@ -1,0 +1,180 @@
+import { expect, test } from "@playwright/test";
+
+const labels = {
+  ru: {
+    locale: "ru-RU",
+    overview: "Обзор",
+    duration: "за 3 мин 12 с",
+    settings: "Настройки",
+    palette: "Палитра команд",
+    language: "Язык",
+    menu: "Меню",
+    projects: "Проекты",
+  },
+  en: {
+    locale: "en-US",
+    overview: "Overview",
+    duration: "in 3 min 12 sec",
+    settings: "Settings",
+    palette: "Command palette",
+    language: "Language",
+    menu: "Menu",
+    projects: "Projects",
+  },
+};
+
+for (const language of ["ru", "en"] as const) {
+  const text = labels[language];
+  for (const width of [390, 1440]) {
+    test.describe(`${language} at ${width}px`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+      });
+
+      test("captures the localized overview, command palette and app settings", async ({
+        page,
+      }, info) => {
+        await page.goto("/?project=demo-lotos");
+        await expect(page.locator("html")).toHaveAttribute("lang", language);
+        const tabs = page.getByRole("tablist");
+        await expect(
+          tabs.getByRole("tab", { name: text.overview, exact: true }),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(page.locator(".ov-ci-summary")).toHaveText(text.duration);
+        await page.evaluate(() => document.fonts.ready);
+        const capture = (view: string) =>
+          page.screenshot({
+            path: info.outputPath(
+              `${info.project.name}-${width}-${language}-${view}.png`,
+            ),
+            animations: "disabled",
+            fullPage: true,
+          });
+        await capture("overview");
+
+        await page
+          .getByRole("button", { name: text.palette, exact: true })
+          .click();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        await expect(
+          palette.getByRole("option", { name: text.projects, exact: true }),
+        ).toBeVisible();
+        await capture("commands");
+        await page.keyboard.press("Escape");
+        await expect(palette).toBeHidden();
+
+        if (width === 390)
+          await page
+            .getByRole("button", { name: text.menu, exact: true })
+            .click();
+        await page
+          .getByRole("link", { name: text.settings, exact: true })
+          .click();
+        const select = page.getByRole("combobox", { name: text.language });
+        await expect(select).toHaveValue(language);
+        await capture("settings");
+
+        const other = language === "ru" ? "en" : "ru";
+        await select.selectOption(other);
+        await expect(page.locator("html")).toHaveAttribute("lang", other);
+        await expect(page).toHaveTitle(`${labels[other].settings} | ADE`);
+        await expect(
+          page.getByRole("combobox", { name: labels[other].language }),
+        ).toHaveValue(other);
+        await page.reload();
+        await expect(page.locator("html")).toHaveAttribute("lang", other);
+        await expect(
+          page.getByRole("combobox", { name: labels[other].language }),
+        ).toHaveValue(other);
+      });
+    });
+  }
+}
+
+test.describe("command navigation and saved registries", () => {
+  test.use({ locale: "th-TH", viewport: { width: 1440, height: 900 } });
+
+  test("Ctrl+K runs a filtered existing action with the keyboard", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await page.keyboard.press("Control+K");
+    const input = page.getByRole("combobox", { name: "Search commands" });
+    await expect(input).toBeFocused({ timeout: 2000 });
+    await input.fill("tings");
+    await expect(page.getByRole("option")).toHaveText(["Settings"]);
+    await input.press("Enter");
+    await expect(
+      page.getByRole("dialog", { name: "Command palette" }),
+    ).toBeHidden();
+    await expect(page).toHaveURL(/[?&]section=settings(?:&|$)/);
+    await expect(
+      page.getByRole("heading", { name: "Settings", exact: true }),
+    ).toBeFocused();
+  });
+
+  test("the UI applies saved registry order and ignores missing entries", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "ade.ui.rail.v1",
+        JSON.stringify({
+          order: ["unknown", "settings", "projects"],
+          hidden: ["teams"],
+        }),
+      );
+      localStorage.setItem(
+        "ade.ui.project-tabs.v1",
+        JSON.stringify({
+          order: ["unknown", "tasks", "overview"],
+          hidden: ["ci"],
+        }),
+      );
+      localStorage.setItem(
+        "ade.ui.commands.v1",
+        JSON.stringify({
+          order: ["unknown", "section:settings", "searchProjects"],
+          hidden: ["newProject"],
+        }),
+      );
+    });
+
+    await page.goto("/?project=demo-lotos&tab=ci");
+    await expect(
+      page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
+    ).toHaveText([
+      "Settings",
+      "Projects",
+      "Waiting for you",
+      "Limits",
+      "Usage",
+      "Models",
+    ]);
+    const tabs = page.getByRole("tablist").getByRole("tab");
+    await expect(tabs).toHaveText([
+      "Tasks",
+      "Agents",
+      "Code",
+      "Worktree",
+      "Settings",
+      "Overview",
+    ]);
+    await expect(
+      page.getByRole("tab", { name: "Overview", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    await page.keyboard.press("Control+K");
+    await expect(page.getByRole("option")).toHaveText([
+      "Settings",
+      "Search projects",
+      "Projects",
+      "Waiting for you",
+      "Limits",
+      "Usage",
+      "Models",
+    ]);
+  });
+});

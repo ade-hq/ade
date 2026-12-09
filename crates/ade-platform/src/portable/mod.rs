@@ -1,0 +1,7 @@
+//! Pure algorithms that serve one OS but contain no `cfg`, so their unit tests run on Linux on
+//! every change (contract, section 0).
+
+pub mod env;
+pub mod names;
+pub mod paths;
+pub mod win_cmdline;

@@ -1,0 +1,1115 @@
+//! Reserve terminal holders durably before spawning. End a generation only
+//! after fencing its output and recording the platform's survivor evidence.
+
+use std::{
+    collections::HashSet,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use ade_platform::{
+    CanonicalPath, Containment, Environment, ExitStatus, LaunchSpec, PlatformError, Settled, Stage,
+    StopReport, UnitState,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{
+    ipc::{Receipt, error, internal, not_found, object, operation_view},
+    store::{
+        Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
+        OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
+    },
+    supervisor::{Service, now, project_view},
+    wire::{
+        JsonObject,
+        common::{ErrorCode, Size},
+        events::{StreamEndReason, SubscriptionData},
+        terminals::{
+            CloseArgs, CloseOutcome, CloseResult, CreateArgs, Cwd, EnvEntry, RespawnArgs, Shell,
+            ShellArgs, State, Survivors, TerminalResult,
+        },
+        worktrees,
+    },
+};
+
+use super::{
+    Failure, Manager, Result, Running, Session, Writer, ensure_open, expect_generation, invalid,
+    output::{Mark, Sink},
+    pty_size, store_failure, terminal, wire_failure,
+};
+
+const DEFAULT_SIZE: Size = Size {
+    cols: 100,
+    rows: 30,
+};
+const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
+const RECORD_INTERVAL: Duration = Duration::from_secs(10);
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
+type SharedStore = Arc<Mutex<Store>>;
+
+struct Location {
+    cwd: CanonicalPath,
+    project: Option<String>,
+    worktree: Option<String>,
+    task: Option<String>,
+    common_dir: Option<CanonicalPath>,
+}
+
+struct Start {
+    cwd: Cwd,
+    shell: Option<ShellArgs>,
+    env: Vec<EnvEntry>,
+    target: Target,
+}
+
+enum Target {
+    New { title: Option<String>, size: Size },
+    Respawn { id: String, generation: u64 },
+}
+
+impl Manager {
+    pub(crate) fn create(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &CreateArgs,
+    ) -> Result<JsonObject> {
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: args.cwd.clone(),
+                shell: args.shell.clone(),
+                env: args.env.clone().unwrap_or_default(),
+                target: Target::New {
+                    title: args.title.clone(),
+                    size: args.size.unwrap_or(DEFAULT_SIZE),
+                },
+            },
+        )
+    }
+
+    pub(crate) fn respawn(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &RespawnArgs,
+    ) -> Result<JsonObject> {
+        let row = terminal(&store.lock().expect("store poisoned"), &args.terminal_id)?;
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: Cwd::Path { path: row.cwd },
+                shell: Some(ShellArgs {
+                    program: Some(row.shell.program),
+                    args: Some(row.shell.args),
+                }),
+                env: args.env.clone().unwrap_or_default(),
+                target: Target::Respawn {
+                    id: args.terminal_id.clone(),
+                    generation: args.expect_generation,
+                },
+            },
+        )
+    }
+
+    fn start(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        start: Start,
+    ) -> Result<JsonObject> {
+        let env_names = validate_env(&start.env)?;
+        let (shell, mut spec) = launch_spec(service, start.shell, &start.env)?;
+        let requested = {
+            let store = store.lock().expect("store poisoned");
+            resolve_location(service, &store, &start.cwd)?
+        };
+        let turn = requested
+            .common_dir
+            .as_ref()
+            .map(|dir| service.repositories.enter(dir))
+            .transpose()
+            .map_err(crate::ipc::module_error)?;
+
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let location = resolve_location(service, &store, &start.cwd)?;
+            if location.common_dir != requested.common_dir {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "The terminal checkout changed while waiting",
+                    true,
+                    json!({}),
+                ));
+            }
+            let at = now();
+            let mut row = match start.target {
+                Target::New { title, size } => {
+                    let position = store
+                        .terminals(location.project.as_deref(), false)
+                        .map_err(store_failure)?
+                        .iter()
+                        .filter(|row| row.project_id == location.project)
+                        .map(|row| row.position)
+                        .max()
+                        .map_or(0, |position| position + 1);
+                    TerminalRecord {
+                        id: Uuid::now_v7().to_string(),
+                        project_id: None,
+                        worktree_id: None,
+                        cwd: String::new(),
+                        cwd_canonical: location.cwd.clone(),
+                        shell,
+                        env_names: Vec::new(),
+                        title_user: title,
+                        size,
+                        state: State::Starting,
+                        generation: 1,
+                        position,
+                        created_at: at,
+                        updated_at: at,
+                        closed_at: None,
+                    }
+                }
+                Target::Respawn { ref id, generation } => {
+                    let mut row = terminal(&store, id)?;
+                    check_respawn(&row, generation)?;
+                    row.generation += 1;
+                    row
+                }
+            };
+            row.project_id = location.project;
+            row.worktree_id = location.worktree;
+            row.cwd = location.cwd.as_str().into();
+            row.cwd_canonical = location.cwd;
+            row.env_names = env_names;
+            row.state = State::Starting;
+            row.updated_at = at;
+            (row, location.task)
+        };
+        let (mut row, task) = row;
+        let size = pty_size(row.size)?;
+        let session = self.session(&row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        self.check_stopping()?;
+        let receipt = scoped_receipt(receipt, &row, task);
+        let progress = progress("spawning");
+        let mut generation = GenerationRecord {
+            terminal_id: row.id.clone(),
+            n: row.generation,
+            op_id: Some(receipt.request.op_id),
+            state: GenerationState::Spawning,
+            boot: service.platform.processes.boot_id(),
+            process: None,
+            tree: None,
+            unit_kind: *service.unit_kind.lock().expect("containment kind poisoned"),
+            cwd_canonical: row.cwd_canonical.clone(),
+            core_instance: receipt.request.core_instance.clone(),
+            started_at: now(),
+            ended_at: None,
+            end_reason: None,
+            exit_status: None,
+            forced: None,
+            final_seq: None,
+            survivors: Survivors::None,
+        };
+        {
+            let mut store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            if row.generation > 1 {
+                let latest = terminal(&store, &row.id)?;
+                check_respawn(&latest, row.generation - 1)?;
+                row.title_user = latest.title_user;
+            }
+            if let Some(result) = receipt.admit(
+                &mut store,
+                &progress,
+                &[
+                    Change::PutTerminal(&row),
+                    Change::PutGeneration(&generation),
+                ],
+            )? {
+                return Ok(result);
+            }
+            let view = self.load_view(service, &store, row.clone())?;
+            let event = if row.generation == 1 {
+                SubscriptionData::TerminalAdded { terminal: view }
+            } else {
+                SubscriptionData::TerminalUpdated { terminal: view }
+            };
+            service.hub.publish(event, row.project_id.clone());
+            publish_receipt(service, &store, &receipt)?;
+        }
+        drop(turn);
+
+        let seq = session.ring.next_generation();
+        if row.generation != 1 {
+            session
+                .lock_streams()
+                .mark(seq, Mark::Generation(row.generation));
+        }
+        spec.cwd = row.cwd_canonical.as_path().into();
+        spec.tag = format!("{}:{}", row.id, row.generation);
+        spec.env.set("ADE_TERMINAL_ID", &row.id);
+        spec.env.set("ADE_GENERATION", row.generation.to_string());
+        if let Some(id) = &row.project_id {
+            spec.env.set("ADE_PROJECT_ID", id);
+        }
+        if let Some(id) = &row.worktree_id {
+            spec.env.set("ADE_WORKTREE_ID", id);
+        }
+
+        let child =
+            match service
+                .platform
+                .pty
+                .spawn(&spec, size, Arc::new(Sink(session.ring.clone())))
+            {
+                Ok(child) => child,
+                Err(cause) => {
+                    let mut failure = spawn_failure(cause);
+                    failure.admitted = true;
+                    let at = now();
+                    row.state = State::Exited;
+                    row.updated_at = at;
+                    generation.state = GenerationState::Ended;
+                    generation.end_reason = Some(EndReason::SpawnFailed);
+                    generation.ended_at = Some(at);
+                    generation.final_seq = Some(seq);
+                    let mut store = store.lock().expect("store poisoned");
+                    settle(
+                        &mut store,
+                        &receipt,
+                        &progress,
+                        &Completion::Failed(wire_failure(failure.clone())),
+                        &[
+                            Change::PutTerminal(&row),
+                            Change::PutGeneration(&generation),
+                        ],
+                    )?;
+                    self.publish_updated(service, &store, row)?;
+                    publish_receipt(service, &store, &receipt)?;
+                    return Err(failure);
+                }
+            };
+        generation.process = Some(child.tree.identity().clone());
+        generation.tree = child.tree.record().ok();
+        generation.unit_kind = match child.tree.containment() {
+            Containment::Cgroup { .. } => UnitKind::Cgroup,
+            Containment::Job => UnitKind::Job,
+            Containment::Session { .. } => UnitKind::Session,
+        };
+        {
+            let mut kind = service.unit_kind.lock().expect("containment kind poisoned");
+            if *kind == UnitKind::Unknown {
+                *kind = generation.unit_kind;
+            }
+        }
+        generation.state = GenerationState::Running;
+        let process = Arc::new(Running {
+            generation: row.generation,
+            tag: spec.tag.clone(),
+            tree: Arc::from(child.tree),
+            control: child.control,
+            writer: Writer::start(
+                child.input,
+                service.limits.input_queue_bytes as usize,
+                spec.tag,
+                service.platform.trace.clone(),
+            ),
+            resize: Mutex::new(()),
+        });
+        row.state = State::Running;
+        row.updated_at = now();
+        let result = {
+            let mut store = store.lock().expect("store poisoned");
+            // Rename can run while the shell is spawning.
+            row.title_user = terminal(&store, &row.id)?.title_user;
+            let view = self
+                .view(service, row.clone(), &[generation.clone()])
+                .map_err(store_failure)?;
+            let result = object(TerminalResult { terminal: view });
+            if let Err(cause) = settle(
+                &mut store,
+                &receipt,
+                &progress,
+                &Completion::Succeeded(result.clone()),
+                &[
+                    Change::PutGeneration(&generation),
+                    Change::PutTerminal(&row),
+                ],
+            ) {
+                drop(store);
+                process.writer.stop();
+                let _ = process.control.close(Duration::ZERO);
+                process.control.detach_output();
+                return Err(cause);
+            }
+            *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
+            self.publish_updated(service, &store, row.clone())?;
+            publish_project(service, &store, row.project_id.as_deref());
+            publish_receipt(service, &store, &receipt)?;
+            result
+        };
+        watch(service.clone(), store.clone(), session.clone(), process);
+        Ok(result)
+    }
+
+    pub(crate) fn close(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        receipt: &Receipt,
+        args: &CloseArgs,
+    ) -> Result<JsonObject> {
+        let row = terminal(&store.lock().expect("store poisoned"), &args.terminal_id)?;
+        let session = self.session(&row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let (receipt, row, progress) = {
+            let mut store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let row = terminal(&store, &session.id)?;
+            expect_generation(row.generation, args.expect_generation)?;
+            let receipt = scoped_receipt(receipt, &row, None);
+            let progress = progress("closing");
+            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+                return Ok(result);
+            }
+            publish_receipt(service, &store, &receipt)?;
+            (receipt, row, progress)
+        };
+        let process = session.running();
+        let ended = process.as_ref().map(|process| {
+            let grace = args
+                .grace_ms
+                .map_or(self.grace, |ms| Duration::from_millis(u64::from(ms)));
+            stop_generation(process, grace)
+        });
+        let (generation, outcome) = match ended {
+            Some(end) => {
+                let outcome = if end.stop.forced {
+                    CloseOutcome::Forced
+                } else {
+                    CloseOutcome::Graceful
+                };
+                (Some(end), outcome)
+            }
+            None if row.state == State::Closed => (None, CloseOutcome::AlreadyClosed),
+            None if row.state == State::Exited || row.state == State::Lost => {
+                (None, CloseOutcome::AlreadyExited)
+            }
+            None => (None, CloseOutcome::SpawnFailed),
+        };
+        let final_seq = {
+            let mut streams = session.lock_streams();
+            self.pump(service, &session, &mut streams);
+            session.ring.head()
+        };
+        let mut store = store.lock().expect("store poisoned");
+        let mut row = terminal(&store, &session.id)?;
+        let mut generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        let at = now();
+        let mut changed_generation = None;
+        if let Some(end) = generation
+            && let Some(current) = generations.iter_mut().find(|item| item.n == row.generation)
+        {
+            apply_end(current, end, EndReason::Closed, final_seq, at);
+            let process = process.expect("the stopped generation is still retained");
+            self.remember(&session, current, process);
+            changed_generation = Some(current.clone());
+        }
+        let already_closed = row.state == State::Closed;
+        if !already_closed {
+            row.state = State::Closed;
+            row.updated_at = at;
+            row.closed_at = Some(at);
+        }
+        let mut view = self
+            .view(service, row.clone(), &generations)
+            .map_err(store_failure)?;
+        view.attached = 0;
+        let result = object(CloseResult {
+            terminal: view.clone(),
+            outcome,
+        });
+        let mut changes = vec![Change::PutTerminal(&row)];
+        if let Some(current) = &changed_generation {
+            changes.push(Change::PutGeneration(current));
+        }
+        settle(
+            &mut store,
+            &receipt,
+            &progress,
+            &Completion::Succeeded(result.clone()),
+            &changes,
+        )?;
+        if !already_closed {
+            if changed_generation.is_some() {
+                publish_exit(service, &view, final_seq);
+            }
+            service.hub.publish(
+                SubscriptionData::TerminalRemoved {
+                    terminal_id: row.id.clone(),
+                },
+                row.project_id.clone(),
+            );
+            publish_project(service, &store, row.project_id.as_deref());
+        }
+        publish_receipt(service, &store, &receipt)?;
+        session
+            .lock_streams()
+            .end(&service.hub, StreamEndReason::Closed, final_seq);
+        // Keep the session until the end of this critical section. A request
+        // already holding it sees the closed row and cannot start a generation.
+        self.sessions
+            .lock()
+            .expect("PTY manager poisoned")
+            .remove(&row.id);
+        Ok(result)
+    }
+
+    fn remember(&self, session: &Session, generation: &GenerationRecord, process: Arc<Running>) {
+        if generation.survivors == Survivors::Possible {
+            self.survivors
+                .lock()
+                .expect("PTY survivors poisoned")
+                .insert((session.id.clone(), generation.n), process.tree.clone());
+        }
+        session
+            .running
+            .lock()
+            .expect("PTY generation poisoned")
+            .take();
+    }
+
+    fn finalize(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        reason: EndReason,
+        status: Option<ExitStatus>,
+    ) -> Result<()> {
+        let end = if let Some(status) = status
+            && session.ring.is_closed()
+            && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
+        {
+            process.control.detach_output();
+            process.writer.stop();
+            End {
+                tree: process.tree.record().ok(),
+                stop: StopReport {
+                    root: status,
+                    forced: false,
+                    unit: UnitState::Empty,
+                },
+            }
+        } else {
+            stop_generation(&process, self.grace)
+        };
+        let final_seq = {
+            let mut streams = session.lock_streams();
+            self.pump(service, session, &mut streams);
+            session.ring.head()
+        };
+        let mut store = store.lock().expect("store poisoned");
+        let mut row = terminal(&store, &session.id)?;
+        let mut generation = store
+            .generation(&row.id, process.generation)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        if generation.ended_at.is_some() {
+            return Ok(());
+        }
+        let at = now();
+        apply_end(&mut generation, end, reason, final_seq, at);
+        row.state = if reason == EndReason::CoreStop {
+            State::Lost
+        } else {
+            State::Exited
+        };
+        row.updated_at = at;
+        store
+            .apply(&[
+                Change::PutGeneration(&generation),
+                Change::PutTerminal(&row),
+            ])
+            .map_err(store_failure)?;
+        self.remember(session, &generation, process);
+        let view = self.load_view(service, &store, row)?;
+        service.hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: view.clone(),
+            },
+            view.project_id.clone(),
+        );
+        publish_exit(service, &view, final_seq);
+        publish_project(service, &store, view.project_id.as_deref());
+        Ok(())
+    }
+
+    pub(crate) fn stop_all(&self, service: &Service) {
+        service.trace("terminals.stop");
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        std::thread::scope(|scope| {
+            for session in self.all() {
+                let store = &store;
+                scope.spawn(move || {
+                    let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    if let Some(process) = session.running()
+                        && self
+                            .finalize(service, store, &session, process, EndReason::CoreStop, None)
+                            .is_err()
+                    {
+                        service.trace("terminal.stop_failed");
+                    }
+                    let final_seq = session.ring.head();
+                    session.lock_streams().end(
+                        &service.hub,
+                        StreamEndReason::CoreStopping,
+                        final_seq,
+                    );
+                });
+            }
+        });
+    }
+}
+
+fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, process: Arc<Running>) {
+    tokio::spawn(async move {
+        let mut exit = None;
+        let mut next_record = Instant::now() + RECORD_INTERVAL;
+        let mut published_title = None;
+        let mut next_title = Instant::now();
+        loop {
+            tokio::select! {
+                _ = session.ring.wake.notified() => {}
+                _ = tokio::time::sleep(MONITOR_INTERVAL) => {}
+            }
+            // The resize, survivor and close calls below use a blocking thread.
+            let service = service.clone();
+            let store = store.clone();
+            let session = session.clone();
+            let process = process.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let Some(_fence) = session.lifecycle.try_lock().ok() else {
+                    return Some((exit, next_record, published_title, next_title));
+                };
+                if session
+                    .running()
+                    .is_none_or(|current| current.generation != process.generation)
+                    || service
+                        .pty
+                        .stopping
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return None;
+                }
+                let time = Instant::now();
+                let title = {
+                    let mut streams = session.lock_streams();
+                    service.pty.pump(&service, &session, &mut streams);
+                    streams.screen.title().map(str::to_owned)
+                };
+                if title != published_title && time >= next_title {
+                    let store = store.lock().expect("store poisoned");
+                    if let Ok(row) = terminal(&store, &session.id) {
+                        let _ = service.pty.publish_updated(&service, &store, row);
+                    }
+                    published_title = title;
+                    next_title = time + Duration::from_millis(250);
+                }
+                if let Ok(_resize) = process.resize.try_lock() {
+                    apply_settlements(&service, &store, &session, &process);
+                }
+                if time >= next_record {
+                    refresh_record(&store, &session, &process);
+                    next_record = time + RECORD_INTERVAL;
+                }
+                if exit.is_none()
+                    && let Ok(Some(status)) = process.tree.try_wait()
+                {
+                    exit = Some((time + EXIT_DRAIN, status));
+                }
+                if process.writer.unsettled()
+                    || exit
+                        .as_ref()
+                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
+                {
+                    let status = exit.map(|(_, status)| status);
+                    if service
+                        .pty
+                        .finalize(
+                            &service,
+                            &store,
+                            &session,
+                            process,
+                            EndReason::Exited,
+                            status,
+                        )
+                        .is_err()
+                    {
+                        service.trace("terminal.finalize_failed");
+                    }
+                    return None;
+                }
+                Some((exit, next_record, published_title, next_title))
+            })
+            .await;
+            let Ok(Some(next)) = result else { break };
+            (exit, next_record, published_title, next_title) = next;
+        }
+    });
+}
+
+fn apply_settlements(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: &Running,
+) {
+    for result in session.ring.take_settled() {
+        match result {
+            Settled::Resize {
+                size,
+                applied: true,
+            } => {
+                let size = Size {
+                    cols: size.cols(),
+                    rows: size.rows(),
+                };
+                // A later synchronous resize can already have superseded this one.
+                if process.control.size().cols() == size.cols
+                    && process.control.size().rows() == size.rows
+                {
+                    let _ =
+                        service
+                            .pty
+                            .apply_size(service, store, session, process.generation, size);
+                }
+            }
+            Settled::Input { written, len } => {
+                let tag = json!({"terminal": process.tag, "written": written, "len": len});
+                service
+                    .platform
+                    .trace
+                    .emit(&tag.to_string(), None, Stage::Core("input.settled"));
+            }
+            Settled::Resize { applied: false, .. } => {}
+        }
+    }
+}
+
+fn refresh_record(store: &Mutex<Store>, session: &Session, process: &Running) {
+    let Ok(tree) = process.tree.record() else {
+        return;
+    };
+    let mut store = store.lock().expect("store poisoned");
+    if let Ok(Some(mut generation)) = store.generation(&session.id, process.generation)
+        && generation.ended_at.is_none()
+    {
+        generation.tree = Some(tree);
+        let _ = store.apply(&[Change::PutGeneration(&generation)]);
+    }
+}
+
+struct End {
+    stop: StopReport,
+    tree: Option<ade_platform::RecordedTree>,
+}
+
+fn stop_generation(process: &Running, grace: Duration) -> End {
+    // Capture live members before close can empty the unit.
+    let tree = process.tree.record().ok();
+    process.writer.stop();
+    let stop = process.control.close(grace).unwrap_or_else(|_| StopReport {
+        root: process
+            .tree
+            .try_wait()
+            .ok()
+            .flatten()
+            .unwrap_or(ExitStatus::Unknown),
+        forced: true,
+        unit: UnitState::Unknown {
+            reason: "close failed",
+        },
+    });
+    process.control.detach_output();
+    End { stop, tree }
+}
+
+fn apply_end(
+    generation: &mut GenerationRecord,
+    end: End,
+    reason: EndReason,
+    final_seq: u64,
+    at: i64,
+) {
+    generation.state = GenerationState::Ended;
+    generation.ended_at = Some(at);
+    generation.end_reason = Some(reason);
+    generation.exit_status = Some(end.stop.root);
+    generation.forced = Some(end.stop.forced);
+    generation.final_seq = Some(final_seq);
+    generation.tree = end.tree.or_else(|| generation.tree.take());
+    generation.survivors = if end.stop.unit.proves_empty() {
+        Survivors::None
+    } else {
+        Survivors::Possible
+    };
+}
+
+fn publish_exit(service: &Service, terminal: &crate::wire::terminals::Terminal, final_seq: u64) {
+    if let Some(exit) = terminal.exit.clone() {
+        service.hub.publish(
+            SubscriptionData::TerminalExited {
+                terminal_id: terminal.id.clone(),
+                generation: terminal.generation,
+                exit,
+                final_seq,
+            },
+            terminal.project_id.clone(),
+        );
+    }
+}
+
+fn publish_project(service: &Service, store: &Store, project: Option<&str>) {
+    if let Some(id) = project
+        && let Ok(Some(row)) = store.project(id)
+        && row.removed_at.is_none()
+        && let Ok(project) = project_view(service, store, row)
+    {
+        service
+            .hub
+            .publish(SubscriptionData::ProjectUpdated { project }, None);
+    }
+}
+
+fn scoped_receipt(receipt: &Receipt, row: &TerminalRecord, task: Option<String>) -> Receipt {
+    let mut request = receipt.request.clone();
+    request.target = Some(OperationTarget {
+        kind: "terminal".into(),
+        id: row.id.clone(),
+    });
+    request.scope = OperationScope {
+        project_id: row.project_id.clone(),
+        task,
+        terminal_id: Some(row.id.clone()),
+        generation: Some(row.generation),
+    };
+    Receipt { request }
+}
+
+fn progress(phase: &str) -> OperationProgress {
+    OperationProgress {
+        phase: Some(phase.into()),
+        plan: None,
+        trees: Vec::new(),
+        unit_kind: None,
+        survivors: Survivors::None,
+    }
+}
+
+fn settle(
+    store: &mut Store,
+    receipt: &Receipt,
+    progress: &OperationProgress,
+    result: &Completion,
+    changes: &[Change<'_>],
+) -> Result<()> {
+    store
+        .update_operation(
+            receipt.request.op_id,
+            progress,
+            Some(result),
+            now(),
+            changes,
+        )
+        .map_err(store_failure)
+}
+
+fn publish_receipt(service: &Service, store: &Store, receipt: &Receipt) -> Result<()> {
+    if let OperationLookup::Found(record) = store
+        .operation(receipt.request.op_id, now())
+        .map_err(store_failure)?
+        && let Some(operation) = operation_view(*record)
+    {
+        service
+            .hub
+            .publish(SubscriptionData::OperationUpdated { operation }, None);
+    }
+    Ok(())
+}
+
+fn check_respawn(row: &TerminalRecord, generation: u64) -> Result<()> {
+    expect_generation(row.generation, Some(generation))?;
+    ensure_open(row)?;
+    if matches!(row.state, State::Running | State::Starting) {
+        return Err(error(
+            ErrorCode::TerminalRunning,
+            "The terminal is still running",
+            false,
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Location> {
+    let paths = service.platform.paths.as_ref();
+    let specific = match cwd {
+        Cwd::Worktree { worktree_id } => Some(
+            store
+                .worktree(worktree_id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("worktree", worktree_id))?,
+        ),
+        _ => None,
+    };
+    let path = match cwd {
+        Cwd::Worktree { .. } => {
+            let tree = specific.as_ref().expect("worktree already selected");
+            tree.canonical_path
+                .as_ref()
+                .map(|path| path.as_path().to_owned())
+                .ok_or_else(|| cwd_invalid(&tree.path))?
+        }
+        Cwd::Project { project_id } => store
+            .project(project_id)
+            .map_err(store_failure)?
+            .filter(|project| project.removed_at.is_none())
+            .ok_or_else(|| not_found("project", project_id))?
+            .canonical_path
+            .as_path()
+            .to_owned(),
+        Cwd::Path { path } => PathBuf::from(path),
+    };
+    let canonical = paths.canonicalize(&path).map_err(|cause| match cause {
+        PlatformError::UnsupportedPath { reason } => error(
+            ErrorCode::PathUnsupported,
+            "Unsupported terminal directory",
+            false,
+            json!({"reason": reason.wire_reason()}),
+        ),
+        PlatformError::PathTooLong { len, max } => error(
+            ErrorCode::PathTooLong,
+            "Terminal directory path is too long",
+            false,
+            json!({"len": len, "max": max}),
+        ),
+        _ => cwd_invalid(&path.to_string_lossy()),
+    })?;
+    if !canonical.as_path().is_dir() {
+        return Err(cwd_invalid(canonical.as_str()));
+    }
+    let mut location = Location {
+        cwd: canonical,
+        project: None,
+        worktree: None,
+        task: None,
+        common_dir: None,
+    };
+    let mut specificity = 0;
+    for project in store.projects(false).map_err(store_failure)? {
+        if specific
+            .as_ref()
+            .is_some_and(|tree| tree.project_id != project.id)
+            || matches!(cwd, Cwd::Project { project_id } if *project_id != project.id)
+        {
+            continue;
+        }
+        if location.project.is_none() && paths.is_within(&project.canonical_path, &location.cwd) {
+            location.project = Some(project.id.clone());
+            location.common_dir = Some(project.common_dir.clone());
+        }
+        for tree in store.worktrees(&project.id).map_err(store_failure)? {
+            if specific
+                .as_ref()
+                .is_some_and(|selected| selected.id != tree.id)
+            {
+                continue;
+            }
+            let Some(path) = &tree.canonical_path else {
+                continue;
+            };
+            let length = path.as_str().len();
+            if length > specificity && paths.is_within(path, &location.cwd) {
+                specificity = length;
+                location.project = Some(project.id.clone());
+                location.common_dir = Some(project.common_dir.clone());
+                location.worktree = Some(tree.id);
+                location.task = tree.task;
+            }
+        }
+    }
+    if let Some(tree) = &specific
+        && location.worktree.as_ref() != Some(&tree.id)
+    {
+        return Err(cwd_invalid(&tree.path));
+    }
+    if let Some(id) = &location.worktree
+        && store
+            .worktree(id)
+            .map_err(store_failure)?
+            .is_none_or(|tree| tree.state != worktrees::State::Ready)
+    {
+        return Err(error(
+            ErrorCode::Conflict,
+            "The terminal worktree is not ready",
+            false,
+            json!({"worktree_id": id}),
+        ));
+    }
+    Ok(location)
+}
+
+fn cwd_invalid(path: &str) -> Failure {
+    error(
+        ErrorCode::CwdInvalid,
+        "The terminal directory does not exist",
+        false,
+        json!({"path": path}),
+    )
+}
+
+fn validate_env(env: &[EnvEntry]) -> Result<Vec<String>> {
+    let mut names = HashSet::new();
+    for entry in env {
+        if Environment::is_reserved(OsStr::new(&entry.name))
+            || entry.value.contains('\0')
+            || !names.insert(entry.name.to_ascii_lowercase())
+        {
+            return Err(invalid("/args/env"));
+        }
+    }
+    Ok(env.iter().map(|entry| entry.name.clone()).collect())
+}
+
+fn launch_spec(
+    service: &Service,
+    shell: Option<ShellArgs>,
+    overrides: &[EnvEntry],
+) -> Result<(Shell, LaunchSpec)> {
+    let shells = service.platform.shells.as_ref();
+    let mut env = shells
+        .base_environment(false)
+        .map_err(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "The shell environment is unavailable",
+                true,
+                json!({"dependency": "shell"}),
+            )
+        })?
+        .env;
+    let (program, args) = if let Some(shell) = shell
+        && let Some(program) = shell.program
+    {
+        let path = shells
+            .resolve_program(OsStr::new(&program), &env)
+            .map_err(|_| {
+                error(
+                    ErrorCode::ShellNotFound,
+                    "The shell was not found",
+                    false,
+                    json!({"program": program}),
+                )
+            })?;
+        (
+            path,
+            shell
+                .args
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        let default = shells.default_shell().map_err(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "The default shell is unavailable",
+                true,
+                json!({"dependency": "shell"}),
+            )
+        })?;
+        (default.program, default.args)
+    };
+    if !Path::new(&program).is_absolute() {
+        return Err(error(
+            ErrorCode::ShellNotFound,
+            "The shell path is invalid",
+            false,
+            json!({"program": program}),
+        ));
+    }
+    env.set("TERM", "xterm-256color");
+    env.set("COLORTERM", "truecolor");
+    env.set("TERM_PROGRAM", "ADE");
+    for name in [
+        "ADE_TERMINAL_ID",
+        "ADE_GENERATION",
+        "ADE_PROJECT_ID",
+        "ADE_WORKTREE_ID",
+    ] {
+        env.remove(OsStr::new(name));
+    }
+    for entry in overrides {
+        env.set(&entry.name, &entry.value);
+    }
+    let shell = Shell {
+        program: program.to_string_lossy().into_owned(),
+        args: args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+    };
+    Ok((
+        shell,
+        LaunchSpec {
+            program,
+            args,
+            cwd: PathBuf::new(),
+            env,
+            tag: String::new(),
+            sandbox: None,
+        },
+    ))
+}
+
+fn spawn_failure(cause: PlatformError) -> Failure {
+    match cause {
+        PlatformError::Timeout { after, .. } => error(
+            ErrorCode::Timeout,
+            "Terminal start timed out",
+            true,
+            json!({"what": "spawn", "after_ms": after.as_millis()}),
+        ),
+        cause => error(
+            ErrorCode::SpawnFailed,
+            "The terminal could not start",
+            false,
+            json!({"platform_code": cause.code()}),
+        ),
+    }
+}

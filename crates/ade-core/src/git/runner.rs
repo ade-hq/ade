@@ -1,0 +1,438 @@
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::time::{Duration, Instant};
+
+use ade_platform::{
+    Containment, Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, ProcessTree, Signal,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::store::UnitKind;
+use crate::wire::common::{Error, GitInfo};
+
+use super::{error, internal};
+
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+const STOP_GRACE: Duration = Duration::from_secs(2);
+const STDERR_BYTES: usize = 64 * 1024;
+const STDERR_TAIL_BYTES: usize = 2 * 1024;
+const STDOUT_BYTES: usize = 32 * 1024 * 1024;
+/// Config hooks (`hook.<name>.event`) run whatever `core.hooksPath` says, so each
+/// event the core's commands trigger is switched off (§4.4.3). The list comes from
+/// the ADE-10n probe (2026-12-09, Git 2.56.1): every command the core runs, with a
+/// config hook on each githooks(5) event. Probe again when adding a Git command.
+const CONFIG_HOOKS_OFF: [&str; 3] = [
+    "hook.post-checkout.enabled=false",
+    "hook.post-index-change.enabled=false",
+    "hook.reference-transaction.enabled=false",
+];
+
+/// Git executable resolution and supervised command state (§4.4.3).
+pub struct GitRunner {
+    pub(super) platform: Arc<Platform>,
+    unit_kind: Arc<Mutex<UnitKind>>,
+    command: RwLock<Option<GitCommand>>,
+    pending: Mutex<HashMap<String, Arc<dyn ProcessTree>>>,
+    pub(super) read_timeout: Duration,
+}
+
+#[derive(Clone)]
+struct GitCommand {
+    program: PathBuf,
+    environment: Environment,
+}
+
+impl GitRunner {
+    /// Use the core-wide containment kind, initially `UnitKind::Unknown` (§4.5.10).
+    pub fn new(platform: Arc<Platform>, unit_kind: Arc<Mutex<UnitKind>>) -> Self {
+        Self {
+            platform,
+            unit_kind,
+            command: RwLock::new(None),
+            pending: Mutex::new(HashMap::new()),
+            read_timeout: READ_TIMEOUT,
+        }
+    }
+
+    pub(super) fn unit_kind(&self) -> Result<UnitKind, Error> {
+        self.unit_kind
+            .lock()
+            .map(|kind| *kind)
+            .map_err(|_| internal())
+    }
+
+    pub(super) fn live_tree_ended(&self, tag: &str) -> Result<Option<bool>, Error> {
+        let tree = self
+            .pending
+            .lock()
+            .map_err(|_| internal())?
+            .get(tag)
+            .cloned();
+        let Some(tree) = tree else {
+            return Ok(None);
+        };
+        let ended = tree.unit().is_ok_and(|state| state.proves_empty());
+        Ok(Some(ended))
+    }
+
+    pub(super) fn release_tree(&self, tag: &str) -> Result<(), Error> {
+        let tree = self.pending.lock().map_err(|_| internal())?.remove(tag);
+        drop(tree);
+        Ok(())
+    }
+
+    pub(super) fn mutate(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        tag: String,
+        record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
+    ) -> CommandResult {
+        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record))
+    }
+
+    fn execute<F>(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        tag: String,
+        timeout: Duration,
+        record: Option<F>,
+    ) -> CommandResult
+    where
+        F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
+    {
+        let write = record.is_some();
+        let deadline = Instant::now() + timeout;
+        let started = self.spawn(cwd, args, &tag, write);
+        let (mut child, deadline) = match started {
+            Ok(child) => (child, deadline),
+            Err(failure) => {
+                return CommandResult {
+                    result: Err(failure),
+                    possible: false,
+                };
+            }
+        };
+
+        let kind = match child.tree.containment() {
+            Containment::Cgroup { .. } => UnitKind::Cgroup,
+            Containment::Job => UnitKind::Job,
+            Containment::Session { .. } => UnitKind::Session,
+        };
+        let result = self
+            .unit_kind
+            .lock()
+            .map_err(|_| internal())
+            .map(|mut current| {
+                if *current == UnitKind::Unknown {
+                    *current = kind;
+                }
+            })
+            .and_then(|()| {
+                if let Some(record) = record {
+                    record(child.tree.as_ref())?;
+                }
+                let stdout = read_pipe(child.stdout.take(), STDOUT_BYTES, false)?;
+                let stderr = read_pipe(child.stderr.take(), STDERR_BYTES, true)?;
+                let status = child
+                    .tree
+                    .wait(remaining(deadline))
+                    .map_err(|_| git_failure("Git wait failed"))?
+                    .ok_or_else(|| git_timeout(timeout))?;
+                let stdout = receive(stdout, deadline, timeout)?;
+                let stderr = receive(stderr, deadline, timeout)?;
+                Ok(GitOutput {
+                    status,
+                    stdout,
+                    stderr_tail: sanitize_stderr(&stderr, self.platform.paths.home()),
+                })
+            });
+
+        let possible = match &result {
+            Ok(output) if output.exit_code() == Some(0) => false,
+            Ok(_) => !child.tree.unit().is_ok_and(|state| state.proves_empty()),
+            Err(_) => !child
+                .tree
+                .stop(Signal::Terminate, STOP_GRACE)
+                .is_ok_and(|report| report.unit.proves_empty()),
+        };
+        if possible
+            && write
+            && let Ok(mut pending) = self.pending.lock()
+        {
+            pending.insert(tag, Arc::from(child.tree));
+        }
+        CommandResult { result, possible }
+    }
+
+    fn spawn(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        tag: &str,
+        write: bool,
+    ) -> Result<ade_platform::PipedChild, Error> {
+        let command = self
+            .command
+            .read()
+            .map_err(|_| internal())?
+            .clone()
+            .ok_or_else(|| {
+                error(
+                    "unavailable",
+                    "Git is unavailable",
+                    json!({"dependency": "git"}),
+                )
+            })?;
+        let hooks = self
+            .platform
+            .paths
+            .empty_dir()
+            .map_err(super::platform_error)?;
+        let mut hooks_arg = OsString::from("core.hooksPath=");
+        hooks_arg.push(hooks);
+        let git_args = [
+            "-c".into(),
+            hooks_arg,
+            "-c".into(),
+            "core.fsmonitor=false".into(),
+            "-c".into(),
+            "submodule.recurse=false".into(),
+            "-c".into(),
+            "core.longpaths=true".into(),
+        ]
+        .into_iter()
+        .chain(
+            CONFIG_HOOKS_OFF
+                .into_iter()
+                .flat_map(|setting| ["-c".into(), setting.into()]),
+        )
+        .chain(args.iter().cloned())
+        .collect();
+        let mut env = command.environment;
+        env.set("LC_ALL", "C.UTF-8");
+        env.remove(std::ffi::OsStr::new("LANGUAGE"));
+        env.set("GIT_TERMINAL_PROMPT", "0");
+        if !write {
+            env.set("GIT_OPTIONAL_LOCKS", "0");
+        }
+        self.platform
+            .processes
+            .spawn_piped(
+                &LaunchSpec {
+                    program: command.program,
+                    args: git_args,
+                    cwd: cwd.to_owned(),
+                    env,
+                    tag: tag.into(),
+                    sandbox: None,
+                },
+                PipedStdio {
+                    stdin: false,
+                    stdout: true,
+                    stderr: true,
+                },
+            )
+            .map_err(|failure| match failure {
+                ade_platform::PlatformError::Timeout { .. } => {
+                    git_timeout(ade_platform::SUPERVISOR_BOUND)
+                }
+                _ => git_failure("Git could not be started"),
+            })
+    }
+}
+
+/// A completed Git read (§4.4.3). Callers interpret command-specific exit codes.
+/// Only the sanitized stderr tail is exposed.
+pub struct GitOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr_tail: String,
+}
+
+impl std::fmt::Debug for GitOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GitOutput")
+            .field("status", &self.status)
+            .field("stdout_bytes", &self.stdout.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GitOutput {
+    pub(crate) fn exit_code(&self) -> Option<i64> {
+        match self.status {
+            ExitStatus::UnixCode { code } => Some(i64::from(code)),
+            ExitStatus::WindowsCode { code } => Some(i64::from(code)),
+            ExitStatus::UnixSignal { signal, .. } => Some(128 + i64::from(signal)),
+            ExitStatus::Unknown => None,
+        }
+    }
+
+    pub(super) fn checked(self) -> Result<Vec<u8>, Error> {
+        if self.exit_code() == Some(0) {
+            Ok(self.stdout)
+        } else {
+            Err(error(
+                "git_failed",
+                "Git exited unsuccessfully",
+                json!({
+                    "exit_code": self.exit_code().unwrap_or(-1),
+                    "stderr_tail": self.stderr_tail,
+                }),
+            ))
+        }
+    }
+}
+
+pub(super) struct CommandResult {
+    pub result: Result<GitOutput, Error>,
+    pub possible: bool,
+}
+
+/// Install and probe the Git executable resolved by the caller with `Shells`
+/// at start-up and on environment reload (§4.2, §4.4.3). `None` means unavailable.
+pub fn refresh_git(
+    runner: &GitRunner,
+    cwd: &Path,
+    program: Option<PathBuf>,
+    environment: Environment,
+) -> Result<GitInfo, Error> {
+    let available = program.is_some();
+    *runner.command.write().map_err(|_| internal())? = program.map(|program| GitCommand {
+        program,
+        environment,
+    });
+    let version = if available {
+        let output = run_git_read(runner, cwd, &["--version".into()])?.checked()?;
+        Some(String::from_utf8_lossy(&output).trim().to_owned())
+    } else {
+        None
+    };
+    Ok(GitInfo { available, version })
+}
+
+/// Run a read-only Git command, including registration's `rev-parse` (§4.3, §4.4.3).
+/// Receives only core-selected commands and structured arguments.
+pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result<GitOutput, Error> {
+    runner
+        .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+            cwd,
+            args,
+            format!("git:read:{}", Uuid::now_v7()),
+            runner.read_timeout,
+            None,
+        )
+        .result
+}
+
+fn git_timeout(timeout: Duration) -> Error {
+    error(
+        "timeout",
+        "Git timed out",
+        json!({"what": "git", "after_ms": timeout.as_millis() as u64}),
+    )
+}
+
+pub(super) fn git_failure(message: &str) -> Error {
+    error(
+        "git_failed",
+        message,
+        json!({"exit_code": -1, "stderr_tail": ""}),
+    )
+}
+
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+fn read_pipe(
+    stream: Option<Box<dyn Read + Send>>,
+    capacity: usize,
+    tail: bool,
+) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
+    let mut stream = stream.ok_or_else(|| git_failure("Git pipe is missing"))?;
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("ade-git-pipe".into())
+        .spawn(move || {
+            let _ = send.send(drain(&mut stream, capacity, tail));
+        })
+        .map_err(|_| git_failure("Git pipe reader could not be started"))?;
+    Ok(receive)
+}
+
+fn drain(stream: &mut dyn Read, capacity: usize, tail: bool) -> io::Result<Vec<u8>> {
+    let mut buffer = [0; 8192];
+    let mut bytes = VecDeque::new();
+    loop {
+        let count = match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(failure) if failure.kind() == io::ErrorKind::Interrupted => continue,
+            Err(failure) => return Err(failure),
+        };
+        if count > capacity - bytes.len() {
+            if !tail {
+                return Err(io::Error::other("Git stdout limit exceeded"));
+            }
+            bytes.drain(..count - (capacity - bytes.len()));
+        }
+        bytes.extend(&buffer[..count]);
+    }
+    Ok(bytes.into())
+}
+
+fn receive(
+    receiver: mpsc::Receiver<io::Result<Vec<u8>>>,
+    deadline: Instant,
+    timeout: Duration,
+) -> Result<Vec<u8>, Error> {
+    match receiver.recv_timeout(remaining(deadline)) {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(git_failure("Git output could not be read"))
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(git_timeout(timeout)),
+    }
+}
+
+fn sanitize_stderr(bytes: &[u8], home: &Path) -> String {
+    let decoded = String::from_utf8_lossy(bytes);
+    let mut cleaned = String::new();
+    let mut rest = decoded.as_ref();
+    while let Some(scheme) = rest.find("://") {
+        let (prefix, authority) = rest.split_at(scheme + 3);
+        cleaned.push_str(prefix);
+        let authority_end = authority
+            .find(|character: char| {
+                matches!(character, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+                    || character.is_whitespace()
+            })
+            .unwrap_or(authority.len());
+        let (host, remainder) = authority.split_at(authority_end);
+        if let Some((_, host)) = host.rsplit_once('@') {
+            cleaned.push_str("***@");
+            cleaned.push_str(host);
+        } else {
+            cleaned.push_str(host);
+        }
+        rest = remainder;
+    }
+    cleaned.push_str(rest);
+    if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
+        cleaned = cleaned.replace(home, "~");
+    }
+    let mut start = cleaned.len().saturating_sub(STDERR_TAIL_BYTES);
+    while !cleaned.is_char_boundary(start) {
+        start += 1;
+    }
+    cleaned[start..].to_owned()
+}

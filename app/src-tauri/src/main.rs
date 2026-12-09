@@ -1,0 +1,82 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bridge;
+// Like ade-core's test-loopback: the e2e harness never reaches a release build.
+#[cfg(all(feature = "e2e", not(debug_assertions)))]
+compile_error!("the e2e feature cannot be enabled in a release build");
+
+#[cfg(feature = "e2e")]
+mod e2e;
+mod frames;
+mod repositories;
+mod upgrade;
+
+use ade_platform::PlatformConfig;
+use tauri::{Manager, WindowEvent};
+
+use bridge::Bridge;
+
+#[tauri::command]
+fn ui_ready(app: tauri::AppHandle, webview: tauri::Webview) {
+    if std::env::var("ADE_SMOKE_TEST").as_deref() == Ok("1") {
+        println!("ADE_UI_READY");
+        app.exit(0);
+        return;
+    }
+    #[cfg(feature = "e2e")]
+    e2e::start(&webview);
+    #[cfg(not(feature = "e2e"))]
+    let _ = webview;
+}
+
+#[cfg(not(feature = "e2e"))]
+fn platform_config() -> PlatformConfig {
+    PlatformConfig::default()
+}
+
+#[cfg(feature = "e2e")]
+fn platform_config() -> PlatformConfig {
+    e2e::platform_config()
+}
+
+#[cfg(not(feature = "e2e"))]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        ui_ready,
+        bridge::core_open,
+        bridge::core_send,
+        bridge::core_close,
+        upgrade::core_restart,
+        upgrade::desktop_build,
+        repositories::list_repositories,
+    ]
+}
+
+#[cfg(feature = "e2e")]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        ui_ready,
+        bridge::core_open,
+        bridge::core_send,
+        bridge::core_close,
+        // No core_restart: an e2e window never stops the script's test core.
+        upgrade::desktop_build,
+        repositories::list_repositories,
+        e2e::e2e_log,
+        e2e::e2e_finish,
+        e2e::e2e_shot,
+    ]
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Bridge::new(platform_config()))
+        .invoke_handler(handlers())
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<Bridge>().close_label(window.label());
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("start ADE");
+}

@@ -1,0 +1,818 @@
+//! Owns the service lifetime, one store connection, and the recovery/shutdown order.
+
+#[cfg(test)]
+mod dispatch_tests;
+mod machine;
+mod recovery;
+mod views;
+
+use std::{
+    ffi::OsStr,
+    fmt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+
+use ade_platform::{
+    CanonicalPath, EnvSource, InstanceGuard, InstancePhase, IpcListener, Platform, PlatformError,
+    SHUTDOWN_BUDGET, Stage,
+};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Value, json};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::{
+    events::Hub,
+    git::{self, GitContext, GitRunner, RepositoryQueue},
+    ipc::{self, Authentication, Decoder, Local, connection},
+    pty::Manager,
+    store::{Store, StoreError, UnitKind},
+    wire::{
+        common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
+        events::{CoreData, SubscriptionData},
+        session::Limits,
+    },
+};
+
+pub(crate) use recovery::{check_trees, survivor_evidence};
+pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
+
+const REQUEST_DRAIN: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub struct Options {
+    #[cfg(feature = "test-loopback")]
+    pub loopback: Option<LoopbackOptions>,
+}
+
+#[cfg(feature = "test-loopback")]
+pub struct LoopbackOptions {
+    pub test_root: PathBuf,
+    pub port_file: PathBuf,
+    pub origin: String,
+}
+
+#[derive(Debug)]
+pub struct StartError {
+    status: u8,
+    body: Value,
+}
+
+impl StartError {
+    fn new(status: u8, body: Value) -> Self {
+        Self { status, body }
+    }
+
+    pub fn exit_status(&self) -> u8 {
+        self.status
+    }
+
+    pub fn platform(error: PlatformError) -> Self {
+        match error {
+            PlatformError::AlreadyRunning { pid, endpoint } => Self::new(
+                3,
+                json!({"error": "already_running", "pid": pid, "endpoint": endpoint.raw()}),
+            ),
+            PlatformError::RuntimeDirUnavailable { .. } | PlatformError::PathTooLong { .. } => {
+                Self::new(
+                    4,
+                    json!({"error": "runtime_dir_unavailable", "detail": error.to_string()}),
+                )
+            }
+            PlatformError::Unsupported { .. } => Self::new(
+                1,
+                json!({"error": "unsupported", "detail": error.to_string()}),
+            ),
+            _ => Self::internal(),
+        }
+    }
+
+    fn internal() -> Self {
+        Self::new(1, json!({"error": "internal", "incident": Uuid::now_v7()}))
+    }
+
+    fn endpoint(error: impl fmt::Display) -> Self {
+        Self::new(
+            4,
+            json!({"error": "endpoint_unavailable", "detail": error.to_string()}),
+        )
+    }
+
+    fn stop_timeout() -> Self {
+        Self::new(1, json!({"error": "stop_timeout"}))
+    }
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.body.fmt(formatter)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+pub(crate) struct Service {
+    pub(crate) platform: Arc<Platform>,
+    pub(crate) decoder: Decoder,
+    pub(crate) hub: Hub,
+    pub(crate) limits: Limits,
+    // The slot controls the connection's lifetime. Modules share the inner
+    // mutex and acquire it only for their store transactions.
+    pub(crate) store: RwLock<Option<Arc<Mutex<Store>>>>,
+    // Dispatchers share read permits. The supervisor drains them after setting Stopping.
+    pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) projects_root: CanonicalPath,
+    pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
+    pub(crate) ci: crate::ci::Cache,
+    git: GitRunner,
+    pub(crate) repositories: RepositoryQueue,
+    pub(crate) pty: Manager,
+    pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
+    environment_reload: Mutex<()>,
+    state: Mutex<CoreData>,
+    // A blocking task can outlive the stop deadline. Keep the instance locked
+    // until every task using its store has dropped the service.
+    guard: InstanceGuard,
+}
+
+impl Service {
+    fn new(
+        platform: Platform,
+        guard: InstanceGuard,
+        projects_root: CanonicalPath,
+        limits: Limits,
+        pty: Manager,
+    ) -> Result<Self, StartError> {
+        let platform = Arc::new(platform);
+        let unit_kind = Arc::new(Mutex::new(UnitKind::Unknown));
+        let git = GitRunner::new(platform.clone(), unit_kind.clone());
+        let instance_id = Uuid::now_v7().to_string();
+        let state = CoreData {
+            core: CoreInfo {
+                version: env!("CARGO_PKG_VERSION").into(),
+                instance_id: instance_id.clone(),
+                installation_id: None,
+                build: Some(ade_platform::build_id().into()),
+                boot: platform.processes.boot_id().as_str().into(),
+                state: CoreState::Starting,
+                started_at: timestamp(now()),
+            },
+            store: StoreInfo {
+                state: StoreState::Opening,
+                schema_version: None,
+                path: platform
+                    .paths
+                    .dirs()
+                    .state
+                    .join("ade.sqlite3")
+                    .to_string_lossy()
+                    .into_owned(),
+                last_backup: None,
+                last_backup_missing: false,
+            },
+            environment: EnvInfo {
+                source: EnvironmentSource::Inherited,
+                warning: None,
+                read_at: timestamp(now()),
+            },
+            git: GitInfo {
+                available: false,
+                version: None,
+            },
+        };
+        let decoder = Decoder::new().map_err(|_| StartError::internal())?;
+        Ok(Self {
+            platform,
+            decoder,
+            hub: Hub::new(instance_id, limits.clone()),
+            limits,
+            store: RwLock::new(None),
+            active_requests: Arc::default(),
+            projects_root,
+            machine_load: Mutex::default(),
+            ci: crate::ci::Cache::default(),
+            git,
+            repositories: RepositoryQueue::default(),
+            pty,
+            unit_kind,
+            environment_reload: Mutex::new(()),
+            state: Mutex::new(state),
+            guard,
+        })
+    }
+
+    pub(crate) fn with_git_context<T>(
+        &self,
+        store: &Mutex<Store>,
+        call: impl FnOnce(&GitContext<'_>) -> T,
+    ) -> T {
+        let instance = self.status_data().core.instance_id;
+        let publish = |data| self.hub.publish(data, None);
+        let recheck = |generations: &[(String, u64)]| self.pty.recheck(self, store, generations);
+        let context = GitContext {
+            runner: &self.git,
+            store,
+            queue: &self.repositories,
+            projects_root: &self.projects_root,
+            publish: &publish,
+            core_instance: &instance,
+            recheck_generations: &recheck,
+        };
+        call(&context)
+    }
+
+    pub(crate) fn store_handle(&self) -> Option<Arc<Mutex<Store>>> {
+        self.store.read().expect("store slot poisoned").clone()
+    }
+
+    pub(crate) fn status_data(&self) -> CoreData {
+        self.with_core_state(Clone::clone)
+    }
+
+    pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
+        read(&self.state.lock().expect("core state poisoned"))
+    }
+
+    fn set_state(
+        &self,
+        phase: CoreState,
+        store: Option<StoreInfo>,
+        installation_id: Option<Uuid>,
+    ) -> bool {
+        let mut state = self.state.lock().expect("core state poisoned");
+        if state.core.state == CoreState::Stopping {
+            return false;
+        }
+        state.core.state = phase;
+        if let Some(store) = store {
+            state.store = store;
+            state.core.installation_id = installation_id.map(|id| id.to_string());
+        }
+        self.hub
+            .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+        true
+    }
+
+    pub(crate) fn reload_environment(&self, refresh: bool) -> Result<EnvInfo, PlatformError> {
+        let _reload = self
+            .environment_reload
+            .lock()
+            .expect("environment reload poisoned");
+        let result = self.platform.shells.base_environment(refresh)?;
+        let info = EnvInfo {
+            source: match result.source {
+                EnvSource::LoginShell { .. } => EnvironmentSource::LoginShell,
+                EnvSource::UserProfileBlock => EnvironmentSource::UserProfileBlock,
+                EnvSource::Inherited => EnvironmentSource::Inherited,
+            },
+            warning: (!result.warnings.is_empty()).then(|| {
+                result
+                    .warnings
+                    .iter()
+                    .map(|warning| match warning {
+                        ade_platform::EnvWarning::ProbeTimedOut { .. } => {
+                            "The login-shell probe timed out"
+                        }
+                        ade_platform::EnvWarning::ProbeExited { .. } => {
+                            "The login-shell probe exited unsuccessfully"
+                        }
+                        ade_platform::EnvWarning::ProbeOutputMissing => {
+                            "The login-shell probe did not return an environment"
+                        }
+                        ade_platform::EnvWarning::ProbeNoise { .. } => {
+                            "The login-shell profile wrote output"
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(". ")
+            }),
+            read_at: timestamp(now()),
+        };
+        let git_program = self
+            .platform
+            .shells
+            .resolve_program(OsStr::new("git"), &result.env)
+            .ok();
+        let git = git::refresh_git(
+            &self.git,
+            &self.platform.paths.dirs().state,
+            git_program,
+            result.env,
+        )
+        .unwrap_or(GitInfo {
+            available: false,
+            version: None,
+        });
+        let became_available = {
+            let mut state = self.state.lock().expect("core state poisoned");
+            let stopping = state.core.state == CoreState::Stopping;
+            if stopping && !refresh {
+                return Ok(info);
+            }
+            let became_available = refresh && !stopping && git.available && !state.git.available;
+            state.environment = info.clone();
+            state.git = git;
+            if refresh {
+                self.hub
+                    .publish(SubscriptionData::CoreUpdated(state.clone()), None);
+            }
+            became_available
+        };
+        if became_available {
+            self.reconcile_after_environment_reload();
+        }
+        Ok(info)
+    }
+
+    fn reconcile_after_environment_reload(&self) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let projects = store.lock().expect("store poisoned").projects(false);
+        let Ok(projects) = projects else {
+            self.trace("git.reload_reconciliation_failed");
+            return;
+        };
+        for project in projects {
+            let reconciled = self.with_git_context(&store, |context| {
+                let turn = context.queue.enter(&project.common_dir)?;
+                git::reconcile_project(context, &turn, &project.id)
+            });
+            if reconciled.is_err() {
+                self.trace("git.reload_reconciliation_failed");
+            }
+        }
+    }
+
+    pub(crate) fn trace(&self, marker: &'static str) {
+        self.platform
+            .trace
+            .emit("ade-core", None, Stage::Core(marker));
+    }
+
+    fn prune_expired_records(&self) {
+        let slot = self.store.read().expect("store slot poisoned");
+        if let Some(store) = slot.as_ref()
+            && store.lock().expect("store poisoned").retain(now()).is_err()
+        {
+            self.trace("store.retention_failed");
+        }
+    }
+
+    fn open(&self) {
+        self.trace("store.open");
+        let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
+        let _ = self.reload_environment(false);
+        let opened = opened.and_then(|store| {
+            let status = store.status()?;
+            let installation_id = store.installation_id();
+            // Store recovery observes the same opened connection later lent to the dispatcher.
+            let store = Arc::new(Mutex::new(store));
+            recovery::recover(self, &store)?;
+            store.lock().expect("store poisoned").retain(now())?;
+            Ok((store, status, installation_id))
+        });
+        match opened {
+            Ok((store, status, installation_id)) => {
+                let mut slot = self.store.write().expect("store slot poisoned");
+                *slot = Some(store);
+                if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
+                    self.trace("core.ready");
+                } else {
+                    slot.take();
+                }
+            }
+            Err(cause) => {
+                let status = match cause {
+                    StoreError::Open { status, .. } => *status,
+                    _ => StoreInfo {
+                        state: StoreState::Unavailable,
+                        ..self.status_data().store
+                    },
+                };
+                if self.set_state(CoreState::Degraded, Some(status), None) {
+                    self.trace("core.degraded");
+                }
+            }
+        }
+    }
+}
+
+struct Config {
+    projects_root: CanonicalPath,
+    stop_grace: Duration,
+    ring_bytes: usize,
+    snapshot_lines: usize,
+}
+
+impl Config {
+    fn read(platform: &Platform) -> Result<Self, StartError> {
+        let path = platform.paths.dirs().config.join("config.toml");
+        let invalid = |detail: String| {
+            StartError::new(
+                1,
+                json!({"error": "invalid_config", "file": path, "detail": detail}),
+            )
+        };
+        let file = match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|error| {
+                let offset = error.span().map_or(0, |span| span.start);
+                let line = text
+                    .bytes()
+                    .take(offset)
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                let key = text
+                    .lines()
+                    .nth(line - 1)
+                    .or_else(|| text.lines().last())
+                    .and_then(|source| source.split_once('='))
+                    .map(|(key, _)| key.trim().trim_matches(['\'', '"']))
+                    .filter(|key| {
+                        matches!(
+                            *key,
+                            "config_version"
+                                | "projects_root"
+                                | "stop_grace_ms"
+                                | "ring_bytes"
+                                | "snapshot_lines"
+                        )
+                    });
+                let detail = match key {
+                    Some(key) => format!("{key} at line {line}: {}", error.message()),
+                    None => format!("line {line}: {}", error.message()),
+                };
+                invalid(detail)
+            })?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(error) => return Err(invalid(error.to_string())),
+        };
+        let version = match file.get("config_version") {
+            Some(value) => value
+                .as_integer()
+                .ok_or_else(|| invalid("config_version must be an integer".into()))?,
+            None => 1,
+        };
+        match version {
+            1 => Self::read_v1(platform, &file, invalid),
+            _ => Err(invalid(format!(
+                "config_version {version} is unsupported by this core (supports 1)"
+            ))),
+        }
+    }
+
+    fn read_v1(
+        platform: &Platform,
+        file: &toml::Table,
+        invalid: impl Fn(String) -> StartError,
+    ) -> Result<Self, StartError> {
+        for key in file.keys() {
+            if !matches!(
+                key.as_str(),
+                "config_version"
+                    | "projects_root"
+                    | "stop_grace_ms"
+                    | "ring_bytes"
+                    | "snapshot_lines"
+            ) {
+                return Err(invalid(format!("unknown config key {key:?}")));
+            }
+        }
+        let root = match file.get("projects_root") {
+            Some(value) => PathBuf::from(
+                value
+                    .as_str()
+                    .ok_or_else(|| invalid("projects_root must be a string".into()))?,
+            ),
+            None => platform.paths.projects_root_default(),
+        };
+        if !root.is_absolute() {
+            return Err(invalid("projects_root must be absolute".into()));
+        }
+        let projects_root = platform
+            .paths
+            .canonicalize(&root)
+            .map_err(|error| invalid(format!("projects_root: {error}")))?;
+        let number = |key: &str, default, min, max| match file.get(key) {
+            Some(value) => value
+                .as_integer()
+                .filter(|value| (min..=max).contains(value))
+                .ok_or_else(|| invalid(format!("{key} must be an integer from {min} to {max}"))),
+            None => Ok(default),
+        };
+        Ok(Self {
+            projects_root,
+            stop_grace: Duration::from_millis(number("stop_grace_ms", 3_000, 0, 10_000)? as u64),
+            ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
+            snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
+        })
+    }
+}
+
+/// Run the service until the platform requests an ordered stop. The platform
+/// is supplied by the caller, so the fake and native endpoints share this path.
+pub fn run(platform: Platform, options: Options) -> Result<(), StartError> {
+    run_with_limits(platform, options, ipc::default_limits())
+}
+
+pub(crate) fn run_with_limits(
+    platform: Platform,
+    options: Options,
+    limits: Limits,
+) -> Result<(), StartError> {
+    let guard = platform
+        .lifetime
+        .acquire_instance()
+        .map_err(StartError::platform)?;
+    create_dirs(&platform)?;
+    let config = Config::read(&platform)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .thread_name("ade-core-blocking")
+        .enable_all()
+        .build()
+        .map_err(|_| StartError::internal())?;
+
+    // Platform bind may require a reactor context. This is the calling
+    // thread, before the runtime starts polling any tasks.
+    let endpoint = {
+        let _context = runtime.enter();
+        platform.ipc.bind(&guard).map_err(StartError::endpoint)?
+    };
+    #[cfg(feature = "test-loopback")]
+    let loopback = options
+        .loopback
+        .as_ref()
+        .map(|settings| ipc::websocket::Listener::bind(settings, platform.paths.as_ref()))
+        .transpose()
+        .map_err(StartError::endpoint)?;
+    #[cfg(not(feature = "test-loopback"))]
+    let _ = options;
+
+    #[cfg(feature = "test-loopback")]
+    let sockets = {
+        let _context = runtime.enter();
+        loopback
+            .as_ref()
+            .map(ipc::websocket::Listener::socket)
+            .transpose()
+            .map_err(StartError::endpoint)?
+    };
+
+    let user = platform.processes.current_user();
+    let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
+    let service = Arc::new(Service::new(
+        platform,
+        guard,
+        config.projects_root,
+        limits,
+        pty,
+    )?);
+    service
+        .guard
+        .set_phase(InstancePhase::Serving)
+        .map_err(StartError::platform)?;
+    service
+        .platform
+        .lifetime
+        .notify_ready()
+        .map_err(StartError::platform)?;
+    service.trace("endpoint.serving");
+
+    let io = Acceptors {
+        local: endpoint,
+        user,
+        #[cfg(feature = "test-loopback")]
+        loopback: loopback.zip(sockets),
+    };
+    let result = runtime.block_on(supervise(service, io));
+    // Dropping a Tokio runtime waits without a deadline for blocking tasks.
+    runtime.shutdown_background();
+    result
+}
+
+fn create_dirs(platform: &Platform) -> Result<(), StartError> {
+    let dirs = platform.paths.dirs();
+    let rendezvous = platform.paths.rendezvous().map_err(StartError::platform)?;
+    for (role, path) in [
+        ("config", &dirs.config),
+        ("state", &dirs.state),
+        ("data", &dirs.data),
+        ("cache", &dirs.cache),
+        ("logs", &dirs.logs),
+        ("runtime", &rendezvous.runtime_dir),
+    ] {
+        platform.paths.ensure_private_dir(path).map_err(|error| {
+            StartError::new(
+                5,
+                json!({"error": "state_dir_unavailable", "dir": role, "detail": error.to_string()}),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+struct Acceptors {
+    local: Box<dyn IpcListener>,
+    user: ade_platform::UserId,
+    #[cfg(feature = "test-loopback")]
+    loopback: Option<(ipc::websocket::Listener, tokio::net::TcpListener)>,
+}
+
+async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
+    let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
+    let opener = service.clone();
+    let mut init = tokio::task::spawn_blocking(move || opener.open());
+    let mut initialized = false;
+    let mut clients = JoinSet::new();
+    let mut stop = service.platform.lifetime.stop_requested();
+    let period = Duration::from_secs(3600);
+    let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let result = loop {
+        tokio::select! {
+            _ = &mut stop => break Ok(()),
+            result = &mut init, if !initialized => {
+                initialized = true;
+                if result.is_err() {
+                    break Err(StartError::internal());
+                }
+            }
+            result = io.local.accept() => {
+                match result {
+                    Ok(peer) if peer.peer.user == io.user => {
+                        clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::Peer,
+                            Duration::from_millis(service.limits.hello_timeout_ms)));
+                    }
+                    Ok(_) | Err(PlatformError::PeerRejected { .. }) => {}
+                    Err(error) => break Err(StartError::endpoint(error)),
+                }
+            }
+            stream = accept_websocket(
+                #[cfg(feature = "test-loopback")]
+                io.loopback.as_ref().map(|(_, socket)| socket),
+            ) => {
+                #[cfg(feature = "test-loopback")]
+                match stream {
+                    Ok(stream) => io.loopback.as_ref().expect("bound loopback").0
+                        .spawn(service.clone(), stream, &mut clients),
+                    Err(error) => break Err(StartError::endpoint(error)),
+                }
+                #[cfg(not(feature = "test-loopback"))]
+                match stream {}
+            }
+            _ = retention.tick() => {
+                let service = service.clone();
+                clients.spawn_blocking(move || service.prune_expired_records());
+            }
+            _ = clients.join_next(), if !clients.is_empty() => {}
+        }
+    };
+
+    machine.abort();
+    drop(stop);
+    service.set_state(CoreState::Stopping, None, None);
+    service.pty.begin_stop();
+    let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
+        let stopping = service.clone();
+        let notified = tokio::task::spawn_blocking(move || {
+            let phase = stopping.guard.set_phase(InstancePhase::Stopping);
+            let notify = stopping.platform.lifetime.notify_stopping();
+            stopping.trace("core.stopping");
+            phase.and(notify).map_err(StartError::platform)
+        })
+        .await
+        .map_err(|_| StartError::internal())?;
+        let drained = tokio::time::timeout(REQUEST_DRAIN, async {
+            let _drained = service.active_requests.write().await;
+            if !initialized {
+                let _ = init.await;
+            }
+        })
+        .await;
+        if drained.is_err() {
+            service.trace("requests.drain_timeout");
+        }
+        let stopping = service.clone();
+        tokio::task::spawn_blocking(move || stopping.pty.stop_all(&stopping))
+            .await
+            .map_err(|_| StartError::internal())?;
+        service.hub.shutdown();
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while clients.join_next().await.is_some() {}
+        })
+        .await;
+        clients.shutdown().await;
+
+        let closing = service.clone();
+        tokio::task::spawn_blocking(move || {
+            drop(io);
+            drop(closing.store.write().expect("store slot poisoned").take());
+            closing.trace("store.closed");
+            closing.platform.trace.flush(Duration::from_secs(2));
+        })
+        .await
+        .map_err(|_| StartError::internal())?;
+        notified
+    })
+    .await;
+    match stopped {
+        Ok(outcome) => result.and(outcome),
+        Err(_) => {
+            service.hub.shutdown();
+            Err(StartError::stop_timeout())
+        }
+    }
+}
+
+#[cfg(feature = "test-loopback")]
+async fn accept_websocket(
+    listener: Option<&tokio::net::TcpListener>,
+) -> std::io::Result<tokio::net::TcpStream> {
+    match listener {
+        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(feature = "test-loopback"))]
+async fn accept_websocket() -> std::convert::Infallible {
+    std::future::pending().await
+}
+
+pub(crate) fn now() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+pub(crate) fn timestamp(millis: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(millis)
+        .unwrap_or(DateTime::UNIX_EPOCH)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub(crate) fn basename(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or(path)
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    use ade_platform::fake::{FakeConfig, platform};
+
+    fn with_config(contents: &str, check: impl FnOnce(&Platform, &Path)) {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let config_dir = &platform.paths.dirs().config;
+        platform.paths.ensure_private_dir(config_dir).unwrap();
+        let path = config_dir.join("config.toml");
+        std::fs::write(&path, contents).unwrap();
+        check(&platform, &path);
+    }
+
+    #[test]
+    fn missing_config_version_reads_version_one_settings() {
+        with_config(
+            "stop_grace_ms = 1500\nring_bytes = 524288\nsnapshot_lines = 500\n",
+            |platform, _| {
+                let config = Config::read(platform).unwrap();
+                assert_eq!(config.stop_grace, Duration::from_millis(1500));
+            },
+        );
+    }
+
+    #[test]
+    fn version_one_rejects_misspelled_keys() {
+        with_config("project_root = '/srv/code'\n", |platform, path| {
+            let error = Config::read(platform).err().expect("misspelled key");
+            let report: Value = serde_json::from_str(&error.to_string()).unwrap();
+            assert_eq!(report["error"], "invalid_config");
+            assert_eq!(report["file"], path.to_str().unwrap());
+            assert!(
+                report["detail"].as_str().unwrap().contains("project_root"),
+                "{report}"
+            );
+        });
+    }
+
+    #[test]
+    fn newer_config_version_reports_the_file_and_key() {
+        with_config("config_version = 2\n", |platform, path| {
+            let error = Config::read(platform).err().expect("unsupported version");
+            let report: Value = serde_json::from_str(&error.to_string()).unwrap();
+            assert_eq!(report["error"], "invalid_config");
+            assert_eq!(report["file"], path.to_str().unwrap());
+            assert!(
+                report["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("config_version 2"),
+                "{report}"
+            );
+        });
+    }
+}

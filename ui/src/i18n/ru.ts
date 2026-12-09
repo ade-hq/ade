@@ -1,0 +1,1293 @@
+import type { ProjectState, WorktreeState } from "../data/projects-source";
+import type {
+  AgentRole,
+  AgentState,
+  RoleArea,
+  StandingReason,
+  CheckStatus,
+  ClientId,
+  FindingSeverity,
+  HandoffKind,
+  MergeStatus,
+  ReviewVerdict,
+  TaskStatus,
+  TaskStep,
+} from "../team/team-source";
+import type { CiStatus, WaitingKind } from "../overview/overview-source";
+
+import { createFormatters } from "./formatters";
+
+const locale = "ru-RU";
+const averageLoad = new Intl.NumberFormat(locale, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const {
+  numbers,
+  compact,
+  percent,
+  gigabytes,
+  gibibytes,
+  dollars,
+  percentOf,
+  pluralRules,
+  clock,
+  ago,
+  when,
+  counted,
+} = createFormatters(locale, "только что");
+
+/** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
+const phaseNames: Partial<Record<string, string>> = {
+  prepared: "подготовка",
+  adding: "git создаёт папку",
+  verified: "проверка результата",
+  checked: "проверки пройдены",
+  removing_tree: "git удаляет папку",
+  tree_removed: "папка удалена",
+  deleting_branch: "удаление ветки",
+};
+
+export const ru = {
+  locale,
+  appName: "ADE",
+  documentTitle: (project: string | null) =>
+    project ? `${project} | ADE` : "Проекты | ADE",
+  skipToPage: "К странице проекта",
+  skipToList: "К списку проектов",
+  number: (value: number) => numbers.format(value),
+
+  demo: {
+    real: "Мои проекты",
+    label: "Демо-данные",
+    datasets: {
+      demo: "Демо",
+      worst: "Худший случай",
+      one: "Один",
+      empty: "Пусто",
+    },
+  },
+
+  /** The desktop window's real source: the core's connection, actions and errors. */
+  core: {
+    connecting: "Подключаемся к ядру ADE…",
+    failed: (seconds: number) =>
+      `Нет связи с ядром ADE. Следующая попытка через ${numbers.format(seconds)} с.`,
+    retry: "Повторить сейчас",
+    errorCode: (code: string) => `Код ответа: ${code}`,
+    working: (what: string, phase: string | null) =>
+      phase ? `${what}, этап: ${phaseNames[phase] ?? phase}…` : `${what}…`,
+    firstRun: {
+      title: "Репозитории в папке проектов",
+      text: (root: string) =>
+        `Git-репозитории, найденные прямо в ${root}. Добавьте нужные в список ADE.`,
+      loading: "Ищем репозитории…",
+      none: (root: string) =>
+        `В ${root} нет Git-репозиториев. Добавьте проект по пути через «Новый проект».`,
+      readFailed: "Не удалось прочитать папку проектов.",
+      add: "Добавить",
+      addLabel: (name: string) => `Добавить ${name} в ADE`,
+      adding: "Добавляем",
+      hide: "Скрыть",
+    },
+    newProject: {
+      title: "Новый проект",
+      path: "Путь к папке проекта",
+      hint: (root: string) =>
+        `Git-репозиторий внутри ${root}, кроме папки .worktrees.`,
+      submit: "Добавить",
+      cancel: "Отмена",
+      adding: "Добавляем проект",
+    },
+    worktrees: {
+      remove: "Удалить",
+      removeLabel: (folder: string) => `Удалить worktree ${folder}`,
+      confirm: (path: string, branch: string | null) =>
+        branch
+          ? `Удалить папку ${path}? Ветка ${branch} останется.`
+          : `Удалить папку ${path}?`,
+      external: (path: string) =>
+        `Эта папка вне папки проектов: ${path}. ADE удалит её только с вашего подтверждения.`,
+      confirmRemove: "Да, удалить",
+      cancel: "Отмена",
+      removing: "Удаляем worktree",
+      reconciling: "Сверяем список с Git",
+      createTitle: "Новый worktree",
+      task: "Папка задачи",
+      taskHint:
+        "Строчные латинские буквы, цифры и дефис, до 64 символов. Папка появится в .worktrees рядом с проектом.",
+      branch: "Новая ветка",
+      branchHint: (task: string) =>
+        task ? `Пусто: ветка ${task}.` : "Пусто: как папка задачи.",
+      base: "От ветки",
+      create: "Создать",
+      creating: "Создаём worktree",
+      created: (folder: string) => `Worktree ${folder} создан.`,
+    },
+    settings: {
+      remove: "Убрать из ADE",
+      confirm: (name: string) =>
+        `Убрать ${name} из списка ADE? Папка, ветки и worktree на диске останутся, добавить проект можно снова.`,
+      confirmRemove: "Да, убрать",
+      cancel: "Отмена",
+      removing: "Убираем проект",
+    },
+    /** ADE-10r: the window and the running core come from different builds. */
+    build: {
+      other: "Ядро ADE осталось от другой сборки.",
+      builds: (own: string, core: string | null) =>
+        `Окно: ${own}, ядро: ${core ?? "без номера сборки"}.`,
+      restart: "Перезапустить ядро",
+      counting: "Спрашиваем ядро, сколько терминалов работает…",
+      confirm: (running: number) =>
+        `${
+          running === 0
+            ? "Сейчас в ядре нет работающих терминалов."
+            : `Сейчас в ядре ${counted(running, {
+                one: "терминал работает",
+                few: "терминала работают",
+                many: "терминалов работают",
+                other: "терминала работают",
+              })}.`
+        } Перезапуск закроет все терминалы, и те, что откроются до него.`,
+      confirmRestart: "Да, перезапустить",
+      cancel: "Отмена",
+      restarting: "Перезапускаем ядро и ждём новое…",
+      development:
+        "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
+      reopen:
+        "Рядом с этим окном нет ядра его сборки. Закройте окно и откройте установленный ADE заново, ядро остаётся работать.",
+      failed: "Ядро не перезапустилось.",
+      reconnect: "Подключиться снова",
+      incomplete: (reason: "timeout" | "other_build", build: string | null) =>
+        reason === "timeout"
+          ? "Новое ядро не подключилось за минуту."
+          : `Новое ядро из другой сборки: ${build ?? "без номера сборки"}.`,
+    },
+    system: {
+      connecting: "Ядро: подключаемся",
+      failed: "Ядро: недоступно",
+      starting: "Ядро: запускается",
+      ready: "Ядро: работает",
+      degraded: "Ядро: работает с ограничениями",
+      stopping: "Ядро: останавливается",
+    },
+    errors: {
+      core_unreachable: "Ядро ADE не запустилось или не отвечает",
+      connection_closed: "Связь с ядром ADE прервалась",
+      not_connected: "Нет связи с ядром ADE",
+      unsupported: "Ядро пока не умеет это делать",
+      not_ready: "Ядро ещё запускается",
+      store_unavailable: "Хранилище ядра недоступно",
+      shutting_down: "Ядро останавливается",
+      invalid_argument: "Ядро не приняло введённые данные",
+      not_found: "Такого объекта уже нет",
+      already_exists: "Этот проект уже в списке",
+      conflict: "Состояние изменилось, повторите действие",
+      timeout: "Ядро не уложилось во время",
+      unavailable: "Нужная программа недоступна",
+      internal: "Внутренняя ошибка ядра",
+      os_error: "Ошибка операционной системы",
+      too_many_requests: "Слишком много запросов сразу",
+      op_in_progress: "Эта операция ещё выполняется",
+      interrupted: "Операцию прервал перезапуск ядра",
+      path_not_found: "Папка не найдена",
+      path_outside_root: "Папка вне папки проектов",
+      path_unsupported: "Такой путь ADE не поддерживает",
+      path_too_long: "Слишком длинный путь",
+      not_a_repository: "Это не Git-репозиторий",
+      not_main_worktree: "Это worktree, а не основная папка репозитория",
+      project_key_taken: "Ключ проекта уже занят другим проектом",
+      project_has_live_terminals: "У проекта работают терминалы",
+      repository_identity_mismatch: "По этому пути теперь другой репозиторий",
+      worktree_identity_mismatch: "Папку worktree подменили",
+      base_not_found: "Ветка, от которой создаётся worktree, не найдена",
+      base_moved: "Ветка, от которой создаётся worktree, сдвинулась",
+      branch_exists: "Такая ветка уже есть",
+      branch_not_found: "Такой ветки нет",
+      branch_checked_out: "Эта ветка уже открыта в другом worktree",
+      invalid_branch_name: "Git не принимает такое имя ветки",
+      worktree_path_taken: "Папка для этого worktree уже занята",
+      worktree_is_main: "Основную папку проекта удалить нельзя",
+      worktree_locked: "Worktree заблокирован в Git",
+      worktree_dirty: "В worktree есть изменения или новые файлы",
+      worktree_has_ignored:
+        "В worktree есть игнорируемые файлы, удаление сотрёт их",
+      worktree_has_holders: "В worktree работают терминалы",
+      worktree_has_survivors: "В worktree могли остаться запущенные процессы",
+      branch_not_merged_or_pushed:
+        "Ветка не слита и не отправлена: удаление потеряет коммиты",
+      branch_not_merged: "Ветка не слита в основную",
+      external_needs_confirm:
+        "Worktree вне папки проектов, нужно подтверждение",
+      git_failed: "Git завершился с ошибкой",
+      scan_failed: "Не удалось прочитать папку",
+    } as Partial<Record<string, string>>,
+    unknownError: (code: string) => `Ядро ответило ошибкой ${code}`,
+    unexpected: "Неожиданная ошибка",
+  },
+
+  terminal: {
+    projectTitle: "Терминалы проекта",
+    create: "Новый терминал",
+    creating: "Открываем терминал…",
+    close: "Завершить терминал",
+    closing: "Завершаем терминал…",
+    select: "Активный терминал",
+    option: (title: string, position: number) => `${title} · ${position + 1}`,
+    demoTitle: "Демо-терминал",
+    screen: "Ввод в терминал",
+    skip: "К терминалу",
+    keyboardExit: "Shift+Tab возвращает фокус из терминала.",
+    attach: "Подключить",
+    detach: "Отключить",
+    state: {
+      detached: "Отключён",
+      attaching: "Подключение…",
+      attached: "Подключён",
+      ended: "Сеанс завершён",
+      error: "Не удалось подключить терминал.",
+    },
+    inputError: "Терминал не принял ввод или изменение размера.",
+  },
+
+  projects: {
+    heading: "Проекты",
+    newProject: "Новый проект",
+    listLabel: "Список проектов",
+    loading: "Загружаем проекты…",
+    loadFailed: "Не удалось загрузить проекты.",
+    retry: "Повторить",
+    emptyTitle: "Проектов пока нет",
+    emptyText: "Здесь появятся ваши проекты и их команды.",
+    state: {
+      ok: "",
+      missing: "Папка не найдена",
+      not_a_repository: "Не Git-репозиторий",
+      identity_changed: "По этому пути другой репозиторий",
+    } satisfies Record<ProjectState, string>,
+    worktreeCount: (count: number) =>
+      count === 0 ? "нет worktree" : `${numbers.format(count)} worktree`,
+    runningTerminals: (count: number) =>
+      counted(count, {
+        one: "терминал работает",
+        few: "терминала работают",
+        many: "терминалов работают",
+        other: "терминала работают",
+      }),
+  },
+
+  noProject: {
+    title: "Проект не выбран",
+    text: "Выберите проект в списке, чтобы открыть его страницу.",
+    noneTitle: "Здесь откроется проект",
+    noneText: "Когда в списке появится проект, его страница откроется здесь.",
+    notFoundTitle: "Проект не найден",
+    notFoundText: "Его нет в списке проектов. Выберите другой.",
+  },
+
+  page: {
+    back: "Все проекты",
+    defaultBranch: (branch: string | null) =>
+      branch ? `основная ветка ${branch}` : "основная ветка не определена",
+    pm: {
+      title: "ПМ",
+      qualifier: "(агент)",
+      empty: "ПМ не назначен",
+      text: "Здесь будет агент, который ведёт проект: модель, аккаунт и диалог с ним.",
+    },
+    team: {
+      title: "Команда",
+      empty: "Команды пока нет",
+      text: "Роли проекта, их модели, аккаунты и задачи.",
+    },
+    ci: {
+      title: "CI",
+      empty: "CI не подключён",
+      text: (branch: string | null) =>
+        branch
+          ? `Здесь будет последний прогон проверок ветки ${branch}.`
+          : "Здесь будет последний прогон проверок.",
+    },
+    limits: {
+      title: "Лимиты проекта",
+      empty: "Данных о лимитах нет",
+      text: "Лимиты агентов, которые работают в этом проекте.",
+    },
+    load: {
+      title: "Нагрузка",
+      qualifier: "(ПК)",
+      summary: "нет данных",
+    },
+    deploy: {
+      title: "Деплой",
+      qualifier: "(сервер)",
+      summary: "сервер не задан",
+      hide: "Скрыть",
+      hideLabel: "Скрыть блок «Деплой»",
+      hiddenNote: "Блок «Деплой» скрыт для этого проекта.",
+      show: "Показать деплой",
+    },
+    worktrees: {
+      title: "Worktree",
+      none: "нет",
+      loading: "Загружаем worktree…",
+      noBranch: "без ветки",
+      external: "вне папки проектов",
+      state: {
+        creating: "создаётся",
+        ready: "",
+        missing: "папка не найдена",
+        removing: "удаляется",
+        failed: "ошибка",
+      } satisfies Record<WorktreeState, string>,
+    },
+    teamWork: {
+      title: "Работа команды",
+      empty: "Пока пусто",
+      text: "Здесь будет видно, кто кому передал задачу и на каком она шаге, переписка агентов по задаче, их терминалы, ревью, тесты и слияние.",
+    },
+    terminals: {
+      title: "Терминалы",
+      empty: "Терминалов нет",
+      text: "Терминалы агентов этого проекта будут открываться здесь.",
+    },
+  },
+
+  /** The project page's tabs; the team's views live in «Задачи» and «Агенты». */
+  projectTabs: {
+    label: "Разделы проекта",
+    tabs: {
+      overview: "Обзор",
+      tasks: "Задачи",
+      agents: "Агенты",
+      code: "Код",
+      worktree: "Worktree",
+      ci: "CI",
+      settings: "Настройки",
+    },
+    placeholder: {
+      code: "Код проекта и его изменения появятся здесь.",
+      worktree: "Worktree проекта и действия с ними появятся здесь.",
+      ci: "Прогоны CI проекта появятся здесь.",
+      settings: "Настройки проекта появятся здесь.",
+    },
+  },
+
+  team: {
+    loading: "Загружаем работу команды…",
+    loadFailed: "Не удалось загрузить работу команды.",
+    retry: "Повторить",
+    owner: "Вы",
+    unknownAgent: "неизвестный агент",
+    missing: "Этого больше нет в команде проекта.",
+    /** Local time of an event the concept adds, `HH:MM`. */
+    now: () => clock.format(new Date()),
+    ago,
+    /** The project page's «ПМ» and «Команда» cards, filled from the team. */
+    cards: {
+      loading: "Загружаем…",
+      failed: "Не удалось загрузить команду.",
+      account: (name: string) => `аккаунт ${name}`,
+      states: "Агенты по состояниям",
+      stateCount: (state: string, count: number) =>
+        `${state}: ${numbers.format(count)}`,
+    },
+    /** The overview's row for the team, which opens «Задачи». */
+    summary: {
+      open: "Открыть задачи",
+      line: (agents: string, tasks: string, owner: number) =>
+        [
+          agents,
+          tasks,
+          ...(owner > 0
+            ? [
+                `${numbers.format(owner)} ${
+                  pluralRules.select(owner) === "one" ? "ждёт" : "ждут"
+                } вас`,
+              ]
+            : []),
+        ].join(" · "),
+    },
+    back: {
+      board: "Все задачи",
+      roster: "Все агенты",
+      task: (id: string) => `К задаче ${id}`,
+      agent: (name: string) => `К агенту «${name}»`,
+    },
+    steps: {
+      pm: "ПМ",
+      lead: "Лид",
+      worker: "Воркер",
+      review: "Ревью",
+      merge: "Слияние",
+    } satisfies Record<TaskStep, string>,
+    stepPosition: (index: number, total: number, step: string) =>
+      `шаг ${numbers.format(index)} из ${numbers.format(total)}: ${step}`,
+    taskStatus: {
+      working: "в работе",
+      waiting: "ждёт",
+      owner: "ждёт вас",
+      returned: "вернули на доработку",
+      failed: "проверки не прошли",
+      merged: "влита",
+    } satisfies Record<TaskStatus, string>,
+    /** Shown on a task whose agent cannot move it now. */
+    holderProblem: {
+      stopped: "агент остановлен",
+      stuck: "агент завис",
+      no_account: "у агента нет аккаунта",
+      limit: "у агента кончился лимит",
+      paused: "роль на паузе",
+    } satisfies Partial<Record<AgentState, string>>,
+    tasks: {
+      title: "Задачи",
+      count: (count: number) =>
+        counted(count, {
+          one: "задача",
+          few: "задачи",
+          many: "задач",
+          other: "задачи",
+        }),
+      pipeline: "Задачи по шагам",
+      onStep: (step: string, count: number) =>
+        `${step}: ${counted(count, {
+          one: "задача",
+          few: "задачи",
+          many: "задач",
+          other: "задачи",
+        })}`,
+      empty: "Задач пока нет",
+      emptyText: "Задачи появятся здесь, когда ПМ их поставит.",
+      active: "В работе",
+      merged: "Влиты",
+      holder: (name: string) => `сейчас: ${name}`,
+      showAll: (count: number) => `Показать все (${numbers.format(count)})`,
+      showFewer: "Свернуть",
+      round: (round: number) => `круг ревью ${numbers.format(round)}`,
+    },
+    task: {
+      branch: "Ветка",
+      holder: "Сейчас у",
+      updated: "Изменена",
+      path: "Путь задачи",
+      history: "Кто кому передал",
+      handoff: {
+        assign: "передал",
+        return: "вернул",
+        replace: "замена агента",
+        merge: "влил",
+      } satisfies Record<HandoffKind, string>,
+      mergedInto: "в основную ветку",
+      /** A replacement: the same role goes on in a new session. */
+      newSession: (name: string) => `${name}: новая сессия`,
+      replaced: (from: string, to: string) => `${from} → ${to}`,
+      messages: "Переписка агентов",
+      messagesEmpty: "Агенты пока не писали друг другу по этой задаче.",
+      review: "Ревью",
+      reviewNone: "Ревью ещё не было.",
+      reviewRound: (name: string, round: number) =>
+        `${name}, круг ${numbers.format(round)}`,
+      verdict: {
+        in_progress: "идёт",
+        approved: "одобрено",
+        changes: "не принято",
+      } satisfies Record<ReviewVerdict, string>,
+      findings: "Замечания",
+      noFindings: "Замечаний нет.",
+      severity: {
+        blocking: "блокирует",
+        minor: "мелкое",
+      } satisfies Record<FindingSeverity, string>,
+      checks: "Проверки",
+      checksNone: "Проверки ещё не запускались.",
+      checksRun: (run: string, head: string) => `прогон ${run}, коммит ${head}`,
+      checkStatus: {
+        queued: "в очереди",
+        running: "идут",
+        passed: "прошли",
+        failed: "не прошли",
+      } satisfies Record<CheckStatus, string>,
+      checkItem: {
+        queued: "в очереди",
+        running: "идёт",
+        passed: "прошла",
+        failed: "не прошла",
+      } satisfies Record<CheckStatus, string>,
+      merge: "Слияние",
+      mergeStatus: {
+        not_ready: "не готово",
+        ready: "можно вливать",
+        merged: "влито",
+      } satisfies Record<MergeStatus, string>,
+      mergeNote: {
+        not_ready:
+          "Нужны одобрение ревью и зелёные проверки последнего коммита.",
+        ready: "Ревью одобрено, проверки зелёные: лид вольёт задачу.",
+        merged: "Влито после успешных проверок этого коммита.",
+      } satisfies Record<MergeStatus, string>,
+      mergeCommit: (commit: string) => `коммит ${commit}`,
+    },
+    roster: {
+      title: "Агенты",
+      count: (count: number) =>
+        counted(count, {
+          one: "агент",
+          few: "агента",
+          many: "агентов",
+          other: "агента",
+        }),
+      columns: {
+        agent: "Агент",
+        model: "Клиент и модель",
+        account: "Аккаунт",
+        state: "Состояние",
+        task: "Задача",
+      },
+      noTask: "нет задачи",
+      add: "Добавить роль",
+      manage: (name: string) => `Управление ролью «${name}»`,
+      pausedAt: (time: string) => `на паузе с ${time}`,
+      pauseHint:
+        "Пауза снимает роль с присмотра и закрывает её терминал. Бриф и история остаются.",
+      pausedHint:
+        "Роль не работает и не тратит лимиты. Снимите паузу, когда она снова понадобится.",
+      leadStays:
+        "Лида разработки нельзя убрать: без него задачи некому раздавать. Его можно поставить на паузу.",
+      removed: "Убранные роли",
+      removedAt: (time: string) => `убрана в ${time}`,
+    },
+    roles: {
+      pm: "ПМ",
+      lead: "Лид",
+      worker: "Воркер",
+      reviewer: "Ревьюер",
+      standing: "Постоянная роль",
+    } satisfies Record<AgentRole, string>,
+    clients: {
+      claude: "Claude",
+      codex: "Codex",
+      antigravity: "Antigravity",
+      qwen: "Qwen",
+    } satisfies Record<ClientId, string>,
+    clientModel: (client: string, model: string) => `${client} · ${model}`,
+    agentState: {
+      working: "работает",
+      reviewing: "на ревью",
+      waiting: "ждёт",
+      idle: "свободен",
+      restarting: "перезапускается",
+      stuck: "завис",
+      stopped: "остановлен",
+      limit: "лимит исчерпан",
+      no_account: "нет аккаунта",
+      starting: "запускается",
+      paused: "на паузе",
+    } satisfies Record<AgentState, string>,
+    noAccount: "нет аккаунта",
+    stateDetail: (state: string, detail: string) => `${state} · ${detail}`,
+    stuckFor: (minutes: number) => `нет вывода ${numbers.format(minutes)} мин`,
+    limitUntil: (time: string) => `сброс в ${time}`,
+    agent: {
+      role: "Роль",
+      model: "Модель",
+      account: "Аккаунт",
+      task: "Задача",
+      noTask: "нет задачи",
+      hint: {
+        stuck: (minutes: number) =>
+          `Нет вывода ${numbers.format(minutes)} мин. Обычно помогает перезапуск: сессия и вкладка останутся те же.`,
+        limit: (account: string, reset: string | null) =>
+          reset
+            ? `Лимит аккаунта ${account} исчерпан, сброс в ${reset}. Можно сменить аккаунт.`
+            : `Лимит аккаунта ${account} исчерпан. Можно сменить аккаунт.`,
+        no_account: "Агенту не выбран аккаунт, поэтому он не может работать.",
+        stopped:
+          "Агент остановлен. Его задача ждёт, пока вы его запустите или замените.",
+        starting: "Роль запускается: читает бриф и первое задание.",
+        paused: (time: string) =>
+          `Роль на паузе с ${time}: не работает и не тратит лимиты. Снять паузу можно в строке роли в списке агентов.`,
+        removed: (time: string) =>
+          `Роль убрана в ${time}. Её запись терминала и диалог остались здесь. Вернуть роль можно через «Добавить роль» с тем же названием: история продолжится.`,
+      },
+      controls: "Управление агентом",
+      stop: "Остановить",
+      start: "Запустить",
+      restart: "Перезапустить",
+      replace: "Заменить",
+      changeModel: "Сменить модель",
+      changeAccount: "Сменить аккаунт",
+      chooseAccount: "Выбрать аккаунт",
+      views: "Вид агента",
+      terminal: "Терминал",
+      dialogue: "Диалог",
+      screen: "Экран терминала",
+      replay: "Сначала",
+      replayLabel: "Показать запись терминала сначала",
+      recording: "запись на демо-данных",
+      busy: "работает…",
+      dialogueEmpty: "Диалога пока нет.",
+      composer: (name: string) => `Сообщение агенту «${name}»`,
+      send: "Отправить",
+    },
+    confirm: {
+      note: "Это концепт: команда не выполняется, меняется только демо-состояние.",
+      cancel: "Отмена",
+      stop: {
+        title: (name: string) => `Остановить агента «${name}»?`,
+        text: (task: string | null) =>
+          task
+            ? `Агент прервёт работу над задачей ${task}. Задача останется за ним, пока вы его не запустите или не замените.`
+            : "Агент прервёт текущую работу.",
+        confirm: "Остановить",
+      },
+      restart: {
+        title: (name: string) => `Перезапустить агента «${name}»?`,
+        text: "Текущий шаг прервётся. Агент продолжит ту же сессию в той же вкладке: история и задача сохранятся.",
+        confirm: "Перезапустить",
+      },
+      replace: {
+        title: (name: string) => `Заменить агента «${name}»?`,
+        text: (task: string | null) =>
+          task
+            ? `Роль продолжит новая сессия: она получит задачу ${task}, переписку и ветку. Эта сессия остановится.`
+            : "Роль продолжит новая сессия. Эта сессия остановится.",
+        choice: "Кем заменить",
+        confirm: "Заменить",
+      },
+      model: {
+        title: (name: string) => `Модель агента «${name}»`,
+        text: "Новая модель начнёт со следующего ответа агента.",
+        choice: "Модель",
+        current: "сейчас",
+        confirm: "Сменить модель",
+      },
+      account: {
+        title: (name: string) => `Аккаунт агента «${name}»`,
+        text: "Агент перезапустится с этим аккаунтом в той же вкладке.",
+        choice: "Аккаунт",
+        usage: (fiveHour: number, week: number) =>
+          `5 ч: ${numbers.format(fiveHour)}% · неделя: ${numbers.format(week)}%`,
+        none: "У клиента этого агента нет аккаунтов.",
+        exhausted: (reset: string | null) =>
+          reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+        confirm: "Сменить аккаунт",
+      },
+    },
+    done: {
+      stop: (name: string) => `Агент «${name}» остановлен.`,
+      start: (name: string) =>
+        `Агент «${name}» запускается: та же сессия, та же вкладка.`,
+      started: (name: string) =>
+        `Агент «${name}» запущен: та же сессия, та же вкладка.`,
+      restart: (name: string) =>
+        `Агент «${name}» перезапускается: та же сессия, та же вкладка.`,
+      restarted: (name: string) =>
+        `Агент «${name}» перезапущен: та же сессия, та же вкладка.`,
+      replace: (name: string, from: string, to: string) =>
+        `Агент «${name}»: новая сессия, ${from} → ${to}.`,
+      limit: (name: string, account: string) =>
+        `Агент «${name}» стоит: лимит аккаунта ${account} исчерпан.`,
+      noAccount: (name: string) =>
+        `Агент «${name}» не запустился: нет аккаунта.`,
+      model: (name: string, model: string) =>
+        `Модель агента «${name}»: ${model}.`,
+      account: (name: string, account: string) =>
+        `Аккаунт агента «${name}»: ${account}.`,
+      sent: (name: string) => `Сообщение для агента «${name}» отправлено.`,
+      queued: (name: string) =>
+        `Агент «${name}» сейчас не работает: сообщение ждёт в его очереди.`,
+      roleAdded: (name: string) => `Роль «${name}» запускается.`,
+      roleStarted: (name: string) => `Роль «${name}» работает.`,
+      rolePaused: (name: string) => `Роль «${name}» на паузе.`,
+      roleResumed: (name: string) =>
+        `С роли «${name}» снята пауза: она запускается.`,
+      roleRemoved: (name: string) =>
+        `Роль «${name}» убрана. Её история в «Убранных ролях».`,
+    },
+    events: {
+      stop: "■ Остановлен владельцем",
+      start: "▶ Запуск: та же сессия",
+      restart: "↻ Перезапуск: та же сессия, та же вкладка",
+      resumed: "✓ Сессия продолжена",
+      replace: (from: string, to: string) => `⇄ Замена: ${from} → ${to}`,
+      replaced: "✓ Новая сессия приняла задачу и переписку",
+      limit: (account: string, reset: string | null) =>
+        reset
+          ? `Лимит аккаунта ${account} исчерпан. Сброс в ${reset}.`
+          : `Лимит аккаунта ${account} исчерпан.`,
+      noAccount: "Не удалось войти: аккаунт для этого агента не выбран.",
+      model: (from: string, to: string) => `Модель: ${from} → ${to}`,
+      account: (from: string, to: string) => `Аккаунт: ${from} → ${to}`,
+      message: (text: string) => `› Сообщение от владельца: ${text}`,
+      roleStart: (model: string) => `▶ Запуск роли: ${model}, бриф прочитан`,
+      roleBack: "▶ Роль возвращена: история продолжена",
+      rolePause: "■ Пауза роли: снята с присмотра, терминал закрыт",
+      roleResume: "▶ Снята пауза: подъём из файла перезапуска",
+      roleRemove: "■ Роль убрана из команды, терминал закрыт",
+      started: "✓ Роль работает",
+    },
+
+    /** The one form for a standing role: the «Агенты» tab and the wizard. */
+    roleForm: {
+      title: "Добавить роль",
+      intro:
+        "Постоянная роль работает всё время и ведёт свою область. Воркеров для задач по-прежнему запускает лид: их сюда добавлять не нужно.",
+      area: "Область",
+      areas: {
+        design: "Дизайн",
+        marketing: "Маркетинг",
+        content: "Контент",
+        outreach: "Связь с людьми",
+        devops: "DevOps",
+        other: "Другая",
+      } satisfies Record<RoleArea, string>,
+      areaHints: {
+        design: "макеты экранов и их согласование",
+        marketing: "реклама, кампании и их цифры",
+        content: "тексты, картинки и посты",
+        outreach: "переписка с людьми вне команды",
+        devops: "серверы, выкладки и их проверки",
+        other: "своя область: назовите её ниже",
+      } satisfies Record<RoleArea, string>,
+      name: "Название роли",
+      nameHint: "До 40 знаков, например «Поддержка».",
+      model: "Клиент и модель",
+      modelHint:
+        "Сначала стоит Claude Opus: его ADE берёт для постоянных ролей, если вы не выберете другую модель.",
+      account: "Аккаунт",
+      accountHint: "Занятость как в «Лимитах».",
+      accountHintPlanned:
+        "Занятость как в «Лимитах», вместе с ролями, уже выбранными для нового проекта.",
+      usage: (fiveHour: number, week: number) =>
+        `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
+      left: (week: number) =>
+        `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
+      spent: (reset: string | null) =>
+        reset ? `лимит исчерпан, сброс в ${reset}` : "лимит исчерпан",
+      noAccounts: (client: string) =>
+        `У клиента ${client} нет аккаунтов. Выберите другую модель.`,
+      reason: "Почему роль постоянная",
+      reasons: {
+        account: "У области свой аккаунт: рекламный кабинет, магазин, сервис",
+        channel: "Свой канал: чат, почта или соцсеть, где она отвечает",
+        schedule: "Работа по расписанию: отчёты, публикации, проверки",
+        queue: "Очередь работы от других ролей",
+        approval: "Согласования с вами: макеты, тексты, бюджеты",
+      } satisfies Record<StandingReason, string>,
+      reasonNote:
+        "Если ни один повод не подходит, роль не нужна постоянно: такую работу лид отдаст воркеру по задаче.",
+      instruction: "Первое задание",
+      instructionHint: "Необязательно. Роль получит его сразу после запуска.",
+      plan: "Что будет сделано",
+      by: {
+        pm: "ПМ проекта",
+        newPm: "ПМ нового проекта",
+        ade: "ADE",
+      },
+      steps: {
+        brief: "Бриф роли: область, повод и первое задание",
+        launch: (model: string, account: string | null) =>
+          account ? `Запуск: ${model}, аккаунт ${account}` : `Запуск: ${model}`,
+        roster: "Строка роли в составе команды",
+        watch:
+          "Присмотр: после падения или перезагрузки ADE поднимет роль снова",
+      },
+      withProject:
+        "Роль запустится вместе с проектом, после «Да, создать» на последнем шаге.",
+      cost: "Цена до вашего «Да»",
+      week: (account: string, before: number, after: number) =>
+        `${account}: неделя занята на ${percentOf(before)}, с ролью около ${percentOf(after)}`,
+      weekUnknown: (account: string) =>
+        `${account}: сколько недели займёт роль, пока не знаем`,
+      reset: (time: string) => `сброс в ${time}`,
+      money: (usd: number) =>
+        `Около ${dollars.format(usd)} за 7 дней по ценам API: медиана постоянных ролей на этой модели.`,
+      moneyUnknown:
+        "Сколько роль стоит на этой модели, пока не знаем: в сводке расхода нет данных.",
+      idle: "Постоянная сессия тратит токены и в простое.",
+      noRoom: (account: string, reset: string | null) =>
+        reset
+          ? `На ${account} нет места до сброса в ${reset}. Выберите другой аккаунт.`
+          : `На ${account} не хватит места на неделю. Выберите другой аккаунт.`,
+      tight: (account: string) =>
+        `${account} почти занят: к концу недели места может не хватить.`,
+      revive: (name: string, time: string) =>
+        `Роль «${name}» убрали в ${time}. Её папка и история остались: новая сессия продолжит их.`,
+      errors: {
+        empty: "Назовите роль.",
+        long: "Название длиннее 40 знаков.",
+        taken: (name: string) => `Роль «${name}» уже есть в команде.`,
+        paused: (name: string) =>
+          `Роль «${name}» на паузе: снимите паузу в её строке.`,
+        reason: "Выберите, почему роль постоянная.",
+        account: "Выберите аккаунт, на котором есть место.",
+      },
+      confirm: "Да, добавить роль",
+      cancel: "Отмена",
+      note: "Это концепт: роль появляется только в демо-данных.",
+    },
+
+    /** Pause, resume and remove, offered on a role's row. */
+    roleActions: {
+      pause: "Пауза роли",
+      resume: "Снять паузу",
+      remove: "Убрать роль",
+      steps: "По порядку",
+      pauseTitle: (name: string) => `Поставить роль «${name}» на паузу?`,
+      pauseText:
+        "Роль перестанет работать и тратить лимиты. Её бриф, файл перезапуска и история останутся.",
+      holdsTask: (task: string) =>
+        `Задача ${task} подождёт, пока вы не снимете паузу.`,
+      leadPause: "Пока лид на паузе, новые задачи воркерам никто не раздаёт.",
+      resumeTitle: (name: string) => `Снять паузу с роли «${name}»?`,
+      resumeText:
+        "Роль поднимется из своего файла перезапуска: новая сессия продолжит ту же историю.",
+      removeTitle: (name: string) => `Убрать роль «${name}»?`,
+      removeText:
+        "Роль уйдёт из состава команды. Её папка и история останутся в «Убранных ролях».",
+      removeBack:
+        "Вернуть роль можно через «Добавить роль» с тем же названием: история продолжится.",
+      unwatch: "Снять роль с присмотра, чтобы ADE не поднял её снова",
+      mark: "Отметка «на паузе» в составе команды с датой проверки",
+      close: "Закрыть терминал роли; файл перезапуска останется",
+      unlist: "Убрать строку роли из состава команды; папка роли останется",
+      restore: "Поднять роль из файла перезапуска",
+      unmark: "Снять отметку «на паузе» в составе команды",
+      watch: "Вернуть роль под присмотр",
+      order:
+        "Сначала роль снимают с присмотра, потом закрывают терминал: иначе ADE примет закрытие за падение и поднимет её снова.",
+      notMember:
+        "Это пауза роли. Остановить агента на время можно в его карточке.",
+      confirmPause: "Поставить на паузу",
+      confirmResume: "Снять паузу",
+      confirmRemove: "Убрать роль",
+    },
+  },
+
+  /** «Новый проект»: four steps, one question each. */
+  wizard: {
+    title: "Новый проект",
+    stepOf: (step: number, total: number) =>
+      `Шаг ${numbers.format(step)} из ${numbers.format(total)}`,
+    stepsLabel: "Шаги нового проекта",
+    steps: {
+      name: "Имя",
+      code: "Код",
+      agents: "Агенты",
+      plan: "План",
+    },
+    stepDone: (name: string) => `${name}: готово`,
+    cancel: "Отмена",
+    back: "Назад",
+    next: "Далее",
+    fix: "Проверьте отмеченное поле.",
+    name: {
+      question: "Как назовём проект?",
+      field: "Название",
+      folder: "Имя папки латиницей",
+      folderHint: (path: string) => `Проект будет в папке ${path}`,
+      errors: {
+        empty: "Назовите проект.",
+        folder: "Только латинские буквы, цифры и дефис, до 40 знаков.",
+        taken: (folder: string) =>
+          `Папка ${folder} уже занята другим проектом.`,
+      },
+      existing: (name: string) =>
+        `Это папка проекта «${name}». Новый проект для него не нужен: роли и агентов добавляют на его вкладке «Агенты».`,
+      openAgents: (name: string) => `Открыть «${name}», вкладку «Агенты»`,
+    },
+    code: {
+      question: "Где лежит код?",
+      new: "Новый репозиторий",
+      newHint: "ADE создаст папку и репозиторий",
+      existing: "Уже есть репозиторий",
+      existingHint: "Укажите папку на этом компьютере или ссылку",
+      folder: "Папка проекта",
+      worktrees: "Worktree задач",
+      source: "Папка или ссылка",
+      layout: "Одна папка для всех проектов, worktree задач рядом с ними.",
+      errors: {
+        source: "Укажите папку или ссылку на репозиторий.",
+      },
+    },
+    agents: {
+      question: "Кто будет в команде?",
+      team: "Команда",
+      always: "всегда в команде",
+      pm: "ПМ",
+      pmHint: "ведёт проект и говорит с вами",
+      development: "Разработка",
+      developmentHint: "лид раздаёт задачи воркерам",
+      added: "запустится после «Да»",
+      remove: (name: string) => `Убрать «${name}» из команды`,
+      removeShort: "Убрать",
+      removed: (name: string) => `Роль «${name}» убрана из команды.`,
+      joined: (name: string) => `Роль «${name}» добавлена в команду.`,
+      workers:
+        "Воркеров для задач запускает лид, когда задачи появятся: их здесь нет.",
+      cost: (usd: number) => `около ${dollars.format(usd)} за 7 дней`,
+      total: (roles: number, usd: number) =>
+        `${counted(roles, {
+          one: "постоянная роль",
+          few: "постоянные роли",
+          many: "постоянных ролей",
+          other: "постоянной роли",
+        })} · около ${dollars.format(usd)} за 7 дней`,
+      loading: "Загружаем ваши аккаунты…",
+      loadFailed: "Не удалось загрузить аккаунты.",
+      retry: "Повторить",
+    },
+    plan: {
+      question: (name: string) => `Создаём «${name}»?`,
+      answers: "Ваши ответы",
+      edit: "Изменить",
+      change: (step: string) => `Изменить: ${step}`,
+      repoNew: (path: string) => `Новый репозиторий в ${path}`,
+      repoExisting: (source: string) => `Код из ${source}`,
+      plan: "План",
+      folder: "Папка и репозиторий",
+      pm: "ПМ проекта: запуск и его файлы",
+      roles: (names: string) => `Роли: ${names}`,
+      ready: "Проверка готовности",
+      cost: (usd: number) =>
+        `Цена: около ${dollars.format(usd)} за 7 дней на всю команду, и постоянные сессии тратят токены в простое.`,
+      create: "Да, создать",
+      demo: "Это концепт: проект не создаётся. Создавать проекты ADE научится вместе с ядром.",
+    },
+  },
+
+  shell: {
+    skipToSection: "К разделу",
+    sectionsLabel: "Разделы",
+    sections: {
+      projects: "Проекты",
+      waiting: "Ждёт вас",
+      limits: "Лимиты",
+      spend: "Расход",
+      models: "Модели",
+      teams: "Команды",
+      settings: "Настройки",
+    },
+    sectionText: {
+      projects: "",
+      waiting:
+        "Всё, что ждёт вашего решения, по всем проектам одним списком: планы, вопросы, ревью, разрешения.",
+      limits:
+        "Лимиты каждого аккаунта: окна 5 часов, недели и месяца, время сброса.",
+      spend: "Расход токенов по проектам и аккаунтам за неделю и месяц.",
+      models:
+        "Рейтинг моделей: сколько задач каждая закрыла и как часто их возвращали.",
+      teams: "Команды проектов: участники, их клиенты и аккаунты, подключение.",
+      settings: "Язык интерфейса на этом устройстве.",
+    },
+    language: { label: "Язык", names: { ru: "Русский", en: "English" } },
+    sectionLater: "Пока нет данных",
+    system: "Система: в норме",
+    user: "Владелец",
+    userHint: "этот компьютер",
+    menu: "Меню",
+    search: {
+      label: "Поиск",
+      placeholder: "Поиск по проектам, задачам, агентам…",
+      open: "Открыть поиск",
+      noResults: (query: string) => `Ничего не найдено по запросу «${query}»`,
+      scope: "Пока ищутся только проекты.",
+    },
+    palette: {
+      title: "Палитра команд",
+      search: "Поиск команд",
+      shortcut: "Ctrl+K",
+      close: "Закрыть",
+      empty: "Команды не найдены.",
+      actions: {
+        searchProjects: "Поиск проектов",
+        newProject: "Новый проект",
+      },
+    },
+    voice: "Голосовой ввод",
+    notifications: "Уведомления",
+    notificationsNew: "Уведомления: есть новые",
+    later: {
+      voice: "Голосовой ввод появится позже.",
+      notifications: "Уведомления появятся позже.",
+      profile: "Профиль и аккаунты появятся позже.",
+      ide: "«Открыть в IDE» появится позже.",
+      run: "«Запустить» появится позже.",
+      more: "Другие действия с проектом появятся позже.",
+      remove: "Убрать проект из списка можно будет позже.",
+    },
+    filter: {
+      label: "Фильтр проектов",
+      all: "Все",
+      active: "Активные",
+      archive: "Архив",
+      noneActive: "Активных проектов нет",
+      noneActiveText:
+        "Активным проект становится, когда в нём работает терминал.",
+      archiveEmpty: "Архив пуст",
+      archiveText: "Здесь будут проекты, которые вы уберёте из списка.",
+    },
+    card: {
+      counts: (worktrees: string, terminals: string) =>
+        `${worktrees} · ${terminals}`,
+      noTerminals: "терминалы не запущены",
+      tooltip: (name: string, path: string) => `${name}\n${path}`,
+    },
+    badge: {
+      active: "Активен",
+      idle: "Не запущен",
+    },
+    header: {
+      openIde: "Открыть в IDE",
+      run: "Запустить",
+      more: "Ещё действия",
+      defaultBranch: (branch: string | null) =>
+        branch ? `ветка ${branch}` : "ветка не определена",
+    },
+    tabs: {
+      label: "Разделы проекта",
+      overview: "Обзор",
+      tasks: "Задачи",
+      agents: "Агенты",
+      code: "Код",
+      worktree: "Worktree",
+      ci: "CI",
+      settings: "Настройки",
+    },
+    teamTab: {
+      empty: "Работа команды откроется здесь",
+      text: "Задачи и агенты команды переезжают в свои вкладки.",
+    },
+  },
+
+  overview: {
+    label: "Обзор проекта",
+    loading: "Загружаем обзор…",
+    loadFailed: "Не удалось загрузить обзор проекта.",
+    retry: "Повторить",
+    noData: "нет данных",
+    more: (count: number) => `ещё ${numbers.format(count)}`,
+    ago,
+    when,
+    percent: (value: number) => percent.format(value / 100),
+    pm: {
+      title: "ПМ",
+      qualifier: "(агент)",
+      noTeam: "У проекта пока нет команды.",
+      noPm: "В команде нет агента с ролью ПМ.",
+      model: "Модель ПМ",
+      modelLabel: (current: string) => `Модель ПМ: ${current}`,
+      dialog: "Диалог",
+      team: (count: number) => `Команда ${numbers.format(count)}`,
+      flags: "Агенты, которые держат работу",
+      modelChanged: (model: string) => `Модель ПМ: ${model}.`,
+    },
+    waiting: {
+      title: "Ждёт вас",
+      all: "Всё, что ждёт вас, на вкладке «Задачи»",
+      empty: "Ничего не ждёт",
+      noTeam: "У проекта пока нет команды.",
+      emptyText: "Когда команде понадобится ваше решение, оно появится здесь.",
+      kind: {
+        plan: "Одобрить план",
+        question: "Вопрос ПМ",
+        review: "Ревью",
+        permission: "Разрешить",
+      } satisfies Record<WaitingKind, string>,
+    },
+    ci: {
+      title: "CI",
+      none: "CI не подключён",
+      noneText: "Здесь будет последний прогон проверок основной ветки.",
+      open: "Открыть CI",
+      currentBranch: "Прогоны текущей ветки",
+      empty: {
+        loading: { title: "Загружаем прогоны", detail: "" },
+        not_github: {
+          title: "CI не подключён",
+          detail: "Для GitHub Actions добавьте GitHub-репозиторий как origin.",
+        },
+        connect_github: {
+          title: "Подключите GitHub",
+          detail:
+            "Установите GitHub CLI (gh) и выполните gh auth login --hostname github.com на компьютере с ядром ADE.",
+        },
+        unavailable: {
+          title: "CI недоступен",
+          detail: "Не удалось получить прогоны GitHub Actions.",
+        },
+        ready: {
+          title: "Прогонов пока нет",
+          detail:
+            "GitHub Actions не вернул прогоны для основной и текущей веток.",
+        },
+      },
+      status: {
+        queued: "В очереди",
+        running: "Идёт",
+        passed: "Успешно",
+        failed: "Ошибка",
+        skipped: "Пропущен",
+        cancelled: "Отменён",
+        neutral: "Нейтральный",
+        unknown: "Неизвестно",
+      } satisfies Record<CiStatus, string>,
+      stagesLabel: "Этапы прогона",
+      stage: (name: string, status: string, detail: string) =>
+        `${name}: ${status}, ${detail}`,
+      headline: (branch: string, run: string) => `${branch} ${run}`,
+      state: {
+        queued: "в очереди",
+        running: "идёт",
+        passed: "успешно",
+        failed: "ошибка",
+        skipped: "пропущен",
+        cancelled: "отменён",
+        neutral: "нейтральный",
+        unknown: "неизвестно",
+      } satisfies Record<CiStatus, string>,
+      step: (stage: string, step: number, total: number) =>
+        `${stage}, шаг ${numbers.format(step)} из ${numbers.format(total)}`,
+      failedAt: (stage: string) => `упал на ${stage}`,
+      duration: (seconds: number) => {
+        const minutes = Math.floor(seconds / 60);
+        const remainder = seconds % 60;
+        return minutes
+          ? `${numbers.format(minutes)} мин ${String(remainder).padStart(2, "0")} с`
+          : `${numbers.format(remainder)} с`;
+      },
+      noErrors: "0 ошибок",
+      notRun: "не запускалась",
+      packages: (count: number) =>
+        counted(count, {
+          one: "пакет",
+          few: "пакета",
+          many: "пакетов",
+          other: "пакета",
+        }),
+      failedTests: (count: number, total: number) =>
+        `${numbers.format(count)} упали из ${numbers.format(total)}`,
+      took: (duration: string) => `за ${duration}`,
+      moreLive: (count: number) =>
+        `ещё ${counted(count, { one: "идёт", few: "идут", many: "идут", other: "идут" })}`,
+      liveTitle: "Идут сейчас",
+      allRuns: "Все прогоны",
+    },
+    limits: {
+      title: "Лимиты проекта",
+      period: "Окно лимита",
+      periods: { fiveHour: "5 ч", week: "неделя", month: "месяц" },
+      none: "Аккаунтов нет",
+      noneText: "Лимиты появятся, когда у проекта будут агенты.",
+      reset: (time: string) => `сброс ${time}`,
+      spent: "исчерпан",
+      noMonth: "Месячное окно пока ни один клиент не сообщает.",
+    },
+    deploy: {
+      title: "Деплой",
+      qualifier: "(сервер)",
+      text: "Версия и время последнего деплоя появятся, когда ADE начнёт деплоить.",
+      hide: "Скрыть блок",
+      hideLabel: "Скрыть блок «Деплой»",
+      hidden: "Блок «Деплой» скрыт. Вернуть его можно на вкладке «Настройки».",
+    },
+    worktree: {
+      title: "Worktree",
+      all: (count: number) => `Все ${numbers.format(count)}`,
+      main: "Основной",
+      noBranch: "без ветки",
+      changes: (count: number) =>
+        count === 0
+          ? "без изменений"
+          : counted(count, {
+              one: "изменение",
+              few: "изменения",
+              many: "изменений",
+              other: "изменения",
+            }),
+    },
+    load: {
+      title: "Нагрузка",
+      qualifier: "(ПК)",
+      cpu: "CPU",
+      ram: "RAM",
+      gpu: "GPU",
+      disk: "На диске свободно",
+      average: "Нагрузка за минуту",
+      sampling: "Собираем показатели нагрузки.",
+      unsupported: "Нагрузка пока доступна только на Linux.",
+      unavailable: "Не удалось прочитать нагрузку на компьютере.",
+      pendingCpu: "Измеряем",
+      averageValue: (value: number) => averageLoad.format(value),
+      noGpu: "нет",
+      noDataText: "ADE пока не читает нагрузку на компьютер.",
+      ramValue: (used: number, total: number) =>
+        `${gigabytes.format(used)} / ${gigabytes.format(total)} ГБ`,
+      capacityValue: (bytes: number, totalBytes: number) =>
+        `${gibibytes(bytes)} / ${gibibytes(totalBytes)} ГиБ`,
+    },
+    models: {
+      title: "Модели",
+      qualifier: "(рейтинг)",
+      noDataText: "Рейтинг появится, когда агенты начнут закрывать задачи.",
+      closed: (count: number) =>
+        counted(count, {
+          one: "задача",
+          few: "задачи",
+          many: "задач",
+          other: "задачи",
+        }),
+    },
+    spend: {
+      title: "Расход",
+      periods: { week: "(неделя)", month: "(месяц)" },
+      qualifier: "(период)",
+      noDataText: "Появится, когда агенты начнут работу.",
+      tokens: (count: number) =>
+        count < 1000
+          ? counted(count, {
+              one: "токен",
+              few: "токена",
+              many: "токенов",
+              other: "токена",
+            })
+          : `${compact.format(count)} токенов`,
+    },
+    code: {
+      title: "Код проекта",
+      path: "Папка",
+      branch: "Основная ветка",
+      worktrees: "Worktree рядом с проектом",
+      later: "Просмотр файлов и изменений появится позже.",
+    },
+    worktreeTab: {
+      title: "Worktree проекта",
+      text: "Основная копия и worktree рядом с проектом, с изменениями в каждом.",
+      ahead: (count: number) => `впереди на ${numbers.format(count)}`,
+      behind: (count: number) => `позади на ${numbers.format(count)}`,
+      external: "вне папки проектов",
+    },
+    ciTab: {
+      title: "Прогоны CI",
+      latest: "Последний прогон",
+      history: "Прогоны основной ветки",
+      duration: (value: string | null) => value ?? "идёт",
+    },
+    settings: {
+      title: "Настройки проекта",
+      name: "Название",
+      key: "Ключ папки",
+      path: "Папка",
+      branch: "Основная ветка",
+      overview: "Обзор",
+      showDeploy: "Показывать деплой на обзоре",
+      showDeployHint: "Блок виден, только когда у проекта настроен деплой.",
+      resetLayout: "Сбросить расположение",
+      resetLayoutHint:
+        "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
+      layoutReset: "Расположение блоков обзора сброшено.",
+      remove: "Убрать из списка",
+    },
+  },
+};

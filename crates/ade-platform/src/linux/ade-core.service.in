@@ -1,0 +1,18 @@
+# The core's systemd user unit (contract 3.3). Card L2 owns this file; `install()` writes it to
+# ~/.config/systemd/user/ with the escaped command line in @EXEC_START@.
+[Unit]
+Description=ADE core
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=@EXEC_START@
+Restart=on-failure
+RestartPreventExitStatus=3 4 5
+KillMode=mixed
+TimeoutStopSec=45
+Delegate=yes
+DelegateSubgroup=core
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,100 @@
+// «Настройки»: the project's record as ADE keeps it, and what the overview
+// shows. Removing a project from the list comes with `project.remove`.
+import type { JSX } from "@solidjs/web";
+import { createUniqueId } from "solid-js";
+import type { Project } from "../data/projects-source";
+import { useNotice } from "../shell/notice";
+import { strings } from "../strings";
+import { projectLayout, resetLayout, setBlockHidden } from "./layout";
+import { TabPanel } from "./TabPanel";
+
+const text = strings.overview.settings;
+
+export function SettingsTab(props: {
+  project: Project;
+  /** The real source's removal (ADE-10o); the demo says it comes later. */
+  remove?: JSX.Element;
+}) {
+  const notice = useNotice();
+  const deployId = createUniqueId();
+  const hintId = createUniqueId();
+  const resetId = createUniqueId();
+  return (
+    <TabPanel title={text.title}>
+      <dl class="facts">
+        <div>
+          <dt>{text.name}</dt>
+          <dd>{props.project.name}</dd>
+        </div>
+        <div>
+          <dt>{text.key}</dt>
+          <dd class="path" translate="no">
+            {props.project.key}
+          </dd>
+        </div>
+        <div>
+          <dt>{text.path}</dt>
+          <dd class="path" translate="no">
+            {props.project.path}
+          </dd>
+        </div>
+        <div>
+          <dt>{text.branch}</dt>
+          <dd translate="no">
+            {props.project.default_branch ?? strings.page.defaultBranch(null)}
+          </dd>
+        </div>
+      </dl>
+      <fieldset class="settings-group">
+        <legend>{text.overview}</legend>
+        <label class="check" for={deployId}>
+          <input
+            id={deployId}
+            type="checkbox"
+            role="switch"
+            aria-describedby={hintId}
+            checked={!projectLayout(props.project.id).hidden.includes("deploy")}
+            onChange={(event) =>
+              setBlockHidden(
+                props.project.id,
+                "deploy",
+                !event.currentTarget.checked,
+              )
+            }
+          />
+          {text.showDeploy}
+        </label>
+        <p id={hintId} class="muted settings-hint">
+          {text.showDeployHint}
+        </p>
+        <div class="settings-row">
+          <button
+            type="button"
+            class="ov-button quiet"
+            aria-describedby={resetId}
+            onClick={() => {
+              resetLayout(props.project.id);
+              notice.say(text.layoutReset);
+            }}
+          >
+            {text.resetLayout}
+          </button>
+          <p id={resetId} class="muted settings-hint">
+            {text.resetLayoutHint}
+          </p>
+        </div>
+      </fieldset>
+      <div class="tab-actions">
+        {props.remove ?? (
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={() => notice.say(strings.shell.later.remove)}
+          >
+            {text.remove}
+          </button>
+        )}
+      </div>
+    </TabPanel>
+  );
+}

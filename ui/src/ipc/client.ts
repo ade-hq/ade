@@ -1,0 +1,313 @@
+import type { Carrier, Incoming } from "./carriers";
+import {
+  decodeDataFrame,
+  decodeServerFrame,
+  PREFACE_LIMIT,
+  utf8,
+  type Args,
+  type ClientFrame,
+  type DataFrame,
+  type Mutation,
+  type Operation,
+  type RequestOperation,
+  type Result,
+  type ServerFrame,
+} from "./wire";
+import type { Wire } from "./wire.generated";
+
+export class CoreError extends Error {
+  constructor(readonly payload: Wire["error"]) {
+    super(payload.message);
+  }
+  get code() {
+    return this.payload.code;
+  }
+}
+
+export class CoreBye extends Error {
+  constructor(readonly frame: Wire["bye"]) {
+    super(frame.message);
+  }
+}
+
+type EventFrame =
+  Wire["streamEvent"] | Wire["subscriptionEvent"] | Wire["lagged"];
+type Response = Extract<ServerFrame, { t: "res" }>;
+type Pending = {
+  settle: (response: Response) => void;
+  reject: (error: Error) => void;
+};
+type Listener<T> = (frame: T) => void;
+
+function listen<T>(
+  listeners: Set<Listener<T>>,
+  listener: Listener<T>,
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((accept, refuse) => {
+    resolve = accept;
+    reject = refuse;
+  });
+  return { promise, resolve, reject };
+}
+
+function uuidV7(): string {
+  const bytes = new Uint8Array(16);
+  // getRandomValues is available on the LAN HTTP stand as well as secure origins.
+  crypto.getRandomValues(bytes);
+  const time = Date.now();
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, Math.floor(time / 0x1_0000_0000));
+  view.setUint32(2, time >>> 0);
+  view.setUint8(6, (view.getUint8(6) & 0x0f) | 0x70);
+  view.setUint8(8, (view.getUint8(8) & 0x3f) | 0x80);
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+/** Retain this operation across connections until its outcome is settled. */
+export function prepareOperation<K extends Mutation>(op: K, args: Args<K>) {
+  const opId = uuidV7();
+  const saved = JSON.stringify(args);
+  return {
+    opId,
+    attempt: (client: CoreClient) => client.sendOperation<K>(op, saved, opId),
+    receipt: (client: CoreClient) =>
+      client.request("operation.get", { op_id: opId }),
+  };
+}
+
+export class CoreClient {
+  private handshake?: {
+    resolve: (frame: Wire["welcome"]) => void;
+    reject: (error: Error) => void;
+  };
+  private negotiated?: Wire["welcome"];
+  private failure?: Error;
+  private sends = Promise.resolve();
+  private nextId = 0;
+  private readonly pending = new Map<number, Pending>();
+  private readonly events = new Set<Listener<EventFrame>>();
+  private readonly data = new Set<Listener<DataFrame>>();
+  private readonly responses = new Set<Listener<number>>();
+  private readonly closures = new Set<Listener<Error>>();
+  private constructor(private readonly carrier: Carrier) {}
+
+  static async connect(
+    carrier: Carrier,
+    auth?: Wire["hello"]["auth"],
+  ): Promise<CoreClient> {
+    const client = new CoreClient(carrier);
+    const signal = deferred<Wire["welcome"]>();
+    client.handshake = signal;
+    const hello: Wire["hello"] = {
+      t: "hello",
+      protocol: { versions: [1] },
+      client: { name: "ade-ui", version: "0.1.0" },
+      features: [],
+      ...(auth ? { auth } : {}),
+    };
+    const timeout = setTimeout(
+      () => client.fail(new Error("Core welcome timed out")),
+      15_000,
+    );
+    void carrier
+      .open({
+        frame: (message) => client.receive(message),
+        closed: (error) => client.fail(error),
+      })
+      .then(() => client.send(hello))
+      .catch((error: unknown) => client.fail(asError(error)));
+    try {
+      await signal.promise;
+      return client;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  get welcome(): Wire["welcome"] {
+    if (!this.negotiated) throw new Error("Core has not negotiated a session");
+    return this.negotiated;
+  }
+
+  onEvent(listener: Listener<EventFrame>) {
+    return listen(this.events, listener);
+  }
+  onData(listener: Listener<DataFrame>) {
+    return listen(this.data, listener);
+  }
+  onResponse(listener: Listener<number>) {
+    return listen(this.responses, listener);
+  }
+
+  onClose(listener: Listener<Error>) {
+    if (this.failure) {
+      listener(this.failure);
+      return () => undefined;
+    }
+    return listen(this.closures, listener);
+  }
+
+  close() {
+    this.fail(new Error("Core connection closed by client"));
+  }
+
+  /** Apply attach/subscribe responses before the next frame can be delivered. */
+  request<K extends RequestOperation>(
+    op: K,
+    args: Args<K>,
+    accept?: Listener<Result<K>>,
+  ): Promise<Result<K>> {
+    return this.dispatch(op, args, undefined, accept);
+  }
+
+  sendOperation<K extends Mutation>(
+    op: K,
+    saved: string,
+    opId: string,
+  ): Promise<Result<K>> {
+    const args: unknown = JSON.parse(saved);
+    return this.dispatch(op, args, opId);
+  }
+
+  ack(args: Wire["ack"]): Promise<void> {
+    return this.send({ t: "ntf", op: "stream.ack", args });
+  }
+
+  private dispatch<K extends Operation>(
+    op: K,
+    args: unknown,
+    opId?: string,
+    accept?: Listener<Result<K>>,
+  ): Promise<Result<K>> {
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.pending.size >= this.welcome.limits.max_inflight)
+      return Promise.reject(new Error("Core request limit reached"));
+    const id = this.nextId;
+    this.nextId = (id + 1) >>> 0;
+    if (this.pending.has(id))
+      return Promise.reject(new Error("Core request id still in use"));
+
+    const signal = deferred<Result<K>>();
+    this.pending.set(id, {
+      settle(response) {
+        if (!response.ok) {
+          signal.reject(new CoreError(response.error));
+          return;
+        }
+        // The envelope is checked at ingress. The operation schema determines
+        // the result type once the response id has been matched.
+        const result = response.result as Result<K>;
+        try {
+          accept?.(result);
+          signal.resolve(result);
+        } catch (error) {
+          signal.reject(error);
+        }
+      },
+      reject: signal.reject,
+    });
+    void this.send({
+      t: "req",
+      id,
+      op,
+      args,
+      ...(opId ? { op_id: opId } : {}),
+    }).catch((error: unknown) => {
+      this.pending.delete(id);
+      signal.reject(error);
+    });
+    return signal.promise;
+  }
+
+  private send(frame: ClientFrame): Promise<void> {
+    if (this.failure) return Promise.reject(this.failure);
+    const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
+    let text: string;
+    try {
+      text = JSON.stringify(frame);
+      if (utf8.encode(text).byteLength > limit)
+        throw new Error("IPC request exceeds the negotiated limit");
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const sent = this.sends.then(async () => {
+      if (this.failure) throw this.failure;
+      await this.carrier.send(text);
+    });
+    this.sends = sent.catch((error: unknown) => this.fail(asError(error)));
+    return sent;
+  }
+
+  private receive(message: Incoming) {
+    if (this.failure) return;
+    try {
+      const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
+      if (typeof message !== "string") {
+        if (!this.negotiated) throw new Error("Binary data before welcome");
+        const frame = decodeDataFrame(message, limit);
+        for (const listener of this.data) listener(frame);
+        return;
+      }
+      const frame = decodeServerFrame(message, limit);
+      if (frame.t === "bye") {
+        this.fail(new CoreBye(frame));
+      } else if (!this.negotiated) {
+        if (frame.t !== "welcome") throw new Error("Core frame before welcome");
+        this.negotiated = frame;
+        this.handshake?.resolve(frame);
+        this.handshake = undefined;
+      } else if (frame.t === "res") {
+        const request = this.pending.get(frame.id);
+        if (!request) throw new Error("Core response for unknown request id");
+        this.pending.delete(frame.id);
+        // A response fences subscriptions active before that response. A
+        // subscription created by this same response starts at its own cursor.
+        for (const listener of this.responses) listener(frame.ev);
+        request.settle(frame);
+      } else if (frame.t === "evt") {
+        for (const listener of this.events) listener(frame);
+      } else {
+        throw new Error("Unexpected second core welcome");
+      }
+    } catch (error) {
+      this.fail(asError(error));
+    }
+  }
+
+  private fail(error: Error) {
+    if (this.failure) return;
+    this.failure = error;
+    this.handshake?.reject(error);
+    this.handshake = undefined;
+    for (const request of this.pending.values()) request.reject(error);
+    this.pending.clear();
+    this.carrier.close();
+    for (const listener of this.closures) listener(error);
+    this.events.clear();
+    this.data.clear();
+    this.responses.clear();
+    this.closures.clear();
+  }
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}

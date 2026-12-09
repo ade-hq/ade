@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The core's LaunchAgent, bundled into Contents/Library/LaunchAgents by tauri.conf.json and
+     registered with SMAppService (contract 3.3). Card M2 owns this file. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.dxvsi.ade.core</string>
+  <key>BundleProgram</key>
+  <string>Contents/MacOS/ade-core</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>Contents/MacOS/ade-core</string>
+    <string>--service</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>

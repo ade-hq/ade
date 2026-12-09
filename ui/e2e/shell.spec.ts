@@ -1,0 +1,1253 @@
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+// ADE-10e: the app frame (top bar, sections rail or drawer, projects column)
+// and the project page's overview and panels inside ADE-10c's tabs.
+function projectUrl(projectId: string, extra = ""): string {
+  const data = projectId.startsWith("worst-") ? "data=worst&" : "";
+  return `/?${data}project=${projectId}${extra}`;
+}
+
+const lotos = "demo-lotos";
+const payments = "worst-payments-gateway";
+const longName =
+  "worst-integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv";
+
+/** Overview blocks in reading order, by their headings. */
+const blocks = [
+  "ПМ (агент)",
+  "Ждёт вас",
+  "CI",
+  "Лимиты проекта",
+  "Worktree",
+  "Нагрузка (ПК)",
+  "Деплой (сервер)",
+  "Модели (рейтинг)",
+];
+
+/** The button that opens a block in place; it lies under the whole block. */
+function opener(page: Page, block: string) {
+  return page
+    .getByRole("region", { name: block, exact: true })
+    .getByRole("button", { name: block, exact: true });
+}
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  return errors;
+}
+
+/** The document and every scroll container wider than its visible box. */
+function horizontalOverflow(page: Page): Promise<string[]> {
+  const width = page.viewportSize()?.width ?? 0;
+  return page.evaluate((viewport) => {
+    const found: string[] = [];
+    const root = document.documentElement;
+    const widest = Math.max(root.scrollWidth, window.innerWidth);
+    if (widest > viewport) found.push(`document ${widest} > ${viewport}`);
+    for (const element of document.querySelectorAll<HTMLElement>("body *")) {
+      const { overflowX } = getComputedStyle(element);
+      if (overflowX !== "auto" && overflowX !== "scroll") continue;
+      // The project tabs keep one row and scroll sideways on purpose.
+      if (element.matches('[role="tablist"]')) continue;
+      if (element.scrollWidth > element.clientWidth + 1)
+        found.push(
+          `${element.tagName.toLowerCase()}.${element.className} ${element.scrollWidth} > ${element.clientWidth}`,
+        );
+    }
+    return found;
+  }, width);
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  const width = page.viewportSize()?.width ?? 0;
+  await page.screenshot({
+    path: info.outputPath(`${info.project.name}-${width}-shell-${name}.png`),
+    fullPage: true,
+    animations: "disabled",
+  });
+}
+
+async function openOverview(page: Page, projectId: string, extra = "") {
+  await page.goto(projectUrl(projectId, extra));
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 3, name: "Ждёт вас", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+}
+
+/** Heights that decide whether the overview fits, logged for the CI record. */
+function measure(page: Page) {
+  return page.evaluate(() => {
+    const pane = document.querySelector<HTMLElement>(".pane");
+    const grid = document.querySelector<HTMLElement>(".ov-grid");
+    const cards = [
+      ...document.querySelectorAll<HTMLElement>(".ov-grid > .ov-cell"),
+    ].map((card) => {
+      const box = card.getBoundingClientRect();
+      return `${card.dataset.block ?? ""}:${Math.round(box.top)}+${Math.round(box.height)}`;
+    });
+    return {
+      document: document.documentElement.scrollHeight,
+      viewport: window.innerHeight,
+      paneScroll: pane?.scrollHeight ?? -1,
+      paneClient: pane?.clientHeight ?? -1,
+      gridBottom: Math.round(grid?.getBoundingClientRect().bottom ?? -1),
+      cards,
+    };
+  });
+}
+
+/**
+ * CI text the block shortens or cuts: the stage names and results of the
+ * open strip and the headline's stage. A label is cut when a box that clips
+ * (a block, a scroll box) ends before the label does.
+ */
+function cutCiText(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const found: string[] = [];
+    const ci = document.querySelector<HTMLElement>(".ov-ci");
+    if (!ci) return ["no CI block"];
+    const labels = ci.querySelectorAll<HTMLElement>(
+      ".ov-stage-name, .ov-stage-detail, .ov-ci-summary",
+    );
+    for (const label of labels) {
+      const text = label.textContent ?? "";
+      const box = label.getBoundingClientRect();
+      // The text's whole width, laid out beside the label with nothing cut,
+      // compared exactly: a fraction of a pixel too narrow already ends it
+      // in «…».
+      const probe = label.cloneNode(true);
+      if (!(probe instanceof HTMLElement)) continue;
+      probe.style.cssText =
+        "position: absolute; visibility: hidden; inline-size: max-content; max-inline-size: none; overflow: visible";
+      label.after(probe);
+      const whole = probe.getBoundingClientRect().width;
+      probe.remove();
+      if (whole > box.width)
+        found.push(
+          `«${text}» shortened: ${whole.toFixed(2)} in ${box.width.toFixed(2)}`,
+        );
+      let top = 0;
+      let bottom = window.innerHeight;
+      for (let up = label.parentElement; up; up = up.parentElement) {
+        const style = getComputedStyle(up);
+        if (style.overflowX === "visible" && style.overflowY === "visible")
+          continue;
+        const clip = up.getBoundingClientRect();
+        top = Math.max(top, clip.top);
+        bottom = Math.min(bottom, clip.bottom);
+      }
+      if (box.top < top - 1 || box.bottom > bottom + 1)
+        found.push(
+          `«${text}» cut: ${Math.round(box.top)}-${Math.round(box.bottom)} in ${Math.round(top)}-${Math.round(bottom)}`,
+        );
+    }
+    return found;
+  });
+}
+
+/**
+ * Where the element is out of view: past its block's outline, a box that
+ * clips (a scroll box) or the window. Empty when all of it shows. A scroll
+ * box clips at its padding edge, its scroll bars excluded; 1 px allows for
+ * scroll offsets rounded to whole pixels, as in `cutCiText`.
+ */
+function cutOff(target: Locator): Promise<string[]> {
+  return target.evaluate((element) => {
+    let top = 0;
+    let bottom = window.innerHeight;
+    let left = 0;
+    let right = window.innerWidth;
+    const card = element.closest(".ov-card");
+    if (card) {
+      const outline = card.getBoundingClientRect();
+      top = outline.top;
+      bottom = outline.bottom;
+      left = outline.left;
+      right = outline.right;
+    }
+    for (let up = element.parentElement; up; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.display === "contents") continue;
+      if (style.overflowX === "visible" && style.overflowY === "visible")
+        continue;
+      const clip = up.getBoundingClientRect();
+      const clipTop = clip.top + up.clientTop;
+      const clipLeft = clip.left + up.clientLeft;
+      top = Math.max(top, clipTop);
+      bottom = Math.min(bottom, clipTop + up.clientHeight);
+      left = Math.max(left, clipLeft);
+      right = Math.min(right, clipLeft + up.clientWidth);
+    }
+    const box = element.getBoundingClientRect();
+    const out =
+      box.top < top - 1 ||
+      box.bottom > bottom + 1 ||
+      box.left < left - 1 ||
+      box.right > right + 1;
+    return out
+      ? [
+          `${box.top.toFixed(1)}-${box.bottom.toFixed(1)} × ${box.left.toFixed(1)}-${box.right.toFixed(1)} shows in ${top.toFixed(1)}-${bottom.toFixed(1)} × ${left.toFixed(1)}-${right.toFixed(1)}`,
+        ]
+      : [];
+  });
+}
+
+/**
+ * Each status badge on the overview with the contrast of its text against
+ * what is drawn under it: the badge's own tint over the block, composited.
+ */
+function badgeContrast(page: Page) {
+  return page.evaluate(() => {
+    const context = document
+      .createElement("canvas")
+      .getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("no canvas");
+    /**
+     * A computed colour as sRGB 0-255 and alpha 0-1: `rgb()` and `rgba()`,
+     * `color(srgb …)` (what `color-mix` computes to), else through a canvas.
+     */
+    const parse = (css: string): [number, number, number, number] => {
+      const values = (css.match(/-?\d*\.?\d+(?:e-?\d+)?/gi) ?? []).map(Number);
+      const [r = 0, g = 0, b = 0, a = 1] = values;
+      if (css.startsWith("rgb")) return [r, g, b, a];
+      if (css.startsWith("color(srgb ")) return [r * 255, g * 255, b * 255, a];
+      context.fillStyle = "rgb(1 2 3)";
+      const before = context.fillStyle;
+      context.fillStyle = css;
+      if (context.fillStyle === before)
+        throw new Error(`colour not read: ${css}`);
+      context.clearRect(0, 0, 1, 1);
+      context.fillRect(0, 0, 1, 1);
+      const [cr = 0, cg = 0, cb = 0, ca = 0] = context.getImageData(
+        0,
+        0,
+        1,
+        1,
+      ).data;
+      return [cr, cg, cb, ca / 255];
+    };
+    const over = (
+      top: [number, number, number, number],
+      under: [number, number, number],
+    ): [number, number, number] => [
+      top[0] * top[3] + under[0] * (1 - top[3]),
+      top[1] * top[3] + under[1] * (1 - top[3]),
+      top[2] * top[3] + under[2] * (1 - top[3]),
+    ];
+    const luminance = ([r, g, b]: [number, number, number]) => {
+      const linear = (channel: number) => {
+        const value = channel / 255;
+        return value <= 0.04045
+          ? value / 12.92
+          : ((value + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    };
+    return [...document.querySelectorAll<HTMLElement>(".ov .ov-badge")].map(
+      (badge) => {
+        const layers: [number, number, number, number][] = [];
+        for (let up: HTMLElement | null = badge; up; up = up.parentElement) {
+          const layer = parse(getComputedStyle(up).backgroundColor);
+          if (layer[3] > 0) layers.push(layer);
+          if (layer[3] >= 1) break;
+        }
+        let under: [number, number, number] = [0, 0, 0];
+        for (const layer of layers.reverse()) under = over(layer, under);
+        const text = over(parse(getComputedStyle(badge).color), under);
+        const light = Math.max(luminance(text), luminance(under));
+        const dark = Math.min(luminance(text), luminance(under));
+        return {
+          badge: badge.textContent ?? "",
+          ratio: Math.round(((light + 0.05) / (dark + 0.05)) * 100) / 100,
+        };
+      },
+    );
+  });
+}
+
+test.describe("Overview at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("«Обзор» has no page scroll with demo and worst-case data", async ({
+    page,
+  }, info) => {
+    const errors = collectErrors(page);
+    for (const { projectId, name } of [
+      { projectId: lotos, name: "overview" },
+      { projectId: payments, name: "worst-overview" },
+      { projectId: longName, name: "worst-long-name" },
+    ]) {
+      await openOverview(page, projectId);
+      for (const block of blocks)
+        await expect(
+          page.getByRole("heading", { level: 3, name: block, exact: true }),
+        ).toBeVisible();
+      await capture(page, info, name);
+      const layout = await measure(page);
+      console.log(`${info.project.name} ${name} ${JSON.stringify(layout)}`);
+      // Soft, so one run measures and captures every dataset.
+      expect.soft(layout.document, `${name}: document height`).toBe(900);
+      expect
+        .soft(layout.gridBottom, `${name}: overview bottom`)
+        .toBeLessThanOrEqual(900);
+      expect
+        .soft(layout.paneScroll, `${name}: the pane does not scroll`)
+        .toBeLessThanOrEqual(layout.paneClient + 1);
+    }
+
+    // CI and Деплой opened in place still fit: the open part scrolls inside.
+    for (const { projectId, name, open } of [
+      { projectId: lotos, name: "ci-expanded", open: ["CI"] },
+      {
+        projectId: payments,
+        name: "worst-expanded",
+        open: ["CI", "Деплой (сервер)"],
+      },
+      {
+        projectId: longName,
+        name: "worst-long-expanded",
+        open: ["CI", "Деплой (сервер)"],
+      },
+    ]) {
+      await openOverview(page, projectId);
+      for (const block of open) {
+        await opener(page, block).click();
+        await expect(opener(page, block)).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+      }
+      await capture(page, info, name);
+      const expanded = await measure(page);
+      console.log(`${info.project.name} ${name} ${JSON.stringify(expanded)}`);
+      expect
+        .soft(expanded.paneScroll, `${name}: the pane does not scroll`)
+        .toBeLessThanOrEqual(expanded.paneClient + 1);
+    }
+    expect(errors, "browser console errors and uncaught exceptions").toEqual(
+      [],
+    );
+  });
+});
+
+test.describe("CI block at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("heads with main's latest run and opens in place", async ({
+    page,
+  }, info) => {
+    const ci = () => page.getByRole("region", { name: "CI", exact: true });
+    const headline = () => ci().locator(".ov-ci-headline");
+    const stages = () => ci().getByRole("list", { name: "Этапы прогона" });
+    const live = () => ci().locator(".ov-live-runs > li");
+
+    await openOverview(page, lotos);
+    await expect(headline()).toContainText("main #318");
+    await expect(headline()).toContainText("успешно");
+    await expect(headline()).toContainText("за 3 мин 12 с");
+    await expect(headline()).toContainText("ещё 2 идут");
+    await expect(stages()).toHaveCount(0);
+
+    const button = opener(page, "CI");
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(stages().getByRole("listitem")).toHaveCount(4);
+    await expect(live()).toHaveCount(2);
+    await expect(live().first()).toContainText("f-418-dark-theme");
+    await expect(live().first()).toContainText("unit, шаг 2 из 4");
+    await capture(page, info, "ci-open");
+    await page.keyboard.press("Space");
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(stages()).toHaveCount(0);
+
+    // Worst case: main's run heads even when a branch ran later; five live
+    // runs at most, the rest behind «Все прогоны».
+    await openOverview(page, payments);
+    await expect(headline()).toContainText("main #4820");
+    await expect(headline()).toContainText("упал на unit");
+    await expect(headline()).toContainText("ещё 7 идут");
+    await opener(page, "CI").click();
+    await expect(live()).toHaveCount(5);
+    await ci().getByRole("link", { name: "Все прогоны" }).click();
+    await expect(
+      page.getByRole("tab", { name: "CI", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(/[?&]tab=ci(&|$)/);
+  });
+
+  test("«Все прогоны» lists every run going now in the CI tab", async ({
+    page,
+  }) => {
+    const ci = page.getByRole("region", { name: "CI", exact: true });
+    await openOverview(page, payments);
+    await opener(page, "CI").click();
+    await expect(ci.locator(".ov-live-runs > li")).toHaveCount(5);
+    await ci.getByRole("link", { name: "Все прогоны" }).click();
+    const going = page
+      .getByRole("tabpanel", { name: "CI", exact: true })
+      .getByRole("list", { name: "Идут сейчас", exact: true })
+      .getByRole("listitem");
+    await expect(going, "every run going now, on every branch").toHaveCount(7);
+    await expect(going.first()).toContainText("#4829");
+    await expect(going.last()).toContainText("#4823");
+  });
+
+  test("an open CI block keeps its stages whole and scrolls its runs into view", async ({
+    page,
+  }, info) => {
+    // The long-named worst project: two accounts in Лимиты, so the row is
+    // low. payments-gateway: five stages and five live runs; with Деплой open
+    // every row of the grid is at its least height.
+    for (const { projectId, stages, live, name } of [
+      { projectId: longName, stages: 4, live: 0, name: "ci-long-open" },
+      { projectId: payments, stages: 5, live: 5, name: "worst-runs-in-view" },
+    ]) {
+      const ci = page.getByRole("region", { name: "CI", exact: true });
+      await openOverview(page, projectId);
+      await opener(page, "CI").click();
+      await expect(opener(page, "CI")).toHaveAttribute("aria-expanded", "true");
+      await expect(
+        ci.getByRole("list", { name: "Этапы прогона" }).getByRole("listitem"),
+      ).toHaveCount(stages);
+      expect.soft(await cutCiText(page), `${name}: CI open`).toEqual([]);
+      await opener(page, "Деплой (сервер)").click();
+      await expect(opener(page, "Деплой (сервер)")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      if (projectId === longName) await capture(page, info, name);
+      expect
+        .soft(await cutCiText(page), `${name}: CI and Деплой open`)
+        .toEqual([]);
+
+      // Each live run and «Все прогоны» scroll whole into view inside the
+      // block, and the page still does not scroll.
+      const rows = ci.locator(".ov-live-runs > li");
+      await expect(rows).toHaveCount(live);
+      for (let index = 0; index < live; index++) {
+        const row = rows.nth(index);
+        await row.scrollIntoViewIfNeeded();
+        expect
+          .soft(await cutOff(row), `${name}: live run ${String(index + 1)}`)
+          .toEqual([]);
+      }
+      const all = ci.getByRole("link", { name: "Все прогоны" });
+      await all.scrollIntoViewIfNeeded();
+      expect.soft(await cutOff(all), `${name}: «Все прогоны»`).toEqual([]);
+      if (projectId === payments) await capture(page, info, name);
+      const fit = await measure(page);
+      console.log(`${info.project.name} ${name} ${JSON.stringify(fit)}`);
+      expect.soft(fit.document, `${name}: document height`).toBe(900);
+      expect
+        .soft(fit.paneScroll, `${name}: the pane does not scroll`)
+        .toBeLessThanOrEqual(fit.paneClient + 1);
+    }
+  });
+
+  test("status badges keep 4.5:1 against what they are drawn on", async ({
+    page,
+  }) => {
+    for (const projectId of [lotos, payments, longName]) {
+      await openOverview(page, projectId);
+      const badges = await badgeContrast(page);
+      expect(badges.length, `${projectId}: badges`).toBeGreaterThan(0);
+      for (const { badge, ratio } of badges)
+        expect
+          .soft(ratio, `${projectId}: «${badge}»`)
+          .toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+test.describe("Деплой at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("shows only a set-up deploy; «Скрыть» removes it, Настройки brings it back", async ({
+    page,
+  }, info) => {
+    const heading = () =>
+      page.getByRole("heading", {
+        level: 3,
+        name: "Деплой (сервер)",
+        exact: true,
+      });
+    // No deploy set up (Гранит): nothing on the overview.
+    await openOverview(page, "demo-granit");
+    await expect(heading()).toHaveCount(0);
+    await expect(page.locator(".ov")).not.toContainText("Деплой");
+
+    await openOverview(page, payments);
+    await expect(heading()).toBeVisible();
+    await opener(page, "Деплой (сервер)").click();
+    await page.getByRole("button", { name: "Скрыть блок «Деплой»" }).click();
+    await expect(heading()).toHaveCount(0);
+    await expect(page.locator(".ov")).not.toContainText("Деплой");
+    await expect(
+      page.getByRole("tab", { name: "Обзор", exact: true }),
+    ).toBeFocused();
+    await capture(page, info, "deploy-hidden");
+
+    await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+    const show = page.getByRole("switch", {
+      name: "Показывать деплой на обзоре",
+    });
+    await expect(show).not.toBeChecked();
+    await show.check();
+    await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+    await expect(heading()).toBeVisible();
+  });
+});
+
+test.describe("Blocks that open in place at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("hover and focus follow the block's rounded outline", async ({
+    page,
+  }, info) => {
+    await openOverview(page, payments);
+    for (const block of ["CI", "Деплой (сервер)"]) {
+      const button = opener(page, block);
+      const shape = () =>
+        button.evaluate((hit) => {
+          const card = hit.parentElement;
+          if (!card) throw new Error("no block");
+          const outer = card.getBoundingClientRect();
+          const inner = hit.getBoundingClientRect();
+          const cardStyle = getComputedStyle(card);
+          const hitStyle = getComputedStyle(hit);
+          const border = Number.parseFloat(cardStyle.borderTopWidth);
+          return {
+            gaps: [
+              inner.left - outer.left,
+              inner.top - outer.top,
+              outer.right - inner.right,
+              outer.bottom - inner.bottom,
+            ].map((gap) => Math.round(gap - border)),
+            curve:
+              Number.parseFloat(hitStyle.borderTopLeftRadius) +
+              border -
+              Number.parseFloat(cardStyle.borderTopLeftRadius),
+            background: hitStyle.backgroundColor,
+            ring: {
+              style: hitStyle.outlineStyle,
+              width: Number.parseFloat(hitStyle.outlineWidth),
+              outside: Number.parseFloat(hitStyle.outlineOffset) - border,
+            },
+          };
+        });
+      const resting = await shape();
+      expect(
+        resting.gaps,
+        `${block}: the button covers the whole block`,
+      ).toEqual([0, 0, 0, 0]);
+      expect(resting.curve, `${block}: on the block's own curve`).toBe(0);
+
+      // Hovering the block's text tints the whole block.
+      const text = page
+        .getByRole("region", { name: block, exact: true })
+        .locator(block === "CI" ? ".ov-ci-headline" : ".ov-deploy-summary");
+      const box = await text.boundingBox();
+      if (!box) throw new Error(`no text box in ${block}`);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const hovered = await shape();
+      expect(hovered.background, `${block}: hover tint`).not.toBe(
+        resting.background,
+      );
+      await page.mouse.move(1, 1);
+
+      await button.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      const focused = await shape();
+      expect(focused.ring.style, `${block}: focus ring`).toBe("solid");
+      expect(focused.ring.width).toBeGreaterThanOrEqual(2);
+      expect(focused.ring.outside, `${block}: ring outside the border`).toBe(2);
+      await capture(page, info, `focus-${block === "CI" ? "ci" : "deploy"}`);
+    }
+  });
+});
+
+test.describe("Overview layout at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  // A layout saved on this device for Лотос: CI first, «Модели» hidden,
+  // «Расход» before it, and an id the registry no longer knows.
+  const key = `ade.ui.overview.v1:${lotos}`;
+  const stored = JSON.stringify({
+    order: [
+      "ci",
+      "pm",
+      "waiting",
+      "limits",
+      "worktree",
+      "load",
+      "deploy",
+      "spend",
+      "models",
+      "gone",
+    ],
+    hidden: ["models"],
+    span: {},
+  });
+  const cells = (page: Page) =>
+    page
+      .locator(".ov-grid > .ov-cell")
+      .evaluateAll((items) =>
+        items.map((item) => item.getAttribute("data-block")),
+      );
+  const models = (page: Page) =>
+    page.getByRole("heading", {
+      level: 3,
+      name: "Модели (рейтинг)",
+      exact: true,
+    });
+
+  test("a stored layout renders in its order with a block hidden", async ({
+    page,
+  }, info) => {
+    await page.addInitScript(
+      ([name, value]) => localStorage.setItem(name ?? "", value ?? ""),
+      [key, stored],
+    );
+    await openOverview(page, lotos);
+    expect(await cells(page)).toEqual([
+      "ci",
+      "pm",
+      "waiting",
+      "limits",
+      "worktree",
+      "load",
+      "deploy",
+      "spend",
+    ]);
+    await expect(models(page)).toHaveCount(0);
+    const box = async (name: string) => {
+      const found = await page
+        .getByRole("region", { name, exact: true })
+        .boundingBox();
+      if (!found) throw new Error(`no box for ${name}`);
+      return found;
+    };
+    const ci = await box("CI");
+    const pm = await box("ПМ (агент)");
+    expect(
+      ci.y + ci.height,
+      "CI stands above the PM block",
+    ).toBeLessThanOrEqual(pm.y);
+    await capture(page, info, "layout-stored");
+  });
+
+  test("«Сбросить расположение» restores the default", async ({ page }) => {
+    await page.addInitScript(
+      ([name, value]) => localStorage.setItem(name ?? "", value ?? ""),
+      [key, stored],
+    );
+    await openOverview(page, lotos);
+    await expect(models(page)).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+    await page.getByRole("button", { name: "Сбросить расположение" }).click();
+    await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+    await expect(models(page)).toBeVisible();
+    expect(await cells(page)).toEqual([
+      "pm",
+      "waiting",
+      "ci",
+      "limits",
+      "worktree",
+      "load",
+      "deploy",
+      "models",
+      "spend",
+    ]);
+    expect(await page.evaluate((name) => localStorage.getItem(name), key)).toBe(
+      null,
+    );
+  });
+});
+
+test.describe("PM block at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("flags the agents that hold work up", async ({ page }) => {
+    const pm = () =>
+      page.getByRole("region", { name: "ПМ (агент)", exact: true });
+    const flags = () =>
+      pm().getByRole("list", { name: "Агенты, которые держат работу" });
+    await openOverview(page, lotos);
+    await expect(pm()).toContainText("Claude · Opus 5.5");
+    await expect(flags()).toHaveCount(0);
+
+    await openOverview(page, payments);
+    for (const flag of [
+      "завис: 1",
+      "остановлен: 1",
+      "лимит исчерпан: 1",
+      "нет аккаунта: 1",
+    ])
+      await expect(flags()).toContainText(flag);
+  });
+});
+
+test.describe("Overview at 390px", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("stacks in one column with PM, Ждёт вас and CI first", async ({
+    page,
+  }, info) => {
+    await openOverview(page, lotos);
+    const boxes: {
+      name: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[] = [];
+    for (const name of blocks) {
+      const heading = page.getByRole("heading", {
+        level: 3,
+        name,
+        exact: true,
+      });
+      const card = page.locator(".ov-card").filter({ has: heading }).first();
+      const box = await card.boundingBox();
+      expect(box, name).not.toBeNull();
+      if (box) boxes.push({ name, ...box });
+    }
+    const [first] = boxes;
+    for (const box of boxes) {
+      expect(
+        Math.abs(box.x - (first?.x ?? 0)),
+        `${box.name} column`,
+      ).toBeLessThan(2);
+      expect(
+        Math.abs(box.width - (first?.width ?? 0)),
+        `${box.name} width`,
+      ).toBeLessThan(2);
+    }
+    for (let index = 1; index < boxes.length; index++) {
+      const above = boxes[index - 1];
+      const below = boxes[index];
+      expect(
+        (below?.y ?? 0) >= (above?.y ?? 0) + (above?.height ?? 0) - 1,
+        `${below?.name} below ${above?.name}`,
+      ).toBe(true);
+    }
+    expect(await horizontalOverflow(page)).toEqual([]);
+    await capture(page, info, "overview");
+
+    await opener(page, "CI").click();
+    // The CI tab, rendered while hidden, has its own «Идут сейчас».
+    await page
+      .getByRole("region", { name: "CI", exact: true })
+      .getByText("Идут сейчас")
+      .scrollIntoViewIfNeeded();
+    await capture(page, info, "ci-expanded");
+
+    await openOverview(page, payments);
+    expect(await horizontalOverflow(page)).toEqual([]);
+    await capture(page, info, "worst-overview");
+    await opener(page, "Деплой (сервер)").click();
+    await opener(page, "CI").click();
+    expect(await horizontalOverflow(page)).toEqual([]);
+    await capture(page, info, "worst-expanded");
+  });
+});
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+]) {
+  const phone = width < 704;
+  test.describe(`Project tabs at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: phone,
+      hasTouch: phone,
+    });
+
+    test("Код, Worktree, CI and Настройки show their panels", async ({
+      page,
+    }, info) => {
+      const errors = collectErrors(page);
+      await openOverview(page, lotos);
+      const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+      for (const { tab, check, name } of [
+        { tab: "Код", check: "/home/user/project/lotos", name: "code" },
+        { tab: "Worktree", check: "f-412-payment-screen", name: "worktree" },
+        { tab: "CI", check: "Прогоны основной ветки", name: "ci" },
+        {
+          tab: "Настройки",
+          check: "Показывать деплой на обзоре",
+          name: "settings",
+        },
+      ]) {
+        const button = tabs.getByRole("tab", { name: tab, exact: true });
+        await button.click();
+        await expect(button).toHaveAttribute("aria-selected", "true");
+        const panel = page.getByRole("tabpanel", { name: tab, exact: true });
+        await expect(
+          panel.getByRole("heading", { level: 3, name: tab, exact: false }),
+        ).toBeVisible();
+        await expect(panel).toContainText(check);
+        expect(await horizontalOverflow(page)).toEqual([]);
+        await capture(page, info, name);
+      }
+      expect(errors, "browser console errors and uncaught exceptions").toEqual(
+        [],
+      );
+    });
+  });
+}
+
+for (const { width, height } of [
+  { width: 320, height: 568 },
+  { width: 390, height: 844 },
+]) {
+  test.describe(`Project tab bar at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test("the seven tabs keep one row", async ({ page }, info) => {
+      await openOverview(page, lotos);
+      const list = page.getByRole("tablist", { name: "Разделы проекта" });
+      const tabs = list.getByRole("tab");
+      await expect(tabs).toHaveCount(7);
+      const listBox = await list.boundingBox();
+      const tabBox = await tabs.first().boundingBox();
+      expect(listBox).not.toBeNull();
+      expect(tabBox).not.toBeNull();
+      // One row: the list is about one tab high (plus a thin scrollbar).
+      expect(
+        listBox?.height ?? 0,
+        `tab list ${String(listBox?.height)} px, a tab ${String(tabBox?.height)} px`,
+      ).toBeLessThan((tabBox?.height ?? 0) * 1.5);
+      const tops = await tabs.evaluateAll((elements) =>
+        elements.map((element) =>
+          Math.round(element.getBoundingClientRect().top),
+        ),
+      );
+      expect(new Set(tops).size, `tab tops ${tops.join(", ")}`).toBe(1);
+      await capture(page, info, "tabs");
+    });
+  });
+}
+
+test.describe("Frame keyboard at 1440px", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("top bar and rail are reachable by Tab with a focus ring", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    const reached: { name: string; ring: boolean }[] = [];
+    for (let step = 0; step < 40; step++) {
+      await page.keyboard.press("Tab");
+      const focused = await page.evaluate(() => {
+        const element = document.activeElement;
+        if (!(element instanceof HTMLElement)) return null;
+        const style = getComputedStyle(element);
+        return {
+          name:
+            element instanceof HTMLInputElement
+              ? `input:${element.type}`
+              : (element.getAttribute("aria-label") ??
+                (element.textContent ?? "").trim()),
+          ring:
+            element.matches(":focus-visible") &&
+            style.outlineStyle !== "none" &&
+            Number.parseFloat(style.outlineWidth) >= 2,
+          project: element.hasAttribute("data-project-id"),
+        };
+      });
+      if (!focused || focused.project) break;
+      reached.push({ name: focused.name, ring: focused.ring });
+    }
+    const names = reached.map((entry) => entry.name);
+    const expected = [
+      "input:search",
+      "Голосовой ввод",
+      "Уведомления: есть новые",
+      "Проекты",
+      "Ждёт вас",
+      "Лимиты",
+      "Расход",
+      "Модели",
+      "Команды",
+      "Настройки",
+    ];
+    const positions = expected.map((name) => names.indexOf(name));
+    expect(positions, `Tab order ${names.join(" | ")}`).not.toContain(-1);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(names.some((name) => name.includes("Владелец"))).toBe(true);
+    expect(
+      reached.filter((entry) => !entry.ring).map((entry) => entry.name),
+      "controls without a focus ring",
+    ).toEqual([]);
+
+    // The palette opens project search; the query narrows the projects.
+    await page.keyboard.press("Control+K");
+    const commands = page.getByRole("combobox", { name: "Поиск команд" });
+    await expect(commands).toBeFocused();
+    await commands.fill("Поиск проектов");
+    await commands.press("Enter");
+    const search = page.getByRole("searchbox", { name: "Поиск" });
+    await expect(search).toBeFocused();
+    await page.keyboard.type("гран");
+    const list = page.getByRole("list", { name: "Список проектов" });
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(list).toContainText("Гранит");
+
+    // A section link opens its page and focuses its title.
+    await page
+      .getByRole("navigation", { name: "Разделы" })
+      .getByRole("link", { name: "Лимиты" })
+      .click();
+    await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Лимиты" }),
+    ).toBeFocused();
+    await page.goBack();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Проекты", exact: true }),
+    ).toBeVisible();
+  });
+});
+
+for (const width of [320, 390, 768, 1440]) {
+  test.describe(`Projects column at ${width}px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+
+    test("every project card has the same height in the worst case", async ({
+      page,
+    }, info) => {
+      await page.goto("/?data=worst");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const list = page.getByRole("list", { name: "Список проектов" });
+      await expect(list.getByRole("listitem")).toHaveCount(40);
+      const rows = await list.locator(".project-item").evaluateAll((items) =>
+        items.map((item) => {
+          const line = (selector: string) => {
+            const element = item.querySelector(selector);
+            if (!(element instanceof HTMLElement)) return null;
+            return {
+              height: element.getBoundingClientRect().height,
+              lines: Math.round(
+                element.getBoundingClientRect().height /
+                  Number.parseFloat(getComputedStyle(element).lineHeight),
+              ),
+            };
+          };
+          return {
+            name: item.querySelector(".project-item-name")?.textContent ?? "",
+            height: Math.round(item.getBoundingClientRect().height * 2) / 2,
+            nameLines: line(".project-item-name")?.lines,
+            pathLines: line(".project-item-path")?.lines,
+            countLines: line(".project-item-counts")?.lines,
+          };
+        }),
+      );
+      const heights = new Set(rows.map((row) => row.height));
+      expect(
+        [...heights],
+        `card heights: ${rows.map((row) => `${row.name}=${row.height}`).join(", ")}`,
+      ).toHaveLength(1);
+      expect(
+        rows.filter(
+          (row) =>
+            row.nameLines !== 1 || row.pathLines !== 1 || row.countLines !== 1,
+        ),
+        "rows with a line that is not exactly one line",
+      ).toEqual([]);
+
+      // The long path keeps its start and its last folder: the cut is inside.
+      const northwind = list.locator(".project-item", {
+        hasText: "northwind-industries-holdings-customer-portal-monorepo",
+      });
+      const parts = await northwind
+        .locator(".project-item-path")
+        .evaluate((path) => {
+          const part = (selector: string) => {
+            const element = path.querySelector(selector);
+            return element instanceof HTMLElement
+              ? {
+                  shown: element.clientWidth,
+                  whole: element.scrollWidth,
+                }
+              : null;
+          };
+          return { start: part(".path-start"), end: part(".path-end") };
+        });
+      expect(parts.start?.shown ?? 0).toBeGreaterThan(0);
+      expect(parts.start?.whole ?? 0).toBeGreaterThan(parts.start?.shown ?? 0);
+      expect(parts.end?.shown ?? 0).toBeGreaterThan(0);
+
+      // The counts read as words to a screen reader; the figures are hidden.
+      const payments = list.locator(".project-item", {
+        hasText: "payments-gateway",
+      });
+      await expect(payments.locator(".project-item-figures")).toHaveText(
+        /^\s*30\s*·\s*5\s*$/,
+      );
+      await expect(payments).toHaveAccessibleDescription(
+        "30 worktree · 5 терминалов работают",
+      );
+      expect(await horizontalOverflow(page)).toEqual([]);
+      await capture(page, info, "worst-projects");
+    });
+  });
+}
+
+test.describe("Navigation at 1440px", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("no back and forward arrows; the rail holds the app's sections", async ({
+    page,
+  }, info) => {
+    await page.goto("/");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    // ADE is an app, not a site: the rail and the project tabs navigate.
+    await expect(
+      page
+        .getByRole("banner")
+        .getByRole("button", { name: /^(Назад|Вперёд)$/ }),
+    ).toHaveCount(0);
+
+    const rail = page.getByRole("navigation", { name: "Разделы" });
+    const names = [
+      "Проекты",
+      "Ждёт вас",
+      "Лимиты",
+      "Расход",
+      "Модели",
+      "Команды",
+      "Настройки",
+    ];
+    await expect(rail.getByRole("link")).toHaveText(names);
+
+    // Настройки is pinned to the rail's bottom, the rest stack at the top.
+    const box = async (name: string) => {
+      const found = await rail
+        .getByRole("link", { name, exact: true })
+        .boundingBox();
+      if (!found) throw new Error(`no box for ${name}`);
+      return found;
+    };
+    const teams = await box("Команды");
+    const settings = await box("Настройки");
+    expect(settings.y - (teams.y + teams.height)).toBeGreaterThan(200);
+
+    // Each page without data yet says what will be there, once.
+    for (const name of names.slice(1, -1)) {
+      await rail.getByRole("link", { name, exact: true }).click();
+      const title = page.getByRole("heading", { level: 2, name });
+      await expect(title).toBeFocused();
+      const section = page.locator(".section-page");
+      await expect(section.locator(".section-empty")).toHaveCount(1);
+      await expect(section.locator(".section-empty")).toContainText(
+        "Пока нет данных",
+      );
+    }
+    await rail.getByRole("link", { name: "Настройки", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Настройки" }),
+    ).toBeFocused();
+    await expect(page.getByRole("combobox", { name: "Язык" })).toHaveValue(
+      "ru",
+    );
+    await capture(page, info, "section-settings");
+  });
+});
+
+test.describe("Frame keyboard at 390px", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("the menu opens the sections drawer and gives focus back", async ({
+    page,
+  }, info) => {
+    await page.goto("/");
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+    const menu = page.getByRole("button", { name: "Меню", exact: true });
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(menu).toBeFocused();
+    await page.keyboard.press("Enter");
+    const drawer = page.getByRole("dialog", { name: "Меню" });
+    await expect(drawer).toBeVisible();
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    const focusInside = await page.evaluate(() =>
+      Boolean(document.activeElement?.closest("dialog")),
+    );
+    expect(focusInside).toBe(true);
+    await capture(page, info, "drawer");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(menu).toBeFocused();
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+
+    await menu.click();
+    await drawer.getByRole("link", { name: "Команды" }).click();
+    await expect(drawer).toBeHidden();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Команды" }),
+    ).toBeFocused();
+    expect(await horizontalOverflow(page)).toEqual([]);
+  });
+});
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+]) {
+  const phone = width < 704;
+  test.describe(`Project filter at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: phone,
+      hasTouch: phone,
+    });
+
+    test("Все, Активные and Архив filter the list", async ({ page }, info) => {
+      await page.goto("/");
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      const filter = page.getByRole("group", { name: "Фильтр проектов" });
+      const list = page.getByRole("list", { name: "Список проектов" });
+      const all = filter.getByRole("button", { name: /^Все/ });
+      const active = filter.getByRole("button", { name: /^Активные/ });
+      const archive = filter.getByRole("button", { name: /^Архив/ });
+      await expect(all).toHaveAttribute("aria-pressed", "true");
+      await expect(all).toHaveAccessibleName("Все 4");
+      await expect(list.getByRole("listitem")).toHaveCount(4);
+
+      await active.click();
+      await expect(active).toHaveAttribute("aria-pressed", "true");
+      await expect(all).toHaveAttribute("aria-pressed", "false");
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+      await expect(list).toContainText("Лотос");
+      await expect(list).not.toContainText("Синица");
+      await capture(page, info, "filter-active");
+
+      await archive.press("Enter");
+      await expect(archive).toHaveAttribute("aria-pressed", "true");
+      await expect(list).toHaveCount(0);
+      await expect(page.getByText("Архив пуст")).toBeVisible();
+
+      await all.click();
+      await expect(list.getByRole("listitem")).toHaveCount(4);
+    });
+  });
+}
+
+for (const { width, height } of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+]) {
+  const phone = width < 704;
+  test.describe(`Деплой row at ${width}px`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: phone,
+      hasTouch: phone,
+    });
+
+    test("expands and collapses from the keyboard", async ({ page }) => {
+      await openOverview(page, payments);
+      const toggle = page.getByRole("button", {
+        name: "Деплой (сервер)",
+        exact: true,
+      });
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      const panel = page.locator(
+        `[id="${await toggle.getAttribute("aria-controls")}"]`,
+      );
+      await expect(panel).toBeHidden();
+
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText(
+        "Версия и время последнего деплоя появятся",
+      );
+      await expect(toggle).toBeFocused();
+
+      await page.keyboard.press("Space");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
+    });
+  });
+}
+
+test.describe("Frame at 320px", () => {
+  test.use({
+    viewport: { width: 320, height: 568 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("no view scrolls sideways", async ({ page }, info) => {
+    for (const { url, ready } of [
+      { url: "/", ready: "Лотос" },
+      { url: "/?data=worst", ready: "payments-gateway" },
+      { url: projectUrl(lotos), ready: "Ждёт вас" },
+      { url: projectUrl(payments), ready: "Ждёт вас" },
+      { url: projectUrl(longName), ready: "Ждёт вас" },
+      { url: projectUrl(payments, "&tab=worktree"), ready: "Worktree" },
+      { url: projectUrl(payments, "&tab=ci"), ready: "Прогоны основной ветки" },
+      { url: projectUrl(payments, "&tab=code"), ready: "Код" },
+      {
+        url: projectUrl(payments, "&tab=settings"),
+        ready: "Настройки проекта",
+      },
+      { url: "/?section=teams", ready: "Команды" },
+    ]) {
+      await page.goto(url);
+      await expect(page.locator("[data-ui-ready]")).toBeVisible();
+      await expect(
+        page.getByText(ready).filter({ visible: true }).first(),
+      ).toBeVisible();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      expect(await horizontalOverflow(page), url).toEqual([]);
+    }
+    await page.goto(projectUrl(payments));
+    await expect(
+      page.getByRole("heading", { level: 3, name: "Ждёт вас", exact: true }),
+    ).toBeVisible();
+    await capture(page, info, "worst-overview");
+  });
+});

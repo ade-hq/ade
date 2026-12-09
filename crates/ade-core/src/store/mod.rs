@@ -1,0 +1,335 @@
+//! Durable core state (core IPC §6). Callers publish events after a successful
+//! commit; the event journal lives in memory (§7.3).
+
+use std::path::PathBuf;
+
+use ade_platform::{
+    BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+mod arguments;
+mod database;
+mod entities;
+mod operations;
+mod restoration;
+
+pub use arguments::hash_arguments;
+pub use restoration::restore;
+
+use crate::NotImplemented;
+use crate::wire::{
+    JsonObject,
+    common::{Error as WireError, Principal, Size, StoreInfo},
+    projects::{ProjectOrigin, ProjectState},
+    terminals::{self, Shell, Survivors},
+    worktrees::{self, Location, Lock, Origin, PathIssue},
+};
+
+/// Timestamp in Unix epoch milliseconds (§6.2).
+pub type Millis = i64;
+
+/// Failures of the durable store (§2.8, §6).
+#[derive(Debug)]
+pub enum StoreError {
+    NotImplemented(NotImplemented),
+    Open {
+        status: Box<StoreInfo>,
+        cause: Box<StoreError>,
+        unconfirmed_backups: Vec<PathBuf>,
+    },
+    Sqlite(rusqlite::Error),
+    Platform(PlatformError),
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    InvalidData(&'static str),
+    InvalidOperationId,
+    OperationNotRunning(Uuid),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotImplemented(error) => error.fmt(formatter),
+            Self::Open { status, cause, .. } => {
+                write!(formatter, "store at {}: {cause}", status.path)
+            }
+            Self::Sqlite(error) => error.fmt(formatter),
+            Self::Platform(error) => error.fmt(formatter),
+            Self::Io(error) => error.fmt(formatter),
+            Self::Json(error) => error.fmt(formatter),
+            Self::InvalidData(reason) => formatter.write_str(reason),
+            Self::InvalidOperationId => formatter.write_str("operation id must be a UUIDv7"),
+            Self::OperationNotRunning(id) => write!(formatter, "operation {id} is not running"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotImplemented(error) => Some(error),
+            Self::Open { cause, .. } => Some(cause.as_ref()),
+            Self::Sqlite(error) => Some(error),
+            Self::Platform(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+            Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl From<PlatformError> for StoreError {
+    fn from(error: PlatformError) -> Self {
+        Self::Platform(error)
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(error)
+    }
+}
+
+/// Project identity and registry metadata, including soft-deleted projects
+/// (§4.3, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub key: String,
+    pub name: String,
+    pub path: String,
+    pub canonical_path: CanonicalPath,
+    pub file_id: FileId,
+    pub common_dir: CanonicalPath,
+    pub common_dir_file_id: FileId,
+    pub default_branch: Option<String>,
+    pub state: ProjectState,
+    pub origin: ProjectOrigin,
+    pub added_at: Millis,
+    pub updated_at: Millis,
+    pub removed_at: Option<Millis>,
+}
+
+/// Worktree metadata and identity used for reconciliation and settlement
+/// (§4.4, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeRecord {
+    pub id: String,
+    pub project_id: String,
+    pub path: String,
+    pub canonical_path: Option<CanonicalPath>,
+    pub file_id: Option<FileId>,
+    pub admin_dir: Option<CanonicalPath>,
+    pub location: Location,
+    pub origin: Origin,
+    pub task: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub base_commit: Option<String>,
+    pub state: worktrees::State,
+    pub prior_state: Option<worktrees::State>,
+    pub locked: Option<Lock>,
+    /// `Some("")` represents a prunable entry without a reason.
+    pub prunable_reason: Option<String>,
+    pub path_issue: Option<PathIssue>,
+    pub failure: Option<WireError>,
+    pub created_op: Option<Uuid>,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub seen_at: Option<Millis>,
+}
+
+/// Terminal metadata (§4.5, §6.3). Environment values and output are in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub cwd: String,
+    pub cwd_canonical: CanonicalPath,
+    pub shell: Shell,
+    pub env_names: Vec<String>,
+    pub title_user: Option<String>,
+    pub size: Size,
+    pub state: terminals::State,
+    pub generation: u64,
+    pub position: u64,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub closed_at: Option<Millis>,
+}
+
+/// Durable generation state (§4.5.10, §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationState {
+    Spawning,
+    Running,
+    Ended,
+}
+
+/// How a generation ended (§4.5.10, §4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    Exited,
+    Closed,
+    CoreStop,
+    CoreCrash,
+    Reboot,
+    SpawnFailed,
+}
+
+/// Containment kind at launch, including an instance's first launch
+/// (§4.4.8, §4.5.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitKind {
+    Cgroup,
+    Job,
+    Session,
+    Unknown,
+}
+
+/// Generation and survivor evidence, including generations of closed
+/// terminals (§4.5.10, §4.6, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationRecord {
+    pub terminal_id: String,
+    pub n: u64,
+    pub op_id: Option<Uuid>,
+    pub state: GenerationState,
+    pub boot: BootId,
+    pub process: Option<ProcessIdentity>,
+    pub tree: Option<RecordedTree>,
+    pub unit_kind: UnitKind,
+    pub cwd_canonical: CanonicalPath,
+    pub core_instance: String,
+    pub started_at: Millis,
+    pub ended_at: Option<Millis>,
+    pub end_reason: Option<EndReason>,
+    pub exit_status: Option<ExitStatus>,
+    pub forced: Option<bool>,
+    pub final_seq: Option<u64>,
+    pub survivors: Survivors,
+}
+
+/// Scope as resolved at admission (§2.8, §3.2). A terminal generation can also
+/// have a project and task, so this retains all applicable scope components.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OperationScope {
+    pub project_id: Option<String>,
+    pub task: Option<String>,
+    pub terminal_id: Option<String>,
+    pub generation: Option<u64>,
+}
+
+/// The entity named by the admitted operation (§2.8, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationTarget {
+    pub kind: String,
+    pub id: String,
+}
+
+/// Admission data fixed for the lifetime of a receipt (§2.8, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationRequest {
+    pub op_id: Uuid,
+    pub op: String,
+    pub args_hash: [u8; 32],
+    pub target: Option<OperationTarget>,
+    pub scope: OperationScope,
+    pub principal: Principal,
+    pub core_instance: String,
+}
+
+/// Progress for an admitted operation (§2.8, §4.4.8, §4.6). Plans carry
+/// recovery evidence and must omit environment values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationProgress {
+    pub phase: Option<String>,
+    pub plan: Option<JsonObject>,
+    pub trees: Vec<RecordedTree>,
+    pub unit_kind: Option<UnitKind>,
+    pub survivors: Survivors,
+}
+
+/// Outcome retained for replay (§2.8). Success holds the original result
+/// object, and failure holds the original admitted error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Completion {
+    Succeeded(JsonObject),
+    Failed(WireError),
+}
+
+/// An admitted operation, with its original request identity (§2.8, §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationRecord {
+    pub request: OperationRequest,
+    pub progress: OperationProgress,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub finished: Option<(Millis, Completion)>,
+}
+
+/// A receipt lookup before target resolution (§2.6, §2.8). `Future` maps to
+/// invalid_argument for retries and op_id_expired for operation.get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationLookup {
+    Missing,
+    Expired,
+    Future,
+    Found(Box<OperationRecord>),
+}
+
+/// Result of an atomic admission attempt (§2.8). Only `Admitted` commits
+/// the supplied initial entity changes and permits side effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    Admitted,
+    Replay(Box<OperationRecord>),
+    Conflict,
+    Expired,
+    Future,
+}
+
+/// Ordered entity changes applied inside one SQLite transaction
+/// (§2.8, §4.3, §4.4, §4.5).
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    PutProject(&'a ProjectRecord),
+    PutWorktree(&'a WorktreeRecord),
+    RemoveWorktree(&'a str),
+    PutTerminal(&'a TerminalRecord),
+    PutGeneration(&'a GenerationRecord),
+}
+
+/// Counts of records removed by retention (§6.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention {
+    pub operations: usize,
+    pub terminals: usize,
+}
+
+/// The core's SQLite connection (§6.2). The supervisor holds the instance
+/// guard while the store is in use.
+pub struct Store {
+    connection: rusqlite::Connection,
+    installation_id: Uuid,
+    path: PathBuf,
+    unconfirmed_backups: Vec<PathBuf>,
+}

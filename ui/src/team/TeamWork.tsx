@@ -1,0 +1,365 @@
+// The team's two tabs on the project page: «Задачи» holds the task board and a
+// task's detail, «Агенты» the roster and an agent's live view. Each tab keeps
+// its own stack of views. A link to the other tab (a task's reviewer, an
+// agent's task) switches tabs; Back from there returns to the tab, the view
+// and the very control it was opened from, even after that tab moved on.
+import {
+  Errored,
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { isRendered } from "../format";
+import { strings } from "../strings";
+import { AgentView } from "./AgentView";
+import type { ProjectTeam } from "./project-team";
+import { AddRoleView } from "./RoleForm";
+import type { ProjectTab, TabIds } from "./ProjectTabs";
+import { Roster } from "./Roster";
+import type { TeamSession } from "./session";
+import { TaskBoard } from "./TaskBoard";
+import { TaskDetail } from "./TaskDetail";
+import "./team.css";
+
+const text = strings.team;
+
+export type TeamTab = Extract<ProjectTab, "tasks" | "agents">;
+const teamTabs: readonly TeamTab[] = ["tasks", "agents"];
+
+/** A task or an agent another part of the page opens (the overview). */
+export type TeamTarget =
+  { kind: "task"; id: string } | { kind: "agent"; id: string };
+
+type TeamView =
+  { kind: "board" } | { kind: "roster" } | { kind: "add" } | TeamTarget;
+
+/**
+ * A view on a tab's stack. `opener` is the `data-opener` of the control in
+ * this view that opened the next one: unique within the view, so Back finds
+ * that very control even when two in the view open the same agent. `from`
+ * is set when this view was opened from the other tab.
+ */
+interface Frame {
+  view: TeamView;
+  opener: string | null;
+  from: Origin | null;
+}
+
+/**
+ * The other tab's stack as it stood when it opened a view here, its top
+ * holding the opener. Back restores it, so it leads to that view and control
+ * even after the owner moved on in that tab.
+ */
+interface Origin {
+  tab: TeamTab;
+  frames: Frame[];
+}
+
+type Stacks = Record<TeamTab, Frame[]>;
+
+const roots: Record<TeamTab, TeamView> = {
+  tasks: { kind: "board" },
+  agents: { kind: "roster" },
+};
+
+function tabOf(view: TeamView): TeamTab {
+  return view.kind === "board" || view.kind === "task" ? "tasks" : "agents";
+}
+
+function viewKey(view: TeamView): string {
+  return view.kind === "task" || view.kind === "agent"
+    ? `${view.kind}:${view.id}`
+    : view.kind;
+}
+
+interface TeamNav {
+  top(tab: TeamTab): Frame;
+  /** Where Back from the view on top of `tab` leads. */
+  backTo(tab: TeamTab): TeamView | null;
+  /** Open `view` from the control `opener` in the view on top of `from`. */
+  open(from: TeamTab, view: TeamView, opener: string): void;
+  /** Back from the view on top; `focus` names another control to land on. */
+  back(tab: TeamTab, focus?: string): void;
+  mergedExpanded(): boolean;
+  toggleMerged(): void;
+  allOpen(): boolean;
+  toggleAllOpen(): void;
+}
+
+/**
+ * What a project without a team shows. The text has nothing to focus, so its
+ * panel takes focus itself, right after its tab (WAI-ARIA tabs).
+ */
+function NoTeam() {
+  let region: HTMLDivElement | undefined;
+  onSettled(() => {
+    const panel = region?.closest<HTMLElement>('[role="tabpanel"]');
+    panel?.setAttribute("tabindex", "0");
+    return () => panel?.removeAttribute("tabindex");
+  });
+  return (
+    <div class="region-empty" ref={(element) => (region = element)}>
+      <p class="empty-title">{strings.page.teamWork.empty}</p>
+      <p class="muted">{strings.page.teamWork.text}</p>
+    </div>
+  );
+}
+
+/** The team once loaded; a project without one shows what will be here. */
+function TeamLoad(props: {
+  team: ProjectTeam;
+  children: (session: TeamSession) => JSX.Element;
+}) {
+  return (
+    <Errored
+      fallback={(_error, reset) => (
+        <div class="region-empty" role="alert">
+          <p>{text.loadFailed}</p>
+          <button
+            type="button"
+            onClick={() => {
+              props.team.retry();
+              reset();
+            }}
+          >
+            {text.retry}
+          </button>
+        </div>
+      )}
+    >
+      <Loading
+        fallback={
+          <p class="muted" role="status">
+            {text.loading}
+          </p>
+        }
+      >
+        <Show when={props.team.session()} keyed fallback={<NoTeam />}>
+          {(session) => props.children(session)}
+        </Show>
+      </Loading>
+    </Errored>
+  );
+}
+
+/** What one tab shows: its root list, or the task or agent on top. */
+function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
+  const view = createMemo(() => props.nav.top(props.tab).view);
+  const taskId = createMemo(() => {
+    const current = view();
+    return current.kind === "task" ? current.id : null;
+  });
+  const agentId = createMemo(() => {
+    const current = view();
+    return current.kind === "agent" ? current.id : null;
+  });
+  const backLabel = () => {
+    const target = props.nav.backTo(props.tab);
+    if (!target) return "";
+    switch (target.kind) {
+      case "board":
+        return text.back.board;
+      case "roster":
+        return text.back.roster;
+      case "task":
+        return text.back.task(target.id);
+      case "agent":
+        return text.back.agent(props.session.partyName(target.id));
+      case "add":
+        return text.roleForm.title;
+    }
+  };
+  const openTask = (task: string, opener: string) =>
+    props.nav.open(props.tab, { kind: "task", id: task }, opener);
+  const openAgent = (agent: string, opener: string) =>
+    props.nav.open(props.tab, { kind: "agent", id: agent }, opener);
+
+  return (
+    <Switch>
+      <Match when={taskId()}>
+        {(id) => (
+          <TaskDetail
+            session={props.session}
+            taskId={id()}
+            backLabel={backLabel()}
+            onBack={() => props.nav.back(props.tab)}
+            onOpenAgent={openAgent}
+          />
+        )}
+      </Match>
+      <Match when={agentId()}>
+        {(id) => (
+          <AgentView
+            session={props.session}
+            agentId={id()}
+            backLabel={backLabel()}
+            onBack={() => props.nav.back(props.tab)}
+            onOpenTask={openTask}
+          />
+        )}
+      </Match>
+      <Match when={view().kind === "board"}>
+        <TaskBoard
+          session={props.session}
+          mergedExpanded={props.nav.mergedExpanded()}
+          onToggleMerged={() => props.nav.toggleMerged()}
+          allOpen={props.nav.allOpen()}
+          onToggleAllOpen={() => props.nav.toggleAllOpen()}
+          onOpenTask={openTask}
+        />
+      </Match>
+      <Match when={view().kind === "add"}>
+        <AddRoleView
+          session={props.session}
+          backLabel={backLabel()}
+          onBack={() => props.nav.back(props.tab)}
+          onAdded={(agentId) => props.nav.back(props.tab, `roster:${agentId}`)}
+        />
+      </Match>
+      <Match when={view().kind === "roster"}>
+        <Roster
+          session={props.session}
+          onOpenAgent={openAgent}
+          onAddRole={(opener) =>
+            props.nav.open(props.tab, { kind: "add" }, opener)
+          }
+        />
+      </Match>
+    </Switch>
+  );
+}
+
+/** The «Задачи» and «Агенты» tab panels; the project page owns the tab bar. */
+export function TeamPanels(props: {
+  team: ProjectTeam;
+  ids: TabIds;
+  selected: ProjectTab;
+  /** Show another tab without moving focus to its tab. */
+  onTab: (tab: TeamTab) => void;
+  /** Receives the way to open a task or an agent from outside the tabs. */
+  onLink?: (open: (target: TeamTarget) => void) => void;
+}) {
+  const [stacks, setStacks] = createSignal<Stacks>({
+    tasks: [{ view: roots.tasks, opener: null, from: null }],
+    agents: [{ view: roots.agents, opener: null, from: null }],
+  });
+  const [mergedExpanded, setMergedExpanded] = createSignal(false);
+  const [allOpen, setAllOpen] = createSignal(false);
+  const panels: Partial<Record<TeamTab, HTMLElement>> = {};
+
+  const top = (tab: TeamTab): Frame =>
+    stacks()[tab].at(-1) ?? { view: roots[tab], opener: null, from: null };
+
+  /** Show the tab's view from its top and put focus on its title. */
+  const focusTitle = (tab: TeamTab) => {
+    const panel = panels[tab];
+    const title = panel?.querySelector<HTMLElement>("[data-view-title]");
+    if (!panel || !title) return;
+    panel.scrollIntoView({ block: "start" });
+    title.focus({ preventScroll: true });
+  };
+
+  const focusOpener = (tab: TeamTab, opener: string | null) => {
+    const control = opener
+      ? panels[tab]?.querySelector<HTMLElement>(
+          `[data-opener="${CSS.escape(opener)}"]`,
+        )
+      : null;
+    if (control && isRendered(control)) control.focus();
+    else focusTitle(tab);
+  };
+
+  const nav: TeamNav = {
+    top,
+    backTo(tab) {
+      const frames = stacks()[tab];
+      const left = frames.at(-1);
+      if (left?.from) return left.from.frames.at(-1)?.view ?? null;
+      return frames.at(-2)?.view ?? null;
+    },
+    open(from, view, opener) {
+      const target = tabOf(view);
+      if (target === from && viewKey(top(from).view) === viewKey(view)) return;
+      setStacks((all) => {
+        const next: Stacks = { ...all };
+        const here = all[from];
+        const last = here.at(-1);
+        if (last) next[from] = [...here.slice(0, -1), { ...last, opener }];
+        next[target] = [
+          ...next[target],
+          {
+            view,
+            opener: null,
+            from: target === from ? null : { tab: from, frames: next[from] },
+          },
+        ];
+        return next;
+      });
+      if (target !== from) props.onTab(target);
+      onSettled(() => focusTitle(target));
+    },
+    back(tab, focus) {
+      const frames = stacks()[tab];
+      const left = frames.at(-1);
+      if (!left || frames.length < 2) return;
+      const origin = left.from;
+      const returnTo = origin?.tab ?? tab;
+      const opener =
+        focus ?? (origin?.frames ?? frames.slice(0, -1)).at(-1)?.opener;
+      setStacks((all) => {
+        const next: Stacks = { ...all, [tab]: frames.slice(0, -1) };
+        if (origin) next[origin.tab] = origin.frames;
+        return next;
+      });
+      if (returnTo !== tab) props.onTab(returnTo);
+      onSettled(() => focusOpener(returnTo, opener ?? null));
+    },
+    mergedExpanded,
+    toggleMerged: () => setMergedExpanded((open) => !open),
+    allOpen,
+    toggleAllOpen: () => setAllOpen((open) => !open),
+  };
+
+  /**
+   * Open a task or an agent from the overview («Ждёт вас», «Диалог»): the tab
+   * shows that view whatever it showed before, and Back leads to the board or
+   * the roster with focus on the view's own row, as if opened from there.
+   */
+  props.onLink?.((target) => {
+    const tab = tabOf(target);
+    const opener = `${tab === "tasks" ? "board" : "roster"}:${target.id}`;
+    setStacks((all) => ({
+      ...all,
+      [tab]: [
+        { view: roots[tab], opener, from: null },
+        { view: target, opener: null, from: null },
+      ],
+    }));
+    props.onTab(tab);
+    onSettled(() => focusTitle(tab));
+  });
+
+  return (
+    <>
+      {teamTabs.map((tab) => (
+        <div
+          role="tabpanel"
+          id={props.ids(tab).panel}
+          aria-labelledby={props.ids(tab).tab}
+          class="project-panel team-work"
+          hidden={props.selected !== tab}
+          ref={(element) => (panels[tab] = element)}
+        >
+          <TeamLoad team={props.team}>
+            {(session) => <TabArea tab={tab} session={session} nav={nav} />}
+          </TeamLoad>
+        </div>
+      ))}
+    </>
+  );
+}

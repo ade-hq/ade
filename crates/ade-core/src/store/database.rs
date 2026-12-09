@@ -1,0 +1,503 @@
+//! Opening, migration, and backup retention (core IPC §6).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ade_platform::{InstanceGuard, Paths, PlatformError, Verdict, publish_backup};
+use chrono::{NaiveDateTime, Utc};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use uuid::Uuid;
+
+use crate::wire::common::{StoreInfo, StoreState};
+
+use super::{Store, StoreError, restoration};
+
+pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
+pub(super) const SCHEMA_VERSION: u64 = 2;
+const SCHEMA_V1: &str = include_str!("schema.sql");
+pub(super) const DATABASE: &str = "ade.sqlite3";
+pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
+const BACKUPS: &str = "backups";
+const BACKUPS_TO_KEEP: usize = 5;
+const BACKUP_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
+
+impl Store {
+    /// Inspect, initialize or migrate, then open the platform's state store
+    /// under the instance guard (§1.7, §6.1, §6.2, §6.4).
+    pub fn open(paths: &dyn Paths, _guard: &InstanceGuard) -> Result<Self, StoreError> {
+        let state_dir = &paths.dirs().state;
+        let path = state_dir.join(DATABASE);
+        let mut status = StoreInfo {
+            state: StoreState::Unavailable,
+            schema_version: None,
+            path: path.to_string_lossy().into_owned(),
+            last_backup: None,
+            last_backup_missing: false,
+        };
+        let mut unconfirmed_backups = Vec::new();
+        let (connection, installation_id) = open(
+            paths,
+            state_dir,
+            &path,
+            &mut status,
+            &mut unconfirmed_backups,
+        )
+        .and_then(|connection| {
+            let installation_id = read_installation_id(&connection)?;
+            Ok((connection, installation_id))
+        })
+        .map_err(|cause| StoreError::Open {
+            status: Box::new(status),
+            cause: Box::new(cause),
+            unconfirmed_backups: unconfirmed_backups.clone(),
+        })?;
+        Ok(Self {
+            connection,
+            installation_id,
+            path,
+            unconfirmed_backups,
+        })
+    }
+
+    /// Stable identity of this store across core instances and schema upgrades.
+    pub fn installation_id(&self) -> Uuid {
+        self.installation_id
+    }
+
+    /// Current schema version and newest recorded backup status (§6.4).
+    pub fn status(&self) -> Result<StoreInfo, StoreError> {
+        let backups = self.path.with_file_name(BACKUPS);
+        let last_backup = latest_backup(&self.connection, &backups)?;
+        let last_backup_missing = match &last_backup {
+            Some(path) => !file_exists(path)?,
+            None => false,
+        };
+        Ok(StoreInfo {
+            state: StoreState::Ok,
+            schema_version: Some(SCHEMA_VERSION),
+            path: self.path.to_string_lossy().into_owned(),
+            last_backup: last_backup.map(|path| path.to_string_lossy().into_owned()),
+            last_backup_missing,
+        })
+    }
+
+    /// Older backups whose publication was recovered but whose directory
+    /// entry could not be confirmed durable during this open (§6.4).
+    pub fn unconfirmed_backups(&self) -> Result<&[PathBuf], StoreError> {
+        Ok(&self.unconfirmed_backups)
+    }
+}
+
+fn open(
+    paths: &dyn Paths,
+    state_dir: &Path,
+    path: &Path,
+    status: &mut StoreInfo,
+    unconfirmed: &mut Vec<PathBuf>,
+) -> Result<Connection, StoreError> {
+    paths.ensure_private_dir(state_dir)?;
+    if restoration::restore_pending(state_dir)? {
+        return Err(StoreError::InvalidData(
+            "an offline restore must finish before opening the store",
+        ));
+    }
+
+    let version = match inspect(path) {
+        Ok(None) => {
+            // An orphaned WAL may contain committed data. Leave all files in
+            // place if the main file was removed independently.
+            for name in &DATABASE_FILES[1..] {
+                if file_exists(&state_dir.join(name))? {
+                    return Err(StoreError::InvalidData(
+                        "SQLite sidecar exists without the store file",
+                    ));
+                }
+            }
+            None
+        }
+        Ok(Some((0, 0, false))) => {
+            // The read-only inspection saw no committed schema or version.
+            // Remove the main file last, so cleanup can be retried safely.
+            for name in DATABASE_FILES
+                .iter()
+                .cycle()
+                .skip(1)
+                .take(DATABASE_FILES.len())
+            {
+                remove_if_exists(&state_dir.join(name))?;
+            }
+            None
+        }
+        Ok(Some((APPLICATION_ID, version, _))) if version > SCHEMA_VERSION => {
+            status.state = StoreState::StoreTooNew;
+            status.schema_version = Some(version);
+            return Err(StoreError::InvalidData(
+                "the store schema requires a newer ADE core",
+            ));
+        }
+        Ok(Some((APPLICATION_ID, version, _))) => Some(version),
+        Ok(Some(_))
+        | Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: ErrorCode::NotADatabase,
+                ..
+            },
+            _,
+        ))) => {
+            status.state = StoreState::Foreign;
+            return Err(StoreError::InvalidData(
+                "the database does not belong to ADE",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    status.schema_version = version;
+
+    let backups = state_dir.join(BACKUPS);
+    paths.ensure_private_dir(&backups)?;
+    let mut made_this_run = None;
+    let connection = match version {
+        None => initialize(path)?,
+        Some(version) => {
+            let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            configure_connection(&connection)?;
+            if version == SCHEMA_VERSION {
+                enable_wal(&connection)?;
+            } else {
+                for from_version in version..SCHEMA_VERSION {
+                    status.state = StoreState::MigrationFailed;
+                    match migrate(
+                        paths,
+                        &mut connection,
+                        &backups,
+                        from_version,
+                        status,
+                        unconfirmed,
+                    ) {
+                        Ok(backup) => made_this_run = Some(backup),
+                        Err(error) => {
+                            let current_backup = status.last_backup.as_deref().map(Path::new);
+                            // Keep the migration error if pruning also fails.
+                            let _ = prune_backups(&backups, current_backup, unconfirmed);
+                            return Err(error);
+                        }
+                    }
+                    status.schema_version = Some(from_version + 1);
+                }
+            }
+            connection
+        }
+    };
+    status.state = StoreState::Unavailable;
+    let last_backup = latest_backup(&connection, &backups)?;
+    prune_backups(&backups, made_this_run.as_deref(), unconfirmed)?;
+    if let Some(last_backup) = last_backup {
+        status.last_backup_missing = !file_exists(&last_backup)?;
+        status.last_backup = Some(last_backup.to_string_lossy().into_owned());
+    }
+    Ok(connection)
+}
+
+fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
+    if !file_exists(path)? {
+        return Ok(None);
+    }
+    let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let application_id = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let has_schema =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+            row.get(0)
+        })?;
+    let version =
+        u64::try_from(version).map_err(|_| StoreError::InvalidData("negative schema version"))?;
+    Ok(Some((application_id, version, has_schema)))
+}
+
+fn connect(path: &Path, mode: OpenFlags) -> Result<Connection, StoreError> {
+    let connection = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    // A second writer is an error in ADE. Do not occupy the core's store
+    // mutex while SQLite retries a write lock for its default five seconds.
+    connection.busy_timeout(Duration::ZERO)?;
+    Ok(connection)
+}
+
+fn configure_connection(connection: &Connection) -> Result<(), StoreError> {
+    connection.pragma_update(None, "foreign_keys", true)?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+fn enable_wal(connection: &Connection) -> Result<(), StoreError> {
+    let mode: String =
+        connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if mode != "wal" {
+        return Err(StoreError::InvalidData("SQLite did not enable WAL"));
+    }
+    Ok(())
+}
+
+fn initialize(path: &Path) -> Result<Connection, StoreError> {
+    fs::File::create_new(path)?;
+    let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    configure_connection(&connection)?;
+    enable_wal(&connection)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.execute_batch(SCHEMA_V1)?;
+    install_v2(&transaction)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
+    transaction.commit()?;
+    Ok(connection)
+}
+
+fn migrate(
+    paths: &dyn Paths,
+    connection: &mut Connection,
+    backups: &Path,
+    version: u64,
+    status: &mut StoreInfo,
+    unconfirmed: &mut Vec<PathBuf>,
+) -> Result<PathBuf, StoreError> {
+    let now = Utc::now();
+    let final_path = (0..8)
+        .map(|offset| {
+            let time = (now + chrono::TimeDelta::nanoseconds(offset)).format(BACKUP_TIME);
+            backups.join(format!("ade-v{version}-{time}.sqlite3"))
+        })
+        .find_map(|path| match file_exists(&path) {
+            Ok(false) => Some(Ok(path)),
+            Ok(true) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .ok_or(StoreError::InvalidData("no free migration backup name"))??;
+    let published = publish_backup(
+        paths,
+        &final_path,
+        &mut |temp| {
+            let temp = temp.to_str().ok_or("the backup path is not UTF-8")?;
+            connection
+                .execute("VACUUM INTO ?1", [temp])
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        },
+        &mut |candidate| {
+            verify_backup(candidate, backup_version(candidate)).map_err(|error| error.to_string())
+        },
+    );
+    match published {
+        Ok(published) => unconfirmed.extend(published.unconfirmed),
+        Err(error) => {
+            if let PlatformError::NotDurable { path, .. } = &error {
+                status.last_backup = Some(path.to_string_lossy().into_owned());
+            }
+            return Err(error.into());
+        }
+    }
+
+    status.last_backup = Some(final_path.to_string_lossy().into_owned());
+    enable_wal(connection)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match version {
+        0 => install_v1(&transaction)?,
+        1 => install_v2(&transaction)?,
+        _ => {
+            return Err(StoreError::InvalidData(
+                "no migration for the stored version",
+            ));
+        }
+    }
+    transaction.execute(
+        "INSERT INTO backups (path, from_version, to_version, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            filename(&final_path)?,
+            i64::try_from(version)
+                .map_err(|_| StoreError::InvalidData("invalid stored schema version"))?,
+            (version + 1) as i64,
+            now.timestamp_millis()
+        ],
+    )?;
+    let mut check = transaction.prepare("PRAGMA foreign_key_check")?;
+    if check.query([])?.next()?.is_some() {
+        return Err(StoreError::InvalidData(
+            "migration failed the foreign key check",
+        ));
+    }
+    drop(check);
+    transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
+    transaction.commit()?;
+    Ok(final_path)
+}
+
+fn install_v1(connection: &Connection) -> Result<(), StoreError> {
+    // Version 0 has no released schema. Accept an ADE-marked empty database
+    // or a subset of the v1 definitions and preserve the existing rows.
+    let additive = SCHEMA_V1
+        .replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
+        .replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ")
+        .replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ");
+    connection.execute_batch(&additive)?;
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA_V1)?;
+    let definitions = |connection: &Connection| -> Result<Vec<(String, String)>, StoreError> {
+        let mut statement = connection.prepare(
+            "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL
+             AND name NOT GLOB 'sqlite_*' ORDER BY name",
+        )?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    if definitions(connection)? != definitions(&expected)? {
+        return Err(StoreError::InvalidData("unsupported version 0 schema"));
+    }
+    Ok(())
+}
+
+fn install_v2(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v2.sql"))?;
+    connection.execute(
+        "INSERT INTO installation (singleton, id) VALUES (1, ?1)",
+        [Uuid::now_v7().to_string()],
+    )?;
+    Ok(())
+}
+
+fn read_installation_id(connection: &Connection) -> Result<Uuid, StoreError> {
+    let id: String = connection.query_row(
+        "SELECT id FROM installation WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Uuid::parse_str(&id)
+        .ok()
+        .filter(|id| id.get_version_num() == 7)
+        .ok_or(StoreError::InvalidData("installation id must be a UUIDv7"))
+}
+
+pub(super) fn backup_version(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let name = name
+        .split_once(ade_platform::backup::TEMP_INFIX)
+        .map_or(name, |(name, _)| name);
+    let (version, _) = name
+        .strip_prefix("ade-v")?
+        .strip_suffix(".sqlite3")?
+        .split_once('-')?;
+    version.parse().ok()
+}
+
+pub(super) fn verify_backup(path: &Path, version: Option<u64>) -> Result<Verdict, StoreError> {
+    let Some(version) = version else {
+        return Ok(Verdict::Invalid {
+            reason: "backup filename has no schema version".into(),
+        });
+    };
+    match check_backup(path, version) {
+        Ok(true) => Ok(Verdict::Valid),
+        Ok(false)
+        | Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt,
+                ..
+            },
+            _,
+        ))) => Ok(Verdict::Invalid {
+            reason: "backup integrity, application id or schema version differs".into(),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_backup(path: &Path, version: u64) -> Result<bool, StoreError> {
+    let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let id: i64 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let actual_version: i64 =
+        connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let mut statement = connection.prepare("PRAGMA integrity_check")?;
+    let mut results = statement.query([])?;
+    let ok = results
+        .next()?
+        .is_some_and(|row| row.get_ref(0).is_ok_and(|value| value.as_str() == Ok("ok")));
+    Ok(id == APPLICATION_ID
+        && u64::try_from(actual_version) == Ok(version)
+        && ok
+        && results.next()?.is_none())
+}
+
+fn latest_backup(connection: &Connection, backups: &Path) -> Result<Option<PathBuf>, StoreError> {
+    let name: Option<String> = connection
+        .query_row(
+            "SELECT path FROM backups ORDER BY created_at DESC, path DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    name.map(|name| {
+        let child = Path::new(&name);
+        if filename(child)? != name || backup_version(child).is_none() {
+            return Err(StoreError::InvalidData("invalid recorded backup name"));
+        }
+        Ok(backups.join(child))
+    })
+    .transpose()
+}
+
+fn prune_backups(
+    directory: &Path,
+    made_this_run: Option<&Path>,
+    unconfirmed: &[PathBuf],
+) -> Result<(), StoreError> {
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some((version, timestamp)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("ade-v"))
+            .and_then(|name| name.strip_suffix(".sqlite3"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        if version.parse::<u64>().is_err() {
+            continue;
+        }
+        if let Ok(time) = NaiveDateTime::parse_from_str(timestamp, BACKUP_TIME) {
+            backups.push((time, entry.path()));
+        }
+    }
+    backups.sort_unstable_by(|left, right| right.cmp(left));
+    for (_, path) in backups.into_iter().skip(BACKUPS_TO_KEEP) {
+        if Some(path.as_path()) != made_this_run && !unconfirmed.contains(&path) {
+            remove_if_exists(&path)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn file_exists(path: &Path) -> Result<bool, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn remove_if_exists(path: &Path) -> Result<(), StoreError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn filename(path: &Path) -> Result<&str, StoreError> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(StoreError::InvalidData("invalid backup filename"))
+}

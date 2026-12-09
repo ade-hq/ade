@@ -1,0 +1,122 @@
+name: ADE gate
+
+on:
+  # Every branch, no tags.
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: gate
+    # Our own machines run only pushes to this repository's branches and pull
+    # requests whose head branch is in this repository: a fork runs nothing.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, ade-ci]
+    timeout-minutes: 15
+    outputs:
+      stand-bundle-digest: ${{ steps.stand-bundle.outputs.digest }}
+    env:
+      # Fedora Server has no GPU. The official container supplies WebKit's Ubuntu libraries.
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Use the persistent runner caches
+        shell: bash
+        run: |
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci"
+          mkdir -p "$cache/cargo-target" "$cache/bun"
+          echo "CARGO_TARGET_DIR=$cache/cargo-target" >> "$GITHUB_ENV"
+          echo "BUN_INSTALL_CACHE_DIR=$cache/bun" >> "$GITHUB_ENV"
+          # Rustup reads rust-toolchain.toml, including its components and foreign targets.
+          rustc --version
+
+      - name: Verify pinned Bun version
+        shell: bash
+        run: |
+          version="$(bun --version)"
+          echo "$version"
+          if [[ "$version" != 1.4.5 ]]; then
+            echo "ADE requires Bun 1.4.5" >&2
+            exit 1
+          fi
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run gate
+        run: bun run gate
+
+      - name: Check stand bundle
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: stand-bundle
+        shell: bash
+        run: |
+          bash scripts/publish-stand.sh --dry-run --target main
+          digest="$(bash scripts/publish-stand.sh --bundle-digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Upload browser screenshots and native smoke logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-gate-artifacts
+          path: artifacts/
+          if-no-files-found: ignore
+
+  publish-stand:
+    name: Publish stand
+    needs: gate
+    # The stand shows main only.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, ade-ci, ade-stand]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Rebuild stand bundle
+        shell: bash
+        run: |
+          [[ "$(bun --version)" == 1.4.5 ]]
+          cache="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci"
+          BUN_INSTALL_CACHE_DIR="$cache/bun" bun install --frozen-lockfile
+          bun run build
+
+      - name: Publish stand
+        shell: bash
+        env:
+          GATE_BUNDLE_DIGEST: ${{ needs.gate.outputs.stand-bundle-digest }}
+        run: |
+          digest="$(bash scripts/publish-stand.sh --bundle-digest)"
+          if [[ -z "$GATE_BUNDLE_DIGEST" || "$digest" != "$GATE_BUNDLE_DIGEST" ]]; then
+            echo "Stand bundle differs from the gate bundle" >&2
+            exit 1
+          fi
+          bash scripts/publish-stand.sh

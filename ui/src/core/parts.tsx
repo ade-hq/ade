@@ -1,0 +1,83 @@
+// Pieces the real source's controls share: an action's state while the core
+// works on it, and its error in Russian.
+import { Show, createSignal, useContext, type Accessor } from "solid-js";
+import {
+  ProjectsSourceContext,
+  type CoreActions,
+} from "../data/projects-source";
+import { strings } from "../strings";
+import { describeError } from "./errors";
+import "./core.css";
+
+/** The core's actions; undefined on the demo source. */
+export function useCore(): CoreActions | undefined {
+  return useContext(ProjectsSourceContext).core;
+}
+
+export interface Action {
+  running: Accessor<boolean>;
+  error: Accessor<unknown>;
+  /** The phase the core recorded for the running operation. */
+  phase: Accessor<string | null>;
+  /** Runs `work`; false when it failed, and the error stays on screen. */
+  run(
+    work: (track: (opId: string) => void) => Promise<unknown>,
+  ): Promise<boolean>;
+  clear(): void;
+}
+
+export function createAction(core: CoreActions): Action {
+  const [opId, setOpId] = createSignal<string | null>(null);
+  const [running, setRunning] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  return {
+    running,
+    error: () => error()?.cause ?? null,
+    phase: () => {
+      const id = opId();
+      return id ? core.phase(id) : null;
+    },
+    async run(work) {
+      setRunning(true);
+      setError(null);
+      setOpId(null);
+      try {
+        await work((id) => setOpId(id));
+        return true;
+      } catch (cause) {
+        setError({ cause });
+        return false;
+      } finally {
+        setRunning(false);
+      }
+    },
+    clear: () => setError(null),
+  };
+}
+
+export function ErrorMessage(props: { error: unknown }) {
+  const described = () => describeError(props.error);
+  return (
+    <div class="core-error" role="alert">
+      <p>{described().text}</p>
+      <Show when={described().detail}>
+        {(detail) => (
+          <p class="core-error-detail" translate="no">
+            {detail()}
+          </p>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** «Создаём worktree, этап: …» while the action runs. */
+export function Progress(props: { action: Action; what: string }) {
+  return (
+    <Show when={props.action.running()}>
+      <p class="core-progress" role="status">
+        {strings.core.working(props.what, props.action.phase())}
+      </p>
+    </Show>
+  );
+}

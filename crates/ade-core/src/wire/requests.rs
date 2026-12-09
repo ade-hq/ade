@@ -1,0 +1,66 @@
+use serde::{Deserialize, Serialize};
+
+use super::{
+    common::Uuid7, envelope::RequestTag, projects, session, telemetry, terminals, worktrees,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyArgs {}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call<A> {
+    pub t: RequestTag,
+    pub id: u32,
+    pub args: A,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdempotentCall<A> {
+    pub t: RequestTag,
+    pub id: u32,
+    pub op_id: Uuid7,
+    pub args: A,
+}
+
+// Keep schema selection and the typed operation discriminant together.
+macro_rules! requests {
+    ($($variant:ident($body:ty) => $op:literal, $file:literal, $schema:literal;)*) => {
+        #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(tag = "op")]
+        pub enum Request {
+            $(#[serde(rename = $op)] $variant($body),)*
+        }
+
+        pub(super) const REQUEST_SCHEMAS: &[(&str, &str)] = &[
+            $(($op, concat!($file, ".schema.json#/$defs/", $schema)),)*
+        ];
+    };
+}
+
+requests! {
+    CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
+    CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";
+    EventsSubscribe(Call<session::SubscribeArgs>) => "events.subscribe", "session", "subscribe_request";
+    EventsUnsubscribe(Call<session::UnsubscribeArgs>) => "events.unsubscribe", "session", "unsubscribe_request";
+    OperationGet(Call<session::OperationGetArgs>) => "operation.get", "session", "operation_get_request";
+    ProjectCi(Call<telemetry::ProjectCiArgs>) => "project.ci", "projects", "ci_request";
+    ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
+    ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
+    ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
+    WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";
+    WorktreeCreate(IdempotentCall<worktrees::CreateArgs>) => "worktree.create", "worktrees", "create_request";
+    WorktreeRemove(IdempotentCall<worktrees::RemoveArgs>) => "worktree.remove", "worktrees", "remove_request";
+    TerminalList(Call<terminals::ListArgs>) => "terminal.list", "terminals", "list_request";
+    TerminalCreate(IdempotentCall<terminals::CreateArgs>) => "terminal.create", "terminals", "create_request";
+    TerminalAttach(Call<terminals::AttachArgs>) => "terminal.attach", "terminals", "attach_request";
+    TerminalDetach(Call<terminals::DetachArgs>) => "terminal.detach", "terminals", "detach_request";
+    TerminalInput(Call<terminals::InputArgs>) => "terminal.input", "terminals", "input_request";
+    TerminalResize(Call<terminals::ResizeArgs>) => "terminal.resize", "terminals", "resize_request";
+    TerminalSignal(Call<terminals::SignalArgs>) => "terminal.signal", "terminals", "signal_request";
+    TerminalRename(Call<terminals::RenameArgs>) => "terminal.rename", "terminals", "rename_request";
+    TerminalClose(IdempotentCall<terminals::CloseArgs>) => "terminal.close", "terminals", "close_request";
+    TerminalRespawn(IdempotentCall<terminals::RespawnArgs>) => "terminal.respawn", "terminals", "respawn_request";
+}

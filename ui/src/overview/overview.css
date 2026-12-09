@@ -1,0 +1,1493 @@
+/* The project overview and the project tabs' panels. One column on a phone;
+   from a 44rem pane a twelve-column grid whose four rows fill the pane, so a
+   1440x900 window shows every block without scrolling. Lists in the blocks
+   are capped, so nothing here grows with the data. */
+
+.ov {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.ov-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+/* From a 44rem pane each block takes the place the layout gives it
+   (layout.ts), and the rows share the free height as before. */
+@container (min-width: 44rem) {
+  .ov-grid {
+    grid-template-rows: var(--ov-rows);
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .ov-cell {
+    grid-row: var(--ov-row);
+    grid-column: var(--ov-column);
+  }
+}
+
+.ov-cell {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.ov-cell > * {
+  flex: 1;
+}
+
+.ov-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-inline-size: 0;
+  padding: 0.625rem var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.ov-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 1.75rem;
+}
+
+.ov-head h3 {
+  font-size: var(--text-md);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ov-head .count {
+  font-size: var(--text-xs);
+}
+
+/* Head controls keep their 44 px target but take no more row height than the title. */
+.ov-head-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: calc((1.75rem - var(--touch-target)) / 2);
+  margin-inline: auto calc(-1 * var(--space-2));
+}
+
+/* «нет данных» and why, one line where the block is wide enough. */
+.ov-empty {
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.ov-empty-title {
+  margin-inline-end: 0.25rem;
+  font-weight: 600;
+}
+
+.ov-empty .muted {
+  font-size: var(--text-xs);
+}
+
+.ov-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline: 0.875rem;
+  border-radius: 0.625rem;
+  white-space: nowrap;
+}
+
+.ov-button .icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  color: inherit;
+}
+
+.ov-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-block-size: var(--touch-target);
+  padding-inline: 0.625rem 0.375rem;
+  border-radius: 0.625rem;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ov-link .icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+}
+
+.ov-bar {
+  display: block;
+  min-inline-size: 2rem;
+  block-size: 0.375rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.ov-bar-fill {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--accent-gradient);
+}
+
+.ov-bar[data-tone="warn"] .ov-bar-fill {
+  background: var(--warn);
+}
+
+.ov-bar[data-tone="danger"] .ov-bar-fill {
+  background: var(--danger);
+}
+
+.ov-tag {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.5rem;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--accent-primary) 38%, transparent);
+  color: var(--accent-text-soft);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-glyph {
+  flex-shrink: 0;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  color: var(--text-muted);
+}
+
+[data-status="passed"] > .status-glyph {
+  color: var(--ok);
+}
+
+[data-status="failed"] > .status-glyph {
+  color: var(--danger);
+}
+
+[data-status="running"] > .status-glyph {
+  color: var(--accent);
+}
+
+.ov-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.625rem 0.125rem 0.25rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ov-badge[data-status="passed"] {
+  color: var(--ok);
+}
+
+.ov-badge[data-status="failed"] {
+  color: var(--danger);
+}
+
+/* --accent itself reads 3.4:1 on its own tint; the text token passes. */
+.ov-badge[data-status="running"] {
+  color: var(--accent-text);
+}
+
+.ov-badge > .status-glyph {
+  inline-size: 1rem;
+  block-size: 1rem;
+  color: inherit;
+}
+
+/* ПМ */
+
+.ov-pm-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ov-pm-avatar {
+  display: grid;
+  place-items: center;
+  inline-size: 3rem;
+  block-size: 3rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent-primary) 24%, var(--canvas));
+}
+
+.ov-pm-avatar .icon {
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  color: var(--accent-text);
+}
+
+.ov-pm-text {
+  display: grid;
+  min-inline-size: 0;
+}
+
+/* The model picker: the client and model as a button; the models open under it. */
+.ov-picker {
+  position: relative;
+  justify-self: start;
+  max-inline-size: 100%;
+}
+
+.ov-picker-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-inline-size: 100%;
+  margin-inline-start: calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.ov-picker-value {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-picker-button .icon {
+  flex-shrink: 0;
+  inline-size: 1rem;
+  block-size: 1rem;
+  color: var(--text-muted);
+}
+
+.ov-picker-button[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+
+.ov-picker-menu {
+  position: absolute;
+  z-index: 5;
+  inset-block-start: 100%;
+  inset-inline-start: calc(-1 * var(--space-2));
+  display: grid;
+  min-inline-size: 12rem;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.ov-picker-menu button {
+  justify-content: flex-start;
+  padding-inline: var(--space-3);
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text);
+  font-weight: 500;
+  text-align: start;
+}
+
+.ov-picker-menu button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 30%, transparent);
+  font-weight: 600;
+}
+
+.ov-pm-state {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.ov-pm-state .state-dot {
+  margin: 0;
+  background: currentColor;
+}
+
+.ov-pm-state[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.ov-pm-state[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.ov-pm-state[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.ov-pm-state[data-tone="accent"] {
+  color: var(--accent);
+}
+
+/* Agents that hold work up: stopped, stuck, at a limit, without an account. */
+/* Wide, the button keeps the PM row's last column and the flags take a row
+   under it; a phone puts them side by side (rule under 44rem below). */
+.ov-pm-actions {
+  display: contents;
+}
+
+.ov-pm-body .ov-flags {
+  grid-column: 1 / -1;
+}
+
+.ov-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.ov-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-muted);
+}
+
+.ov-flag .state-dot {
+  margin: 0;
+  background: currentColor;
+}
+
+.ov-flag[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.ov-flag[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.ov-head-note {
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.ov-pm-account {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.ov-pm-account::before {
+  content: "· ";
+}
+
+/* Ждёт вас */
+
+.ov-waiting {
+  gap: var(--space-1);
+}
+
+.ov-rows {
+  display: grid;
+  margin-inline: calc(-1 * var(--space-2));
+}
+
+.ov-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.625rem;
+  inline-size: 100%;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  text-align: start;
+}
+
+.ov-row .icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+}
+
+.ov-row-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-row-meta {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* CI */
+
+.ov-stages,
+.ov-limit-list,
+.ov-model-list {
+  margin: 0;
+  list-style: none;
+}
+
+.ov-stages {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: 0.625rem var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--canvas);
+}
+
+.ov-stage {
+  display: grid;
+  flex: 1 1 0;
+  justify-items: center;
+  gap: 0.125rem;
+  min-inline-size: 0;
+  text-align: center;
+}
+
+.ov-stage-name {
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-stage-detail {
+  max-inline-size: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-stage-arrow {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.ov-stage-arrow .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-ci-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.ov-ci-line .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-ci-branch {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-ci-run {
+  flex-shrink: 0;
+  padding-inline: var(--space-2);
+  border-inline: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
+.ov-ci-when {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ov-ci-headline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-2);
+}
+
+.ov-ci-headline .chevron {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+
+.ov-ci-title,
+.ov-ci-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+
+.ov-ci-title {
+  font-size: var(--text-md);
+}
+
+/* A long branch gives way first, so the run's stage stays readable. */
+.ov-ci-title .ov-ci-branch {
+  flex-shrink: 1000;
+  min-inline-size: 3rem;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.ov-ci-state[data-status="passed"] {
+  color: var(--ok);
+}
+
+.ov-ci-state[data-status="failed"] {
+  color: var(--danger);
+}
+
+.ov-ci-state[data-status="running"],
+.ov-ci-state[data-status="queued"] {
+  color: var(--warn);
+}
+
+.ov-ci-state::before,
+.ov-ci-summary::before {
+  content: "·";
+  margin-inline-end: var(--space-2);
+  color: var(--text-muted);
+}
+
+.ov-ci-state,
+.ov-ci-summary {
+  flex-shrink: 0;
+  font-size: var(--text-sm);
+}
+
+.ov-ci-summary {
+  flex-shrink: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.ov-ci-meta {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.ov-ci-more {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.ov-ci-more::before {
+  content: "·";
+  margin-inline-end: var(--space-2);
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* The open part scrolls inside the block. On a phone all of it does. */
+.ov-ci-panel {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  max-block-size: 20rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ov-ci-panel[hidden] {
+  display: none;
+}
+
+.ov-ci-rest {
+  display: contents;
+}
+
+/* From a 44rem pane the block's height is its grid row's. The open part is
+   at least one stage strip high, so the row makes room for a whole strip,
+   and all of it scrolls inside the block: in a low row (the worst case with
+   CI and Деплой open, every row of the 1440x900 overview at its least
+   height) the strip scrolls away and each live run and «Все прогоны» come
+   into view whole. The strip is compact here, its height set by its line
+   heights (--ov-ci-strip); each stage takes the width its text needs, so
+   «1 290/1 290» and «312 пакетов» stay whole beside «58/58». */
+@container (min-width: 44rem) {
+  .ov-ci {
+    --ov-ci-strip: calc(1rem + 1.25rem + 1.125rem + 2 * 0.25rem + 2px);
+  }
+
+  .ov-ci-panel {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-block-size: var(--ov-ci-strip);
+    max-block-size: none;
+    scrollbar-width: thin;
+  }
+
+  .ov-ci-panel > .ov-stages {
+    flex: none;
+    block-size: var(--ov-ci-strip);
+    padding-block: 0.25rem;
+  }
+
+  .ov-ci-panel .ov-stage {
+    flex: 1 1 auto;
+    gap: 0;
+  }
+
+  .ov-ci-panel .ov-stage > .status-glyph {
+    inline-size: 1rem;
+    block-size: 1rem;
+  }
+
+  .ov-ci-panel .ov-stage-name {
+    line-height: 1.25rem;
+  }
+
+  .ov-ci-panel .ov-stage-detail {
+    line-height: 1.125rem;
+  }
+
+  /* The run's stage stays whole in the headline: the branch alone gives way
+     (a shrink of a fraction of a pixel already ends the stage in «…»). */
+  .ov-ci-summary {
+    flex-shrink: 0;
+    max-inline-size: 50%;
+  }
+
+  .ov-ci-rest {
+    display: grid;
+    flex: none;
+    align-content: start;
+    gap: 0.375rem;
+  }
+}
+
+.ov-ci-live-title {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.ov-live-runs {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  list-style: none;
+}
+
+.ov-live-run {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 9rem);
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.ov-live-run .ov-ci-run {
+  padding-inline: var(--space-1);
+}
+
+.ov-live-stage {
+  overflow: hidden;
+  color: var(--text-muted);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-ci-panel .ov-link {
+  justify-self: start;
+}
+
+/* Лимиты */
+
+.ov-switch {
+  display: flex;
+  gap: 2px;
+}
+
+.ov-switch button {
+  min-inline-size: var(--touch-target);
+  padding-inline: 0.625rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ov-switch button[aria-pressed="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ov-limit-list {
+  display: grid;
+  padding: 0;
+  gap: 0.375rem;
+}
+
+.ov-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(2rem, 1fr) minmax(3.5rem, auto);
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: 1.5rem;
+  font-size: var(--text-sm);
+}
+
+.ov-limit-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-limit-value {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.ov-limit-more {
+  display: block;
+}
+
+/* Worktree */
+
+.ov-wts {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.ov-wt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(6.5rem, auto);
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 1.75rem;
+  font-size: var(--text-sm);
+}
+
+.ov-wt .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-wt-branch {
+  overflow: hidden;
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-wt-changes {
+  grid-column: 4;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+/* Нагрузка */
+
+/* Each meter takes the width its label and value need («127,6 / 128 ГБ» is
+   the longest), the rest is shared; only a column that still does not fit
+   cuts its value with an ellipsis. */
+.ov-meters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, auto));
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ov-meters-machine {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Label and value on one line, the bar under both. */
+.ov-meter {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.375rem var(--space-2);
+  min-inline-size: 0;
+}
+
+.ov-meter-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.ov-meter-label .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-meter-value {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-meters-machine .ov-meter {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ov-meters-machine .ov-meter-value {
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ov-meter .ov-bar {
+  grid-column: 1 / -1;
+}
+
+/* Blocks that open in place (CI, Деплой). Their button lies under the whole
+   block, so the hover tint and the focus ring follow the block's own rounded
+   outline, not a square inside it. The content sits
+   above it and lets the pointer through, except its own links and buttons. */
+
+.ov-disclosure {
+  position: relative;
+  isolation: isolate;
+}
+
+.ov-disclosure > :not(.ov-disclosure-hit) {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.ov-disclosure :is(a, button) {
+  pointer-events: auto;
+}
+
+/* The open part scrolls, so it takes the pointer itself. */
+.ov-disclosure > .ov-ci-panel {
+  pointer-events: auto;
+}
+
+.ov-disclosure > .ov-disclosure-hit {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  inline-size: auto;
+  min-inline-size: 0;
+  block-size: auto;
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--radius) - 1px);
+  background: transparent;
+  cursor: pointer;
+}
+
+/* The press does not shrink the layer under the text. */
+.ov-disclosure > .ov-disclosure-hit:active {
+  transform: none;
+}
+
+/* The ring sits 2px outside the block's border, on the same curve. */
+.ov-disclosure > .ov-disclosure-hit:focus-visible {
+  outline-offset: 3px;
+}
+
+.ov-disclosure .chevron {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+}
+
+.ov-disclosure[data-expanded] .chevron {
+  transform: rotate(180deg);
+}
+
+/* Деплой */
+
+.ov-deploy {
+  gap: 0.25rem;
+}
+
+.ov-deploy-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-block-size: 1.75rem;
+}
+
+.ov-deploy-row > .icon {
+  flex-shrink: 0;
+}
+
+.ov-deploy-title {
+  font-size: var(--text-md);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ov-deploy-summary {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-deploy-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding-inline-start: 1.875rem;
+  font-size: var(--text-sm);
+}
+
+.ov-deploy-panel[hidden] {
+  display: none;
+}
+
+.ov-deploy-panel p {
+  flex: 1 1 14rem;
+  font-size: var(--text-xs);
+}
+
+/* Модели */
+
+.ov-model-list {
+  display: grid;
+  padding: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+/* Rank, then the model's name over its count, so the name keeps the width. */
+.ov-model {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+  padding: 0.25rem 0.625rem 0.25rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--canvas);
+  font-size: var(--text-sm);
+}
+
+.ov-model-rank {
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border-radius: 50%;
+  background: var(--surface-raised);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.ov-model-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-model-closed {
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* Расход */
+
+.ov-spend-body {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.ov-spend-value {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.ov-error {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+/* Phone and narrow panes: one column, blocks in reading order, long text wraps. */
+
+@container (max-width: 43.99rem) {
+  .ov-model-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  /* One line per model: rank, name, count. */
+  .ov-model {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-block: 0.125rem;
+  }
+
+  .ov-model-rank {
+    grid-row: auto;
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+  }
+
+  /* In one column a block with data and the same block without it stand
+     equally tall, so the page keeps its height whatever the data. */
+  .ov-load,
+  .ov-spend {
+    min-block-size: 7.5rem;
+  }
+
+  .ov-models {
+    min-block-size: 9.25rem;
+  }
+
+  .ov-meters {
+    gap: var(--space-3);
+  }
+
+  .ov-pm-body {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ov-pm-actions {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .ov-pm-actions > .ov-flags {
+    flex: 1 1 0;
+    min-inline-size: 0;
+    gap: 0 var(--space-3);
+    font-size: var(--text-xs);
+  }
+}
+
+/* A narrow block lists the stages one per line, details in full; each load
+   meter puts its value under its label. */
+@container (max-width: 30rem) {
+  .ov-meter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ov-meter-value {
+    font-size: var(--text-xs);
+    text-align: start;
+  }
+
+  .ov-stages {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.375rem;
+  }
+
+  .ov-stage {
+    flex: none;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: center;
+    justify-items: start;
+    column-gap: var(--space-2);
+    text-align: start;
+  }
+
+  .ov-stage-detail {
+    justify-self: end;
+    text-align: end;
+    white-space: normal;
+  }
+
+  .ov-stage-arrow {
+    display: none;
+  }
+}
+
+@container (max-width: 24rem) {
+  /* One meter per line: label and value side by side, the bar under them. */
+  .ov-meters {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+  }
+
+  .ov-meter {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0.25rem;
+  }
+
+  .ov-meter-value {
+    text-align: end;
+  }
+
+  .ov-limit {
+    grid-template-columns: minmax(0, 1fr) minmax(3.5rem, auto);
+  }
+
+  .ov-limit .ov-bar {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .ov-wt {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .ov-wt-changes {
+    grid-column: 2 / -1;
+    text-align: start;
+  }
+
+  .ov-ci-line {
+    flex-wrap: wrap;
+  }
+}
+
+/* The project tabs' panels */
+
+.tab-panel {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  padding: var(--space-4) clamp(var(--space-4), 2vw, var(--space-6));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.tab-panel h3 {
+  font-size: var(--text-lg);
+}
+
+.tab-panel h4 {
+  font-size: var(--text-md);
+}
+
+.tab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.facts > div {
+  display: contents;
+}
+
+.facts dt {
+  color: var(--text-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-list,
+.ci-steps,
+.ci-runs {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-entry {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-4);
+  padding-block: 0.625rem;
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.wt-folder,
+.wt-branch {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-family: var(--font-terminal);
+  overflow-wrap: anywhere;
+}
+
+.wt-folder > span,
+.wt-branch > span {
+  min-inline-size: 0;
+}
+
+.wt-branch {
+  color: var(--text-muted);
+}
+
+.wt-branch .muted {
+  font-family: var(--font-ui);
+  font-style: italic;
+}
+
+.wt-entry .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin-block-start: 0.2em;
+}
+
+.wt-tags {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.wt-status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.wt-path {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ci-latest,
+.ci-going,
+.ci-history {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ci-latest-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ci-step {
+  display: grid;
+  grid-template-columns: auto minmax(5rem, 10rem) minmax(5rem, 8rem) minmax(
+      0,
+      1fr
+    );
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.ci-step-name {
+  font-family: var(--font-terminal);
+  font-weight: 600;
+}
+
+.ci-step-status,
+.ci-step-detail {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ci-run {
+  display: grid;
+  grid-template-columns: 7.5rem 4.5rem minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+.ci-run-number {
+  font-family: var(--font-terminal);
+}
+
+.ci-run-branch {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-run-when,
+.ci-run-duration {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.settings-group {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.settings-hint {
+  font-size: var(--text-xs);
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding-block-start: var(--space-2);
+}
+
+.settings-row .settings-hint {
+  flex: 1 1 14rem;
+}
+
+.settings-group legend {
+  float: left;
+  inline-size: 100%;
+  padding: 0;
+  font-weight: 650;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: var(--touch-target);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.check input {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  accent-color: var(--accent-primary);
+}
+
+@container (max-width: 36rem) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .facts dd {
+    margin-block-end: var(--space-2);
+  }
+
+  .wt-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ci-step {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .ci-step-detail {
+    grid-column: 2 / -1;
+  }
+
+  .ci-run {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .ci-run-branch {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  a.ov-link:hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+
+  .ov-picker-button:hover {
+    border-color: var(--border);
+  }
+
+  .ov-picker-menu button:not([aria-pressed="true"]):hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+}

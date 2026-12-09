@@ -1,0 +1,53 @@
+.shell:has(.terminal-demo) {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  overflow: auto;
+}
+
+.terminal-demo {
+  inline-size: min(100%, 72rem);
+  margin-inline: auto;
+  padding: var(--space-6) clamp(var(--space-4), 4vw, var(--space-8));
+}
+
+.terminal-demo h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-xl);
+}
+
+.terminal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-block-end: var(--space-2);
+}
+
+.terminal-status {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.terminal-screen {
+  block-size: clamp(15rem, 60dvh, 40rem);
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.terminal-screen:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.terminal-error {
+  color: var(--danger);
+}
+
+.terminal-mount {
+  inline-size: 100%;
+  block-size: 100%;
+}

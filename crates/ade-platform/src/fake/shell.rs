@@ -1,0 +1,94 @@
+//! The fake shells (contract section 5): one login shell, an environment built from the test
+//! process's PATH with the fake home and the Unix locale fallback (5.4), and a PATH search that also
+//! finds the programs registered with the fake machine.
+
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::Instance;
+use crate::api::shell::{BaseEnvironment, EnvSource, ShellInfo, ShellKind, Shells};
+use crate::error::PlatformError;
+use crate::types::Environment;
+
+pub(crate) struct FakeShells {
+    inst: Arc<Instance>,
+}
+
+impl FakeShells {
+    pub(crate) fn new(inst: Arc<Instance>) -> Self {
+        FakeShells { inst }
+    }
+}
+
+fn names_utf8(value: Option<&OsStr>) -> bool {
+    value
+        .and_then(OsStr::to_str)
+        .is_some_and(|v| v.to_ascii_uppercase().replace('-', "").contains("UTF8"))
+}
+
+impl Shells for FakeShells {
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        Ok(ShellInfo {
+            kind: ShellKind::Bash,
+            program: PathBuf::from("/bin/bash"),
+            args: vec![OsString::from("-l")],
+            version: None,
+        })
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        Ok(vec![self.default_shell()?])
+    }
+
+    fn base_environment(&self, _refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        let mut env = Environment::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            env.set("PATH", path);
+        }
+        env.set("HOME", self.inst.root.join("home").into_os_string());
+        let windows = self.inst.world.lock().containment == super::FakeContainment::Job;
+        if !windows
+            && !["LC_ALL", "LC_CTYPE", "LANG"]
+                .iter()
+                .any(|name| names_utf8(env.get(OsStr::new(name))))
+        {
+            env.set("LANG", "C.UTF-8");
+        }
+        Ok(BaseEnvironment {
+            env,
+            source: EnvSource::LoginShell {
+                kind: ShellKind::Bash,
+            },
+            warnings: Vec::new(),
+        })
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        let as_path = PathBuf::from(name);
+        if as_path.components().count() > 1 {
+            if as_path.is_absolute() && as_path.is_file() {
+                return Ok(as_path);
+            }
+            return Err(PlatformError::NotFound {
+                what: "program",
+                detail: as_path.display().to_string(),
+            });
+        }
+        let registered: Vec<PathBuf> = self.inst.world.lock().programs.keys().cloned().collect();
+        let dirs: Vec<PathBuf> = env
+            .get(OsStr::new("PATH"))
+            .map(|path| std::env::split_paths(path).collect())
+            .unwrap_or_default();
+        for dir in dirs.iter().filter(|d| d.is_absolute()) {
+            let candidate = dir.join(name);
+            if candidate.is_file() || registered.contains(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(PlatformError::NotFound {
+            what: "program",
+            detail: name.to_string_lossy().into_owned(),
+        })
+    }
+}

@@ -1,0 +1,729 @@
+use std::collections::BTreeSet;
+use std::path::{Component, Path};
+
+use ade_platform::{CanonicalPath, Paths, PlatformError};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::store::{Change, ProjectRecord, WorktreeRecord};
+use crate::wire::projects::{
+    Project, ProjectState, ProjectSummary, TerminalCounts, WorktreeCounts,
+};
+use crate::wire::terminals;
+use crate::wire::worktrees::{
+    Holder, ListArgs, ListResult, Location, Origin, PathIssue, State, Worktree, WorktreeStatus,
+};
+
+use super::create::owns_creation_lock;
+use super::holders::collect_holders;
+use super::operation::{
+    CheckoutIdentity, publish_removed, publish_summary, publish_worktree, summary,
+};
+use super::porcelain::status;
+use super::runner::git_failure;
+use super::{
+    Error, GitContext, GitRunner, PorcelainWorktree, RegistrationProbe, RepositoryIdentity,
+    RepositoryTurn, SubscriptionData, error, git, internal, now, platform_error,
+    read_git_worktrees, store_error, timestamp,
+};
+
+/// Identify a registration candidate using the supervised Git runner (§4.3 step 4).
+pub fn probe_registration(runner: &GitRunner, cwd: &Path) -> Result<RegistrationProbe, Error> {
+    let bare = git(runner, cwd, &["rev-parse", "--is-bare-repository"])?;
+    if bare.exit_code() == Some(128) && bare.stderr_tail.contains("not a git repository") {
+        return Ok(RegistrationProbe::NoRepository);
+    }
+    match bare.checked()?.as_slice() {
+        b"true\n" | b"true\r\n" => return Ok(RegistrationProbe::Bare),
+        b"false\n" | b"false\r\n" => {}
+        _ => return Err(git_failure("Git returned an invalid bare repository flag")),
+    }
+    let paths = runner.platform.paths.as_ref();
+    let candidate = paths.canonicalize(cwd).map_err(platform_error)?;
+    let toplevel = rev_path(runner, cwd, "--show-toplevel")?;
+    let git_dir = rev_path(runner, cwd, "--git-dir")?;
+    let common_dir = rev_path(runner, cwd, "--git-common-dir")?;
+    if candidate != toplevel || git_dir != common_dir {
+        Ok(RegistrationProbe::LinkedWorktree { toplevel })
+    } else {
+        Ok(RegistrationProbe::Ok {
+            toplevel,
+            git_dir,
+            common_dir,
+        })
+    }
+}
+
+/// Check a committed, live project's main checkout and common directory in
+/// its repository turn (§4.3). A missing or removed project ID returns an
+/// internal error without writing. A missing checkout or different canonical
+/// paths update the project's state before returning the corresponding error.
+/// At unchanged paths, only reconciliation can re-verify changed file IDs.
+/// Use `probe_registration` for registration candidates.
+pub fn verify_identity(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &ProjectRecord,
+) -> Result<RepositoryIdentity, Error> {
+    let mut project = live_project(context, &project.id)?.ok_or_else(internal)?;
+    if !turn.matches(context.queue, &project.common_dir) {
+        return Err(internal());
+    }
+    let paths = context.runner.platform.paths.as_ref();
+    let cwd = Path::new(&project.path);
+    if !cwd.try_exists().map_err(|_| platform_error_for_path())? {
+        set_state(context, &mut project, ProjectState::Missing)?;
+        return Err(error(
+            "not_found",
+            "Project checkout is missing",
+            json!({"kind": "project", "id": project.id}),
+        ));
+    }
+
+    // Ask for one path at a time since each path can contain newlines.
+    let top = git(
+        context.runner,
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+    )?;
+    if top.exit_code() != Some(0) {
+        let bare = git(context.runner, cwd, &["rev-parse", "--is-bare-repository"])?;
+        let no_repository =
+            bare.exit_code() == Some(128) && bare.stderr_tail.contains("not a git repository");
+        let is_bare = bare.exit_code() == Some(0)
+            && matches!(bare.stdout.as_slice(), b"true\n" | b"true\r\n");
+        if no_repository || is_bare {
+            set_state(context, &mut project, ProjectState::NotARepository)?;
+            return Err(error(
+                "not_a_repository",
+                "Project is no longer a non-bare Git repository",
+                json!({"reason": if is_bare { "bare" } else { "no_git" }}),
+            ));
+        }
+        return top.checked().and_then(|_| Err(internal()));
+    }
+    let top = canonical_from_git(paths, &top.stdout)?;
+    let common = rev_path(context.runner, cwd, "--git-common-dir")?;
+    if top != project.canonical_path || common != project.common_dir {
+        set_state(context, &mut project, ProjectState::IdentityChanged)?;
+        return Err(repository_mismatch(
+            &project,
+            json!({"path": top, "common_dir": common}),
+        ));
+    }
+    let main = paths.file_id(top.as_path()).map_err(platform_error)?;
+    let shared = paths.file_id(common.as_path()).map_err(platform_error)?;
+    if main == project.file_id && shared == project.common_dir_file_id {
+        Ok(RepositoryIdentity::Unchanged)
+    } else {
+        Ok(RepositoryIdentity::ChangedFileIds {
+            worktree: main,
+            common_dir: shared,
+        })
+    }
+}
+
+pub(super) fn project(context: &GitContext<'_>, id: &str) -> Result<ProjectRecord, Error> {
+    live_project(context, id)?.ok_or_else(|| {
+        error(
+            "not_found",
+            "Project was not found",
+            json!({"kind": "project", "id": id}),
+        )
+    })
+}
+
+fn live_project(context: &GitContext<'_>, id: &str) -> Result<Option<ProjectRecord>, Error> {
+    Ok(context
+        .store()?
+        .project(id)
+        .map_err(store_error)?
+        .filter(|row| row.removed_at.is_none()))
+}
+
+pub(super) fn worktree(context: &GitContext<'_>, id: &str) -> Result<WorktreeRecord, Error> {
+    context
+        .store()?
+        .worktree(id)
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            error(
+                "not_found",
+                "Worktree was not found",
+                json!({"kind": "worktree", "id": id}),
+            )
+        })
+}
+
+/// Handle the worktree.list request (§4.4.1).
+pub fn list_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListResult, Error> {
+    let mut project = project(context, &args.project_id)?;
+    let common = project.common_dir.clone();
+    let turn = context.queue.enter(&common)?;
+    project = self::project(context, &args.project_id)?;
+    let before = summary(context, &args.project_id);
+    let listed = reconcile(context, &turn, &mut project, false)?;
+    publish_summary(context, &args.project_id, before);
+
+    let mut rows = context
+        .store()?
+        .worktrees(&args.project_id)
+        .map_err(store_error)?;
+    let order: Vec<_> = listed
+        .iter()
+        .map(|item| {
+            listed_path(context, item).map(|(path, _)| (path, String::from_utf8_lossy(&item.path)))
+        })
+        .collect::<Result<_, _>>()?;
+    rows.sort_by_key(|row| {
+        order
+            .iter()
+            .position(|(path, display)| matches_path(row, path.as_ref(), display))
+            .unwrap_or(usize::MAX)
+    });
+    let mut holders = super::project_holders(context, &args.project_id)?;
+    let mut worktrees = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut item = view(row, holders.remove(&row.id).unwrap_or_default());
+        if args.status == Some(true)
+            && row.state == State::Ready
+            && let Some(path) = &row.canonical_path
+        {
+            let counts = status(
+                context.runner,
+                path.as_path(),
+                &[
+                    "--branch",
+                    "--untracked-files=normal",
+                    "--ignored=traditional",
+                ],
+            )?;
+            item.status = Some(WorktreeStatus {
+                modified: counts.modified,
+                untracked: counts.untracked,
+                ignored: counts.ignored.len() as u64,
+                upstream: counts.upstream,
+                ahead: counts.ahead,
+                behind: counts.behind,
+                computed_at: timestamp(now()),
+            });
+        }
+        worktrees.push(item);
+    }
+    Ok(ListResult { worktrees })
+}
+
+/// Reconcile a registered project's rows against Git, including after
+/// project.register. The caller holds that repository's turn (§4.4.6, §4.4.7).
+pub fn reconcile_project(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project_id: &str,
+) -> Result<(), Error> {
+    let mut project = project(context, project_id)?;
+    reconcile(context, turn, &mut project, false).map(|_| ())
+}
+
+pub(super) fn reconcile(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &mut ProjectRecord,
+    startup: bool,
+) -> Result<Vec<PorcelainWorktree>, Error> {
+    let listed = read_for_project(context, turn, project, true)?;
+    let settled = super::recovery::reconcile_operations(context, turn, project, &listed, startup)?;
+    reconcile_rows(context, project, &listed, &settled)?;
+    Ok(listed)
+}
+
+pub(super) fn read_for_project(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &mut ProjectRecord,
+    reverify: bool,
+) -> Result<Vec<PorcelainWorktree>, Error> {
+    let identity = verify_identity(context, turn, project)?;
+    if let RepositoryIdentity::ChangedFileIds {
+        worktree,
+        common_dir,
+    } = &identity
+        && !reverify
+    {
+        return Err(repository_mismatch(
+            project,
+            json!({"file_id": worktree, "common_dir_file_id": common_dir}),
+        ));
+    }
+
+    let listed = read_git_worktrees(context.runner, project.canonical_path.as_path())?;
+    if listed.first().is_some_and(|item| item.bare) {
+        set_state(context, project, ProjectState::NotARepository)?;
+        return Err(error(
+            "not_a_repository",
+            "Project repository is bare",
+            json!({"reason": "bare"}),
+        ));
+    }
+    if let RepositoryIdentity::ChangedFileIds {
+        worktree,
+        common_dir,
+    } = identity
+    {
+        if !linked_admins_match(context, project, &listed)? {
+            set_state(context, project, ProjectState::IdentityChanged)?;
+            return Err(repository_mismatch(
+                project,
+                json!({
+                    "file_id": worktree, "common_dir_file_id": common_dir,
+                }),
+            ));
+        }
+        project.file_id = worktree;
+        project.common_dir_file_id = common_dir;
+        project.state = ProjectState::Ok;
+        put_project(context, project)?;
+        context.runner.platform.trace.emit(
+            "git",
+            None,
+            ade_platform::Stage::Core("identity_reverified"),
+        );
+    } else if reverify {
+        set_state(context, project, ProjectState::Ok)?;
+    }
+    Ok(listed)
+}
+
+fn linked_admins_match(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    listed: &[PorcelainWorktree],
+) -> Result<bool, Error> {
+    let rows = context
+        .store()?
+        .worktrees(&project.id)
+        .map_err(store_error)?;
+    for item in listed.iter().skip(1) {
+        let (Some(path), _) = listed_path(context, item)? else {
+            return Ok(false);
+        };
+        let Some(recorded) = rows
+            .iter()
+            .find(|row| row.canonical_path.as_ref() == Some(&path))
+            .and_then(|row| row.admin_dir.as_ref())
+        else {
+            return Ok(false);
+        };
+        if !rev_path(context.runner, path.as_path(), "--git-dir")
+            .is_ok_and(|current| current == *recorded)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn set_state(
+    context: &GitContext<'_>,
+    row: &mut ProjectRecord,
+    state: ProjectState,
+) -> Result<(), Error> {
+    if row.state != state {
+        row.state = state;
+        put_project(context, row)?;
+    }
+    Ok(())
+}
+
+fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), Error> {
+    let (trees, running) = {
+        let mut store = context.store()?;
+        if !store
+            .project(&row.id)
+            .map_err(store_error)?
+            .is_some_and(|current| {
+                current.removed_at.is_none()
+                    && current.path == row.path
+                    && current.common_dir == row.common_dir
+                    && current.canonical_path == row.canonical_path
+            })
+        {
+            return Err(internal());
+        }
+        row.updated_at = now();
+        store
+            .apply(&[Change::PutProject(row)])
+            .map_err(store_error)?;
+        let trees = store.worktrees(&row.id).map_err(store_error)?;
+        let terminals = store.terminals(Some(&row.id), false).map_err(store_error)?;
+        let running = terminals
+            .iter()
+            .filter(|terminal| terminal.state == terminals::State::Running)
+            .count() as u64;
+        (trees, running)
+    };
+    let possible_survivors = collect_holders(context, &trees)?
+        .values()
+        .filter(|holders| {
+            holders
+                .iter()
+                .any(|holder| !matches!(holder, Holder::Terminal { .. }))
+        })
+        .count() as u64;
+    (context.publish)(SubscriptionData::ProjectUpdated {
+        project: Project {
+            id: row.id.clone(),
+            key: row.key.clone(),
+            name: row.name.clone(),
+            path: row.path.clone(),
+            canonical_path: row.canonical_path.to_string(),
+            common_dir: row.common_dir.to_string(),
+            default_branch: row.default_branch.clone(),
+            state: row.state,
+            origin: Some(row.origin.clone()),
+            summary: ProjectSummary {
+                worktrees: WorktreeCounts {
+                    total: trees.len() as u64,
+                    sibling: trees
+                        .iter()
+                        .filter(|tree| tree.location == Location::Sibling)
+                        .count() as u64,
+                    external: trees
+                        .iter()
+                        .filter(|tree| tree.location == Location::External)
+                        .count() as u64,
+                    missing: trees
+                        .iter()
+                        .filter(|tree| tree.state == State::Missing)
+                        .count() as u64,
+                    possible_survivors,
+                },
+                terminals: TerminalCounts { running },
+            },
+            added_at: timestamp(row.added_at),
+        },
+    });
+    Ok(())
+}
+
+fn repository_mismatch(project: &ProjectRecord, actual: serde_json::Value) -> Error {
+    error(
+        "repository_identity_mismatch",
+        "Project repository identity changed",
+        json!({
+            "expected": {"path": project.canonical_path, "file_id": project.file_id,
+                "common_dir": project.common_dir, "common_dir_file_id": project.common_dir_file_id},
+            "actual": actual,
+        }),
+    )
+}
+
+fn platform_error_for_path() -> Error {
+    error(
+        "os_error",
+        "Git path could not be inspected",
+        json!({"platform_code": "io", "op": "git"}),
+    )
+}
+
+pub(super) fn rev_path(
+    runner: &GitRunner,
+    cwd: &Path,
+    field: &str,
+) -> Result<CanonicalPath, Error> {
+    let result = git(runner, cwd, &["rev-parse", "--path-format=absolute", field])?.checked()?;
+    canonical_from_git(runner.platform.paths.as_ref(), &result)
+}
+
+fn canonical_from_git(paths: &dyn Paths, bytes: &[u8]) -> Result<CanonicalPath, Error> {
+    let bytes = bytes
+        .strip_suffix(b"\n")
+        .ok_or_else(|| git_failure("Git returned an incomplete path"))?;
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        error(
+            "path_unsupported",
+            "Git path is not UTF-8",
+            json!({"reason": "non_utf8"}),
+        )
+    })?;
+    let path = Path::new(text);
+    // Keep a literal trailing carriage return in a Unix path. Git can
+    // terminate a Windows path with CRLF, where carriage returns are invalid.
+    let path = if matches!(path.components().next(), Some(Component::Prefix(_))) {
+        Path::new(text.strip_suffix('\r').unwrap_or(text))
+    } else {
+        path
+    };
+    paths.canonicalize(path).map_err(platform_error)
+}
+
+pub(super) fn listed_path(
+    context: &GitContext<'_>,
+    item: &PorcelainWorktree,
+) -> Result<(Option<CanonicalPath>, Option<PathIssue>), Error> {
+    let Ok(text) = std::str::from_utf8(&item.path) else {
+        return Ok((None, Some(PathIssue::NonUtf8)));
+    };
+    match context.runner.platform.paths.canonicalize(Path::new(text)) {
+        Ok(path) => Ok((Some(path), None)),
+        Err(PlatformError::PathTooLong { .. }) => Ok((None, Some(PathIssue::TooLong))),
+        Err(PlatformError::UnsupportedPath {
+            reason: ade_platform::PathRefusal::Unc,
+        }) => Ok((None, Some(PathIssue::Unc))),
+        Err(failure) => Err(platform_error(failure)),
+    }
+}
+
+pub(super) fn find_listed<'a>(
+    context: &GitContext<'_>,
+    row: &WorktreeRecord,
+    listed: &'a [PorcelainWorktree],
+) -> Result<Option<&'a PorcelainWorktree>, Error> {
+    for item in listed {
+        let (canonical, _) = listed_path(context, item)?;
+        if matches_path(
+            row,
+            canonical.as_ref(),
+            &String::from_utf8_lossy(&item.path),
+        ) {
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
+}
+
+fn matches_path(row: &WorktreeRecord, canonical: Option<&CanonicalPath>, display: &str) -> bool {
+    match (&row.canonical_path, canonical) {
+        (Some(left), Some(right)) => left == right,
+        (None, None) => row.path == display,
+        _ => false,
+    }
+}
+
+pub(super) fn inspect_checkout(
+    context: &GitContext<'_>,
+    item: &PorcelainWorktree,
+) -> Result<CheckoutIdentity, Error> {
+    let (path, _) = listed_path(context, item)?;
+    let path = path.ok_or_else(|| git_failure("Worktree has no supported path"))?;
+    let file_id = context
+        .runner
+        .platform
+        .paths
+        .file_id(path.as_path())
+        .map_err(platform_error)?;
+    let admin_dir = rev_path(context.runner, path.as_path(), "--git-dir")?;
+    Ok(CheckoutIdentity {
+        path,
+        file_id,
+        admin_dir,
+        branch: item.branch.clone(),
+        head: item.head.clone(),
+    })
+}
+
+pub(super) fn discovered(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    item: &PorcelainWorktree,
+    main: bool,
+) -> Result<WorktreeRecord, Error> {
+    let (canonical_path, path_issue) = listed_path(context, item)?;
+    let paths = context.runner.platform.paths.as_ref();
+    let sibling = context
+        .projects_root
+        .as_path()
+        .join(".worktrees")
+        .join(&project.key);
+    let sibling = paths
+        .canonicalize(&sibling)
+        .ok()
+        .filter(|root| paths.is_within(context.projects_root, root));
+    let mut task = None;
+    let location = if main {
+        Location::Main
+    } else if let Some((root, path)) = sibling.as_ref().zip(canonical_path.as_ref())
+        && paths.is_within(root, path)
+        && root != path
+    {
+        task = path
+            .as_path()
+            .strip_prefix(root.as_path())
+            .ok()
+            .and_then(|relative| relative.components().next())
+            .map(|component| component.as_os_str().to_string_lossy().into_owned());
+        Location::Sibling
+    } else {
+        Location::External
+    };
+    let checkout = if canonical_path.is_some() && item.prunable.is_none() {
+        Some(inspect_checkout(context, item)?)
+    } else {
+        None
+    };
+    let at = now();
+    Ok(WorktreeRecord {
+        id: Uuid::now_v7().to_string(),
+        project_id: project.id.clone(),
+        path: String::from_utf8_lossy(&item.path).into_owned(),
+        canonical_path,
+        file_id: checkout.as_ref().map(|identity| identity.file_id.clone()),
+        admin_dir: checkout.map(|identity| identity.admin_dir),
+        location,
+        origin: Origin::Discovered,
+        task,
+        branch: item.branch.clone(),
+        head: item.head.clone(),
+        base_commit: None,
+        state: if item.prunable.is_some() {
+            State::Missing
+        } else {
+            State::Ready
+        },
+        prior_state: None,
+        locked: item.locked.clone(),
+        prunable_reason: item.prunable.clone(),
+        path_issue,
+        failure: None,
+        created_op: None,
+        created_at: at,
+        updated_at: at,
+        seen_at: Some(at),
+    })
+}
+
+fn reconcile_rows(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    listed: &[PorcelainWorktree],
+    settled: &BTreeSet<String>,
+) -> Result<(), Error> {
+    let rows = context
+        .store()?
+        .worktrees(&project.id)
+        .map_err(store_error)?;
+    let holders = collect_holders(context, &rows)?;
+    let frozen = |row: &WorktreeRecord| {
+        matches!(row.state, State::Creating | State::Removing)
+            || holders.get(&row.id).is_some_and(|holders| {
+                holders
+                    .iter()
+                    .any(|holder| matches!(holder, Holder::PossibleGitSurvivors { .. }))
+            })
+    };
+    let mut remaining = rows;
+    for (index, item) in listed.iter().enumerate() {
+        let (canonical, _) = listed_path(context, item)?;
+        let display = String::from_utf8_lossy(&item.path);
+        let row = remaining
+            .iter()
+            .position(|row| matches_path(row, canonical.as_ref(), &display))
+            .map(|position| remaining.remove(position));
+        let Some(mut row) = row else {
+            let tree = discovered(context, project, item, index == 0)?;
+            apply_row(context, &tree, true)?;
+            continue;
+        };
+        if frozen(&row) {
+            continue;
+        }
+        let previous = row.clone();
+        if item.prunable.is_some() {
+            row.state = State::Missing;
+            row.prunable_reason.clone_from(&item.prunable);
+            row.failure = None;
+        } else if matches!(row.state, State::Ready | State::Missing) {
+            if canonical.is_some() {
+                let checkout = inspect_checkout(context, item)?;
+                if row
+                    .file_id
+                    .as_ref()
+                    .is_some_and(|file_id| *file_id != checkout.file_id)
+                    && row.admin_dir.as_ref() != Some(&checkout.admin_dir)
+                {
+                    let new = discovered(context, project, item, index == 0)?;
+                    context
+                        .store()?
+                        .apply(&[Change::RemoveWorktree(&row.id), Change::PutWorktree(&new)])
+                        .map_err(store_error)?;
+                    publish_removed(context, &row);
+                    publish_worktree(context, Change::PutWorktree(&new), true);
+                    continue;
+                }
+                if row
+                    .file_id
+                    .as_ref()
+                    .is_some_and(|file_id| *file_id != checkout.file_id)
+                {
+                    context.runner.platform.trace.emit(
+                        "git",
+                        None,
+                        ade_platform::Stage::Core("identity_reverified"),
+                    );
+                }
+                row.file_id = Some(checkout.file_id);
+                row.admin_dir = Some(checkout.admin_dir);
+            }
+            row.state = State::Ready;
+            row.prunable_reason = None;
+            row.head.clone_from(&item.head);
+            row.branch.clone_from(&item.branch);
+            // Step settlement can unlock a checkout after the one Git list
+            // read for this reconciliation.
+            if !(settled.contains(&row.id)
+                && row.locked.is_none()
+                && owns_creation_lock(&row, item.locked.as_ref()))
+            {
+                row.locked.clone_from(&item.locked);
+            }
+        }
+        if row != previous {
+            row.updated_at = now();
+            row.seen_at = Some(row.updated_at);
+            apply_row(context, &row, false)?;
+        }
+        if row.state == State::Ready {
+            super::recovery::retry_unlock(context, project, &row)?;
+        }
+    }
+    for row in remaining.iter().filter(|row| !frozen(row)) {
+        context
+            .store()?
+            .apply(&[Change::RemoveWorktree(&row.id)])
+            .map_err(store_error)?;
+        publish_removed(context, row);
+    }
+    Ok(())
+}
+
+fn apply_row(context: &GitContext<'_>, row: &WorktreeRecord, added: bool) -> Result<(), Error> {
+    context
+        .store()?
+        .apply(&[Change::PutWorktree(row)])
+        .map_err(store_error)?;
+    publish_worktree(context, Change::PutWorktree(row), added);
+    Ok(())
+}
+
+pub(super) fn view(row: &WorktreeRecord, holders: Vec<Holder>) -> Worktree {
+    Worktree {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        path: row.path.clone(),
+        canonical_path: row.canonical_path.as_ref().map(ToString::to_string),
+        location: row.location,
+        origin: row.origin,
+        task: row.task.clone(),
+        branch: row.branch.clone(),
+        head: row.head.clone(),
+        base_commit: row.base_commit.clone(),
+        state: row.state,
+        locked: row.locked.clone(),
+        prunable: row.prunable_reason.clone(),
+        path_issue: row.path_issue,
+        failure: row.failure.clone(),
+        holders,
+        status: None,
+        created_at: timestamp(row.created_at),
+        updated_at: timestamp(row.updated_at),
+    }
+}

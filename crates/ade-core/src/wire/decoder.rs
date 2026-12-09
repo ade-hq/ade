@@ -1,0 +1,181 @@
+use std::collections::HashMap;
+
+use boon::{Compiler, ErrorKind, SchemaIndex, Schemas, SchemeUrlLoader, ValidationError};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{
+    JsonObject,
+    common::{Error, ErrorCode, Seq},
+    envelope::Failure,
+    requests::{REQUEST_SCHEMAS, Request},
+    terminals::AckNotification,
+};
+
+const SCHEMA_ROOT: &str = "https://ade.invalid/core-ipc/v1/";
+const SCHEMAS: &[&str] = &[
+    include_str!("../../../../contracts/core-ipc/common.schema.json"),
+    include_str!("../../../../contracts/core-ipc/envelope.schema.json"),
+    include_str!("../../../../contracts/core-ipc/events.schema.json"),
+    include_str!("../../../../contracts/core-ipc/projects.schema.json"),
+    include_str!("../../../../contracts/core-ipc/session.schema.json"),
+    include_str!("../../../../contracts/core-ipc/terminals.schema.json"),
+    include_str!("../../../../contracts/core-ipc/worktrees.schema.json"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeError {
+    BadFrame,
+    UnknownOp { id: u32, op: String },
+    InvalidArgument { id: u32, pointer: String },
+    Internal { id: u32, incident: Uuid },
+}
+
+impl DecodeError {
+    /// `BadFrame` closes the connection with a bye. The other errors reply to
+    /// the request without closing the connection.
+    pub fn response(self, ev: Seq) -> Option<Failure<ErrorCode>> {
+        let (id, code, message, details) = match self {
+            Self::BadFrame => return None,
+            Self::UnknownOp { id, op } => (
+                id,
+                ErrorCode::UnknownOp,
+                format!("{op} is not in protocol 1"),
+                JsonObject::from_iter([("op".into(), op.into())]),
+            ),
+            Self::InvalidArgument { id, pointer } => (
+                id,
+                ErrorCode::InvalidArgument,
+                "Invalid request argument".into(),
+                JsonObject::from_iter([("pointer".into(), pointer.into())]),
+            ),
+            Self::Internal { id, incident } => (
+                id,
+                ErrorCode::Internal,
+                "Failed to decode a schema-valid request".into(),
+                JsonObject::from_iter([("incident".into(), incident.to_string().into())]),
+            ),
+        };
+        Some(Failure::new(
+            id,
+            ev,
+            Error {
+                code,
+                message,
+                retryable: false,
+                admitted: false,
+                details,
+            },
+        ))
+    }
+}
+
+/// Compile the embedded protocol-1 schemas once for the service. All references
+/// resolve inside the registry. Framing and connection state belong to IPC.
+pub struct RequestDecoder {
+    schemas: Schemas,
+    base: SchemaIndex,
+    requests: HashMap<&'static str, SchemaIndex>,
+    notification: SchemaIndex,
+}
+
+#[derive(Deserialize)]
+struct RequestHeader<'a> {
+    id: u32,
+    op: &'a str,
+}
+
+fn argument_pointer(mut error: &ValidationError<'_, '_>) -> String {
+    while let [cause] = error.causes.as_slice() {
+        error = cause;
+    }
+    let mut path = error.instance_location.to_string();
+    let member = match &error.kind {
+        ErrorKind::AdditionalProperties { got } => match got.as_slice() {
+            [name] => Some(name.as_ref()),
+            _ => None,
+        },
+        ErrorKind::Required { want } => match want.as_slice() {
+            [name] => Some(*name),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(name) = member {
+        path.push('/');
+        path.push_str(&name.replace('~', "~0").replace('/', "~1"));
+    }
+    path
+}
+
+impl RequestDecoder {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut compiler = Compiler::new();
+        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+        for source in SCHEMAS {
+            let schema: Value = serde_json::from_str(source)?;
+            let id = schema["$id"]
+                .as_str()
+                .expect("embedded schema has an id")
+                .to_owned();
+            compiler.add_resource(&id, schema)?;
+        }
+        let mut schemas = Schemas::new();
+        let mut compile = |reference: &str| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(compiler.compile(&format!("{SCHEMA_ROOT}{reference}"), &mut schemas)?)
+        };
+
+        let requests = REQUEST_SCHEMAS
+            .iter()
+            .map(|&(op, reference)| compile(reference).map(|index| (op, index)))
+            .collect::<Result<_, _>>()?;
+        let base = compile("envelope.schema.json#/$defs/request_base")?;
+        let notification = compile("terminals.schema.json#/$defs/ack_ntf")?;
+        Ok(Self {
+            schemas,
+            base,
+            requests,
+            notification,
+        })
+    }
+
+    pub fn decode(&self, message: Value) -> Result<Request, DecodeError> {
+        if self.schemas.validate(&message, self.base).is_err() {
+            return Err(DecodeError::BadFrame);
+        }
+        let RequestHeader { id, op } =
+            RequestHeader::deserialize(&message).map_err(|_| DecodeError::BadFrame)?;
+        let Some(&schema) = self.requests.get(op) else {
+            return Err(DecodeError::UnknownOp {
+                id,
+                op: op.to_owned(),
+            });
+        };
+        if let Err(error) = self.schemas.validate(&message, schema) {
+            return Err(DecodeError::InvalidArgument {
+                id,
+                pointer: argument_pointer(&error),
+            });
+        }
+        if message.get("approval").is_some() {
+            return Err(DecodeError::InvalidArgument {
+                id,
+                pointer: "/approval".into(),
+            });
+        }
+
+        serde_json::from_value(message).map_err(|_| DecodeError::Internal {
+            id,
+            incident: Uuid::now_v7(),
+        })
+    }
+
+    /// Invalid or unknown notifications are dropped without a response.
+    pub fn decode_notification(&self, message: Value) -> Option<AckNotification> {
+        if self.schemas.validate(&message, self.notification).is_err() {
+            return None;
+        }
+        serde_json::from_value(message).ok()
+    }
+}

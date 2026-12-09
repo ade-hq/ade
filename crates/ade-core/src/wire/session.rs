@@ -1,0 +1,175 @@
+use serde::{Deserialize, Serialize};
+
+use super::{
+    JsonObject,
+    common::{AuthScheme, CoreInfo, Cursor, EnvInfo, Grant, Operation, Principal, Topic, Uuid7},
+    envelope::Success,
+    events::CoreData,
+    projects::Project,
+    terminals::Terminal,
+    worktrees::Worktree,
+};
+
+wire_enum!(HelloTag { Hello });
+wire_enum!(WelcomeTag { Welcome });
+wire_enum!(ByeTag { Bye });
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub t: HelloTag,
+    pub protocol: ProtocolOffer,
+    pub client: ClientInfo,
+    pub features: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolOffer {
+    pub versions: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInfo {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Auth {
+    pub scheme: AuthScheme,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub t: WelcomeTag,
+    pub protocol: u8,
+    pub core: CoreInfo,
+    pub features: Vec<String>,
+    pub limits: Limits,
+    pub principal: Principal,
+    pub grants: Vec<Grant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<PhoneSession>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneSession {
+    pub id: Uuid7,
+    pub expires_at: String,
+    pub permissions: Vec<PhonePermission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PhonePermission {
+    #[serde(rename = "terminal.input")]
+    TerminalInput,
+    #[serde(rename = "terminal.resize")]
+    TerminalResize,
+    #[serde(rename = "cli.approve")]
+    CliApprove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bye {
+    pub t: ByeTag,
+    pub code: String,
+    pub message: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub reconnect_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<JsonObject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub max_frame_bytes: u64,
+    pub max_inflight: u64,
+    pub max_input_bytes: u64,
+    pub input_queue_bytes: u64,
+    pub max_snapshot_bytes: u64,
+    pub journal_events: u64,
+    pub journal_ms: u64,
+    pub max_sub_pending: u64,
+    pub max_outbound_bytes: u64,
+    pub hello_timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusResult {
+    #[serde(flatten)]
+    pub state: CoreData,
+    pub projects_root: String,
+    pub limits: Limits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadEnvironmentResult {
+    pub environment: EnvInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubscribeArgs {
+    pub topics: Vec<Topic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeResult {
+    pub sub: u32,
+    pub cursor: Cursor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<SubscriptionSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core: Option<CoreData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_load: Option<super::telemetry::MachineLoad>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<Project>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<Vec<Worktree>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminals: Option<Vec<Terminal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Vec<Operation>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnsubscribeArgs {
+    pub sub: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsubscribeResult {
+    pub sub: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationGetArgs {
+    pub op_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationGetResult {
+    pub operation: Operation,
+}
+
+pub type StatusResponse = Success<StatusResult>;
+pub type ReloadEnvironmentResponse = Success<ReloadEnvironmentResult>;
+pub type SubscribeResponse = Success<SubscribeResult>;
+pub type UnsubscribeResponse = Success<UnsubscribeResult>;
+pub type OperationGetResponse = Success<OperationGetResult>;

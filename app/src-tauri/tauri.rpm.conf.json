@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "active": true,
+    "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
+    "targets": ["rpm"],
+    "externalBin": ["binaries/ade-core"]
+  }
+}

@@ -1,0 +1,390 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{ipc::default_limits, wire::session::SubscribeResult};
+
+const EPOCH: &str = "01a254bc-f780-7000-8000-5eed00000000";
+
+fn updated() -> SubscriptionData {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let event = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| &case["message"])
+        .find(|event| event["name"] == "core.updated")
+        .expect("core.updated example");
+    serde_json::from_value(event.clone()).unwrap()
+}
+
+fn next(hub: &Hub, connection: ConnectionId) -> Value {
+    let frame = hub.next(connection).expect("a frame is queued");
+    serde_json::from_str(frame.text().expect("text frame")).unwrap()
+}
+
+fn subscribe(hub: &Hub, connection: ConnectionId, cursor: Option<Cursor>) -> SubscribeResult {
+    hub.subscribe(
+        connection,
+        1,
+        SubscribeArgs {
+            topics: vec![Topic::Core],
+            cursor,
+            project_id: None,
+            snapshot: None,
+        },
+        None,
+    )
+    .unwrap();
+    serde_json::from_value(next(hub, connection)["result"].clone()).unwrap()
+}
+
+#[test]
+fn lag_notice_replaces_first_dropped_event_before_queued_response() {
+    let hub = Hub::new(
+        EPOCH.into(),
+        Limits {
+            max_sub_pending: 2,
+            ..default_limits()
+        },
+    );
+    let (connection, _) = hub.attach();
+    let subscribed = subscribe(&hub, connection, None);
+    hub.publish(updated(), None);
+    assert_eq!(next(&hub, connection)["ev"], 1);
+
+    hub.publish(updated(), None); // pending 2
+    hub.respond(connection, 2, |ev| Success::new(2, ev, json!({})));
+    hub.publish(updated(), None); // pending 3
+    hub.publish(updated(), None); // dropping 2, 3 and 4
+
+    let lag = next(&hub, connection);
+    assert_eq!(lag["name"], "events.lagged");
+    assert_eq!(lag["sub"], subscribed.sub);
+    assert_eq!(lag["data"]["cursor"], json!({"epoch": EPOCH, "ev": 1}));
+    assert!(lag.get("ev").is_none());
+    let response = next(&hub, connection);
+    assert_eq!(response["id"], 2);
+    assert_eq!(response["ev"], 2);
+    assert!(!hub.unsubscribe(connection, subscribed.sub));
+    assert!(hub.next(connection).is_none());
+}
+
+#[test]
+fn resume_cursor_stays_at_the_requested_position_and_replays_before_live_events() {
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let (connection, _) = hub.attach();
+    hub.publish(updated(), None);
+    hub.publish(updated(), None);
+    let cursor = Cursor {
+        epoch: EPOCH.into(),
+        ev: 1,
+    };
+    let resumed = subscribe(&hub, connection, Some(cursor.clone()));
+    assert_eq!(resumed.cursor, cursor);
+    hub.publish(updated(), None);
+    assert_eq!(next(&hub, connection)["ev"], 2);
+    assert_eq!(next(&hub, connection)["ev"], 3);
+}
+
+#[test]
+fn eviction_by_count_and_age_sets_the_oldest_replayable_cursor() {
+    let hub = Hub::new(
+        EPOCH.into(),
+        Limits {
+            journal_events: 2,
+            journal_ms: 500,
+            ..default_limits()
+        },
+    );
+    let (connection, _) = hub.attach();
+    for _ in 0..3 {
+        hub.publish(updated(), None);
+    }
+    let expired = |epoch: &str, ev| {
+        assert!(matches!(
+            hub.subscribe(
+                connection,
+                1,
+                SubscribeArgs {
+                    topics: vec![Topic::Core],
+                    cursor: Some(Cursor {
+                        epoch: epoch.into(),
+                        ev
+                    }),
+                    project_id: None,
+                    snapshot: None,
+                },
+                None
+            ),
+            Err(Fault::CursorExpired)
+        ));
+    };
+    expired(EPOCH, 0);
+    expired("01a254bc-f780-7000-8000-5eed00000001", 3);
+    expired(EPOCH, 4);
+    assert_eq!(
+        subscribe(
+            &hub,
+            connection,
+            Some(Cursor {
+                epoch: EPOCH.into(),
+                ev: 1
+            })
+        )
+        .cursor
+        .ev,
+        1
+    );
+    hub.lock().journal.front_mut().unwrap().at -= Duration::from_secs(1);
+    expired(EPOCH, 1);
+}
+
+#[test]
+fn inflight_ids_are_held_until_the_writer_completes_the_response() {
+    let hub = Hub::new(
+        EPOCH.into(),
+        Limits {
+            max_inflight: 1,
+            ..default_limits()
+        },
+    );
+    let (connection, _) = hub.attach();
+    assert!(matches!(
+        hub.begin_request(connection, 1),
+        RequestSlot::Tracked
+    ));
+    assert!(matches!(
+        hub.begin_request(connection, 1),
+        RequestSlot::Duplicate
+    ));
+    assert!(matches!(
+        hub.begin_request(connection, 2),
+        RequestSlot::Full
+    ));
+    hub.respond(connection, 1, |ev| Success::new(1, ev, json!({})));
+    let response = hub.next(connection).unwrap();
+    hub.finish_write(connection, &response);
+    assert!(matches!(
+        hub.begin_request(connection, 2),
+        RequestSlot::Duplicate
+    ));
+    assert!(matches!(
+        hub.begin_request(connection, 1),
+        RequestSlot::Full
+    ));
+}
+
+#[test]
+fn outbound_byte_limit_closes_the_connection() {
+    let hub = Hub::new(
+        EPOCH.into(),
+        Limits {
+            max_outbound_bytes: 128,
+            ..default_limits()
+        },
+    );
+    let (connection, _) = hub.attach();
+    hub.respond(connection, 2, |ev| {
+        Success::new(2, ev, json!({"large": "x".repeat(120)}))
+    });
+    assert!(matches!(
+        hub.next(connection),
+        Some(Output::Close(Fault::SlowConsumer))
+    ));
+    assert!(hub.next(connection).is_none());
+}
+
+#[test]
+fn outbound_byte_limit_counts_current_write_and_releases_completed_bytes() {
+    let hub = Hub::new(
+        EPOCH.into(),
+        Limits {
+            max_outbound_bytes: 128,
+            ..default_limits()
+        },
+    );
+    let (connection, _) = hub.attach();
+    let send = |id| {
+        hub.respond(connection, id, |ev| {
+            Success::new(id, ev, json!({"data": "x".repeat(40)}))
+        });
+    };
+    send(1);
+    let first = hub.next(connection).unwrap();
+    assert!(matches!(first, Output::Response { id: 1, .. }));
+    hub.finish_write(connection, &first);
+    send(2);
+    let second = hub.next(connection).unwrap();
+    assert!(matches!(second, Output::Response { id: 2, .. }));
+    send(3);
+    assert!(matches!(
+        hub.next(connection),
+        Some(Output::Close(Fault::SlowConsumer))
+    ));
+}
+
+#[test]
+fn committed_subscription_examples_use_the_journal_encoder() {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let (connection, _) = hub.attach();
+    hub.subscribe(
+        connection,
+        1,
+        SubscribeArgs {
+            topics: vec![
+                Topic::Core,
+                Topic::Machine,
+                Topic::Projects,
+                Topic::Worktrees,
+                Topic::Terminals,
+                Topic::Operations,
+            ],
+            cursor: None,
+            project_id: None,
+            snapshot: None,
+        },
+        None,
+    )
+    .unwrap();
+    let sub = next(&hub, connection)["result"]["sub"].clone();
+    let mut count = 0;
+    for case in examples["cases"].as_array().unwrap() {
+        let mut wire = case["message"].clone();
+        if wire.get("sub").is_none() || wire.get("ev").is_none() {
+            continue;
+        }
+        let event: SubscriptionData = serde_json::from_value(wire.clone()).unwrap();
+        hub.publish(event, None);
+        wire.as_object_mut()
+            .unwrap()
+            .retain(|name, _| matches!(name.as_str(), "t" | "sub" | "ev" | "name" | "data"));
+        if case["name"] == "subscription event with an extension field" {
+            assert!(
+                wire["data"]["project"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("color")
+                    .is_some()
+            );
+        }
+        wire["sub"] = sub.clone();
+        wire["ev"] = json!(hub.head());
+        assert_eq!(next(&hub, connection), wire, "{}", case["name"]);
+        count += 1;
+    }
+    assert!(count >= 12);
+}
+
+#[test]
+fn settled_internal_unlock_is_hidden_from_live_and_replay_clients() {
+    use ade_platform::fake::{FakeConfig, platform};
+    use uuid::Uuid;
+
+    use crate::{
+        ipc::WORKTREE_UNLOCK_OP,
+        store::{
+            Admission, Completion, OperationLookup, OperationProgress, OperationRequest, Store,
+        },
+        supervisor::{now, timestamp},
+        wire::{
+            common::{AuthScheme, Operation, OperationOutcome, Principal, PrincipalKind},
+            terminals::Survivors,
+        },
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+    let request = OperationRequest {
+        op_id: Uuid::now_v7(),
+        op: WORKTREE_UNLOCK_OP.into(),
+        args_hash: crate::store::hash_arguments(&Default::default()).unwrap(),
+        target: None,
+        scope: Default::default(),
+        principal: Principal {
+            kind: PrincipalKind::Owner,
+            via: AuthScheme::Peer,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+        },
+        core_instance: EPOCH.into(),
+    };
+    let progress = OperationProgress {
+        phase: None,
+        plan: None,
+        trees: Vec::new(),
+        unit_kind: None,
+        survivors: Survivors::None,
+    };
+    assert_eq!(
+        store.admit(&request, &progress, now(), &[]).unwrap(),
+        Admission::Admitted
+    );
+
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let (live, _) = hub.attach();
+    let args = SubscribeArgs {
+        topics: vec![Topic::Core, Topic::Operations],
+        cursor: None,
+        project_id: None,
+        snapshot: None,
+    };
+    hub.subscribe(live, 1, args.clone(), None).unwrap();
+    let result: SubscribeResult =
+        serde_json::from_value(next(&hub, live)["result"].clone()).unwrap();
+
+    let completion = Completion::Succeeded(Default::default());
+    store
+        .update_operation(request.op_id, &progress, Some(&completion), now(), &[])
+        .unwrap();
+    let OperationLookup::Found(row) = store.operation(request.op_id, now()).unwrap() else {
+        panic!("expected the committed unlock receipt");
+    };
+    let Some((_, Completion::Succeeded(result_data))) = row.finished else {
+        panic!("expected the unlock to settle successfully");
+    };
+    // Exercise the journal's own filter with the committed result as input.
+    hub.publish(
+        SubscriptionData::OperationUpdated {
+            operation: Operation {
+                op_id: row.request.op_id.to_string(),
+                op: row.request.op,
+                outcome: OperationOutcome::Succeeded {
+                    result: result_data,
+                },
+                phase: row.progress.phase,
+                created_at: timestamp(row.created_at),
+                updated_at: timestamp(row.updated_at),
+            },
+        },
+        None,
+    );
+    hub.publish(updated(), None);
+    assert_eq!(next(&hub, live)["name"], "core.updated");
+    assert!(hub.next(live).is_none());
+
+    let (replay, _) = hub.attach();
+    hub.subscribe(
+        replay,
+        1,
+        SubscribeArgs {
+            cursor: Some(result.cursor),
+            ..args
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(next(&hub, replay)["ok"], true);
+    assert_eq!(next(&hub, replay)["name"], "core.updated");
+    assert!(hub.next(replay).is_none());
+}

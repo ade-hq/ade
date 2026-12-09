@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/terminals.schema.json",
+  "title": "ADE core IPC v1: terminals family",
+  "description": "terminal.* operations and the stream.ack notification (sections 4.5 and 5). Binary OUTPUT and SNAPSHOT frames are not JSON; their layout is in section 2.5.",
+  "$defs": {
+    "Generation": { "type": "integer", "minimum": 1 },
+    "TerminalResult": {
+      "type": "object",
+      "required": ["terminal"],
+      "properties": { "terminal": { "$ref": "common.schema.json#/$defs/Terminal" } }
+    },
+    "list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.list" },
+        "args": {
+          "type": "object",
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }, "include_closed": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["terminals"],
+          "properties": { "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } } }
+        }
+      }
+    },
+    "Cwd": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "worktree_id"],
+          "properties": { "kind": { "const": "worktree" }, "worktree_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "project_id"],
+          "properties": { "kind": { "const": "project" }, "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "path"],
+          "properties": { "kind": { "const": "path" }, "path": { "$ref": "common.schema.json#/$defs/PathArg" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ShellArgs": {
+      "description": "program: an absolute path or a name the core resolves with Shells::resolve_program. args without program is refused.",
+      "type": "object",
+      "properties": {
+        "program": { "$ref": "common.schema.json#/$defs/PathArg" },
+        "args": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 0, "maxLength": 4096 } }
+      },
+      "additionalProperties": false,
+      "dependentRequired": { "args": ["program"] }
+    },
+    "Env": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["name", "value"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$", "not": { "pattern": "^[Aa][Dd][Ee]_" } },
+          "value": { "type": "string", "minLength": 0, "maxLength": 32768 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "create_args": {
+      "type": "object",
+      "required": ["cwd"],
+      "properties": {
+        "cwd": { "$ref": "#/$defs/Cwd" },
+        "shell": { "$ref": "#/$defs/ShellArgs" },
+        "env": { "$ref": "#/$defs/Env" },
+        "size": { "$ref": "common.schema.json#/$defs/SizeArgs" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "additionalProperties": false
+    },
+    "create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "terminal.create" }, "args": { "$ref": "#/$defs/create_args" } },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/TerminalResult" } }
+    },
+    "attach_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.attach" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "mode": { "enum": ["control", "view"] },
+            "resume": {
+              "type": "object",
+              "required": ["epoch", "seq"],
+              "properties": { "epoch": { "$ref": "common.schema.json#/$defs/Uuid7" }, "seq": { "$ref": "common.schema.json#/$defs/Seq" } },
+              "additionalProperties": false
+            },
+            "window_bytes": { "type": "integer", "minimum": 65536, "maximum": 8388608 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "attach_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["stream", "mode", "mode_used", "generation", "state", "size", "output_epoch", "seq_head"],
+          "properties": {
+            "stream": { "$ref": "common.schema.json#/$defs/U32" },
+            "mode": { "enum": ["control", "view"] },
+            "mode_used": { "enum": ["replay", "snapshot"] },
+            "generation": { "type": "integer", "minimum": 1 },
+            "state": { "$ref": "common.schema.json#/$defs/TerminalState" },
+            "size": { "$ref": "common.schema.json#/$defs/Size" },
+            "output_epoch": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "seq_head": { "$ref": "common.schema.json#/$defs/Seq" }
+          }
+        }
+      }
+    },
+    "detach_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.detach" },
+        "args": {
+          "type": "object",
+          "required": ["stream"],
+          "properties": { "stream": { "$ref": "common.schema.json#/$defs/U32" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "detach_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "type": "object", "required": ["stream"], "properties": { "stream": { "$ref": "common.schema.json#/$defs/U32" } } }
+      }
+    },
+    "input_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.input" },
+        "args": {
+          "type": "object",
+          "required": ["stream", "expect_generation", "data"],
+          "properties": {
+            "stream": { "$ref": "common.schema.json#/$defs/U32" },
+            "expect_generation": { "type": "integer", "minimum": 1 },
+            "data": {
+              "description": "Base64 of 1 to 65,536 bytes (max_input_bytes): 87,384 characters at most, and at that length the last group is one byte (==).",
+              "allOf": [{ "$ref": "common.schema.json#/$defs/Base64" }, { "minLength": 4, "maxLength": 87384 }],
+              "not": { "minLength": 87384, "pattern": "[^=]=?$" }
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "input_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["written"],
+          "properties": { "written": { "type": "integer", "minimum": 1, "maximum": 65536 } }
+        }
+      }
+    },
+    "resize_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.resize" },
+        "args": {
+          "type": "object",
+          "required": ["stream", "expect_generation", "cols", "rows"],
+          "properties": {
+            "stream": { "$ref": "common.schema.json#/$defs/U32" },
+            "expect_generation": { "type": "integer", "minimum": 1 },
+            "cols": { "type": "integer", "minimum": 2, "maximum": 500 },
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "resize_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "type": "object", "required": ["size"], "properties": { "size": { "$ref": "common.schema.json#/$defs/Size" } } }
+      }
+    },
+    "signal_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.signal" },
+        "args": {
+          "type": "object",
+          "required": ["stream", "expect_generation", "signal"],
+          "properties": {
+            "stream": { "$ref": "common.schema.json#/$defs/U32" },
+            "expect_generation": { "type": "integer", "minimum": 1 },
+            "signal": { "description": "S1 set (lead decision 5); the enum can grow.", "enum": ["INT", "TERM", "HUP", "KILL"] }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "signal_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "type": "object", "properties": {} } }
+    },
+    "rename_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.rename" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "title"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "title": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "rename_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/TerminalResult" } }
+    },
+    "close_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.close" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "expect_generation": { "type": "integer", "minimum": 1 },
+            "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "close_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["terminal", "outcome"],
+          "properties": {
+            "terminal": {
+              "allOf": [{ "$ref": "common.schema.json#/$defs/Terminal" }, { "properties": { "state": { "const": "closed" } } }]
+            },
+            "outcome": { "enum": ["graceful", "forced", "already_exited", "already_closed", "ended_by_restart", "spawn_failed"] }
+          }
+        }
+      }
+    },
+    "respawn_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "terminal.respawn" },
+        "args": {
+          "type": "object",
+          "required": ["terminal_id", "expect_generation"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "expect_generation": { "type": "integer", "minimum": 1 },
+            "env": { "$ref": "#/$defs/Env" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "respawn_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/TerminalResult" } }
+    },
+    "ack_ntf": {
+      "$ref": "envelope.schema.json#/$defs/ntf_base",
+      "properties": {
+        "op": { "const": "stream.ack" },
+        "args": {
+          "type": "object",
+          "required": ["stream", "snap", "seq"],
+          "properties": {
+            "stream": { "$ref": "common.schema.json#/$defs/U32" },
+            "snap": { "$ref": "common.schema.json#/$defs/U32" },
+            "seq": { "$ref": "common.schema.json#/$defs/Seq" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

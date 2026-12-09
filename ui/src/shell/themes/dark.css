@@ -1,0 +1,50 @@
+/* The dark theme: every colour, shadow and overlay the UI uses (ADE-11 base,
+   lead decision 42). Components read these tokens only; a raw colour outside
+   this folder fails `scripts/check-policy.mjs`. The contrast pairs are checked
+   in `themes.test.ts`. */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces and text */
+  --canvas: #111521;
+  --surface: #191e2a;
+  --surface-raised: #232a3a;
+  --border: #2d3342;
+  --text: #f3f4f8;
+  --text-muted: #bfc4d2;
+
+  /* Accent */
+  --accent: #8461f8;
+  --accent-primary: #5850fc;
+  --accent-gradient-end: #7c58f7;
+  --accent-text: #b39dfb;
+  --accent-text-soft: #ddd5ff;
+  --on-accent: #ffffff;
+  /* Darker on hover, so the white text keeps its contrast. */
+  --accent-primary-hover: #4b44d6;
+
+  /* States */
+  --ok: #4ad37f;
+  --warn: #f2b84b;
+  --danger: #f47c76;
+  --danger-hover: #f6908b;
+
+  /* ADE's mark */
+  --mark-start: #a48bff;
+  --mark-end: #5850fc;
+
+  /* Terminals: the frame around them and xterm's own palette */
+  --term-bg: #0c0f17;
+  --terminal-background: #111521;
+  --terminal-foreground: #f3f4f8;
+  --terminal-cursor: #b7a4ff;
+  --terminal-selection: #45386d;
+
+  /* Overlays and shadows */
+  --overlay: rgb(5 7 12 / 0.6);
+  --overlay-strong: rgb(6 8 14 / 0.72);
+  --shadow-popover: 0 0.5rem 1.5rem rgb(0 0 0 / 0.45);
+  --shadow-menu: 0 12px 28px rgb(0 0 0 / 0.45);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.5);
+}

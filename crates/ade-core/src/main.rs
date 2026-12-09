@@ -1,0 +1,108 @@
+use std::{env, process::ExitCode};
+
+use ade_core::supervisor::{Options, StartError, run};
+use ade_platform::{PlatformConfig, portable::names::ENV_DUMP_FLAG};
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
+        Some("--version") => println!("ade-core {}", ade_platform::build_id()),
+        Some("--health") => println!(r#"{{"status":"ok"}}"#),
+        Some("--service") if args.len() == 0 => {
+            return service(PlatformConfig::default(), Options::default());
+        }
+        #[cfg(feature = "test-loopback")]
+        Some("--service" | "--test-loopback") => return test_service(env::args_os().skip(1)),
+        _ => return usage(),
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn service(config: PlatformConfig, options: Options) -> ExitCode {
+    match ade_platform::native(config)
+        .map_err(StartError::platform)
+        .and_then(|platform| run(platform, options))
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::from(error.exit_status())
+        }
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("Usage: ade-core --service | --health | --version");
+    #[cfg(feature = "test-loopback")]
+    eprintln!(
+        "Test service: ade-core --service --test-loopback <port-file> --test-origin <origin> --test-root <root> --test-instance <suffix>"
+    );
+    ExitCode::FAILURE
+}
+
+#[cfg(feature = "test-loopback")]
+fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    use std::path::PathBuf;
+
+    use ade_core::supervisor::LoopbackOptions;
+
+    let Some(mut flag) = args.next() else {
+        return usage();
+    };
+    if flag == "--service" {
+        let Some(next) = args.next() else {
+            return usage();
+        };
+        flag = next;
+    }
+    let (mut port_file, mut origin, mut root, mut suffix) = (None, None, None, None);
+    loop {
+        let Some(value) = args.next() else {
+            return usage();
+        };
+        match flag.to_str() {
+            Some("--test-loopback") if port_file.is_none() => {
+                port_file = Some(PathBuf::from(value))
+            }
+            Some("--test-origin") if origin.is_none() => origin = value.into_string().ok(),
+            Some("--test-root") if root.is_none() => root = Some(PathBuf::from(value)),
+            Some("--test-instance") if suffix.is_none() => suffix = value.into_string().ok(),
+            _ => return usage(),
+        }
+        match args.next() {
+            Some(next) => flag = next,
+            None => break,
+        }
+    }
+    let (Some(port_file), Some(origin), Some(root), Some(suffix)) =
+        (port_file, origin, root, suffix)
+    else {
+        return usage();
+    };
+    if !root.is_absolute()
+        || !port_file.starts_with(&root)
+        || port_file == root
+        || port_file
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        || !matches!(origin.split_once("://"), Some(("http" | "https", host)) if !host.is_empty())
+    {
+        return usage();
+    }
+    service(
+        PlatformConfig {
+            root_override: Some(root.clone()),
+            instance_suffix: Some(suffix),
+            ..PlatformConfig::default()
+        },
+        Options {
+            loopback: Some(LoopbackOptions {
+                test_root: root,
+                port_file,
+                origin,
+            }),
+        },
+    )
+}

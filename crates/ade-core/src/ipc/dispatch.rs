@@ -1,0 +1,512 @@
+//! Request handling after the wire decoder has established the request shape.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Fault, error, internal, not_found, object, receipts};
+use crate::{
+    events::{ConnectionId, response_failure},
+    git,
+    pty::InputCompletion,
+    store::Store,
+    supervisor::{Service, snapshot},
+    wire::{
+        DecodeError, JsonObject,
+        common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
+        envelope::{Failure, Success},
+        events::CoreData,
+        requests::Request,
+        session::{
+            OperationGetResult, ReloadEnvironmentResult, StatusResult, SubscribeArgs,
+            SubscriptionSnapshot, UnsubscribeResult,
+        },
+        terminals::InputResult,
+    },
+};
+
+pub(super) struct Call {
+    pub(super) id: u32,
+    trace: CallTrace,
+    args: JsonObject,
+    decoded: Result<Request, DecodeError>,
+}
+
+struct CallTrace {
+    op: String,
+    op_id: Option<String>,
+    received_at: Instant,
+}
+
+enum Execution {
+    Reply(JsonObject),
+    Replied,
+    Input(InputCompletion),
+}
+
+impl Call {
+    pub(super) fn may_wait_on_platform(&self) -> bool {
+        matches!(
+            self.decoded,
+            Ok(Request::CoreReloadEnvironment(_)
+                | Request::WorktreeList(_)
+                | Request::WorktreeCreate(_)
+                | Request::WorktreeRemove(_)
+                | Request::ProjectCi(_)
+                | Request::ProjectRegister(_)
+                | Request::ProjectRemove(_)
+                | Request::TerminalCreate(_)
+                | Request::TerminalRespawn(_)
+                | Request::TerminalClose(_))
+        )
+    }
+}
+
+impl Service {
+    pub(crate) fn subscribe_at_core_cut(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        args: &SubscribeArgs,
+        snapshot: impl FnOnce(&CoreData) -> Option<SubscriptionSnapshot>,
+    ) -> Result<(), Fault> {
+        // Core state changes take the same guard through publication.
+        self.with_core_state(|state| {
+            self.hub
+                .subscribe(connection, id, args.clone(), snapshot(state))
+        })
+    }
+
+    pub(super) fn decode_call(&self, message: Value) -> Result<Call, Fault> {
+        let received_at = Instant::now();
+        let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
+        let id = fields
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let op = fields.get("op").and_then(Value::as_str).map(str::to_owned);
+        let (Some(id), Some(op)) = (id, op) else {
+            return Err(Fault::BadFrame("syntax"));
+        };
+        let op_id = fields
+            .get("op_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let args = op_id
+            .as_ref()
+            .and_then(|_| fields.get("args"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let decoded = self.decoder.requests.decode(message);
+        if matches!(decoded, Err(DecodeError::BadFrame)) {
+            return Err(Fault::BadFrame("syntax"));
+        }
+        Ok(Call {
+            id,
+            trace: CallTrace {
+                op,
+                op_id,
+                received_at,
+            },
+            args,
+            decoded,
+        })
+    }
+
+    pub(super) fn dispatch(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        principal: &Principal,
+        call: Call,
+    ) {
+        let id = call.id;
+        let request = match &call.decoded {
+            Ok(request) => request,
+            Err(cause) => {
+                if let Some(response) = cause.clone().response(0) {
+                    let code = Some(response.error.code);
+                    let too_large = self
+                        .hub
+                        .respond(connection, id, |ev| Failure::new(id, ev, response.error));
+                    call.trace.emit(self, id, code, too_large);
+                } else {
+                    self.hub.close(connection, Fault::BadFrame("syntax"));
+                }
+                return;
+            }
+        };
+        let Ok(active) = self.active_requests.clone().try_read_owned() else {
+            self.finish_call(
+                connection,
+                id,
+                call.trace,
+                Err(Fault::ShuttingDown.into_error()),
+            );
+            return;
+        };
+        let result = match self.execute(connection, principal, &call, request) {
+            Ok(Execution::Input(completion)) => {
+                // Enqueue in request order on the sequential lane. The PTY
+                // writer settles the request without holding up that lane.
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let result = completion.await.unwrap_or_else(|_| Err(internal()));
+                    service.finish_call(
+                        connection,
+                        id,
+                        trace,
+                        result.map(|written| Some(object(InputResult { written }))),
+                    );
+                });
+                return;
+            }
+            Ok(Execution::Reply(result)) => Ok(Some(result)),
+            Ok(Execution::Replied) => Ok(None),
+            Err(error) => Err(error),
+        };
+        self.finish_call(connection, id, call.trace, result);
+    }
+
+    fn finish_call(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        trace: CallTrace,
+        result: Result<Option<JsonObject>, Error<ErrorCode>>,
+    ) {
+        let (code, too_large) = match result {
+            Ok(Some(result)) => (
+                None,
+                self.hub
+                    .respond(connection, id, |ev| Success::new(id, ev, result)),
+            ),
+            // Subscribe and attach already queued their responses at the stream cut.
+            Ok(None) => (None, false),
+            Err(error) => (
+                Some(error.code),
+                self.hub
+                    .respond(connection, id, |ev| Failure::new(id, ev, error)),
+            ),
+        };
+        trace.emit(self, id, code, too_large);
+    }
+
+    fn execute(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        principal: &Principal,
+        call: &Call,
+        request: &Request,
+    ) -> Result<Execution, Error<ErrorCode>> {
+        let (id, op) = (call.id, call.trace.op.as_str());
+        let op_id = call.trace.op_id.as_deref();
+        let args = &call.args;
+        let state = self.status_data();
+        let core_only = matches!(request,
+            Request::EventsSubscribe(call) if call.args.topics.as_slice() == [Topic::Core]);
+        let status_or_unsubscribe = matches!(
+            request,
+            Request::CoreStatus(_) | Request::EventsUnsubscribe(_)
+        );
+        match state.core.state {
+            CoreState::Stopping => return Err(Fault::ShuttingDown.into_error()),
+            CoreState::Starting if !(core_only || status_or_unsubscribe) => {
+                return Err(error(
+                    ErrorCode::NotReady,
+                    "The core is starting",
+                    true,
+                    json!({"retry_after_ms": 100}),
+                ));
+            }
+            CoreState::Degraded
+                if !(core_only
+                    || status_or_unsubscribe
+                    || matches!(request, Request::CoreReloadEnvironment(_))) =>
+            {
+                return Err(error(
+                    ErrorCode::StoreUnavailable,
+                    "The store is unavailable",
+                    false,
+                    json!({"state": state.store.state}),
+                ));
+            }
+            _ => {}
+        }
+        if principal.kind != PrincipalKind::Owner {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "The operation requires the S1 owner grant",
+                false,
+                json!({"op": op}),
+            ));
+        }
+
+        let result =
+            match request {
+                Request::CoreStatus(_) => object(StatusResult {
+                    state,
+                    projects_root: self.projects_root.as_path().to_string_lossy().into_owned(),
+                    limits: self.limits.clone(),
+                }),
+                Request::CoreReloadEnvironment(_) => {
+                    let environment = self.reload_environment(true).map_err(|cause| match cause {
+                    ade_platform::PlatformError::Timeout { after, .. } => error(
+                        ErrorCode::Timeout, "Environment reload timed out", true,
+                        json!({"what": "environment", "after_ms": after.as_millis() as u64}),
+                    ),
+                    error_from_platform => error(
+                        ErrorCode::OsError, "The platform could not reload the environment", false,
+                        json!({"platform_code": error_from_platform.code(), "op": op}),
+                    ),
+                })?;
+                    object(ReloadEnvironmentResult { environment })
+                }
+                Request::EventsSubscribe(call) => {
+                    let slot = self.store.read().expect("store slot poisoned");
+                    let store = slot
+                        .as_ref()
+                        .map(|store| store.lock().expect("store poisoned"));
+                    if let (Some(store), Some(project)) =
+                        (store.as_ref(), call.args.project_id.as_deref())
+                        && !store
+                            .project(project)
+                            .map_err(|_| internal())?
+                            .is_some_and(|row| row.removed_at.is_none())
+                    {
+                        return Err(not_found("project", project));
+                    }
+                    let mut snapshot = if call.args.snapshot == Some(true) {
+                        Some(snapshot(self, &call.args, store.as_deref()).map_err(|_| internal())?)
+                    } else {
+                        None
+                    };
+                    // Hold the same lock through the snapshot cut and publishing live samples.
+                    let machine = call
+                        .args
+                        .topics
+                        .contains(&Topic::Machine)
+                        .then(|| self.machine_load.lock().expect("machine load poisoned"));
+                    if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
+                        snapshot.machine_load = Some(**machine);
+                    }
+                    self.subscribe_at_core_cut(connection, id, &call.args, |state| {
+                        if let Some(snapshot) = &mut snapshot
+                            && call.args.topics.contains(&Topic::Core)
+                        {
+                            snapshot.core = Some(state.clone());
+                        }
+                        snapshot
+                    })
+                    .map_err(Fault::into_error)?;
+                    return Ok(Execution::Replied);
+                }
+                Request::EventsUnsubscribe(call) => {
+                    let sub = call.args.sub;
+                    if !self.hub.unsubscribe(connection, sub) {
+                        return Err(not_found("subscription", sub));
+                    }
+                    object(UnsubscribeResult { sub })
+                }
+                Request::ProjectCi(call) => {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let project_id = &call.args.project_id;
+                    let project = store
+                        .lock()
+                        .expect("store poisoned")
+                        .project(project_id)
+                        .map_err(|_| internal())?
+                        .filter(|row| row.removed_at.is_none())
+                        .ok_or_else(|| not_found("project", project_id))?;
+                    object(self.ci.read(&project.id, || {
+                        self.with_git_context(&store, |context| {
+                            crate::ci::read(&self.platform, context, &project)
+                        })
+                    }))
+                }
+                Request::OperationGet(call) => {
+                    let op_id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;
+                    let slot = self.store.read().expect("store slot poisoned");
+                    let store = slot
+                        .as_ref()
+                        .ok_or_else(internal)?
+                        .lock()
+                        .expect("store poisoned");
+                    object(OperationGetResult {
+                        operation: receipts::get(&*store, op_id)?,
+                    })
+                }
+                Request::TerminalAttach(call) => {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    self.pty.attach(self, &store, connection, id, &call.args)?;
+                    return Ok(Execution::Replied);
+                }
+                Request::TerminalInput(call) => {
+                    return self.pty.input(connection, &call.args).map(Execution::Input);
+                }
+                request => {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let receipt = if let Some(op_id) = op_id {
+                        let receipt =
+                            receipts::request(principal, state.core.instance_id, op, op_id, args)?;
+                        let replayed = receipt.check(&*store.lock().expect("store poisoned"))?;
+                        if let Some(replayed) = replayed {
+                            return Ok(Execution::Reply(replayed));
+                        }
+                        Some(receipt)
+                    } else {
+                        None
+                    };
+                    dispatch_module(self, &store, connection, request, receipt.as_ref())?
+                }
+            };
+        Ok(Execution::Reply(result))
+    }
+
+    pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {
+        let fault = Fault::TooManyRequests(self.limits.max_inflight);
+        let too_large = self.hub.respond(connection, call.id, |ev| {
+            response_failure(call.id, ev, fault)
+        });
+        call.trace
+            .emit(self, call.id, Some(ErrorCode::TooManyRequests), too_large);
+    }
+
+    pub(super) fn notification(&self, connection: ConnectionId, message: Value) {
+        match self.decoder.requests.decode_notification(message) {
+            Some(ack) => self.pty.ack(self, connection, &ack.args),
+            None => self.platform.trace.emit(
+                "ade-core",
+                None,
+                ade_platform::Stage::Core("notification.dropped"),
+            ),
+        }
+    }
+}
+
+impl CallTrace {
+    fn emit(&self, service: &Service, id: u32, code: Option<ErrorCode>, too_large: bool) {
+        let op_id = self
+            .op_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .filter(|id| id.get_version_num() == 7);
+        let error = if too_large {
+            Some(ErrorCode::ResponseTooLarge)
+        } else {
+            code
+        };
+        let tag = json!({
+            "op": self.op,
+            "id": id,
+            "op_id": op_id,
+            "error": error,
+            "elapsed_ms": self.received_at.elapsed().as_millis(),
+        });
+        service.platform.trace.emit(
+            &tag.to_string(),
+            None,
+            ade_platform::Stage::Core("request.finished"),
+        );
+    }
+}
+
+fn dispatch_module(
+    service: &Arc<Service>,
+    store: &Arc<Mutex<Store>>,
+    connection: ConnectionId,
+    request: &Request,
+    receipt: Option<&receipts::Receipt>,
+) -> Result<JsonObject, Error<ErrorCode>> {
+    match request {
+        Request::WorktreeList(call) => service.with_git_context(store, |context| {
+            git_response(git::list_worktrees(context, call.args.clone()))
+        }),
+        Request::WorktreeCreate(call) => {
+            let request = &receipt.ok_or_else(internal)?.request;
+            service.with_git_context(store, |context| {
+                git_response(git::create_worktree(context, request, call.args.clone()))
+            })
+        }
+        Request::WorktreeRemove(call) => {
+            let request = &receipt.ok_or_else(internal)?.request;
+            service.with_git_context(store, |context| {
+                git_response(git::remove_worktree(context, request, call.args.clone()))
+            })
+        }
+        Request::ProjectList(call) => service.with_git_context(store, |context| {
+            git_response(crate::projects::list(context, call.args))
+        }),
+        Request::ProjectRegister(call) => {
+            let request = &receipt.ok_or_else(internal)?.request;
+            service.with_git_context(store, |context| {
+                git_response(crate::projects::register(
+                    context,
+                    service.platform.paths.as_ref(),
+                    request,
+                    call.args.clone(),
+                ))
+            })
+        }
+        Request::ProjectRemove(call) => {
+            let request = &receipt.ok_or_else(internal)?.request;
+            service.with_git_context(store, |context| {
+                git_response(crate::projects::remove(context, request, call.args.clone()))
+            })
+        }
+        Request::TerminalCreate(call) => {
+            service
+                .pty
+                .create(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::TerminalRespawn(call) => {
+            service
+                .pty
+                .respawn(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::TerminalClose(call) => {
+            service
+                .pty
+                .close(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::TerminalList(call) => service.pty.list(service, store, &call.args).map(object),
+        Request::TerminalDetach(call) => service
+            .pty
+            .detach(service, store, (connection, call.args.stream))
+            .map(object),
+        Request::TerminalResize(call) => service
+            .pty
+            .resize(service, store, connection, &call.args)
+            .map(object),
+        Request::TerminalSignal(call) => service.pty.signal(connection, &call.args).map(object),
+        Request::TerminalRename(call) => service.pty.rename(service, store, &call.args).map(object),
+        _ => Err(internal()),
+    }
+}
+
+fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {
+    result.map(object).map_err(module_error)
+}
+
+pub(crate) fn module_error(cause: Error) -> Error<ErrorCode> {
+    let Ok(code) = serde_json::from_value::<ErrorCode>(Value::String(cause.code)) else {
+        return internal();
+    };
+    if code == ErrorCode::Internal && !cause.details.contains_key("incident") {
+        return internal();
+    }
+    Error {
+        code,
+        message: cause.message,
+        retryable: cause.retryable,
+        admitted: cause.admitted,
+        details: cause.details,
+    }
+}

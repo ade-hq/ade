@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/events.schema.json",
+  "title": "ADE core IPC v1: events family",
+  "description": "Subscription events (topics core, projects, worktrees, terminals, operations, machine), the events.lagged notice and stream events (sections 5 and 7).",
+  "$defs": {
+    "core_data": {
+      "type": "object",
+      "required": ["core", "store", "git", "environment"],
+      "properties": {
+        "core": { "$ref": "common.schema.json#/$defs/CoreInfo" },
+        "store": { "$ref": "common.schema.json#/$defs/StoreInfo" },
+        "git": { "$ref": "common.schema.json#/$defs/GitInfo" },
+        "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" }
+      }
+    },
+    "machine_load": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["state"],
+          "properties": { "state": { "enum": ["sampling", "unsupported", "unavailable"] } }
+        },
+        {
+          "type": "object",
+          "required": ["state", "cpu_percent", "ram_used_bytes", "ram_total_bytes", "disk_available_bytes", "disk_total_bytes", "load_1m_hundredths"],
+          "properties": {
+            "state": { "const": "ready" },
+            "cpu_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+            "ram_used_bytes": { "type": "integer", "minimum": 0 },
+            "ram_total_bytes": { "type": "integer", "minimum": 0 },
+            "disk_available_bytes": { "type": "integer", "minimum": 0 },
+            "disk_total_bytes": { "type": "integer", "minimum": 0 },
+            "load_1m_hundredths": { "$ref": "common.schema.json#/$defs/U32" }
+          }
+        }
+      ]
+    },
+    "machine_load_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": { "name": { "const": "machine.load_updated" }, "data": { "$ref": "#/$defs/machine_load" } }
+    },
+    "core_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": { "name": { "const": "core.updated" }, "data": { "$ref": "#/$defs/core_data" } }
+    },
+    "project_upserted": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "enum": ["project.added", "project.updated"] },
+        "data": { "type": "object", "required": ["project"], "properties": { "project": { "$ref": "common.schema.json#/$defs/Project" } } }
+      }
+    },
+    "project_removed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "project.removed" },
+        "data": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+        }
+      }
+    },
+    "worktree_upserted": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "enum": ["worktree.added", "worktree.updated"] },
+        "data": {
+          "type": "object",
+          "required": ["worktree"],
+          "properties": { "worktree": { "$ref": "common.schema.json#/$defs/Worktree" } }
+        }
+      }
+    },
+    "worktree_removed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "worktree.removed" },
+        "data": {
+          "type": "object",
+          "required": ["worktree_id", "project_id"],
+          "properties": {
+            "worktree_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
+        }
+      }
+    },
+    "terminal_upserted": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "enum": ["terminal.added", "terminal.updated"] },
+        "data": {
+          "type": "object",
+          "required": ["terminal"],
+          "properties": { "terminal": { "$ref": "common.schema.json#/$defs/Terminal" } }
+        }
+      }
+    },
+    "terminal_exited": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "terminal.exited" },
+        "data": {
+          "type": "object",
+          "required": ["terminal_id", "generation", "exit", "final_seq"],
+          "properties": {
+            "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "generation": { "type": "integer", "minimum": 1 },
+            "exit": { "$ref": "common.schema.json#/$defs/Exit" },
+            "final_seq": { "$ref": "common.schema.json#/$defs/Seq" }
+          }
+        }
+      }
+    },
+    "terminal_removed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "terminal.removed" },
+        "data": {
+          "type": "object",
+          "required": ["terminal_id"],
+          "properties": { "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+        }
+      }
+    },
+    "operation_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "operation.updated" },
+        "data": {
+          "type": "object",
+          "required": ["operation"],
+          "properties": { "operation": { "$ref": "common.schema.json#/$defs/Operation" } }
+        }
+      }
+    },
+    "subscription_event": {
+      "oneOf": [
+        { "$ref": "#/$defs/core_updated" },
+        { "$ref": "#/$defs/machine_load_updated" },
+        { "$ref": "#/$defs/project_upserted" },
+        { "$ref": "#/$defs/project_removed" },
+        { "$ref": "#/$defs/worktree_upserted" },
+        { "$ref": "#/$defs/worktree_removed" },
+        { "$ref": "#/$defs/terminal_upserted" },
+        { "$ref": "#/$defs/terminal_exited" },
+        { "$ref": "#/$defs/terminal_removed" },
+        { "$ref": "#/$defs/operation_updated" }
+      ]
+    },
+    "events_lagged": {
+      "description": "Subscription notice (section 7.3): no ev; the subscription is removed.",
+      "$ref": "envelope.schema.json#/$defs/sub_notice_base",
+      "properties": {
+        "name": { "const": "events.lagged" },
+        "data": { "type": "object", "required": ["cursor"], "properties": { "cursor": { "$ref": "common.schema.json#/$defs/Cursor" } } }
+      }
+    },
+    "stream_snapshot": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.snapshot" },
+        "data": {
+          "type": "object",
+          "required": ["snap", "seq", "generation", "cols", "rows", "encoding", "bytes"],
+          "properties": {
+            "snap": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "seq": { "$ref": "common.schema.json#/$defs/Seq" },
+            "generation": { "type": "integer", "minimum": 1 },
+            "cols": { "type": "integer", "minimum": 2, "maximum": 500 },
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "encoding": { "const": "vt-replay-1" },
+            "bytes": { "type": "integer", "minimum": 0, "maximum": 2097152 }
+          }
+        }
+      }
+    },
+    "stream_resized": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.resized" },
+        "data": {
+          "type": "object",
+          "required": ["seq", "cols", "rows"],
+          "properties": {
+            "seq": { "$ref": "common.schema.json#/$defs/Seq" },
+            "cols": { "type": "integer", "minimum": 2, "maximum": 500 },
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 }
+          }
+        }
+      }
+    },
+    "stream_generation": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.generation" },
+        "data": {
+          "type": "object",
+          "required": ["seq", "generation"],
+          "properties": { "seq": { "$ref": "common.schema.json#/$defs/Seq" }, "generation": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    },
+    "stream_resync": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.resync" },
+        "data": { "type": "object", "required": ["reason"], "properties": { "reason": { "const": "lagged" } } }
+      }
+    },
+    "stream_ended": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.ended" },
+        "data": {
+          "type": "object",
+          "required": ["reason", "final_seq"],
+          "properties": {
+            "reason": { "enum": ["closed", "core_stopping", "revoked"] },
+            "final_seq": { "$ref": "common.schema.json#/$defs/Seq" }
+          }
+        }
+      }
+    },
+    "stream_event": {
+      "oneOf": [
+        { "$ref": "#/$defs/stream_snapshot" },
+        { "$ref": "#/$defs/stream_resized" },
+        { "$ref": "#/$defs/stream_generation" },
+        { "$ref": "#/$defs/stream_resync" },
+        { "$ref": "#/$defs/stream_ended" }
+      ]
+    }
+  }
+}

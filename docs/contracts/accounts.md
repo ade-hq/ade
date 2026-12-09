@@ -1,0 +1,565 @@
+# ADE accounts contract: client accounts, homes, the default account and moving a session (S10)
+
+Task ADE-14, 2026-12-09. Contract only: no product code. Every S10 card builds against it (section 8). It extends `docs/contracts/core-ipc.md` (the wire envelope, operation conventions, idempotency, errors and events, cited as "core-ipc N") and uses `docs/contracts/platform.md` (paths, shells and environment, the secret store, cited as "platform N"). ADE-15 (client adapters) owns how each client is started, resumed, stopped and read on screen; this contract owns which account a start uses, what the account record holds and how a session changes account. Where they meet, section 6 names the shared definitions.
+
+Words: "client" here is an agent CLI ADE starts (Claude Code, Codex, Qwen Code, Antigravity CLI), not a protocol client; a protocol client is a "view" (the window, the phone, the CLI). "Home" is the folder a client keeps its settings, history and sign-in in. "Must" binds the implementation.
+
+Decision 45 applies throughout: no sandboxed homes and no installer verification of ADE's own beyond what each vendor ships. There is no card for sandboxed homes (section 8).
+
+Vendor facts are cited inline to the vendor's page or source, all read on 2026-12-09; section 10 lists them with the versions read. Anything not found in a vendor source is marked "not documented" and becomes a research item or an unknown, never a guess.
+
+## 1. The account registry
+
+### 1.1 One registry in the core
+
+The core keeps every account in its store (section 7); the desktop window, every terminal tab and the phone take accounts from it and from nowhere else. Views read accounts through the operations of section 6 and the `accounts` topic; nothing outside the core keeps its own list. A `claude` or `codex` typed in any terminal, inside or outside ADE, uses the client's default home unless its home variable is set, and ADE's default account for that client is registered on that same home where the owner wants them to agree (2.3, 3.2).
+
+### 1.2 Clients
+
+| Client (`AccountClient`) | Program | Home variable | Default home | Credentials kept by the client | Several accounts at once |
+| --- | --- | --- | --- | --- | --- |
+| `claude_code` | `claude` | `CLAUDE_CONFIG_DIR`: "Override the configuration directory (default: `~/.claude`). All settings, session history, and plugins are stored under this path", "Useful for running multiple accounts side by side" ([env-vars](https://code.claude.com/docs/en/env-vars)) | `~/.claude` plus `~/.claude.json` beside it; on Windows `%USERPROFILE%\.claude` ([settings](https://code.claude.com/docs/en/settings)). With the variable set, `.claude.json` moves inside the directory too ([claude-directory](https://code.claude.com/docs/en/claude-directory)) | Linux: `<home>/.credentials.json`, mode 0600; macOS: Keychain, "keys the macOS Keychain entry to that directory" when the variable is set; Windows: `.credentials.json` under the home ([authentication, credential management](https://code.claude.com/docs/en/authentication#credential-management)) | yes: "give each account its own configuration directory" ([authentication, multiple accounts](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts)); exception: "Separate directories don't keep two Claude Console sign-ins without an API key apart, because Claude Code stores that kind of sign-in outside the configuration directory" (same section), and that keyless sign-in also "signs you out of any claude.ai login stored on the machine" ([authentication, sign in without an API key](https://code.claude.com/docs/en/authentication#sign-in-without-an-api-key)). ADE never runs or recommends it (1.8) |
+| `codex` | `codex` | `CODEX_HOME`: "Sets the root for Codex state, including config, auth, logs, sessions, skills ... If you set it, the directory must already exist" ([environment variables](https://learn.chatgpt.com/docs/config-file/environment-variables)) | `~/.codex` | `cli_auth_credentials_store`: `file` (`auth.json` under `CODEX_HOME`), `keyring`, `auto`, `ephemeral` ([auth, credential storage](https://learn.chatgpt.com/docs/auth#credential-storage)); the keyring entry is keyed by a SHA-256 of the canonical `CODEX_HOME` (`compute_store_key`, [storage.rs at rust-v0.175.0](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/login/src/auth/storage.rs)) | yes, one home per account, file or keyring alike (same sources) |
+| `qwen_code` | `qwen` | `QWEN_HOME`: "Customizes the global configuration directory (default: `~/.qwen`)", "Stores credentials, settings, memory, skills, and other global state" ([settings.md at v0.29.7](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/settings.md)) | `~/.qwen` (`getGlobalQwenDir`, [storage.ts at v0.29.7](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/config/storage.ts)) | Qwen OAuth in `<QWEN_HOME>/oauth_creds.json` (`getOAuthCredsPath`, same file); API keys in `settings.json` or `<QWEN_HOME>/.env` ([auth.md at v0.29.7](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md)) | yes, one `QWEN_HOME` per account (same sources) |
+| `antigravity` | `agy` | none documented: the CLI reference, settings, install and troubleshooting pages name no home variable ([CLI reference](https://antigravity.google/docs/cli/reference)) | `~/.gemini/antigravity-cli` (its `settings.json`, [CLI settings and tips](https://antigravity.google/docs/cli/using)) | the OS keyring: "Apple Keychain, Linux secret-service through D-Bus, or Windows Credential Manager" ([troubleshooting](https://antigravity.google/docs/cli/troubleshooting)) | no: to switch, "sign out of Antigravity (run `/logout` in the Antigravity CLI), then sign in again" ([Workspace accounts](https://antigravity.google/docs/workspace)). ADE keeps one Antigravity account (`single_account_client`) on the plain home until Google documents a separation (research card S10-m), and cannot create a relocated Antigravity home (2.4) |
+
+### 1.3 The account record
+
+`Account` in `common.schema.json`. Fields: `id`; `client`; `label` (the owner's name for it, 1 to 80 characters, default "<client> <n>" or the identity the client reports); `kind` (1.4); `overage` (`AccountOverage`: `none`, `possible` or `unknown`, 1.4); `home` (`AccountHome`: display and canonical path, `location` `client_default`, `ade` or `elsewhere`, `origin` `adopted` or `created`, `state` `ok`, `missing` or `not_a_directory`); `is_default` (1.6); `sign_in` (`AccountSignIn`, 1.5); `limits` (the last `AccountLimitReading`, section 4, or null); `projection` (2.5); `created_at`, `updated_at`.
+
+Rules:
+
+- One live account per canonical home path and client. Registering a home that a live account already has gives `already_exists`; a removed account on the same home comes back (`outcome: restored`), keeping its id.
+- `home.location` is `client_default` exactly when the canonical home equals the canonical default home of 1.2 for the user the core runs as; `ade` when it lies inside ADE's accounts folder (2.4); `elsewhere` otherwise (a home the owner made by hand, another tool's profile folder).
+- `home.state` is refreshed on every read of the account and before every launch: `missing` when the path no longer exists, `not_a_directory` when it is a file. A launch with such a home fails with `account_unusable` (`reason: "home_missing"`).
+- The record never holds a credential, a token or a key, nor a hash of one.
+
+### 1.4 Kinds and metered accounts
+
+| `kind` | Meaning | Examples from the vendors |
+| --- | --- | --- |
+| `subscription` | A plan with included usage that renews on a schedule. | Claude Pro, Max, Ultra, Team, Enterprise (subscription OAuth from `/login`, [authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)); ChatGPT sign-in for Codex ([auth](https://learn.chatgpt.com/docs/auth)); Qwen OAuth with a Plus or Pro subscription, Alibaba Cloud Coding Plan ("weekly quota included"); Antigravity Free, Google AI Pro and Ultra ([Workspace accounts](https://antigravity.google/docs/workspace)) |
+| `api_key` | Pay per use against a key. | Claude Console API key; `codex login --with-api-key`, "OpenAI bills API key usage through your OpenAI Platform account at standard API rates" ([auth](https://learn.chatgpt.com/docs/auth)); QwenCloud or ModelStudio Standard API Key ("pay-as-you-go"); a Gemini API key for Antigravity ([install](https://antigravity.google/docs/install)) |
+| `prepaid` | Credit bought ahead and spent per use. | QwenCloud and ModelStudio Token Plan (a monthly credit quota with usage-based billing); Antigravity AI credits bought outside a plan ([CLI AI credits](https://antigravity.google/docs/cli/credits)) |
+
+Non-metered is a positive determination, never a default: `kind` is `subscription` and `overage` is `none`. Everything else counts as metered: `api_key`, `prepaid`, and a subscription whose `overage` is `possible` or `unknown`. A move uses the same determination plus the sign-in the client reports at the time (5.3).
+
+`overage` says whether a subscription can spend money past its plan:
+
+- Claude usage credits "let you keep working past your plan's usage limit" ([costs](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription)).
+- ChatGPT plans used by Codex: "If you continue using ChatGPT Work or Codex after your included allowance is exhausted, available credits can be used automatically", and automatic reload buys new credits when the balance drops below a minimum ([OpenAI help, using credits for flexible usage](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans)); "After you reach your included limits, available credits let you continue working" ([Codex pricing](https://learn.chatgpt.com/docs/pricing)).
+- Antigravity's `useG1Credits` "Uses your AI credits for model requests after your plan's quota runs out" ([CLI reference](https://antigravity.google/docs/cli/reference)).
+
+Who sets it:
+
+- A new account starts with `overage: unknown`.
+- Only the owner sets `none`, in `account.register`, `account.create` or `account.update`. The dialog asks in plain words whether the owner has checked that the account has no usage credits or credit balance, no automatic reload and no overage switch on, and says that ADE moves sessions onto it only on that answer: until S4 enforces a project spend cap, no move lands on any other account (5.1). ADE never sets `none` itself.
+- ADE sets `possible` itself on evidence and tells the owner: a Claude `rate_limit_event` with `overageEnabled: true` ([Agent SDK TypeScript, SDKRateLimitEvent](https://code.claude.com/docs/en/agent-sdk/typescript)), or `useG1Credits: true` in the Antigravity settings file (a setting, not a credential). The owner can also set `possible`.
+
+ADE proposes `kind` from what the client reports (1.5): Claude `authMethod` `claude.ai` or `oauth_token` gives `subscription`, `api_key` or `api_key_helper` gives `api_key`, `third_party` gives `api_key` (a cloud provider bills it); Codex `account.type` `chatgpt` gives `subscription`, `apiKey` gives `api_key`. The owner confirms or changes it; for Qwen and Antigravity the owner picks it.
+
+### 1.5 Verifying sign-in, per client
+
+ADE learns the sign-in only from the client's own status output or from presence of the client's credential file, never by opening a credential. Each check runs the client as a piped child of the core (`ProcessSupervisor::spawn_piped`, platform 1.5) with the account's environment (3.2), bounded at `vendor_command_timeout_ms` (15,000); a timeout or an unparsable answer leaves the state `unknown`. stdin is the null device (`PipedStdio { stdin: false, .. }`) for every probe except the Codex app-server probe below. stdout is parsed in memory; only the fields named below are kept, and nothing of it is logged. A check made for a move runs in the tab's working directory (5.3); other checks run in the home.
+
+| Client | Check | Result |
+| --- | --- | --- |
+| `claude_code` | `claude auth status`: "Show authentication status as JSON ... Exits with code 0 if logged in, 1 if not. The JSON includes a `configDirectory` field" (v2.1.268+), "`authMethod` ... one of `none`, `claude.ai`, `oauth_token`, `api_key`, `api_key_helper`, or `third_party`", "From v2.1.318, its `loginExpiresAt` field" ([CLI reference](https://code.claude.com/docs/en/cli-reference)) | `configDirectory` must equal the account's home (canonical comparison); a mismatch means the environment did not take effect and the state is `unknown` with the check logged as a defect. Exit 0: `signed_in`, `method` = `authMethod`, `expires_at` = `loginExpiresAt`. Exit 1: `signed_out`. A `loginExpiresAt` in the past: `expired`. A Claude Code older than v2.1.268 gives no `configDirectory`: `unknown` |
+| `codex` | `codex app-server` over stdio (the probe below), `account/read` with `refreshToken: false`, which returns `account` null or `{type: "chatgpt", email, planType}`, `{type: "apiKey"}` and others ([app-server, auth](https://learn.chatgpt.com/docs/app-server)). `codex login status` "to see the active authentication method" ([auth](https://learn.chatgpt.com/docs/auth)) has no documented machine format, so ADE does not parse it | `account` non-null: `signed_in`, `method` = `type`, `identity` = `email`, `plan` = `planType`. Null with `requiresOpenaiAuth: true`: `signed_out`. The app-server is marked `[experimental]` in `codex --help` (0.175.0); a failure there is `unknown` |
+| `qwen_code` | none: the `qwen auth` command "has been removed", and checking current authentication is "Run `/doctor` inside Qwen Code" ([auth.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md)) | `configured` with `source: credential_present` when `<home>/oauth_creds.json` exists (tested for existence only); else `unknown`. A session that ends with "Your login credentials are no longer valid. Run /auth to sign in again." (`SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE`, [subscription-errors.ts](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/qwen/subscription-errors.ts)), reported by the adapter, sets `expired` with `source: session` |
+| `antigravity` | `agy usage --json` (v1.5.22+) ([/usage](https://antigravity.google/docs/cli/commands/usage)); headless runs use "your cached credentials" and one "that isn't already authenticated exits with an `authentication required` error" ([headless](https://antigravity.google/docs/cli/headless)) | success: `signed_in` and a limit reading (section 4). The `authentication required` exit is documented for headless runs, not for `agy usage` itself, and the page shows no JSON fields: S10-k qualifies both on the test machine before ADE maps any failure to `signed_out`. Until then every failure is `unknown`. "The `agy usage` command isn't available when you sign in with a Gemini API key" (same page): such an account stays `unknown` |
+
+The Codex app-server probe. The app-server takes newline-delimited JSON on stdin and answers on stdout, and "Clients must send a single `initialize` request per transport connection before invoking any other method on that connection, then acknowledge with an `initialized` notification. Requests sent before initialization receive a `Not initialized` error" ([app-server, initialization](https://learn.chatgpt.com/docs/app-server#initialization)). So this probe alone gets a writable stdin, `PipedStdio { stdin: true, stdout: true, stderr: false }`. That is the `PipedStdio` of platform 1.5 at platform.md line 519, whose `false` means the null device (line 518), and `spawn_piped`'s own comment already names "a client's JSON-RPC server". So the exception is to this contract's stdin rule above; platform.md needs no change. Steps:
+
+1. Spawn `codex app-server` with the account's environment.
+2. Write `initialize` (id 0, `clientInfo` naming ADE) and read lines until the response with id 0.
+3. Write the `initialized` notification.
+4. Write exactly one request (id 1): `account/read` with `refreshToken: false` for a sign-in check, or `account/rateLimits/read` for a reading (4.1). Read lines until the response with id 1, skipping notifications, and keep at most 1 MiB of output.
+5. Drop stdin, so the server sees end of input, then `ProcessTree::stop(Signal::Terminate, 2 s)`. The platform signals every member, waits up to the grace for the unit to empty, then kills it, all bounded by grace + 4 s (platform 1.5).
+
+Steps 1 to 4 are bounded together by `vendor_command_timeout_ms` (15,000). On expiry the core goes straight to step 5 and the result is `unknown`. A probe therefore ends within 21 s. One probe never sends a second request, and ADE keeps no long-lived app-server.
+
+When checks run: on registration, on `account.check_sign_in`, after a sign-in tab ends (1.8), before every launch whose last check is older than 10 minutes, and when the adapter reports a sign-in error. A launch onto `signed_out` or `expired` fails with `account_unusable` (`reason: "signed_out"` or `"expired"`); `configured` and `unknown` launch, because a stale check must not block the owner.
+
+### 1.6 Default account
+
+- Each client has zero or one default account (`is_default`). The first account registered or created for a client becomes its default; later ones do not unless `make_default` is set or the owner runs `account.set_default`.
+- Setting a new default clears the old one in the same transaction (`previous_default_id` in the result).
+- Removing the default leaves the client without one; ADE does not pick another by itself. The accounts screen shows the client without a default, and a launch that reaches the last rule of 3.1 fails with `no_account`.
+- The default is what ADE uses when nothing more specific names an account (3.1) and what ADE's shell tabs export (3.3). To make a `claude` typed in any terminal agree with ADE, the owner registers the plain home (`~/.claude`) and makes it the default; ADE never edits the owner's shell profile to export a variable.
+
+### 1.7 Credentials
+
+Credentials stay in each client's own files or keyring, per account home (1.2). ADE never opens, copies, moves or logs them, never reads `auth.json`, `.credentials.json` or `oauth_creds.json`, and never asks the OS keyring for a client's entry. It tests the existence of a credential file by name only where 1.5 says so.
+
+ADE never asks for, retrieves, stores or sets an API key, for any client, Antigravity included. API-key and prepaid accounts, and Claude Console accounts, are set up by the owner in that home with the vendor's own steps. ADE shows those steps with links to the vendor's page (1.8) and then registers the home or checks it. Examples: `codex login --with-api-key` ([auth](https://learn.chatgpt.com/docs/auth)), and Qwen's `/auth` into its settings in the home. An Antigravity Gemini API key needs `modelProvider: "gemini"` in the settings file and the `GEMINI_API_KEY` variable ([install](https://antigravity.google/docs/install)). The owner puts that variable in their own environment, and a launch passes the base environment through without setting or storing it. S10 therefore does not use the API-key case that platform 6.2 lists for S10 (`${VAR}` references filled at launch).
+
+Variables in the owner's environment that outrank a home's stored sign-in would make a launch use a different account than the one shown. For Claude Code these are, above "Subscription OAuth credentials from `/login`" ([authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)):
+
+- `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`;
+- `ANTHROPIC_PROFILE`, which ranks a named profile there;
+- the provider selectors `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`.
+
+A launch on a `subscription` account removes them from the child's environment. A launch on an `api_key` or `prepaid` account leaves the owner's environment as it is, because the owner's own setup may rely on it. Some sources of a different credential are not variables: `apiKeyHelper` is a settings key, and an Anthropic profile or federation credential lives outside the home (same section). So the environment filter alone does not prove which sign-in a session uses. The sign-in check of 1.5, run in the session's working directory, is what a move relies on (5.3). The accounts screen says when the owner's environment carries one of these variables, because a `claude` typed outside ADE would use it. ADE-15's adapter cards list the same set for the other clients from each vendor's precedence documentation.
+
+### 1.8 Signing in
+
+`account.sign_in` opens a terminal tab (core-ipc 4.5.3) in the account's home environment (3.2) running the client's own subscription sign-in, and the owner finishes it in the browser. ADE automates no browser step. For an `api_key` or `prepaid` account it opens no tab and is refused with `invalid_argument` (`reason: "owner_setup"`). The UI shows the vendor's setup steps instead (1.7), and the owner runs `account.check_sign_in` afterwards.
+
+| Client | Command in the tab |
+| --- | --- |
+| `claude_code` | `claude auth login` without `--console`. ADE never passes `--console` ("to sign in with Anthropic Console for API usage billing instead of a Claude subscription", [CLI reference](https://code.claude.com/docs/en/cli-reference)) and never offers the keyless Console sign-in |
+| `codex` | `codex login` (ChatGPT sign-in) |
+| `qwen_code` | `qwen`, then `/auth`: "OAuth cannot be configured with env vars alone" ([auth.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md)) |
+| `antigravity` | `agy`, which starts the browser sign-in; `/logout` first to change account ([Workspace accounts](https://antigravity.google/docs/workspace)) |
+
+The add-account text for Claude Code says, in plain words, before the tab opens:
+
+- Sign in with the Claude subscription (claude.ai) account in this tab.
+- Do not choose the Console account. Its recommended keyless option stores an Anthropic profile outside this account's folder, so separate ADE accounts cannot keep two of them apart. It also "signs you out of any claude.ai login stored on the machine", which can sign another account out ([authentication, sign in without an API key](https://code.claude.com/docs/en/authentication#sign-in-without-an-api-key)).
+- A Console account the owner sets up outside ADE, by their own choice, can be registered as `api_key` afterwards.
+
+When the tab's process exits, the core runs the check of 1.5 and publishes `account.updated`. If the Claude check then reports an `authMethod` other than `claude.ai`, the account is shown with that method and stays metered (1.4, 5.3).
+
+## 2. Detection and homes
+
+### 2.1 Installed clients
+
+`account.detect` resolves `claude`, `codex`, `qwen` and `agy` with `Shells::resolve_program` in `Shells::base_environment(false)` (platform 5.1, 5.3) and runs `<program> --version` (bounded as in 1.5) for the version string. Each client gives an `AccountClientInfo`: `installed`, `program` (the absolute path, which launches then use, platform 5.3 "S10's detector stores each client's absolute path"), `version`, `home_variable`, `default_home`, `multi_account`. Installing a missing client is card S10-l (`docs/product.md` item 14); it runs the vendor's own installer and the vendor's own checks only (decision 45).
+
+### 2.2 Existing homes
+
+Candidates, per client, in this order: the client's default home of 1.2, then the value of the client's home variable in the owner's base environment when it is set and differs. A candidate carries `exists`, the registered `account_id` if any, and `generator` evidence (2.5). ADE lists only these places. It knows no other tool's folder layout: a home kept by another program (another agent manager's per-account profiles, a hand-made `~/.claude-work`) is registered by the owner through "Add an existing home" with a folder picker, as an ordinary client home (`docs/product.md` item 13).
+
+### 2.3 Registering a home in place
+
+`account.register` (`op_id`) `{client, path, kind, label?, overage?, projection?, confirm_sole_writer?, make_default?}`:
+
+1. `Paths::canonicalize` and `Paths::file_id` succeed and the path is a directory (`path_not_found`, `home_not_a_directory`, the path codes of core-ipc 4.1).
+2. No live account has this canonical home for this client (`already_exists`); a removed one is restored. A live account of another client on the same canonical home gives `home_taken`: two clients never share a home folder.
+3. Antigravity: no other live Antigravity account (`single_account_client`), and the home must be the default home of 1.2, since no variable can point the client elsewhere.
+4. `projection: ade` needs `confirm_sole_writer: true` (2.5), else `projection_needs_confirm`. Without `projection` a registered home gets `none`.
+5. Admission and one transaction: the account row (`overage` as given, else `unknown`), the default rule of 1.6, then the sign-in check of 1.5 after commit, which publishes `account.updated`.
+
+ADE moves, copies, renames and rewrites nothing in a registered home. Registration only records the path. Removing the account later leaves the folder as it was (2.6).
+
+### 2.4 Homes ADE creates
+
+`account.create` makes a new home at `<data>/accounts/<client>/<account id>/` with `Paths::ensure_private_dir` (platform 4.2, 4.6; `~/.local/share/ade/accounts/...` on Linux), then registers it with `origin: created`, `location: ade`. Codex requires the directory to exist before `CODEX_HOME` names it (1.2), which this satisfies. A created home starts empty; the client writes its own files on first start and sign-in. Projecting skills and rules into it is S11's (2.5); a created home starts with `projection: ade`.
+
+Antigravity has no home variable (1.2), so ADE cannot create a relocated Antigravity home: `account.create` with `client: antigravity` is refused with `invalid_argument` (`reason: "home_fixed"`). The UI sends a first-time Antigravity user to the vendor's own setup in the plain home: install, then run `agy` and sign in ([install and authenticate](https://antigravity.google/docs/install)). After that, "Add an existing home" registers `~/.gemini/antigravity-cli` (2.3).
+
+### 2.5 Another generator writes into the home
+
+What Rulesync documents:
+
+- Its global mode "writes the generated files under your home directory (for example `~/.claude/CLAUDE.md`, `~/.claude/skills/`, `~/.codex/AGENTS.md`, `~/.agents/skills/`)" ([global mode](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/guide/global-mode.md)).
+- Output can also be sent elsewhere with `outputRoots` or `--output-roots` ([CLI commands, "Tool home overrides win over the output root in global scope"](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/reference/cli-commands.md)), so any folder, a home ADE created included, can be a target.
+- By default "Rulesync owns each generated root rule file as a whole" and writes no marker. The marker `<!-- Generated by Rulesync -->` appears only with `preserveUnmanagedRuleContent`, with hand-written text allowed above it (global-mode page, "Keeping hand-written content in root rule files").
+
+So ADE cannot prove that no other tool writes a home, and detection is a hint only. When a home is registered, detection looks for hints without reading file contents beyond marker lines: a root rules file (`CLAUDE.md`, `AGENTS.md`) containing the marker on any line, or a Rulesync configuration with `"global": true` in the user's Rulesync configuration directory. Hints go into `AccountHomeCandidate.generator`. No hint proves nothing.
+
+`projection` on each account records who writes skills and rules there:
+
+- `ade`: S11 projects ADE's skills and rules into the home.
+- `external`: another tool owns it; ADE writes nothing there, now or in S11.
+- `none`: ADE writes nothing; the owner manages it by hand.
+
+The handover rule:
+
+- An adopted home (`origin: adopted`) starts at `none` or `external` and stays untouched by ADE until the owner confirms that no other tool (Rulesync or any other) targets that folder any more.
+- The UI asks this in plain words, naming the hints it found, and sends the answer as `confirm_sole_writer: true` in the same `account.register` or `account.update` request that sets `projection: ade`. Without it the request is refused with `projection_needs_confirm`.
+- The core stores when the owner confirmed. A created home starts at `ade` without the question, since ADE made it.
+- ADE never projects into a home whose `projection` is not `ade`.
+- With a Rulesync hint the dialog also offers S11's import of the Rulesync sources as ADE's input (card S10-n). The owner then stops running Rulesync for that home before confirming.
+
+### 2.6 Removing an account
+
+`account.remove` (`op_id`) removes the account from ADE's list only: the folder, its history and its credentials stay. Refused while a running terminal uses it (`conflict` with `details.state: "in_use"` and the terminal ids). Project entries naming it are dropped in the same transaction (`account.project.updated` for each project concerned), and a role's saved binding to it is cleared. The row is soft-deleted, so registering the same home again restores it (2.3).
+
+## 3. Launching with an account
+
+### 3.1 Launch account order
+
+For a client, a launch uses the first rule that names an account:
+
+1. explicit: the account the owner picked for this start;
+2. role: the role's saved account for this client (S2 roles; 3.4);
+3. project: the first account of this client in the project's allowed list (3.4);
+4. client default (1.6).
+
+If no rule names one: `no_account` (`details.client`). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. Limits are not part of resolution; a session that hits its limit can be moved (section 5). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start.
+
+### 3.2 The environment per client
+
+The child's environment is built as core-ipc 4.5.3 says, and the account's home goes in after `base_environment` and before the caller's `env`:
+
+| Client | Home elsewhere (`location` `ade` or `elsewhere`) | Home at the client default |
+| --- | --- | --- |
+| `claude_code` | `CLAUDE_CONFIG_DIR=<canonical home>` (an absolute path, as the env-vars page asks for settings files) | `CLAUDE_CONFIG_DIR` removed |
+| `codex` | `CODEX_HOME=<canonical home>` | `CODEX_HOME` removed |
+| `qwen_code` | `QWEN_HOME=<canonical home>` | `QWEN_HOME` removed |
+| `antigravity` | not possible (1.2) | nothing set |
+
+The default home is launched with the variable removed rather than set to the default path because the clients do not treat the two alike: with `CLAUDE_CONFIG_DIR` set, Claude Code keeps `.claude.json` inside the directory ([claude-directory](https://code.claude.com/docs/en/claude-directory)) instead of at `~/.claude.json`, and on macOS keys the Keychain entry to the directory ([authentication](https://code.claude.com/docs/en/authentication#credential-management)), so `CLAUDE_CONFIG_DIR=~/.claude` would not be the same account as a plain `claude`. Codex keys its keyring entry by the canonical `CODEX_HOME` (1.2), which for the default is the same, but one rule for all clients is simpler to check. The credential variables of 1.7 follow 1.7's conditional policy, for launches and for the probes of 1.5 alike. On a `subscription` account they are removed. On an `api_key` or `prepaid` account, whose key the owner manages, the owner's environment is kept as it is, so a key the owner set up in their own environment (such as `ANTHROPIC_API_KEY`, which the precedence list ranks above `/login`) reaches the client. The home variable is set or removed as the table says in both cases. These names are not reserved (`Environment::is_reserved` covers `ADE_` only), so the core applies them itself with `Environment::set` and `Environment::remove` (platform 1.3) before the caller's `env`. Whatever the account's kind, when the accounts feature is negotiated, a caller's `env` that names a home variable of 1.2 or a credential variable of 1.7 is refused with `invalid_argument` (`reason: "account_variable"`), so a request cannot point a launch at another account behind the registry's back; without the feature, launches behave as in core-ipc and export no account.
+
+Claude Code reads `CLAUDE_CONFIG_DIR` only from the environment for this purpose; "Project and local settings can't set some variables, such as `CLAUDE_CONFIG_DIR`" ([env-vars](https://code.claude.com/docs/en/env-vars)), so a project's settings cannot redirect it. ADE does not use `CLAUDE_CODE_PROJECT_DIR_NAME`, which names one `projects/` directory for every working directory ([sessions](https://code.claude.com/docs/en/sessions#name-the-project-directory-yourself)); transcripts stay per working directory as Claude Code arranges them.
+
+### 3.3 ADE's shell tabs
+
+A shell tab is not tied to one client, so it carries one binding per client that has an account: for each client, the account resolved by 3.1 with the tab's project (no role), or the owner's explicit choice when opening the tab. The tab's environment gets the variables of 3.2 for each binding, so `claude`, `codex` or `qwen` typed in the tab use the account shown. `Terminal.accounts` (optional, `AccountBinding[]`) carries the bindings; the tab header shows each client's account label. The bindings are fixed for the generation: changing a tab's account respawns it (`terminal.respawn` with the new bindings, a request field the S10 core card adds), because a running shell's environment cannot be changed from outside. A tab opened without the accounts feature, or before any account exists, has no `accounts` and exports nothing.
+
+### 3.4 Role and project settings
+
+- Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). A completed move updates it (5.4), so a role restarted later starts on the account it moved to.
+- Project: `AccountProjectSettings` holds `auto_move` (5.1) and `allowed`, an ordered list of `{account_id, spend_cap}`.
+  - The first allowed account of a client is the project's preferred account for rule 3 of 3.1.
+  - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
+  - An empty list means "no preference": rule 3 names nothing and automatic moves have no target. There is no fallback to the client default.
+  - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
+  - `auto_move` stays `false`, and a core before S4's enforcement refuses `true` with `invalid_argument` (`reason: "auto_move_unavailable"`).
+
+## 4. Limit readings
+
+### 4.1 Per client
+
+| Client | What the client exposes | How ADE reads it | Windows |
+| --- | --- | --- | --- |
+| `claude_code` | The status line payload: `rate_limits.five_hour` and `rate_limits.seven_day` with `used_percentage` ("from 0 to 100") and `resets_at` ("Unix epoch seconds"), plus `spend_limit` behind a Claude apps gateway. It "appears only for claude.ai Pro, Max, and Ultra subscribers, or behind a Claude apps gateway that sets a spend limit", "only after the first API response in the session", each window "may be independently absent", and Claude Code "drops a window once its `resets_at` time passes" ([statusline](https://code.claude.com/docs/en/statusline)). `/usage` shows "plan usage limits" interactively ([commands](https://code.claude.com/docs/en/commands)); a `/usage` sent as a prompt returns its output as an assistant message ([Agent SDK TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript)) | Running sessions: the adapter's status-line command (ADE-15) hands the payload to the core, `source: claude_statusline`. Idle accounts: `claude -p "/usage" --output-format json` in the account's environment, `source: claude_usage_command`; its text has no documented format, so the S10-e card pins a parser against the installed version, and any parse failure is `unknown`. `/usage` itself can be "rate limited until" a time ([costs](https://code.claude.com/docs/en/costs)), so ADE runs it at most once per `reading_min_interval_ms` per account | `five_hour`, `seven_day`, `spend_limit`. Team and Enterprise plans get no `rate_limits` in the payload, so their reading is `unknown` unless `/usage` parses |
+| `codex` | `account/rateLimits/read` on the app-server: `rateLimits` and `rateLimitsByLimitId`, each bucket with `primary` and `secondary` `{usedPercent, windowDurationMins, resetsAt}` and `rateLimitReachedType`, which "identifies the server-classified limit state when one has been reached"; `account/rateLimits/updated` notifies changes ([app-server, rate limits](https://learn.chatgpt.com/docs/app-server)) | The app-server probe of 1.5 with the account's `CODEX_HOME` and the one request `account/rateLimits/read`, `source: codex_app_server`. One window per bucket and side: `name` `<limitId>.primary` or `<limitId>.secondary`; `reached` when `rateLimitReachedType` is non-null | as the service returns them; `windowDurationMins` gives `window_minutes` |
+| `qwen_code` | No reading. A subscription that runs out gets HTTP 402 with `code: "insufficient_quota"` and `quota.reset_at`, shown as "You've used up your weekly credits." or "You've used up your credits." with the expected reset (`subscriptionQuotaDisplay`, [subscription-quota.ts](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/utils/subscription-quota.ts)); `/stats` shows token statistics, not the plan's quota ([commands.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/features/commands.md)) | Only from that error, reported by the adapter: `source: qwen_quota_error`, one window `quota` with `reached: true` and `resets_at` from `reset_at` when present. Otherwise no reading: `unknown`. ADE does not read vendor consoles | `quota` |
+| `antigravity` | `agy usage` "prints one row per quota limit, showing the model group, the limit, how much is left (a percentage or a count), and when it resets", with `--json` for scripts; groups "share a weekly limit and a five-hour limit"; not available with a Gemini API key ([/usage](https://antigravity.google/docs/cli/commands/usage)) | `agy usage --json`, `source: agy_usage`. The JSON field names are not on the page; S10-k pins them against the installed version. A percentage left gives `used_percent = 100 - left`; a count left gives `used_percent` null and `reached` when it is 0 | one per row: `<group>.<limit>` |
+
+### 4.2 Verdict, freshness, unknown is full
+
+A reading's `verdict`:
+
+- `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below `limit_room_percent` (config, default 90), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
+- `full`: any window is `reached` or above `limit_room_percent`.
+- `unknown`: anything else: no reading, a reading with no windows or fewer than the source reports, a failed or unparsable read, a window without `used_percent`, a reading older than `limit_fresh_ms` (config, default 300,000) when a move needs it.
+
+Unknown counts as full: an empty or partial reading never qualifies a move target, an account whose limits cannot be read is never a move target, and the UI shows "unknown", never a guessed number.
+
+### 4.3 When ADE reads
+
+- Continuously for running Claude sessions (status line). Codex accounts are read only by the probe of 1.5; ADE keeps no app-server open, so it does not receive `account/rateLimits/updated`.
+- On `account.read_limits` and when the accounts screen or the project's limits block opens, at most once per `reading_min_interval_ms` (config, default 60,000) per account.
+- For a move: the source account's reading when the limit prompt is seen (5.2) and every candidate target's reading right before choosing it (5.3), each fresh within `limit_fresh_ms`.
+
+Each reading is stored (section 7) and published with `account.updated`. Readings are per account, never per project; S4's «Лимиты» shows them per project's accounts.
+
+## 5. Moving a session to another account
+
+### 5.1 By hand and automatically
+
+A move ends the agent process in a tab and resumes the same vendor session, in the same tab, under another account of the same client. Two triggers share one admission rule (5.3) and one procedure (5.4):
+
+- By hand: `account.move` (`op_id`) from the tab's menu, with the target the owner picks.
+- Automatically: the adapter reports a verified limit prompt (5.2) for a tab whose project has `auto_move` on, and the core creates the move itself with `trigger: limit_prompt` and the evidence. Automatic moves stay off until S4 enforces spend caps (3.4). This contract specifies them for card S10-h, which waits for S4.
+
+What the first S10 cards allow (S10-g):
+
+- Claude Code sessions only, by hand only.
+- Only from a session idle at the limit prompt (5.2): the turn ended at a usage limit and no automatic continue is waiting.
+- Codex moves wait for the history research card S10-i and its rule for rollout lookup (5.5). Qwen moves wait for S10-i as well. Antigravity has no second account.
+- Other requests are refused with `move_not_supported` and a reason (6.4).
+
+Rules for both triggers:
+
+- One move per role at a time, by hand or automatic, under one per-role lock (the unique index of section 7). A tab with no role counts as its own role. A second request gets `move_in_progress` with the running `move_id`.
+- Same client only.
+- One admission rule (5.3). A move by hand passes the same checks as an automatic one, with one difference: the owner names the target instead of the project's list supplying it.
+- Metered targets (1.4), including `overage: unknown`, are off for every move, by hand and automatic, until S4 enforces a project spend cap. Until then the request is refused with `metered_target` (`missing` includes `enforced_cap`), and only accounts the owner marked `overage: none` can be targets.
+- After S4, a move onto a metered target needs both: an enforced cap for that account in the project's allowed list, and the owner's confirmation for that one move. The UI warns each time, in plain words, that this account may spend money and that the owner pays for what the session uses there, up to the cap. It sends `confirm_spend: true` only after the owner confirms; a request missing either is refused with `metered_target` and `missing` naming what is absent. An automatic move cannot carry the owner's confirmation, so automatic moves never land on metered targets.
+- Never back to an account the role left on a verified limit before that limit's window resets (5.3), by hand or automatically.
+
+### 5.2 Verified limit prompt, per client
+
+A prompt is verified when the client's own signal and a second piece of evidence agree. The adapter (ADE-15) detects the signal; the core checks the evidence. A move by hand from a session at a limit prompt carries the same evidence, so a successful one writes a departure too (5.3). The Codex and Qwen rows are for the cards after S10-i (5.1).
+
+| Client | Client's signal | Second evidence |
+| --- | --- | --- |
+| `claude_code` | The status line of a waiting session, "Usage limit reached · limit resets 3:45pm" ([interactive mode, wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset)); or a `StopFailure` hook with `error: "rate_limit"` ([hooks, StopFailure](https://code.claude.com/docs/en/hooks)) supplied by the adapter's launch settings | A status-line reading from the same session with a window at 100% whose `resets_at` is in the future. `StopFailure` `rate_limit` alone is not enough: its own example carries `"error_details": "429 Too Many Requests"`, a short rate limit rather than a plan limit |
+| `codex` | A turn that fails with `codexErrorInfo: "usageLimitExceeded"` ([app-server, turns](https://learn.chatgpt.com/docs/app-server)), or in the TUI the line that starts "You’ve hit your usage limit" (`UsageLimitReachedError`, [error.rs at rust-v0.175.0](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/protocol/src/error.rs)) | A fresh `account/rateLimits/read` for the account with a bucket whose `rateLimitReachedType` is non-null or `usedPercent` is 100 |
+| `qwen_code` | The 402 `insufficient_quota` message of 4.1 | The message comes from the server's reply, so it stands alone; its `reset_at` is the window end, and without one the source counts as full until a later session succeeds on it |
+| `antigravity` | not used: one account (1.2) |  |
+
+Idle at the limit prompt (Claude Code). What Claude Code does at a limit ([interactive mode, wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset)):
+
+- It "waits in the open session and continues the task on its own after the limit resets", showing `Usage limit reached · limit resets 3:45pm` and `Continuing automatically at 3:45pm · Esc to cancel`.
+- "Automatic continue is on by default in interactive sessions signed in with a claude.ai subscription".
+- If "You exit Claude Code: the wait doesn't restart when you resume the session".
+
+A move ends the process, so it would drop that pending continuation. A move is therefore admitted only when the adapter reports the session idle at the limit prompt: the limit line shows and no wait runs. The documented cases are:
+
+- after `Automatic continue cancelled`;
+- after `Automatic continue stopped after repeated usage-limit hits`;
+- at the usage-limit options menu, which Claude Code opens "whenever automatic continue is off" (same section).
+
+While a wait runs, `account.move` is refused with `move_not_supported` (`reason: "continuation_pending"`). The UI tells the owner that cancelling the wait (Esc) is their choice and drops the continuation. ADE never cancels the wait and never changes `autoContinueAtUsageLimit` itself.
+
+Near a limit Claude may also "keep working briefly to reach a stopping point" on a wrap-up allowance, shown as "Usage limit reached · wrapping up" (same page). That session is not idle until the turn ends.
+
+### 5.3 The admission rule and choosing the target
+
+One rule admits a target, for moves by hand and automatic moves alike. A target T for a session of role R on account S must pass all four checks; the `AccountMoveSkip` reason for each failure is in brackets:
+
+1. T is a live account of the same client and not S. Its home is `ok` (`home`) and its sign-in is not `signed_out` or `expired` (`signed_out`).
+2. R has no departure from T whose window has not reset (`left_on_limit`). Every successful move that carries evidence of a verified limit prompt (5.2), by hand or automatic, records `{role R, account S, until}` in its `done` transaction (5.4). `until` is the latest future `resets_at` of the evidence; when unknown, the departure lasts until a later reading of S shows room.
+3. A reading of T taken now (4.3), within `limit_fresh_ms`, has `verdict: room` (`reading_full`, `reading_unknown`). An empty or partial reading never qualifies (4.2).
+4. T is non-metered (1.4): `kind: subscription`, `overage: none`, and the sign-in the client reports now is the subscription one. ADE checks it with T's environment in the tab's working directory (1.5): Claude Code must report `authMethod: "claude.ai"`, so no `apiKeyHelper`, profile, federation or provider credential from a settings file or the environment has taken over; Codex must report `account.type: "chatgpt"`. Otherwise T is metered (`metered`), and the move is refused (5.1): an automatic move skips it, and a move by hand gets `metered_target`. After S4 a move by hand passes this check with an enforced cap plus `confirm_spend`.
+
+An automatic move takes candidates only from the project's allowed list (3.4), in its order, never the client default or any other account. The first candidate that passes is the target. If none passes, no move starts and the session stays as the client left it. The core then stores an `AccountMoveBlocked` record and publishes `account.move.blocked` (6.3) with the evidence and every skipped candidate with its reason. The record has no target account. The UI lists it with the items waiting for the owner («Ждёт вас») until the tab's session ends or a later move of that role succeeds.
+
+A move by hand checks the owner's target against the same four checks. A failing check is refused with `no_move_target`, whose `skipped` holds that one target and its reason. The exception is a metered target, which gets `metered_target` (5.1).
+
+### 5.4 Steps and rollback
+
+Admission records the move row (`AccountMove`) under the per-role lock, with:
+
+- its trigger and evidence. A move by hand from a session at a verified limit prompt stores that evidence; one without a limit prompt stores `evidence: null` and writes no departure.
+- source and target;
+- the tab's current generation;
+- the vendor session id the adapter reports for the tab. A move needs that id; a tab without one gets `move_not_supported` (`reason: "no_session_id"`).
+
+Every step runs in the terminal's serial order (core-ipc 4.5.9). While a move runs, a view's `terminal.respawn` for the tab is refused with `conflict` (`details.state: "moving"`). A `terminal.close` still wins: the move ends `failed` with `interrupted` and starts nothing.
+
+| State | Step |
+| --- | --- |
+| `waiting_turn_end` | Wait until the adapter reports the end of the current turn, at most `move_turn_wait_ms` (config, default 600,000). A Claude session idle at the limit prompt (5.2) has already ended its turn, so this state passes at once. Timeout: `failed` with `timeout` (`what: "turn_end"`); nothing changed and the old binding stays. |
+| `stopping` | The adapter's orderly exit for the client (ADE-15). If the process still runs after the grace, the core runs steps 1 to 3 of the close procedure of core-ipc 4.5.9, as 4.5.10 does after a root exit; it does not call `terminal.close`, which would mark the tab `closed`, and `terminal.respawn` refuses closed tabs. One transaction then ends the generation (`reason: exited`) with 4.5.10's survivor evidence and marks the tab `exited`, never `closed`. If the stop timed out (`Wedged`), the old process may still write the session, so the move ends `failed` with `timeout` (`what: "stop"`). The tab stays `exited` with the old binding, and nothing is started. |
+| `preparing` | Carry the session's history into the target home (5.5) and record what was carried: the path, the byte length and the SHA-256 of the carried transcript. Re-run the admission rule of 5.3 with a reading of T if the last one is older than `limit_fresh_ms`; if any check fails now, roll back. |
+| `starting` | The move itself starts generation n+1 in the same tab, in the order of core-ipc 4.5.11: queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record. It uses T's environment (3.2) and the adapter's resume command for the same vendor session id. |
+| `verifying` | The adapter confirms three things. First, the same vendor session id (ADE-15's identity check). Second, the transcript the resumed generation actually uses: the adapter reports the `transcript_path` that Claude Code passes to the generation's `SessionStart` hook (source `resume`); `transcript_path` is a common hook input field, "Path to conversation JSON" ([hooks, common input fields](https://code.claude.com/docs/en/hooks#common-input-fields)). Its canonical path must equal the canonical path of the file ADE carried into the target home. `claude --resume <session-id>` looks first in "The current project directory and its git worktrees" ([sessions, resume by session ID or name](https://code.claude.com/docs/en/sessions)), so a same-id transcript of a worktree's project could win over the carried copy. Third, that file still begins with the carried bytes (the same length prefix and SHA-256). Any mismatch rolls back. |
+| `done` | One transaction: the tab's binding for the client, R's saved account (3.4), and the departure record (5.3) when the move carries evidence. `outcome: moved`, `lost` empty. |
+| `rolling_back` | Entered from `preparing`, `starting` or `verifying` on any failure. End the target generation if one started (as in `stopping`). Then start a generation with S's environment and the same session id, and verify it the same way against the source home's transcript. Success: `failed` with `outcome: rolled_back` and `lost` naming what the restart could not bring back: `pending_continuation` if the adapter saw a scheduled continuation when the move began (5.2 admits none, so this marks a defect), and `prompt_input` if text was typed and not sent. Failure: `failed` with `outcome: old_lost` and the same `lost`; the tab stays `exited` with the old binding, and «Ждёт вас» names it. A rollback is never reported as success. |
+
+The binding changes only in the `done` transaction, so a crash at any step leaves the old binding. At start-up a move left running ends `failed` with `interrupted` (the core's crash ended every terminal anyway, core-ipc 1.6). Its tab is `lost` with the old binding, and history it carried stays where it is; the prefix rule of 5.5 makes that harmless. The S10-g card tests rollback and a crash in each state.
+
+### 5.5 History per client: what a move carries, and the sharing research
+
+A move needs the session's history to be findable from the target home. Until a sharing scheme is qualified per client (research card S10-i), a move carries only the one session it resumes, copied into the place where the target home's client looks for it, never the account's whole history. The first S10 cards carry Claude transcripts only (5.1):
+
+| Client | Where history lives | What the vendor documents for using it from elsewhere | Carry in S10 | Sharing to qualify (S10-i) |
+| --- | --- | --- | --- | --- |
+| `claude_code` | `<home>/projects/<project>/<session-id>.jsonl`, `<project>` derived from the working directory ([sessions, where transcripts are stored](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored)) | "Move the session file. Persist `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl` ... and restore it inside any directory under `~/.claude/projects/`" ([Agent SDK sessions, resume across hosts](https://code.claude.com/docs/en/agent-sdk/sessions)); `claude --resume <session-id>` searches "The current project directory and its git worktrees" then "Every other project on this machine", and "a hand-copied duplicate makes Claude Code report not-found" ([sessions](https://code.claude.com/docs/en/sessions)); `claude --resume <transcript-path>` "Resumes the session stored in the `.jsonl` transcript file at that absolute path" (same page), with no statement of where the continued session is written | Copy the transcript to the same relative path under the target home. A file already there is replaced only if it is a byte prefix of the source (the same session's earlier state, from an earlier move back and forth); anything else stops the move with `move_not_supported` (`reason: "history_conflict"`), because two different files with one id make the lookup fail. The carried length and SHA-256 are checked in `verifying` (5.4) | One transcript store all Claude homes point to (for example `projects/` as a link to an ADE folder). Not documented by Anthropic; auto memory lives under the same `projects/<project>/memory/` ([sessions](https://code.claude.com/docs/en/sessions#name-the-project-directory-yourself)) and would be shared too. Also qualify `--resume <transcript-path>`: whether it appends to the old home's file, which would make a carry unnecessary |
+| `codex` | Rollouts under `$CODEX_HOME/sessions` (`SESSIONS_SUBDIR`, [rollout lib.rs at rust-v0.175.0](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/rollout/src/lib.rs)); lookup by id prefers the SQLite state database, then falls back to searching rollout file names ("Prefer DB lookup, then fall back to rollout file search", [list.rs](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/rollout/src/list.rs)); `codex resume [SESSION_ID]` ([developer commands](https://learn.chatgpt.com/docs/developer-commands)) | `CODEX_SQLITE_HOME` "Sets where SQLite-backed state is stored" ([environment variables](https://learn.chatgpt.com/docs/config-file/environment-variables)); nothing on sharing sessions between homes | None: Codex moves wait for S10-i. Lookup goes to the database first, so a row a target home already has for the thread, from an earlier carry, can win over a newly carried file. One such path is in `recorder.rs` at the same tag: a vendor thread revert gives the same thread a new rollout file. S10-i must deliver a source-checked rule for rollout lookup. The lead then decides how a carry fits the single-copy rule (A2) before any Codex carry is built | Keep each history once and point every home at it: one `CODEX_SQLITE_HOME` for all Codex homes, so the database row points at the rollout in the first home. Not documented as supported; the experiment must show that `codex resume` in home B finds and continues home A's rollout and that nothing else in the shared database (thread names, memories) misbehaves |
+| `qwen_code` | Session records in the runtime directory, `QWEN_HOME` unless `QWEN_RUNTIME_DIR` is set ([settings.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/settings.md)) | `QWEN_RUNTIME_DIR` "Overrides the runtime output directory (session records, logs, todos)" (same page) | None: Qwen moves wait for S10-i (5.1). ADE-created Qwen homes all get one `QWEN_RUNTIME_DIR` (`<data>/accounts/qwen_code-runtime/`) from the start, so that a later move between them can carry nothing. A move to or from an adopted plain home stays `move_not_supported` (`reason: "plain_home"`) until S10-i qualifies it | That `/resume` with another `QWEN_HOME` and the shared runtime directory continues the session; then the same for adopted homes by setting their `QWEN_RUNTIME_DIR`, which changes where a plain `qwen` writes, so only with the owner's consent |
+| `antigravity` | Conversation databases under the CLI's folder, scoped to the working directory ([conversations](https://antigravity.google/docs/cli/conversations)) | none | no move (1.2) | none until a second account is possible |
+
+## 6. Wire additions
+
+### 6.1 Feature and where things live
+
+The accounts operations, events and error codes form the protocol-1 feature `accounts` (core-ipc 2.7): a core sends them only on a connection whose `hello.features` named `accounts`. Following the lead's schema rule for this card, the value types, event data and operation `*_args` and `*_result` definitions are in `common.schema.json`, in one block at the end of `$defs`, every name starting with `Account` or `account_`. The request and response wrappers, the conformance examples and the Rust types come with the S10 core card (S10-a), in a new family file `accounts.schema.json` with `accounts.valid.json` and `accounts.invalid.json`; that card names `crates/ade-core/tests/conformance.rs` and `crates/ade-core/src/wire/requests.rs` as files it changes. The one change to an existing definition is the optional `Terminal.accounts` (3.3), which a core without the feature never sends.
+
+### 6.2 Operations
+
+Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow core-ipc's syntax; definitions are `account_<name with . as _>_args` and `_result`.
+
+| Operation | Class | Target | Idempotency | Section |
+| --- | --- | --- | --- | --- |
+| `account.detect` | read | none | none needed | 2.1, 2.2 |
+| `account.list` | read | none | none needed | 1.3 |
+| `account.register` | write | none | `op_id` | 2.3 |
+| `account.create` | write | none | `op_id` | 2.4 |
+| `account.update` | write | account | by value | 1.3, 1.4, 2.5 |
+| `account.set_default` | write | account | by value | 1.6 |
+| `account.remove` | write | account | `op_id` | 2.6 |
+| `account.check_sign_in` | write (stores the result) | account | by value | 1.5 |
+| `account.sign_in` | write | account | `op_id` | 1.8 |
+| `account.read_limits` | write (stores the reading) | account | by value | 4.3 |
+| `account.resolve` | read | project or none | none needed | 3.1 |
+| `account.project.get` | read | project | none needed | 3.4 |
+| `account.project.set` | write | project | by value | 3.4 |
+| `account.move` | write | terminal | `op_id` | 5.1, 5.4 |
+| `account.move.get` | read | move | none needed | 5.4 |
+
+`account.move` returns at admission with the move in `waiting_turn_end`; progress comes as `account.move.updated` events and `account.move.get`. Its `op_id` receipt is the admission; the move's own outcome is in the move record, which outlives the receipt (section 7).
+
+### 6.3 Events
+
+Topic `accounts` (`AccountTopic`), added to `events.subscribe`'s topics by S10-a.
+
+| Event | `data` def | When |
+| --- | --- | --- |
+| `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change |
+| `account.removed` | `account_removed_data` | remove |
+| `account.project.updated` | `account_project_data` | project settings set or changed by a removal |
+| `account.move.updated` | `account_move_data` | every state change of a move |
+| `account.move.blocked` | `account_move_blocked_data` | an automatic move found no target (5.3); no move exists, so there is no target account and no `AccountMove` |
+
+A tab whose bindings change publishes `terminal.updated` as usual.
+
+### 6.4 Errors
+
+`AccountErrorCode` lists the codes the feature adds; core-ipc's codes keep their meaning (`not_found`, `already_exists`, `conflict`, `invalid_argument`, `timeout`, the path codes). Details, which S10-a adds to `DetailsByCode`:
+
+| Code | Retryable | Meaning; `details` |
+| --- | --- | --- |
+| `no_account` | no | No rule of 3.1 names an account. `client`. |
+| `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `signed_out`, `expired`, `client_not_installed`. |
+| `home_not_a_directory` | no | `path`. |
+| `home_taken` | no | A live account of another client has this home (2.3). `account_id`. |
+| `client_not_installed` | no | `client`. |
+| `single_account_client` | no | A second Antigravity account. `account_id` of the existing one. |
+| `move_in_progress` | yes | `move_id`. |
+| `no_move_target` | yes | The owner's target fails the admission rule (5.3). `skipped`: the one `AccountMoveSkip`. |
+| `metered_target` | no | The target is metered or its overage is unknown (5.1, 5.3). `account_id`, `missing`: a list of `enforced_cap` (always before S4; after S4 when the project has no cap for the account) and `confirm_spend`. |
+| `move_not_supported` | no | `reason`: `single_account`, `client_not_yet` (Codex and Qwen before S10-i, 5.1), `continuation_pending` (5.2), `no_session_id`, `no_resume`, `history_conflict`, `plain_home` (5.5, Qwen). |
+| `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
+
+New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4).
+
+## 7. Store additions (schema version 3, for S10-a)
+
+```sql
+CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  client TEXT NOT NULL CHECK (client IN ('claude_code','codex','qwen_code','antigravity')),
+  label TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('subscription','api_key','prepaid')),
+  overage TEXT NOT NULL DEFAULT 'unknown' CHECK (overage IN ('none','possible','unknown')),
+  home_path TEXT NOT NULL,              -- display path
+  home_canonical TEXT NOT NULL,
+  home_file_id TEXT NOT NULL,           -- Paths::file_id, text form
+  home_location TEXT NOT NULL CHECK (home_location IN ('client_default','ade','elsewhere')),
+  home_origin TEXT NOT NULL CHECK (home_origin IN ('adopted','created')),
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0,1)),
+  projection TEXT NOT NULL CHECK (projection IN ('ade','external','none')),
+  sole_writer_confirmed_at INTEGER,     -- when the owner confirmed no other writer (2.5); NULL for created homes
+  sign_in TEXT NOT NULL,                -- JSON AccountSignIn; holds no secret
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  removed_at INTEGER                    -- soft delete; the folder is never touched
+) STRICT;
+CREATE UNIQUE INDEX accounts_live_home ON accounts(client, home_canonical) WHERE removed_at IS NULL;
+CREATE UNIQUE INDEX accounts_one_default ON accounts(client) WHERE is_default = 1 AND removed_at IS NULL;
+CREATE TABLE account_readings (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  reading TEXT NOT NULL,                -- JSON AccountLimitReading, the latest only
+  read_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE project_account_settings (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  auto_move INTEGER NOT NULL DEFAULT 0 CHECK (auto_move IN (0,1))   -- stays 0 until S4 (3.4)
+) STRICT;
+CREATE TABLE project_accounts (
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  position INTEGER NOT NULL,
+  spend_cap TEXT,                       -- JSON AccountSpendCap or NULL
+  PRIMARY KEY (project_id, account_id)
+) STRICT;
+CREATE TABLE terminal_accounts (        -- a tab's bindings (3.3) for its current generation
+  terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
+  client TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  resolved_by TEXT NOT NULL CHECK (resolved_by IN ('explicit','role','project','client_default')),
+  PRIMARY KEY (terminal_id, client)
+) STRICT;
+CREATE TABLE role_accounts (            -- S2 adds the foreign key to its roles table
+  role_id TEXT NOT NULL,
+  client TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  PRIMARY KEY (role_id, client)
+) STRICT;
+CREATE TABLE account_moves (
+  move_id TEXT PRIMARY KEY,
+  op_id TEXT REFERENCES operations(op_id) ON DELETE SET NULL,
+  terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
+  role_key TEXT NOT NULL,               -- role id, or the terminal id for a tab without a role
+  generation INTEGER NOT NULL,          -- the tab's generation at admission
+  client TEXT NOT NULL,
+  from_account_id TEXT NOT NULL REFERENCES accounts(id),
+  to_account_id TEXT NOT NULL REFERENCES accounts(id),
+  trigger TEXT NOT NULL CHECK (trigger IN ('manual','limit_prompt')),
+  evidence TEXT,                        -- JSON AccountMoveEvidence
+  vendor_session_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  outcome TEXT CHECK (outcome IN ('moved','rolled_back','old_lost')),
+  lost TEXT NOT NULL DEFAULT '[]',      -- JSON list: pending_continuation, prompt_input (5.4)
+  carried TEXT,                         -- JSON: path, byte length and SHA-256 of each file copied (5.5), checked in verifying
+  failure TEXT,                         -- JSON Error
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  finished_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX account_moves_one_per_role ON account_moves(role_key) WHERE finished_at IS NULL;
+CREATE TABLE account_departures (       -- never back before the window resets (5.3)
+  role_key TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  until INTEGER,                        -- NULL: until a later reading shows room
+  PRIMARY KEY (role_key, account_id)
+) STRICT;
+CREATE TABLE account_move_blocks (      -- an automatic move with no target (5.3); no target account
+  block_id TEXT PRIMARY KEY,
+  terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
+  role_key TEXT NOT NULL,
+  client TEXT NOT NULL,
+  from_account_id TEXT NOT NULL REFERENCES accounts(id),
+  evidence TEXT NOT NULL,               -- JSON AccountMoveEvidence
+  skipped TEXT NOT NULL,                -- JSON list of AccountMoveSkip
+  created_at INTEGER NOT NULL,
+  cleared_at INTEGER                    -- the session ended or a later move of the role succeeded
+) STRICT;
+PRAGMA user_version = 3;
+```
+
+The partial unique indexes enforce "one live account per home" (1.3), "at most one default per client" (1.6) and "one move per role" (5.1) in the store itself. Retention follows the terminal (core-ipc 6.6). Moves are deleted 90 days after they finish, and blocked-move rows 90 days after `cleared_at`; a row still running or uncleared is kept. When core-ipc 6.6 deletes a closed terminal 90 days after closing, its move and blocked-move rows go with it (`ON DELETE CASCADE`), so the terminal purge never waits on them. A blocked-move row is also cleared, with `cleared_at` set, when its terminal closes. Migration from schema 2 follows core-ipc 6.4 (backup, one transaction). New `config.toml` keys: `limit_room_percent` (90), `limit_fresh_ms` (300,000), `reading_min_interval_ms` (60,000), `move_turn_wait_ms` (600,000), `vendor_command_timeout_ms` (15,000).
+
+## 8. The S10 task list after this contract
+
+Kind is the card kind (critical, implementation, routine, research, design). Size is an estimate: S up to about 300 changed lines, M about 300 to 800, L about 800 to 1,500; a research card's size is its effort. The order lets the owner see their accounts and start Claude in a project after the first three cards and ADE-15's Claude adapter; everything after that adds clients, limits and moves.
+
+| # | Card | Kind, size | Needs | Delivers |
+| --- | --- | --- | --- | --- |
+| S10-a | Core accounts registry: store schema 3 (section 7), detection (2.1, 2.2), `account.detect`, `list`, `register`, `create`, `update`, `set_default`, `remove`, `resolve`, with the overage and handover rules of 1.4 and 2.5; the `accounts` feature, topic and events, `account.move.blocked` included; `accounts.schema.json` request and response wrappers with valid and invalid examples, Rust wire types, and the conformance test's counts (names `conformance.rs` and `wire/requests.rs`) | implementation, L | this contract | accounts in the core, visible through the protocol |
+| S10-b | Claude accounts: the launch environment of 3.2 and 1.7 in `terminal.create`, shell-tab bindings (3.3, `Terminal.accounts`, the respawn field), `account.check_sign_in` with `claude auth status`, `account.sign_in` tab with `claude auth login` only (never `--console`, 1.8), `owner_setup` for API-key and Console accounts | implementation, M | S10-a | a Claude account the owner can sign in and launch |
+| S10-c | Accounts screen in the UI: per client with default, sign-in state, found homes to register, create, make default, remove; the plain-word texts of 1.4 (overage `none`), 1.8 (Claude Console risk) and 2.5 (other writer, `confirm_sole_writer`); vendor setup steps for API-key accounts and for a first Antigravity home; the account shown on the project page's start and on each tab; demo data first, then the core | implementation, M | S10-a (demo data can start in parallel) | **the owner sees the accounts; with ADE-15's Claude adapter, starts Claude in a project on the shown account** |
+| S10-d | Codex accounts, no moves: `CODEX_HOME` homes, the app-server probe with its bounded writable stdin (1.5) for `account/read` and `account/rateLimits/read`, `codex login` tab | implementation, M | S10-b | second client |
+| S10-e | Limit readers and the room verdict (4.1-4.3): Claude status line from the adapter and the pinned `/usage` parser, the reading store, `account.read_limits`, events; S4's «Лимиты» reads from it | implementation, M | S10-a, ADE-15 status-line hook | readings per account |
+| S10-f | Project accounts and role bindings: `account.project.get` and `set`, the full order of 3.1, the project settings UI (allowed list, order, caps stored for S4, `auto_move` shown off and refused until S4) | implementation, M | S10-a; S2 roles for rule 2 | project-preferred accounts |
+| S10-g | Claude move by hand: only from a session idle at the limit prompt (5.2), the one admission rule of 5.3 with non-metered targets only (metered targets off until S4, 5.1), departures for any move with evidence, the 5.4 states without `terminal.close`, the transcript carry with its path, length and SHA-256 check against the `transcript_path` of the resumed generation's `SessionStart` hook (5.4, 5.5), rollback that reports `lost`, `account.move` and `move.get`, the tab action; tests for rollback and a crash in each state | implementation, L | S10-b, S10-e, ADE-15 resume, identity and limit-prompt states | moving a Claude session by hand |
+| S10-h | After S4: automatic moves on a verified limit prompt (5.2 per client, targets from the allowed list only, non-metered only, `account.move.blocked`, the per-project switch), and moves by hand onto metered targets with the enforced cap and `confirm_spend` (5.1) | implementation, M | **S4 spend-cap enforcement**, S10-f, S10-g | moving by itself; off until S4 |
+| S10-i | Research: history sharing and lookup per client (5.5): Claude shared transcript store and `--resume <path>`; Codex rollout lookup with a source-checked rule (database row against carried file, including the thread-revert path of the 5.5 table) and a shared `CODEX_SQLITE_HOME`; Qwen shared `QWEN_RUNTIME_DIR`; experiments with real clients on the test machine, never the workstation | research, S | S10-g | the rules Codex and Qwen moves need; which clients can drop the carry |
+| S10-j | Qwen accounts, no moves: `QWEN_HOME` homes, the shared runtime directory, presence sign-in (1.5), `/auth` tab, the 402 quota reading | implementation, S-M | S10-b, ADE-15 Qwen adapter | third client |
+| S10-k | Antigravity account: register the single plain home only (`home_fixed` for create), qualify `agy usage` exit codes and JSON on the test machine before mapping failures (1.5), the reading, `overage` evidence from `useG1Credits`; no API key held (1.7) | implementation, S | S10-b, ADE-15 Antigravity adapter | fourth client |
+| S10-l | Install a missing client (`docs/product.md` item 14): offer and run each vendor's own installer, per user, with the vendor's checks only (decision 45), then detection again | implementation, M | S10-a | the install flow on a machine with no agent |
+| S10-m | Research: vendor distribution and credential stores per OS: install channels, keyring behaviour with several homes on Linux, Windows and macOS for each client, and whether Antigravity can keep two sign-ins apart | research, S | none | inputs for S10-l, S10-k and S9 |
+| S10-n | Adopt or leave another generator (2.5) together with S11's import: the Rulesync source taken as ADE's input after the owner's handover confirmation, or the home left `external` | implementation, S | S10-c, S11 contract | no home written twice |
+| S10-o | Codex and Qwen moves by hand: the rules S10-i qualifies, the carry or shared store it picks, the lead's decision on the single-copy rule for Codex (A2) | implementation, M | S10-i, S10-d, S10-j, S10-g | moving Codex and Qwen sessions |
+
+Automatic moves (S10-h) wait for S4's spend-cap enforcement, because a move onto a metered account must not spend past a plan without a cap ADE can enforce (5.1). Count: this critical card, thirteen implementation cards, two research cards.
+
+## 9. Open items and departures
+
+| # | Item | Status |
+| --- | --- | --- |
+| A1 | Spend past a plan without an enforceable cap. | Settled by the lead: moves onto metered or unknown-overage accounts are off, by hand and automatic, until S4 enforces a project cap; after that a move by hand needs both the cap and the per-move confirmation, and automatic moves stay on non-metered targets. Non-metered needs `subscription`, the owner's `overage: none` and the client's subscription sign-in at move time (1.4, 5.1, 5.3). |
+| A2 | A move carries one session file (5.5), while each Codex history is meant to exist once and not as a copy per home. | Settled by the lead for now: the first cards carry Claude transcripts only; Codex moves wait for S10-i and the lead's decision on the single-copy rule (S10-o). |
+| A3 | Claude Team and Enterprise accounts get no `rate_limits` in the status line, so they read `unknown` and are never move targets unless the `/usage` parser (S10-e) reads them. | Accept; the UI says why. |
+| A4 | Antigravity stays at one account per OS user (1.2), registered on the plain home only (2.4). | Revisit when Google documents a home or keyring separation (S10-m). |
+| A5 | `limit_room_percent` 90 and `limit_fresh_ms` 5 minutes are starting values, not measurements. | Config keys; S10-g and S10-h tune them with real sessions. |
+| A6 | platform 6.2 plans ADE-held API keys for some accounts (`${VAR}` references filled at launch). | Settled by the lead: ADE holds no API key for any client; that platform 6.2 case is unused by S10 (1.7). platform.md is not changed in this card. |
+| A7 | Two rules stated on purpose: moves never fall through the launch order (3.1); the default home launches with the variable removed rather than exported (3.2), since setting `CLAUDE_CONFIG_DIR` to `~/.claude` is a different account for Claude Code. | The lead confirms. |
+| A8 | The Codex probe needs a writable stdin (1.5). | Uses `PipedStdio { stdin: true }`, which platform 1.5 already offers (platform.md line 519); the exception is to this contract's own probe rule, so platform.md needs no amendment. |
+
+## 10. Sources read on 2026-12-09
+
+Read from the vendors' current pages (Markdown versions where the site offers them) and from source at the release tagged that day or the day before.
+
+- Claude Code (pages current on 2026-12-09; installed CLI 2.1.340): [env-vars](https://code.claude.com/docs/en/env-vars), [authentication](https://code.claude.com/docs/en/authentication) (multiple accounts, credential management, `auth status --text`, precedence), [claude-directory](https://code.claude.com/docs/en/claude-directory) (`.claude.json` placement), [settings](https://code.claude.com/docs/en/settings) (Windows path, lists merge), [cli-reference](https://code.claude.com/docs/en/cli-reference) (`auth login`, `auth status` JSON, `--settings`, `--resume`), [statusline](https://code.claude.com/docs/en/statusline) (`rate_limits`), [costs](https://code.claude.com/docs/en/costs) (`/usage`, usage credits), [commands](https://code.claude.com/docs/en/commands), [interactive-mode](https://code.claude.com/docs/en/interactive-mode) (usage-limit wait and wrap-up), [hooks](https://code.claude.com/docs/en/hooks) (`StopFailure`, quota notifications), [sessions](https://code.claude.com/docs/en/sessions) (transcript location, resume lookup), [Agent SDK sessions](https://code.claude.com/docs/en/agent-sdk/sessions) (moving a session file), [Agent SDK TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript) (`SDKRateLimitEvent`, `/usage` as a prompt).
+- Codex (docs at learn.chatgpt.com, source at `rust-v0.175.0`, published 2026-12-09 01:53 UTC; installed CLI 0.175.0, whose `--help` marks `app-server` experimental): [environment variables](https://learn.chatgpt.com/docs/config-file/environment-variables), [authentication](https://learn.chatgpt.com/docs/auth), [advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced) (state locations), [app-server](https://learn.chatgpt.com/docs/app-server) (`account/read`, `account/rateLimits/read`, `usageLimitExceeded`), [developer commands](https://learn.chatgpt.com/docs/developer-commands) (`codex resume`); source [login/src/auth/storage.rs](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/login/src/auth/storage.rs), [rollout/src/lib.rs](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/rollout/src/lib.rs), [rollout/src/list.rs](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/rollout/src/list.rs), [protocol/src/error.rs](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/protocol/src/error.rs).
+- Qwen Code (tag `v0.29.7`, published 2026-12-08 16:49 UTC; installed CLI 0.29.7): [settings.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/settings.md) (`QWEN_HOME`, `QWEN_RUNTIME_DIR`, `general.chatRecording`), [auth.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md), [commands.md](https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/features/commands.md), [config/storage.ts](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/config/storage.ts), [qwen/subscription-errors.ts](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/qwen/subscription-errors.ts), [utils/subscription-quota.ts](https://github.com/QwenLM/qwen-code/blob/v0.29.7/packages/core/src/utils/subscription-quota.ts).
+- Antigravity CLI (pages current on 2026-12-09, Markdown versions; installed CLI 1.5.27): [CLI settings and tips](https://antigravity.google/docs/cli/using), [CLI reference](https://antigravity.google/docs/cli/reference), [/usage](https://antigravity.google/docs/cli/commands/usage), [CLI AI credits](https://antigravity.google/docs/cli/credits), [conversations](https://antigravity.google/docs/cli/conversations), [headless](https://antigravity.google/docs/cli/headless), [troubleshooting](https://antigravity.google/docs/cli/troubleshooting), [install and authenticate](https://antigravity.google/docs/install), [Google Workspace accounts](https://antigravity.google/docs/workspace).
+- Rulesync (tag `v45.0.0`, published 2026-12-09 01:39 UTC): [global mode](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/guide/global-mode.md), [CLI commands](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/reference/cli-commands.md) (tool home overrides).
+- Read later the same day:
+  - Claude Code: [authentication](https://code.claude.com/docs/en/authentication), the sections "Sign in without an API key", "Authentication precedence" (`apiKeyHelper`, `ANTHROPIC_PROFILE`, profiles and federation) and credential management.
+  - Claude Code: [interactive mode](https://code.claude.com/docs/en/interactive-mode), the sections "Wait for a usage limit to reset", "Cancel the wait" and "Turn automatic continue off".
+  - Claude Code: [cli-reference](https://code.claude.com/docs/en/cli-reference), the `auth login` flags.
+  - Codex: [app-server](https://learn.chatgpt.com/docs/app-server), "Initialization", the stdio transport and `account/rateLimits/read` credits; [pricing](https://learn.chatgpt.com/docs/pricing), credits.
+  - OpenAI Help Center: [using credits for flexible usage in ChatGPT personal plans](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans), marked "Updated: yesterday" when read.
+  - Rulesync `v45.0.0`: [global mode](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/guide/global-mode.md), "Keeping hand-written content in root rule files"; [CLI commands](https://github.com/dyoshikawa/rulesync/blob/v45.0.0/docs/reference/cli-commands.md), `--output-roots` and "Tool home overrides win over the output root in global scope".
+  - ADE: `docs/contracts/platform.md` 1.5 (`spawn_piped`, `PipedStdio` at lines 518-519, `ProcessTree::stop`) and `docs/contracts/core-ipc.md` 4.5.9 to 4.5.11.
+- ADE's own: `docs/contracts/core-ipc.md`, `docs/contracts/platform.md` (4.2, 5.3, 6.2).

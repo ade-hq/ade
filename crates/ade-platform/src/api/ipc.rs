@@ -1,0 +1,120 @@
+//! The local IPC endpoint (contract section 2).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::BoxFuture;
+use crate::api::lifetime::InstanceGuard;
+use crate::error::PlatformError;
+
+/// How long `LocalIpc::bind` may block (2.2).
+pub const BIND_BOUND: Duration = Duration::from_secs(2);
+/// How long the Windows server waits for a client's preamble (2.4).
+pub const HANDSHAKE_BOUND: Duration = Duration::from_secs(2);
+/// The Windows preamble: "ADE" and a version byte (2.4).
+pub const PREAMBLE: [u8; 4] = [0x41, 0x44, 0x45, 0x01];
+
+/// The lock, the endpoint and the runtime directory: one answer for every party (2.1).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Rendezvous {
+    pub runtime_dir: PathBuf,
+    pub lock: PathBuf,
+    pub endpoint: EndpointAddress,
+}
+
+pub trait LocalIpc: Send + Sync {
+    fn address(&self) -> Result<EndpointAddress, PlatformError>;
+    /// Core side. Needs the instance guard (3.1). Blocking, bounded by 2 s.
+    fn bind(&self, guard: &InstanceGuard) -> Result<Box<dyn IpcListener>, PlatformError>;
+    /// Client side (the desktop bridge, later the CLI). Retries a missing or busy endpoint with backoff
+    /// until `timeout`, then checks the server (2.4).
+    fn connect(&self, timeout: Duration) -> BoxFuture<'_, Result<IpcConnection, PlatformError>>;
+}
+
+pub trait IpcListener: Send {
+    /// The next connection whose peer passed the check of 2.4. Err(PeerRejected) concerns that one
+    /// connection and the listener stays usable; any other error is fatal for the listener.
+    fn accept(&mut self) -> BoxFuture<'_, Result<IpcConnection, PlatformError>>;
+}
+
+pub struct IpcConnection {
+    pub stream: Box<dyn IpcStream>,
+    pub peer: PeerIdentity,
+}
+
+pub trait IpcStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> IpcStream for T {}
+
+#[non_exhaustive]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PeerIdentity {
+    /// Already checked equal to `ProcessSupervisor::current_user()`; exposed so the core can show and
+    /// compare it without an OS call of its own.
+    pub user: UserId,
+    /// Linux and Windows: always. macOS: when LOCAL_PEERPID answers. For display and audit only.
+    pub pid: Option<u32>,
+}
+
+impl PeerIdentity {
+    /// Only this crate's endpoints make one, after the check of 2.4.
+    pub(crate) fn new(user: UserId, pid: Option<u32>) -> Self {
+        PeerIdentity { user, pid }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum UserId {
+    Uid(u32),
+    Sid(String),
+}
+
+/// Serialized in the instance record (3.1) as `{"kind":"unix_socket","address":"<path>"}` or
+/// `{"kind":"named_pipe","address":"<name>"}`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "address", rename_all = "snake_case")]
+pub enum EndpointAddress {
+    UnixSocket(PathBuf),
+    NamedPipe(String),
+}
+
+impl EndpointAddress {
+    /// The address as a raw start's exit-3 line carries it (core-ipc.md 2.1): the socket path or the
+    /// pipe name, as a plain string. The instance record keeps the tagged serde form above.
+    pub fn raw(&self) -> String {
+        match self {
+            EndpointAddress::UnixSocket(path) => path.to_string_lossy().into_owned(),
+            EndpointAddress::NamedPipe(name) => name.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PeerRejection {
+    OtherUser,
+    Remote,
+    NoCredentials,
+    HandshakeTimeout,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_json() {
+        let unix = EndpointAddress::UnixSocket(PathBuf::from("/run/user/1000/ade/core.sock"));
+        assert_eq!(
+            serde_json::to_string(&unix).unwrap(),
+            r#"{"kind":"unix_socket","address":"/run/user/1000/ade/core.sock"}"#
+        );
+        let pipe = EndpointAddress::NamedPipe(r"\\.\pipe\ade-core-S-1-5-21-1".into());
+        let json = serde_json::to_string(&pipe).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EndpointAddress>(&json).unwrap(),
+            pipe
+        );
+    }
+}

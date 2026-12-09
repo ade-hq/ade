@@ -1,0 +1,309 @@
+//! Durable admission, replay, and retention (core IPC §2.8, §6.6).
+
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use uuid::Variant;
+
+use super::entities::{
+    apply_changes, enum_text, from_json, from_text, optional_enum_text, optional_json,
+    optional_text, read_many, read_one, to_json, to_optional_json,
+};
+use super::{
+    Admission, Change, Completion, Millis, OperationLookup, OperationProgress, OperationRecord,
+    OperationRequest, OperationTarget, Retention, Store, StoreError, Uuid,
+};
+
+const DAY: Millis = 86_400_000;
+const RECEIPT_LIFETIME: Millis = 30 * DAY;
+const TERMINAL_LIFETIME: Millis = 90 * DAY;
+
+impl Store {
+    /// Find an operation receipt without resolving the live target (§2.6,
+    /// §2.8). The dispatcher authorizes against the stored scope.
+    pub fn operation(&self, op_id: Uuid, now: Millis) -> Result<OperationLookup, StoreError> {
+        lookup(&self.connection, op_id, now)
+    }
+
+    /// List running operations and finished operations with possible
+    /// survivors, even when a receipt has expired (§4.4.8, §4.6, §6.6).
+    pub fn operations_for_recovery(&self) -> Result<Vec<OperationRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM operations WHERE state = 'running' OR survivors <> 'none'
+             ORDER BY created_at, op_id",
+            [],
+            operation,
+        )
+    }
+
+    /// Admit a running operation and its initial entity changes, or return
+    /// the existing receipt decision. Call after preconditions and before
+    /// performing side effects (§2.8, §4.4.7, §4.5.3).
+    pub fn admit(
+        &mut self,
+        request: &OperationRequest,
+        progress: &OperationProgress,
+        now: Millis,
+        changes: &[Change<'_>],
+    ) -> Result<Admission, StoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match lookup(&transaction, request.op_id, now)? {
+            OperationLookup::Found(receipt) => {
+                return Ok(
+                    if receipt.request.op == request.op
+                        && receipt.request.args_hash == request.args_hash
+                    {
+                        Admission::Replay(receipt)
+                    } else {
+                        Admission::Conflict
+                    },
+                );
+            }
+            OperationLookup::Expired => return Ok(Admission::Expired),
+            OperationLookup::Future => return Ok(Admission::Future),
+            OperationLookup::Missing => {}
+        }
+
+        let target_kind = request.target.as_ref().map(|target| target.kind.as_str());
+        let target_id = request.target.as_ref().map(|target| target.id.as_str());
+        transaction.execute(
+            "INSERT INTO operations (
+                op_id, op, args_hash, target_kind, target_id, scope, principal, state,
+                phase, plan, trees, unit_kind, survivors, core_instance, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+            params![
+                request.op_id.to_string(),
+                request.op,
+                encode_hash(&request.args_hash),
+                target_kind,
+                target_id,
+                to_json(&request.scope)?,
+                to_json(&request.principal)?,
+                progress.phase,
+                to_optional_json(progress.plan.as_ref())?,
+                to_json(&progress.trees)?,
+                optional_enum_text(progress.unit_kind)?,
+                enum_text(progress.survivors)?,
+                request.core_instance,
+                now,
+            ],
+        )?;
+        apply_changes(&transaction, changes)?;
+        transaction.commit()?;
+        Ok(Admission::Admitted)
+    }
+
+    /// Write phase or survivor evidence for a running operation. A completion
+    /// commits the replayable outcome with its last durable entity effects
+    /// (§2.8, §4.4.4, §4.4.5, §4.5, §4.6).
+    pub fn update_operation(
+        &mut self,
+        op_id: Uuid,
+        progress: &OperationProgress,
+        completion: Option<&Completion>,
+        now: Millis,
+        changes: &[Change<'_>],
+    ) -> Result<(), StoreError> {
+        let (state, result, error) = match completion {
+            None => ("running", None, None),
+            Some(Completion::Succeeded(result)) => ("succeeded", Some(to_json(result)?), None),
+            Some(Completion::Failed(error)) if error.admitted => {
+                ("failed", None, Some(to_json(error)?))
+            }
+            Some(Completion::Failed(_)) => {
+                return Err(StoreError::InvalidData(
+                    "an operation receipt must carry an admitted error",
+                ));
+            }
+        };
+        let transaction = self.connection.transaction()?;
+        let updated = transaction.execute(
+            "UPDATE operations SET phase = ?2, plan = ?3, trees = ?4, unit_kind = ?5, survivors = ?6,
+                state = ?7, result = ?8, error = ?9, updated_at = max(updated_at, ?10),
+                finished_at = CASE WHEN ?7 <> 'running' THEN max(updated_at, ?10) END
+             WHERE op_id = ?1 AND state = 'running'",
+            params![
+                op_id.to_string(),
+                progress.phase,
+                to_optional_json(progress.plan.as_ref())?,
+                to_json(&progress.trees)?,
+                optional_enum_text(progress.unit_kind)?,
+                enum_text(progress.survivors)?,
+                state,
+                result,
+                error,
+                now,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::OperationNotRunning(op_id));
+        }
+        apply_changes(&transaction, changes)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Clear a proven-ended Git survivor flag and atomically reconcile its
+    /// entity changes while preserving its receipt (§4.4.8, §4.5.10).
+    /// Returns `OperationNotRunning` for a running receipt and `InvalidData`
+    /// for an unknown ID. A finished receipt with a cleared flag is a no-op.
+    pub fn clear_operation_survivors(
+        &mut self,
+        op_id: Uuid,
+        changes: &[Change<'_>],
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        let key = op_id.to_string();
+        if transaction.execute(
+            "UPDATE operations SET survivors = 'none'
+             WHERE op_id = ?1 AND state <> 'running' AND survivors = 'possible'",
+            [&key],
+        )? != 0
+        {
+            apply_changes(&transaction, changes)?;
+        } else {
+            let running = transaction
+                .query_row(
+                    "SELECT state = 'running' FROM operations WHERE op_id = ?1",
+                    [&key],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?;
+            match running {
+                Some(true) => return Err(StoreError::OperationNotRunning(op_id)),
+                None => return Err(StoreError::InvalidData("operation receipt not found")),
+                Some(false) => {}
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Delete expired receipts and closed terminal history while preserving
+    /// survivor evidence (§2.8, §6.6).
+    pub fn retain(&mut self, now: Millis) -> Result<Retention, StoreError> {
+        let transaction = self.connection.transaction()?;
+        let operations = transaction.execute(
+            "DELETE FROM operations WHERE finished_at <= ?1 AND state <> 'running' AND survivors = 'none'",
+            [now.saturating_sub(RECEIPT_LIFETIME)],
+        )?;
+        let terminals = transaction.execute(
+            "DELETE FROM terminals WHERE state = 'closed' AND closed_at <= ?1 AND NOT EXISTS (
+                SELECT 1 FROM generations WHERE terminal_id = terminals.id AND survivors <> 'none'
+             )",
+            [now.saturating_sub(TERMINAL_LIFETIME)],
+        )?;
+        transaction.commit()?;
+        Ok(Retention {
+            operations,
+            terminals,
+        })
+    }
+}
+
+fn lookup(
+    connection: &Connection,
+    op_id: Uuid,
+    now: Millis,
+) -> Result<OperationLookup, StoreError> {
+    let timestamp = uuid7_time(op_id)?;
+    if let Some(receipt) = read_one(
+        connection,
+        "SELECT * FROM operations WHERE op_id = ?1",
+        [op_id.to_string()],
+        operation,
+    )? {
+        return Ok(
+            if receipt
+                .finished
+                .as_ref()
+                .is_some_and(|(at, _)| *at <= now.saturating_sub(RECEIPT_LIFETIME))
+            {
+                OperationLookup::Expired
+            } else {
+                OperationLookup::Found(Box::new(receipt))
+            },
+        );
+    }
+    Ok(if timestamp < now.saturating_sub(28 * DAY) {
+        OperationLookup::Expired
+    } else if timestamp > now.saturating_add(DAY) {
+        OperationLookup::Future
+    } else {
+        OperationLookup::Missing
+    })
+}
+
+fn operation(row: &Row<'_>) -> Result<OperationRecord, StoreError> {
+    let target = match (row.get("target_kind")?, row.get("target_id")?) {
+        (None, None) => None,
+        (Some(kind), Some(id)) => Some(OperationTarget { kind, id }),
+        _ => return Err(StoreError::InvalidData("incomplete operation target")),
+    };
+    let finished = match row.get_ref("state")?.as_str().unwrap_or_default() {
+        "running" => None,
+        "succeeded" => Some((
+            row.get("finished_at")?,
+            Completion::Succeeded(from_json(row, "result")?),
+        )),
+        "failed" => Some((
+            row.get("finished_at")?,
+            Completion::Failed(from_json(row, "error")?),
+        )),
+        _ => return Err(StoreError::InvalidData("unknown operation state")),
+    };
+    Ok(OperationRecord {
+        request: OperationRequest {
+            op_id: parse_uuid(&row.get::<_, String>("op_id")?)?,
+            op: row.get("op")?,
+            args_hash: decode_hash(&row.get::<_, String>("args_hash")?)?,
+            target,
+            scope: from_json(row, "scope")?,
+            principal: from_json(row, "principal")?,
+            core_instance: row.get("core_instance")?,
+        },
+        progress: OperationProgress {
+            phase: row.get("phase")?,
+            plan: optional_json(row, "plan")?,
+            trees: optional_json(row, "trees")?.unwrap_or_default(),
+            unit_kind: optional_text(row, "unit_kind")?,
+            survivors: from_text(row, "survivors")?,
+        },
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        finished,
+    })
+}
+
+pub(super) fn parse_uuid(value: &str) -> Result<Uuid, StoreError> {
+    Uuid::parse_str(value).map_err(|_| StoreError::InvalidOperationId)
+}
+
+fn uuid7_time(id: Uuid) -> Result<Millis, StoreError> {
+    if id.get_variant() != Variant::RFC4122 || id.get_version_num() != 7 {
+        return Err(StoreError::InvalidOperationId);
+    }
+    Ok((id.as_u128() >> 80) as Millis)
+}
+
+fn encode_hash(hash: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(64);
+    for byte in hash {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+fn decode_hash(text: &str) -> Result<[u8; 32], StoreError> {
+    const ERROR: StoreError = StoreError::InvalidData("invalid stored argument hash");
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(ERROR);
+    }
+    let mut hash = [0; 32];
+    for (index, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).map_err(|_| ERROR)?;
+    }
+    Ok(hash)
+}

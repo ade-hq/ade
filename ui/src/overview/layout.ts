@@ -1,0 +1,194 @@
+// How one project's «Обзор» is arranged on this device: the blocks' order,
+// which are hidden and their sizes (ADE-11 base, lead decision 42). Saved per
+// device and per project under a versioned key; a stored layout drops block
+// ids it no longer knows and gives new blocks their default place. There is
+// no editor yet: the deploy block's «Скрыть» and the «Настройки» switch and
+// «Сбросить расположение» are the only ways in.
+import { createSignal } from "solid-js";
+import {
+  blockIds,
+  blockSpec,
+  gridColumns,
+  isBlockId,
+  overviewBlocks,
+  type BlockId,
+  type Span,
+} from "./blocks";
+
+export interface OverviewLayout {
+  order: readonly BlockId[];
+  hidden: readonly BlockId[];
+  span: Readonly<Partial<Record<BlockId, Span>>>;
+}
+
+export const layoutVersion = 1;
+
+export function layoutKey(projectId: string): string {
+  return `ade.ui.overview.v${String(layoutVersion)}:${projectId}`;
+}
+
+export const defaultLayout: OverviewLayout = {
+  order: overviewBlocks.map((block) => block.id),
+  hidden: [],
+  span: {},
+};
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function clampSpan(id: BlockId, value: unknown): Span | null {
+  const span = record(value);
+  if (!span) return null;
+  const { minSpan } = blockSpec(id);
+  const whole = (raw: unknown, min: number, max: number) =>
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.min(max, Math.max(min, Math.round(raw)))
+      : null;
+  const columns = whole(span.columns, minSpan.columns, gridColumns);
+  const rows = whole(span.rows, minSpan.rows, 4);
+  return columns === null || rows === null ? null : { columns, rows };
+}
+
+/** A stored layout made safe: known ids once each, new ones in their default place. */
+export function normalizeLayout(value: unknown): OverviewLayout {
+  const stored = record(value);
+  if (!stored) return defaultLayout;
+  const listed = Array.isArray(stored.order) ? stored.order : [];
+  const order: BlockId[] = [];
+  for (const id of listed)
+    if (isBlockId(id) && !order.includes(id)) order.push(id);
+  // A block the stored order lacks goes right after its default predecessor.
+  blockIds.forEach((id, index) => {
+    if (order.includes(id)) return;
+    const before = blockIds
+      .slice(0, index)
+      .reverse()
+      .find((prior) => order.includes(prior));
+    order.splice(before ? order.indexOf(before) + 1 : 0, 0, id);
+  });
+  const hidden = (Array.isArray(stored.hidden) ? stored.hidden : []).filter(
+    (id): id is BlockId => isBlockId(id) && blockSpec(id).hideable,
+  );
+  const span: Partial<Record<BlockId, Span>> = {};
+  const spans = record(stored.span) ?? {};
+  for (const [id, raw] of Object.entries(spans)) {
+    if (!isBlockId(id)) continue;
+    const clamped = clampSpan(id, raw);
+    if (clamped) span[id] = clamped;
+  }
+  return { order, hidden: [...new Set(hidden)], span };
+}
+
+const memory = new Map<string, OverviewLayout>();
+
+function readStored(projectId: string): OverviewLayout {
+  try {
+    const raw = localStorage.getItem(layoutKey(projectId));
+    return raw ? normalizeLayout(JSON.parse(raw)) : defaultLayout;
+  } catch {
+    return memory.get(projectId) ?? defaultLayout;
+  }
+}
+
+function writeStored(projectId: string, layout: OverviewLayout | null): void {
+  if (layout) memory.set(projectId, layout);
+  else memory.delete(projectId);
+  try {
+    if (layout)
+      localStorage.setItem(layoutKey(projectId), JSON.stringify(layout));
+    else localStorage.removeItem(layoutKey(projectId));
+  } catch {
+    // Storage is off or full: `memory` keeps the layout for this page.
+  }
+}
+
+// Changes made on this page, so the overview and «Настройки» agree at once.
+const [changed, setChanged] = createSignal<
+  Readonly<Record<string, OverviewLayout>>
+>({});
+
+export function projectLayout(projectId: string): OverviewLayout {
+  return changed()[projectId] ?? readStored(projectId);
+}
+
+function saveLayout(projectId: string, layout: OverviewLayout | null): void {
+  writeStored(projectId, layout);
+  setChanged((all) => ({ ...all, [projectId]: layout ?? defaultLayout }));
+}
+
+export function setBlockHidden(
+  projectId: string,
+  id: BlockId,
+  hidden: boolean,
+): void {
+  const layout = projectLayout(projectId);
+  const others = layout.hidden.filter((block) => block !== id);
+  saveLayout(projectId, {
+    ...layout,
+    hidden: hidden && blockSpec(id).hideable ? [...others, id] : others,
+  });
+}
+
+export function resetLayout(projectId: string): void {
+  saveLayout(projectId, null);
+}
+
+export interface PlacedBlock {
+  id: BlockId;
+  /** Zero-based grid line indexes. */
+  column: number;
+  row: number;
+  columns: number;
+  rows: number;
+}
+
+/**
+ * Where each shown block lands on the twelve-column grid, in layout order:
+ * each block takes the first free place at or after the previous one, as CSS
+ * grid's own placement does, so the default looks as the overview always did.
+ */
+export function placeBlocks(
+  layout: OverviewLayout,
+  shown: (id: BlockId) => boolean,
+): { blocks: PlacedBlock[]; rows: string[] } {
+  const taken: boolean[][] = [];
+  const free = (row: number, column: number, span: Span) => {
+    for (let r = row; r < row + span.rows; r++)
+      for (let c = column; c < column + span.columns; c++)
+        if (taken[r]?.[c]) return false;
+    return true;
+  };
+  const blocks: PlacedBlock[] = [];
+  let row = 0;
+  let column = 0;
+  for (const id of layout.order) {
+    if (layout.hidden.includes(id) || !shown(id)) continue;
+    const span = layout.span[id] ?? blockSpec(id).span;
+    for (;;) {
+      if (column + span.columns > gridColumns) {
+        row += 1;
+        column = 0;
+      }
+      if (free(row, column, span)) break;
+      column += 1;
+    }
+    for (let r = row; r < row + span.rows; r++) {
+      taken[r] ??= [];
+      for (let c = column; c < column + span.columns; c++)
+        (taken[r] ?? [])[c] = true;
+    }
+    blocks.push({ id, column, row, columns: span.columns, rows: span.rows });
+    column += span.columns;
+  }
+  // A row that some full block starts in shares the free height; a row of
+  // compact blocks or of spanning tails only takes what it needs.
+  const rows = Array.from({ length: taken.length }, (_, index) =>
+    blocks.some((block) => block.row === index && !blockSpec(block.id).compact)
+      ? "auto"
+      : "min-content",
+  );
+  return { blocks, rows };
+}

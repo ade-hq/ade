@@ -1,0 +1,653 @@
+//! Core-owned terminals and their connection-local attachments.
+
+mod input;
+mod lifecycle;
+mod output;
+mod screen;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use ade_platform::{ProcessTree, PtyControl, PtySize, Signal as PlatformSignal};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::json;
+
+use crate::{
+    events::ConnectionId,
+    ipc::{Fault, error, internal, not_found},
+    store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
+    supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
+    wire::{
+        common::{Error, ErrorCode, Size},
+        envelope::Success,
+        events::SubscriptionData,
+        terminals::{
+            AckArgs, AttachArgs, AttachResult, DetachResult, InputArgs, ListArgs, ListResult, Mode,
+            RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs, SignalResult, State,
+            Survivors, Terminal, TerminalResult,
+        },
+    },
+};
+
+use self::{
+    input::Writer,
+    output::{Key, Mark, Ring, Streams},
+};
+
+type Failure = Error<ErrorCode>;
+type Result<T> = std::result::Result<T, Failure>;
+pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
+
+pub(crate) struct Manager {
+    ring_bytes: usize,
+    snapshot_lines: usize,
+    grace: Duration,
+    stopping: AtomicBool,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    survivors: Mutex<HashMap<(String, u64), Arc<dyn ProcessTree>>>,
+}
+
+struct Session {
+    id: String,
+    ring: Arc<Ring>,
+    streams: Mutex<Streams>,
+    lifecycle: Mutex<()>,
+    running: Mutex<Option<Arc<Running>>>,
+}
+
+struct Running {
+    generation: u64,
+    tag: String,
+    control: Box<dyn PtyControl>,
+    writer: Arc<Writer>,
+    tree: Arc<dyn ProcessTree>,
+    resize: Mutex<()>,
+}
+
+impl Session {
+    fn lock_streams(&self) -> std::sync::MutexGuard<'_, Streams> {
+        self.streams.lock().expect("PTY streams poisoned")
+    }
+
+    fn running(&self) -> Option<Arc<Running>> {
+        self.running
+            .lock()
+            .expect("PTY generation poisoned")
+            .clone()
+    }
+}
+
+impl Manager {
+    pub(crate) fn new(ring_bytes: usize, snapshot_lines: usize, grace: Duration) -> Self {
+        Self {
+            ring_bytes,
+            snapshot_lines,
+            grace,
+            stopping: AtomicBool::new(false),
+            sessions: Mutex::default(),
+            survivors: Mutex::default(),
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions
+            .lock()
+            .expect("PTY manager poisoned")
+            .get(id)
+            .cloned()
+    }
+
+    fn session(&self, row: &TerminalRecord) -> Result<Arc<Session>> {
+        let mut sessions = self.sessions.lock().expect("PTY manager poisoned");
+        self.check_stopping()?;
+        Ok(sessions
+            .entry(row.id.clone())
+            .or_insert_with(|| {
+                Arc::new(Session {
+                    id: row.id.clone(),
+                    ring: Ring::new(self.ring_bytes),
+                    streams: Mutex::new(Streams::new(row.size, row.generation)),
+                    lifecycle: Mutex::new(()),
+                    running: Mutex::new(None),
+                })
+            })
+            .clone())
+    }
+
+    fn all(&self) -> Vec<Arc<Session>> {
+        self.sessions
+            .lock()
+            .expect("PTY manager poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn find_stream(&self, key: Key) -> Result<(Arc<Session>, Mode)> {
+        for session in self.all() {
+            let mode = session.lock_streams().mode(key);
+            if let Some(mode) = mode {
+                return Ok((session, mode));
+            }
+        }
+        Err(stream_not_found(key.1))
+    }
+
+    fn check_stopping(&self) -> Result<()> {
+        if self.stopping.load(Ordering::Acquire) {
+            Err(Fault::ShuttingDown.into_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn begin_stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn list(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        args: &ListArgs,
+    ) -> Result<ListResult> {
+        let store = store.lock().expect("store poisoned");
+        if let Some(id) = &args.project_id
+            && !store
+                .project(id)
+                .map_err(store_failure)?
+                .is_some_and(|project| project.removed_at.is_none())
+        {
+            return Err(not_found("project", id));
+        }
+        let generations = store.generations(None).map_err(store_failure)?;
+        let terminals = store
+            .terminals(
+                args.project_id.as_deref(),
+                args.include_closed == Some(true),
+            )
+            .map_err(store_failure)?
+            .into_iter()
+            .map(|row| self.view(service, row, &generations).map_err(store_failure))
+            .collect::<Result<_>>()?;
+        Ok(ListResult { terminals })
+    }
+
+    pub(crate) fn view(
+        &self,
+        service: &Service,
+        row: TerminalRecord,
+        generations: &[GenerationRecord],
+    ) -> std::result::Result<Terminal, StoreError> {
+        let mut terminal = terminal_view(row, generations)?;
+        let epoch = service.status_data().core.instance_id;
+        if terminal.output_epoch != epoch {
+            terminal.output_epoch = epoch;
+            terminal.seq_head = 0;
+        }
+        if let Some(session) = self.get(&terminal.id) {
+            let streams = session.lock_streams();
+            terminal.attached = streams.count();
+            terminal.seq_head = session.ring.head();
+            terminal.title_program = streams.screen.title().map(str::to_owned);
+            if let Some(title) = terminal
+                .title_program
+                .as_ref()
+                .filter(|_| terminal.title_user.is_none())
+            {
+                terminal.title = title.clone();
+            }
+        }
+        Ok(terminal)
+    }
+
+    pub(crate) fn attach(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        connection: ConnectionId,
+        id: u32,
+        args: &AttachArgs,
+    ) -> Result<()> {
+        let store = store.lock().expect("store poisoned");
+        let row = terminal(&store, &args.terminal_id)?;
+        ensure_open(&row)?;
+        let session = self.session(&row)?;
+        let stream = service
+            .hub
+            .allocate_stream(connection)
+            .ok_or_else(|| stream_not_found(0))?;
+        let mode = args.mode.unwrap_or(Mode::Control);
+        let epoch = service.status_data().core.instance_id;
+        let resume = args
+            .resume
+            .as_ref()
+            .filter(|resume| resume.epoch == epoch)
+            .map(|resume| resume.seq);
+        let key = (connection, stream);
+        let (mode_used, seq_head) = {
+            let mut streams = session.lock_streams();
+            let mode_used = streams.attach(
+                &session.ring,
+                key,
+                mode,
+                resume,
+                u64::from(args.window_bytes.unwrap_or(1_048_576)),
+            );
+            // No pumper can enqueue stream frames before this response.
+            let seq_head = session.ring.head();
+            (mode_used, seq_head)
+        };
+        self.publish_updated(service, &store, row.clone())?;
+        let mut streams = session.lock_streams();
+        service.hub.respond(connection, id, |ev| {
+            Success::new(
+                id,
+                ev,
+                AttachResult {
+                    stream,
+                    mode,
+                    mode_used,
+                    generation: row.generation,
+                    state: row.state,
+                    size: row.size,
+                    output_epoch: epoch,
+                    seq_head,
+                },
+            )
+        });
+        streams.open(key);
+        self.pump(service, &session, &mut streams);
+        Ok(())
+    }
+
+    pub(crate) fn detach(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        key: Key,
+    ) -> Result<DetachResult> {
+        let store = store.lock().expect("store poisoned");
+        let (session, _) = self.find_stream(key)?;
+        if !session.lock_streams().detach(&service.hub, key) {
+            return Err(stream_not_found(key.1));
+        }
+        let row = terminal(&store, &session.id)?;
+        self.publish_updated(service, &store, row)?;
+        Ok(DetachResult { stream: key.1 })
+    }
+
+    pub(crate) fn disconnect(&self, service: &Service, connection: ConnectionId) {
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        for session in self.all() {
+            let detached = session.lock_streams().disconnect(connection);
+            if detached && let Ok(row) = terminal(&store, &session.id) {
+                let _ = self.publish_updated(service, &store, row);
+            }
+        }
+    }
+
+    pub(crate) fn ack(&self, service: &Service, connection: ConnectionId, ack: &AckArgs) {
+        let key = (connection, ack.stream);
+        if let Ok((session, _)) = self.find_stream(key) {
+            let mut streams = session.lock_streams();
+            if !streams.ack(key, ack.snap, ack.seq) {
+                service.trace("stream.ack_ignored");
+            }
+            self.pump(service, &session, &mut streams);
+        }
+    }
+
+    pub(crate) fn input(
+        &self,
+        connection: ConnectionId,
+        args: &InputArgs,
+    ) -> Result<InputCompletion> {
+        let data = STANDARD
+            .decode(&args.data)
+            .ok()
+            .filter(|data| (1..=65_536).contains(&data.len()))
+            .ok_or_else(|| invalid("/data"))?;
+        let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
+        process.writer.input(data)
+    }
+
+    pub(crate) fn resize(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        connection: ConnectionId,
+        args: &ResizeArgs,
+    ) -> Result<ResizeResult> {
+        let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
+        let _resize = process.resize.lock().expect("PTY resize poisoned");
+        let size = Size {
+            cols: args.cols,
+            rows: args.rows,
+        };
+        process
+            .control
+            .resize(pty_size(size)?)
+            .map_err(|cause| platform_io(cause, "resize"))?;
+        self.apply_size(service, store, &session, process.generation, size)?;
+        Ok(ResizeResult { size })
+    }
+
+    fn apply_size(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        generation: u64,
+        size: Size,
+    ) -> Result<()> {
+        let mut store = store.lock().expect("store poisoned");
+        let mut row = terminal(&store, &session.id)?;
+        if row.generation != generation || row.state != State::Running || row.size == size {
+            return Ok(());
+        }
+        row.size = size;
+        row.updated_at = now();
+        store
+            .apply(&[Change::PutTerminal(&row)])
+            .map_err(store_failure)?;
+        {
+            let mut streams = session.lock_streams();
+            self.render(service, session, &mut streams);
+            let seq = streams.screen.scan();
+            streams.mark(seq, Mark::Size(size));
+            self.pump(service, session, &mut streams);
+        }
+        self.publish_updated(service, &store, row)
+    }
+
+    pub(crate) fn signal(
+        &self,
+        connection: ConnectionId,
+        args: &SignalArgs,
+    ) -> Result<SignalResult> {
+        let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
+        match args.signal {
+            Signal::Int => {
+                if let ade_platform::Delivery::AsInput(byte) = process
+                    .control
+                    .interrupt_foreground()
+                    .map_err(|error| platform_io(error, "signal"))?
+                {
+                    process.writer.priority(vec![byte])?;
+                }
+            }
+            signal => process
+                .tree
+                .signal(match signal {
+                    Signal::Term => PlatformSignal::Terminate,
+                    Signal::Hup => PlatformSignal::Hangup,
+                    Signal::Kill => PlatformSignal::Kill,
+                    Signal::Int => unreachable!(),
+                })
+                .map_err(|error| platform_io(error, "signal"))?,
+        }
+        Ok(SignalResult {})
+    }
+
+    pub(crate) fn rename(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        args: &RenameArgs,
+    ) -> Result<TerminalResult> {
+        let mut store = store.lock().expect("store poisoned");
+        let mut row = terminal(&store, &args.terminal_id)?;
+        ensure_open(&row)?;
+        row.title_user = args.title.clone();
+        row.updated_at = now();
+        store
+            .apply(&[Change::PutTerminal(&row)])
+            .map_err(store_failure)?;
+        let terminal = self.load_view(service, &store, row)?;
+        service.hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: terminal.clone(),
+            },
+            terminal.project_id.clone(),
+        );
+        Ok(TerminalResult { terminal })
+    }
+
+    fn control(&self, key: Key, expected: u64) -> Result<(Arc<Session>, Arc<Running>)> {
+        let (session, mode) = self.find_stream(key)?;
+        if mode != Mode::Control {
+            return Err(error(
+                ErrorCode::StreamViewOnly,
+                "The attachment is view only",
+                false,
+                json!({"stream": key.1}),
+            ));
+        }
+        let generation = session.lock_streams().generation;
+        expect_generation(generation, Some(expected))?;
+        let process = session
+            .running()
+            .filter(|process| process.generation == expected)
+            .ok_or_else(|| input::ended(0))?;
+        Ok((session, process))
+    }
+
+    fn load_view(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<Terminal> {
+        let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        self.view(service, row, &generations).map_err(store_failure)
+    }
+
+    fn publish_updated(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<()> {
+        let terminal = self.load_view(service, store, row)?;
+        let project = terminal.project_id.clone();
+        service
+            .hub
+            .publish(SubscriptionData::TerminalUpdated { terminal }, project);
+        Ok(())
+    }
+
+    fn render(&self, service: &Service, session: &Session, streams: &mut Streams) {
+        if streams.render(&session.ring) {
+            service.trace("emulator_overrun");
+        }
+        let replies = streams.screen.take_replies();
+        if let Some(process) = session.running() {
+            for reply in replies {
+                service.platform.trace.emit(
+                    &process.tag,
+                    None,
+                    ade_platform::Stage::Core("query_seen"),
+                );
+                let _ = process.writer.priority(reply);
+            }
+        }
+    }
+
+    fn pump(&self, service: &Service, session: &Session, streams: &mut Streams) {
+        self.render(service, session, streams);
+        streams.pump(
+            &service.hub,
+            &session.ring,
+            self.snapshot_lines,
+            service.limits.max_snapshot_bytes as usize,
+        );
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        keys: &[(String, u64)],
+    ) -> std::result::Result<(), Error> {
+        let pending = {
+            let store = store.lock().expect("store poisoned");
+            keys.iter()
+                .map(|(id, n)| store.generation(id, *n))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        }
+        .map_err(|_| wire_failure(internal()))?;
+        let boot = service.platform.processes.boot_id();
+        let kind = *service.unit_kind.lock().expect("containment kind poisoned");
+        let instance = service.status_data().core.instance_id;
+        for mut row in pending
+            .into_iter()
+            .flatten()
+            .filter(|row| row.survivors == Survivors::Possible)
+        {
+            let key = (row.terminal_id.clone(), row.n);
+            let tree = self
+                .survivors
+                .lock()
+                .expect("PTY survivors poisoned")
+                .get(&key)
+                .cloned();
+            let ended = if boot.proves_reboot_since(&row.boot) {
+                true
+            } else if let Some(tree) = tree {
+                tree.unit().is_ok_and(|unit| unit.proves_empty())
+            } else if row.core_instance == instance && row.tree.is_some() {
+                false
+            } else if row.tree.is_none()
+                && row.unit_kind == UnitKind::Cgroup
+                && kind == UnitKind::Cgroup
+                && row.core_instance != instance
+            {
+                true
+            } else {
+                let trees = row.tree.as_slice();
+                let evidence = check_trees(service.platform.processes.as_ref(), trees);
+                survivor_evidence(&evidence, trees, Some(row.unit_kind)) == Survivors::None
+            };
+            if ended {
+                row.survivors = Survivors::None;
+                let mut store = store.lock().expect("store poisoned");
+                store
+                    .apply(&[Change::PutGeneration(&row)])
+                    .map_err(|_| wire_failure(internal()))?;
+                self.survivors
+                    .lock()
+                    .expect("PTY survivors poisoned")
+                    .remove(&key);
+                if let Some(terminal) = store
+                    .terminal(&row.terminal_id)
+                    .map_err(|_| wire_failure(internal()))?
+                    .filter(|terminal| terminal.state != State::Closed)
+                {
+                    self.publish_updated(service, &store, terminal)
+                        .map_err(wire_failure)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
+    store
+        .terminal(id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("terminal", id))
+}
+
+fn ensure_open(row: &TerminalRecord) -> Result<()> {
+    if row.state == State::Closed {
+        Err(error(
+            ErrorCode::Conflict,
+            "The terminal is closed",
+            false,
+            json!({"state": row.state}),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn expect_generation(current: u64, expected: Option<u64>) -> Result<()> {
+    if expected.is_some_and(|expected| expected != current) {
+        Err(error(
+            ErrorCode::GenerationMismatch,
+            "The terminal generation changed",
+            false,
+            json!({"current": current}),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn pty_size(size: Size) -> Result<PtySize> {
+    PtySize::new(size.cols, size.rows, 0, 0).map_err(|_| invalid("/size"))
+}
+
+fn platform_io(cause: ade_platform::PlatformError, what: &str) -> Failure {
+    match cause {
+        ade_platform::PlatformError::Timeout { after, .. } => error(
+            ErrorCode::Timeout,
+            "The terminal operation timed out",
+            true,
+            json!({"what": what, "after_ms": after.as_millis()}),
+        ),
+        ade_platform::PlatformError::Closed { .. } => input::ended(0),
+        ade_platform::PlatformError::Unsupported { .. } => error(
+            ErrorCode::Unsupported,
+            "The platform cannot deliver the terminal operation",
+            false,
+            json!({"what": what}),
+        ),
+        _ if what == "signal" => error(
+            ErrorCode::OsError,
+            "The terminal signal failed",
+            false,
+            json!({"platform_code": cause.code(), "op": "terminal.signal"}),
+        ),
+        _ => error(
+            ErrorCode::PtyIo,
+            "The terminal operation failed",
+            false,
+            json!({"platform_code": cause.code()}),
+        ),
+    }
+}
+
+fn stream_not_found(stream: u32) -> Failure {
+    error(
+        ErrorCode::StreamNotFound,
+        "The terminal attachment does not exist",
+        false,
+        json!({"stream": stream}),
+    )
+}
+
+fn invalid(pointer: &str) -> Failure {
+    error(
+        ErrorCode::InvalidArgument,
+        "Invalid terminal argument",
+        false,
+        json!({"at": pointer}),
+    )
+}
+
+fn store_failure(_: StoreError) -> Failure {
+    internal()
+}
+
+fn wire_failure(failure: Failure) -> Error {
+    let code = serde_json::to_value(failure.code).expect("error code serializes");
+    Error {
+        code: code.as_str().expect("error code is a string").into(),
+        message: failure.message,
+        retryable: failure.retryable,
+        admitted: failure.admitted,
+        details: failure.details,
+    }
+}

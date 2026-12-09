@@ -1,0 +1,284 @@
+//! Initial subscription snapshots from the same store used for dispatch.
+
+use crate::{
+    ipc,
+    store::{
+        EndReason, GenerationRecord, ProjectRecord, Store, StoreError, TerminalRecord,
+        WorktreeRecord,
+    },
+    supervisor::{Service, basename, timestamp},
+    wire::{
+        common::{self, Topic},
+        projects::{Project, ProjectSummary, TerminalCounts, WorktreeCounts},
+        session::{SubscribeArgs, SubscriptionSnapshot},
+        terminals::{State, Survivors, Terminal},
+        worktrees::{self, Holder, HolderState, Worktree},
+    },
+};
+
+pub(crate) fn snapshot(
+    service: &Service,
+    args: &SubscribeArgs,
+    store: Option<&Store>,
+) -> Result<SubscriptionSnapshot, StoreError> {
+    let includes = |topic| args.topics.contains(&topic);
+    let mut result = SubscriptionSnapshot {
+        core: None,
+        machine_load: None,
+        projects: None,
+        worktrees: None,
+        terminals: None,
+        operations: None,
+    };
+    let Some(store) = store else {
+        return Ok(result);
+    };
+    if includes(Topic::Projects) {
+        result.projects = Some(
+            store
+                .projects(false)?
+                .into_iter()
+                .map(|row| project(service, store, row))
+                .collect::<Result<_, _>>()?,
+        );
+    }
+    if includes(Topic::Worktrees) {
+        let projects = match &args.project_id {
+            Some(id) => vec![id.clone()],
+            None => store
+                .projects(false)?
+                .into_iter()
+                .map(|row| row.id)
+                .collect(),
+        };
+        let mut worktrees = Vec::new();
+        for project in projects {
+            for row in store.worktrees(&project)? {
+                worktrees.push(worktree(service, store, row)?);
+            }
+        }
+        result.worktrees = Some(worktrees);
+    }
+    if includes(Topic::Terminals) {
+        let rows = store.terminals(args.project_id.as_deref(), false)?;
+        let generations = store.generations(None)?;
+        result.terminals = Some(
+            rows.into_iter()
+                .map(|row| service.pty.view(service, row, &generations))
+                .collect::<Result<_, _>>()?,
+        );
+    }
+    if includes(Topic::Operations) {
+        result.operations = Some(
+            store
+                .operations_for_recovery()?
+                .into_iter()
+                .filter(|row| row.finished.is_none())
+                .filter_map(ipc::operation_view)
+                .collect(),
+        );
+    }
+    Ok(result)
+}
+
+pub(crate) fn project(
+    service: &Service,
+    store: &Store,
+    row: ProjectRecord,
+) -> Result<Project, StoreError> {
+    let mut counts = WorktreeCounts {
+        total: 0,
+        sibling: 0,
+        external: 0,
+        missing: 0,
+        possible_survivors: 0,
+    };
+    for item in store.worktrees(&row.id)? {
+        let tree = worktree(service, store, item)?;
+        counts.total += 1;
+        counts.sibling += u64::from(tree.location == worktrees::Location::Sibling);
+        counts.external += u64::from(tree.location == worktrees::Location::External);
+        counts.missing += u64::from(tree.state == worktrees::State::Missing);
+        counts.possible_survivors += u64::from(tree.holders.iter().any(|holder| {
+            matches!(
+                holder,
+                Holder::PossibleSurvivors { .. } | Holder::PossibleGitSurvivors { .. }
+            )
+        }));
+    }
+    let running = store
+        .terminals(Some(&row.id), false)?
+        .iter()
+        .filter(|terminal| terminal.state == State::Running)
+        .count() as u64;
+    Ok(Project {
+        id: row.id,
+        key: row.key,
+        name: row.name,
+        path: row.path,
+        canonical_path: row.canonical_path.as_str().into(),
+        common_dir: row.common_dir.as_str().into(),
+        default_branch: row.default_branch,
+        state: row.state,
+        origin: Some(row.origin),
+        summary: ProjectSummary {
+            worktrees: counts,
+            terminals: TerminalCounts { running },
+        },
+        added_at: timestamp(row.added_at),
+    })
+}
+
+fn worktree(service: &Service, store: &Store, row: WorktreeRecord) -> Result<Worktree, StoreError> {
+    let mut holders = Vec::new();
+    if let Some(root) = &row.canonical_path {
+        for terminal in store.terminals(Some(&row.project_id), false)? {
+            if !service
+                .platform
+                .paths
+                .is_within(root, &terminal.cwd_canonical)
+            {
+                continue;
+            }
+            let state = match terminal.state {
+                State::Starting => HolderState::Starting,
+                State::Running => HolderState::Running,
+                _ => continue,
+            };
+            holders.push(Holder::Terminal {
+                terminal_id: terminal.id,
+                state,
+            });
+        }
+        for generation in store.generations(None)? {
+            if generation.survivors == Survivors::Possible
+                && service
+                    .platform
+                    .paths
+                    .is_within(root, &generation.cwd_canonical)
+            {
+                holders.push(Holder::PossibleSurvivors {
+                    terminal_id: generation.terminal_id,
+                    generation: generation.n,
+                });
+            }
+        }
+        for operation in store.operations_for_recovery()? {
+            if operation.progress.survivors == Survivors::Possible
+                && operation
+                    .request
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.kind == "worktree" && target.id == row.id)
+            {
+                holders.push(Holder::PossibleGitSurvivors {
+                    op_id: operation.request.op_id.to_string(),
+                });
+            }
+        }
+    }
+    Ok(Worktree {
+        id: row.id,
+        project_id: row.project_id,
+        path: row.path,
+        canonical_path: row.canonical_path.map(|path| path.as_str().into()),
+        location: row.location,
+        origin: row.origin,
+        task: row.task,
+        branch: row.branch,
+        head: row.head,
+        base_commit: row.base_commit,
+        state: row.state,
+        locked: row.locked,
+        prunable: row.prunable_reason,
+        path_issue: row.path_issue,
+        failure: row.failure,
+        holders,
+        status: None,
+        created_at: timestamp(row.created_at),
+        updated_at: timestamp(row.updated_at),
+    })
+}
+
+pub(crate) fn terminal(
+    row: TerminalRecord,
+    generations: &[GenerationRecord],
+) -> Result<Terminal, StoreError> {
+    let generations = || {
+        generations
+            .iter()
+            .filter(|generation| generation.terminal_id == row.id)
+    };
+    let current = generations().find(|generation| generation.n == row.generation);
+    let survivors = if generations().any(|generation| generation.survivors == Survivors::Possible) {
+        Survivors::Possible
+    } else {
+        Survivors::None
+    };
+    let process = current
+        .filter(|generation| generation.ended_at.is_none())
+        .and_then(|generation| generation.process.as_ref())
+        .map(|process| common::ProcessIdentity {
+            pid: process.pid,
+            started: process.started.clone(),
+            boot: process.boot.clone(),
+        });
+    let exit = current
+        .and_then(|generation| Some((generation, generation.ended_at?, generation.end_reason?)))
+        .map(|(generation, at, reason)| {
+            let status = generation
+                .exit_status
+                .as_ref()
+                .map(|status| {
+                    let value = serde_json::to_value(status).map_err(StoreError::Json)?;
+                    serde_json::from_value(value).map_err(StoreError::Json)
+                })
+                .transpose()?
+                .unwrap_or(common::ExitStatus::Unknown);
+            let reason = match reason {
+                EndReason::Exited => common::EndReason::Exited,
+                EndReason::Closed => common::EndReason::Closed,
+                EndReason::CoreStop => common::EndReason::CoreStop,
+                EndReason::CoreCrash => common::EndReason::CoreCrash,
+                EndReason::Reboot => common::EndReason::Reboot,
+                EndReason::SpawnFailed => common::EndReason::SpawnFailed,
+            };
+            Ok::<_, StoreError>(common::Exit {
+                status,
+                reason,
+                forced: generation.forced.unwrap_or(false),
+                at: timestamp(at),
+            })
+        })
+        .transpose()?;
+    let title = row
+        .title_user
+        .clone()
+        .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
+    Ok(Terminal {
+        output_epoch: current.map_or_else(
+            || row.id.clone(),
+            |generation| generation.core_instance.clone(),
+        ),
+        seq_head: current
+            .and_then(|generation| generation.final_seq)
+            .unwrap_or(0),
+        id: row.id,
+        project_id: row.project_id,
+        worktree_id: row.worktree_id,
+        cwd: row.cwd,
+        shell: row.shell,
+        title,
+        title_user: row.title_user,
+        title_program: None,
+        size: row.size,
+        state: row.state,
+        generation: row.generation,
+        process,
+        exit,
+        survivors,
+        attached: 0,
+        position: row.position,
+        created_at: timestamp(row.created_at),
+    })
+}

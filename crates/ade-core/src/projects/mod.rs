@@ -1,0 +1,496 @@
+//! The projects registry (core IPC §4.3). The dispatcher validates and
+//! authorizes the requests and their receipts before calling these handlers.
+
+mod receipt;
+mod repository;
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use ade_platform::Paths;
+use chrono::{SecondsFormat, Utc};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::git::{self, GitContext, RepositoryTurn};
+use crate::store::{
+    Change, Millis, OperationRequest, ProjectRecord, Store, StoreError, WorktreeRecord,
+};
+use crate::wire::JsonObject;
+use crate::wire::common::Error;
+use crate::wire::events::SubscriptionData;
+use crate::wire::projects::{
+    ListResult, Project, ProjectOrigin, ProjectState, ProjectSummary, RegisterArgs,
+    RegisterOutcome, RegisterResult, RemoveArgs, RemoveResult, TerminalCounts, WorktreeCounts,
+};
+use crate::wire::requests::EmptyArgs;
+use crate::wire::terminals;
+use crate::wire::worktrees::{Holder, Location, State};
+
+use self::receipt::{commit, replay};
+use self::repository::{Repository, default_branch};
+
+/// Handle `project.list` using the registry, without entering a repository queue.
+pub fn list(context: &GitContext<'_>, _args: EmptyArgs) -> Result<ListResult, Error> {
+    let snapshots = {
+        let store = context.store.lock().map_err(|_| poisoned_store())?;
+        store
+            .projects(false)
+            .map_err(store_error)?
+            .into_iter()
+            .map(|project| snapshot(&store, project))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut projects = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
+        projects.push(with_holders(context, snapshot)?);
+    }
+    Ok(ListResult {
+        root: context.projects_root.as_str().to_owned(),
+        projects,
+    })
+}
+
+/// Handle `project.register` with the dispatcher's authorized operation identity.
+pub fn register(
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    request: &OperationRequest,
+    args: RegisterArgs,
+) -> Result<RegisterResult, Error> {
+    {
+        let store = lock(context.store)?;
+        if let Some(result) = replay(&store, request)? {
+            return Ok(result);
+        }
+    }
+    let repository = Repository::discover(context, paths, &args.path)?;
+    let turn = context.queue.enter(&repository.common_dir)?;
+    let (mut project, outcome) = {
+        let store = lock(context.store)?;
+        if let Some(result) = replay(&store, request)? {
+            return Ok(result);
+        }
+        registration(
+            &store,
+            paths,
+            &repository,
+            &args,
+            Utc::now().timestamp_millis(),
+        )?
+    };
+    project.default_branch = default_branch(context.runner, project.canonical_path.as_path())?;
+    let holders = match outcome {
+        RegisterOutcome::Registered => BTreeMap::new(),
+        RegisterOutcome::Restored | RegisterOutcome::Relocated => {
+            git::project_holders(context, &project.id)?
+        }
+    };
+    repository.recheck(context, paths, &args.path)?;
+    let committed = {
+        let mut store = lock(context.store)?;
+        if let Some(result) = replay(&store, request)? {
+            return Ok(result);
+        }
+        // Another repository's turn can commit a competing key while Git runs.
+        let (current, current_outcome) =
+            registration(&store, paths, &repository, &args, project.updated_at)?;
+        if current_outcome != outcome
+            || (outcome != RegisterOutcome::Registered && current.id != project.id)
+        {
+            return Err(error(
+                "conflict",
+                "The project registry changed during registration",
+                json!({"state": "registry_changed"}),
+            ));
+        }
+        let (mut wire_project, worktrees) = snapshot(&store, project.clone())?;
+        wire_project.summary.worktrees.possible_survivors = count_survivors(&worktrees, &holders);
+        let result = RegisterResult {
+            project: wire_project,
+            outcome,
+        };
+        commit(
+            &mut store,
+            request,
+            &project.id,
+            result,
+            &[Change::PutProject(&project)],
+        )?
+    };
+    if let Some(operation) = committed.updated {
+        if let Ok(result) = &committed.result
+            && let Err(error) = publish_registration(context, &turn, result)
+        {
+            // The receipt is already durable. A later reconciliation can
+            // refresh the registry when Git is accessible again.
+            eprintln!(
+                "Project {} reconciliation after registration: {}",
+                result.project.id, error.code
+            );
+        }
+        (context.publish)(SubscriptionData::OperationUpdated { operation });
+    }
+    committed.result
+}
+
+fn publish_registration(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    result: &RegisterResult,
+) -> Result<(), Error> {
+    let event = match result.outcome {
+        RegisterOutcome::Registered => SubscriptionData::ProjectAdded {
+            project: result.project.clone(),
+        },
+        RegisterOutcome::Restored | RegisterOutcome::Relocated => {
+            SubscriptionData::ProjectUpdated {
+                project: result.project.clone(),
+            }
+        }
+    };
+    (context.publish)(event);
+    git::reconcile_project(context, turn, &result.project.id)?;
+    let snapshot = {
+        let store = lock(context.store)?;
+        snapshot(&store, live_project(&store, &result.project.id)?)?
+    };
+    let project = with_holders(context, snapshot)?;
+    if project.summary != result.project.summary {
+        (context.publish)(SubscriptionData::ProjectUpdated { project });
+    }
+    Ok(())
+}
+
+/// The project as `project.list` shows it. A worktree operation compares its
+/// summary before and after a change and publishes `project.updated` when the
+/// counts differ (§7.1).
+pub(crate) fn current(context: &GitContext<'_>, project_id: &str) -> Result<Project, Error> {
+    let snapshot = {
+        let store = lock(context.store)?;
+        snapshot(&store, live_project(&store, project_id)?)?
+    };
+    with_holders(context, snapshot)
+}
+
+/// Handle `project.remove`. The repository turn serializes the holder check
+/// with terminal reservations. All changes are to registry rows.
+pub fn remove(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+) -> Result<RemoveResult, Error> {
+    let project_id = args.project_id;
+    let common_dir = {
+        let store = lock(context.store)?;
+        if let Some(result) = replay(&store, request)? {
+            return Ok(result);
+        }
+        live_project(&store, &project_id)?.common_dir
+    };
+    let _turn = context.queue.enter(&common_dir)?;
+    let (committed, closed) = {
+        let mut store = lock(context.store)?;
+        if let Some(result) = replay(&store, request)? {
+            return Ok(result);
+        }
+        let mut project = live_project(&store, &project_id)?;
+        if project.common_dir != common_dir {
+            return Err(error(
+                "conflict",
+                "The project moved while removal waited for its turn",
+                json!({"state": "relocated"}),
+            ));
+        }
+        let mut terminals = store
+            .terminals(Some(&project_id), false)
+            .map_err(store_error)?;
+        let live: Vec<_> = terminals
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.state,
+                    terminals::State::Starting | terminals::State::Running
+                )
+            })
+            .map(|row| &row.id)
+            .collect();
+        if !live.is_empty() {
+            return Err(error(
+                "project_has_live_terminals",
+                "Close the project's live terminals before removing it",
+                json!({"terminal_ids": live}),
+            ));
+        }
+        let now = Utc::now().timestamp_millis();
+        project.removed_at = Some(now);
+        project.updated_at = now;
+        for terminal in &mut terminals {
+            terminal.state = terminals::State::Closed;
+            terminal.updated_at = now;
+            terminal.closed_at = Some(now);
+        }
+        let mut changes = vec![Change::PutProject(&project)];
+        changes.extend(terminals.iter().map(Change::PutTerminal));
+        let committed = commit(
+            &mut store,
+            request,
+            &project_id,
+            RemoveResult {
+                project_id: project_id.clone(),
+            },
+            &changes,
+        )?;
+        (committed, terminals)
+    };
+    if let Some(operation) = committed.updated {
+        if committed.result.is_ok() {
+            for terminal in closed {
+                (context.publish)(SubscriptionData::TerminalRemoved {
+                    terminal_id: terminal.id,
+                });
+            }
+            (context.publish)(SubscriptionData::ProjectRemoved { project_id });
+        }
+        (context.publish)(SubscriptionData::OperationUpdated { operation });
+    }
+    committed.result
+}
+
+fn live_project(store: &Store, id: &str) -> Result<ProjectRecord, Error> {
+    store
+        .project(id)
+        .map_err(store_error)?
+        .filter(|project| project.removed_at.is_none())
+        .ok_or_else(|| {
+            error(
+                "not_found",
+                "Project not found",
+                json!({"kind": "project", "id": id}),
+            )
+        })
+}
+
+fn registration(
+    store: &Store,
+    paths: &dyn Paths,
+    repository: &Repository,
+    args: &RegisterArgs,
+    now: Millis,
+) -> Result<(ProjectRecord, RegisterOutcome), Error> {
+    let projects = store.projects(true).map_err(store_error)?;
+    let same_path = |row: &&ProjectRecord| row.common_dir == repository.common_dir;
+    let live = |row: &&ProjectRecord| row.removed_at.is_none();
+    if let Some(existing) = projects.iter().filter(live).find(same_path) {
+        return Err(error(
+            "already_exists",
+            "This repository is already registered",
+            json!({"kind": "project", "id": existing.id}),
+        ));
+    }
+    let same_id = |row: &&ProjectRecord| row.common_dir_file_id == repository.common_dir_file_id;
+    let restored = projects
+        .iter()
+        .filter(same_path)
+        .filter(same_id)
+        .filter(|row| row.removed_at.is_some())
+        .max_by_key(|row| row.removed_at);
+    let relocated = projects.iter().filter(live).filter(same_id).find(|row| {
+        row.common_dir != repository.common_dir
+            && (row.state == ProjectState::Missing
+                || matches!(row.canonical_path.as_path().try_exists(), Ok(false)))
+    });
+    let (previous, outcome) = if let Some(row) = restored {
+        (Some(row), RegisterOutcome::Restored)
+    } else if let Some(row) = relocated {
+        (Some(row), RegisterOutcome::Relocated)
+    } else {
+        (None, RegisterOutcome::Registered)
+    };
+    let directory = repository
+        .canonical_path
+        .as_path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("/name", "directory_name"))?;
+    let key = match (&args.key, previous) {
+        (Some(key), _) => key.clone(),
+        (None, Some(row)) => row.key.clone(),
+        (None, None) => derive_key(directory).ok_or_else(|| invalid("/key", "cannot_derive"))?,
+    };
+    paths
+        .check_slug(&key)
+        .map_err(|_| invalid("/key", "invalid_slug"))?;
+    if let Some(existing) = projects
+        .iter()
+        .filter(live)
+        .find(|row| row.key == key && previous.is_none_or(|previous| previous.id != row.id))
+    {
+        return Err(error(
+            "project_key_taken",
+            "A live project already uses this key",
+            json!({"project_id": existing.id}),
+        ));
+    }
+    let name = args
+        .name
+        .as_deref()
+        .or_else(|| previous.map(|row| row.name.as_str()))
+        .unwrap_or(directory);
+    if name.is_empty() || name.chars().count() > 255 {
+        return Err(invalid("/name", "length"));
+    }
+    let project = ProjectRecord {
+        id: previous.map_or_else(|| Uuid::now_v7().to_string(), |row| row.id.clone()),
+        key,
+        name: name.to_owned(),
+        path: args.path.clone(),
+        canonical_path: repository.canonical_path.clone(),
+        file_id: repository.file_id.clone(),
+        common_dir: repository.common_dir.clone(),
+        common_dir_file_id: repository.common_dir_file_id.clone(),
+        default_branch: None,
+        state: ProjectState::Ok,
+        origin: previous.map_or(ProjectOrigin::Local, |row| row.origin.clone()),
+        added_at: previous.map_or(now, |row| row.added_at),
+        updated_at: now,
+        removed_at: None,
+    };
+    Ok((project, outcome))
+}
+
+fn derive_key(directory: &str) -> Option<String> {
+    let mut slug = String::new();
+    let mut separator = false;
+    for character in directory.chars() {
+        if !character.is_ascii_alphanumeric() {
+            separator = !slug.is_empty();
+            continue;
+        }
+        if separator {
+            slug.push('-');
+            separator = false;
+        }
+        slug.push(character.to_ascii_lowercase());
+        if slug.len() >= 64 {
+            slug.truncate(64);
+            break;
+        }
+    }
+    (!slug.is_empty()).then_some(slug)
+}
+
+fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeRecord>), Error> {
+    let worktrees = store.worktrees(&row.id).map_err(store_error)?;
+    let terminals = store.terminals(Some(&row.id), false).map_err(store_error)?;
+    let mut counts = WorktreeCounts {
+        total: worktrees.len() as u64,
+        sibling: 0,
+        external: 0,
+        missing: 0,
+        possible_survivors: 0,
+    };
+    for worktree in &worktrees {
+        match worktree.location {
+            Location::Main => {}
+            Location::Sibling => counts.sibling += 1,
+            Location::External => counts.external += 1,
+        }
+        if worktree.state == State::Missing {
+            counts.missing += 1;
+        }
+    }
+    let running = terminals
+        .iter()
+        .filter(|row| row.state == terminals::State::Running)
+        .count() as u64;
+    let project = Project {
+        id: row.id,
+        key: row.key,
+        name: row.name,
+        path: row.path,
+        canonical_path: row.canonical_path.as_str().to_owned(),
+        common_dir: row.common_dir.as_str().to_owned(),
+        default_branch: row.default_branch,
+        state: row.state,
+        origin: Some(row.origin),
+        summary: ProjectSummary {
+            worktrees: counts,
+            terminals: TerminalCounts { running },
+        },
+        added_at: timestamp(row.added_at)?,
+    };
+    Ok((project, worktrees))
+}
+
+fn count_survivors(worktrees: &[WorktreeRecord], holders: &BTreeMap<String, Vec<Holder>>) -> u64 {
+    worktrees
+        .iter()
+        .filter(|row| {
+            holders.get(&row.id).is_some_and(|holders| {
+                holders.iter().any(|holder| {
+                    matches!(
+                        holder,
+                        Holder::PossibleSurvivors { .. } | Holder::PossibleGitSurvivors { .. }
+                    )
+                })
+            })
+        })
+        .count() as u64
+}
+
+fn with_holders(
+    context: &GitContext<'_>,
+    (mut project, worktrees): (Project, Vec<WorktreeRecord>),
+) -> Result<Project, Error> {
+    let holders = git::project_holders(context, &project.id)?;
+    project.summary.worktrees.possible_survivors = count_survivors(&worktrees, &holders);
+    Ok(project)
+}
+
+fn lock(store: &Mutex<Store>) -> Result<std::sync::MutexGuard<'_, Store>, Error> {
+    store.lock().map_err(|_| poisoned_store())
+}
+
+fn timestamp(at: Millis) -> Result<String, Error> {
+    chrono::DateTime::from_timestamp_millis(at)
+        .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .ok_or_else(|| internal("Invalid registry timestamp"))
+}
+
+fn poisoned_store() -> Error {
+    internal("Project store lock was poisoned")
+}
+
+fn store_error(_cause: StoreError) -> Error {
+    internal("Project store transaction failed")
+}
+
+fn internal(message: &str) -> Error {
+    error(
+        "internal",
+        message,
+        json!({"incident": Uuid::now_v7().to_string()}),
+    )
+}
+
+fn invalid(pointer: &str, reason: &str) -> Error {
+    error(
+        "invalid_argument",
+        "Invalid project argument",
+        json!({"pointer": pointer, "reason": reason}),
+    )
+}
+
+fn error(code: &str, message: &str, details: serde_json::Value) -> Error {
+    Error {
+        code: code.to_owned(),
+        message: message.to_owned(),
+        retryable: false,
+        admitted: false,
+        details: match details {
+            serde_json::Value::Object(details) => details,
+            _ => JsonObject::new(),
+        },
+    }
+}

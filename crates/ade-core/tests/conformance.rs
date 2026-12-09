@@ -1,0 +1,865 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+use ade_core::wire::{
+    DecodeError, RequestDecoder,
+    common::ErrorCode,
+    envelope::{Failure, Frame},
+    events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
+    projects, session,
+    telemetry::ProjectCiResponse,
+    terminals, worktrees,
+};
+use boon::{Compiler, SchemaIndex, Schemas as CompiledSchemas, SchemeUrlLoader};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+const ROOT: &str = "https://ade.invalid/core-ipc/v1/";
+const ENVELOPE: &str = "envelope.schema.json";
+const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
+
+#[derive(Deserialize)]
+struct Cases {
+    cases: Vec<Example>,
+}
+
+#[derive(Deserialize)]
+struct Example {
+    name: String,
+    #[serde(rename = "ref")]
+    reference: String,
+    message: Value,
+}
+
+type Schemas = BTreeMap<String, Value>;
+
+struct SchemaRegistry {
+    compiler: Compiler,
+    compiled: CompiledSchemas,
+}
+
+impl SchemaRegistry {
+    fn new(schemas: &Schemas) -> Self {
+        let mut compiler = Compiler::new();
+        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+        for (file, schema) in schemas {
+            let id = format!("{ROOT}{file}");
+            assert_eq!(schema["$id"], id);
+            compiler.add_resource(&id, schema.clone()).unwrap();
+        }
+        Self {
+            compiler,
+            compiled: CompiledSchemas::new(),
+        }
+    }
+
+    fn compile(&mut self, reference: &str) -> SchemaIndex {
+        self.compiler
+            .compile(&format!("{ROOT}{reference}"), &mut self.compiled)
+            .unwrap_or_else(|error| panic!("{reference}: {error}"))
+    }
+
+    fn assert_valid(&self, schema: SchemaIndex, message: &Value, case: &str) {
+        self.compiled
+            .validate(message, schema)
+            .unwrap_or_else(|error| panic!("{case}: {error:#}"));
+    }
+}
+
+const APPLICATORS: &[&str] = &["allOf", "anyOf", "oneOf"];
+const BRANCHES: &[&str] = &["then", "else"];
+
+fn declares_properties(
+    schemas: &Schemas,
+    file: &str,
+    schema: &Value,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if schema.get("properties").is_some() {
+        return true;
+    }
+    if let Some(reference) = schema["$ref"].as_str() {
+        let (document, pointer) = reference.split_once('#').unwrap();
+        let document = if document.is_empty() { file } else { document };
+        if visited.insert(format!("{document}#{pointer}"))
+            && declares_properties(
+                schemas,
+                document,
+                schemas[document].pointer(pointer).unwrap(),
+                visited,
+            )
+        {
+            return true;
+        }
+    }
+    APPLICATORS.iter().any(|key| {
+        schema[*key].as_array().is_some_and(|operands| {
+            operands
+                .iter()
+                .any(|operand| declares_properties(schemas, file, operand, visited))
+        })
+    }) || BRANCHES.iter().any(|key| {
+        schema
+            .get(key)
+            .is_some_and(|branch| declares_properties(schemas, file, branch, visited))
+    })
+}
+
+/// Close declarations at value positions per §2.10. In-place applicators
+/// contribute fields at the enclosing position. The `if` and `not` tests
+/// contribute none and are left untouched.
+fn close_values(schemas: &Schemas, file: &str, schema: &mut Value, value_position: bool) {
+    if value_position && declares_properties(schemas, file, schema, &mut HashSet::new()) {
+        schema["unevaluatedProperties"] = Value::Bool(false);
+    }
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        for property in properties.values_mut() {
+            close_values(schemas, file, property, true);
+        }
+    }
+    if let Some(items) = object.get_mut("items") {
+        close_values(schemas, file, items, true);
+    }
+    for key in APPLICATORS {
+        if let Some(operands) = object.get_mut(*key).and_then(Value::as_array_mut) {
+            for operand in operands {
+                close_values(schemas, file, operand, false);
+            }
+        }
+    }
+    for key in BRANCHES {
+        if let Some(branch) = object.get_mut(*key) {
+            close_values(schemas, file, branch, false);
+        }
+    }
+}
+
+fn strict_output_schemas(open: &Schemas) -> Schemas {
+    let mut strict = open.clone();
+    for (file, schema) in &mut strict {
+        for (name, definition) in schema["$defs"].as_object_mut().unwrap() {
+            let output = name.ends_with("_response")
+                || name == "error_response_v1"
+                || (file == "session.schema.json" && matches!(name.as_str(), "welcome" | "bye"))
+                || (file == "events.schema.json" && name != "core_data");
+            close_values(open, file, definition, output);
+        }
+    }
+    strict
+}
+
+fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
+    let typed = serde_json::from_value::<T>(example.message.clone())
+        .unwrap_or_else(|error| panic!("{} failed Rust decoding: {error}", example.name));
+    serde_json::to_value(typed).unwrap()
+}
+
+fn response(example: &Example) -> Value {
+    match example.reference.as_str() {
+        "session.schema.json#/$defs/status_response" => {
+            round_trip::<session::StatusResponse>(example)
+        }
+        "session.schema.json#/$defs/reload_env_response" => {
+            round_trip::<session::ReloadEnvironmentResponse>(example)
+        }
+        "session.schema.json#/$defs/subscribe_response" => {
+            round_trip::<session::SubscribeResponse>(example)
+        }
+        "session.schema.json#/$defs/unsubscribe_response" => {
+            round_trip::<session::UnsubscribeResponse>(example)
+        }
+        "session.schema.json#/$defs/operation_get_response" => {
+            round_trip::<session::OperationGetResponse>(example)
+        }
+        "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
+        "projects.schema.json#/$defs/list_response" => {
+            round_trip::<projects::ListResponse>(example)
+        }
+        "projects.schema.json#/$defs/register_response" => {
+            round_trip::<projects::RegisterResponse>(example)
+        }
+        "projects.schema.json#/$defs/remove_response" => {
+            round_trip::<projects::RemoveResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/list_response" => {
+            round_trip::<worktrees::ListResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/create_response" => {
+            round_trip::<worktrees::CreateResponse>(example)
+        }
+        "worktrees.schema.json#/$defs/remove_response" => {
+            round_trip::<worktrees::RemoveResponse>(example)
+        }
+        "terminals.schema.json#/$defs/list_response" => {
+            round_trip::<terminals::ListResponse>(example)
+        }
+        "terminals.schema.json#/$defs/create_response" => {
+            round_trip::<terminals::CreateResponse>(example)
+        }
+        "terminals.schema.json#/$defs/attach_response" => {
+            round_trip::<terminals::AttachResponse>(example)
+        }
+        "terminals.schema.json#/$defs/detach_response" => {
+            round_trip::<terminals::DetachResponse>(example)
+        }
+        "terminals.schema.json#/$defs/input_response" => {
+            round_trip::<terminals::InputResponse>(example)
+        }
+        "terminals.schema.json#/$defs/resize_response" => {
+            round_trip::<terminals::ResizeResponse>(example)
+        }
+        "terminals.schema.json#/$defs/signal_response" => {
+            round_trip::<terminals::SignalResponse>(example)
+        }
+        "terminals.schema.json#/$defs/rename_response" => {
+            round_trip::<terminals::RenameResponse>(example)
+        }
+        "terminals.schema.json#/$defs/close_response" => {
+            round_trip::<terminals::CloseResponse>(example)
+        }
+        "terminals.schema.json#/$defs/respawn_response" => {
+            round_trip::<terminals::RespawnResponse>(example)
+        }
+        unknown => panic!(
+            "{} has no typed success response for {unknown}",
+            example.name
+        ),
+    }
+}
+
+fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
+    match example.message["t"].as_str().unwrap() {
+        "req" if example.reference.ends_with("_request") => {
+            let request = decoder
+                .decode(example.message.clone())
+                .unwrap_or_else(|error| {
+                    panic!("{} failed strict Rust dispatch: {error:?}", example.name)
+                });
+            serde_json::to_value(request).unwrap()
+        }
+        "ntf" => {
+            let notification = decoder
+                .decode_notification(example.message.clone())
+                .unwrap_or_else(|| {
+                    panic!("{} failed strict Rust notification decoding", example.name)
+                });
+            serde_json::to_value(notification).unwrap()
+        }
+        "res" if example.reference == ERROR_V1 => round_trip::<Failure<ErrorCode>>(example),
+        "res" if example.message["ok"] == true => response(example),
+        "evt" if example.message.get("stream").is_some() => round_trip::<StreamEvent>(example),
+        "evt" if example.message.get("ev").is_some() => round_trip::<SubscriptionEvent>(example),
+        "evt" => round_trip::<SubscriptionNotice>(example),
+        _ => round_trip::<Frame>(example),
+    }
+}
+
+fn strict_ref(example: &Example) -> Option<&str> {
+    match example.message["t"].as_str().unwrap() {
+        "welcome" | "bye" => Some(&example.reference),
+        "res" if example.message["ok"] == true || example.reference == ERROR_V1 => {
+            Some(&example.reference)
+        }
+        "evt" if example.reference != ENVELOPE => Some(&example.reference),
+        "evt" if example.message.get("stream").is_some() => {
+            Some("events.schema.json#/$defs/stream_event")
+        }
+        "evt" if example.message.get("ev").is_some() => {
+            Some("events.schema.json#/$defs/subscription_event")
+        }
+        "evt" => Some("events.schema.json#/$defs/events_lagged"),
+        _ => None,
+    }
+}
+
+fn remove_extensions(example: &Example) -> Value {
+    let mut expected = example.message.clone();
+    // The fixtures below deliberately demonstrate accepting fields from a
+    // future implementation. The typed encoders emit the protocol-1 fields.
+    match example.name.as_str() {
+        "hello from a newer client with a field the core ignores" => {
+            assert!(expected.as_object_mut().unwrap().remove("locale").is_some());
+        }
+        "core.status response from a newer core with an extension field" => {
+            assert!(
+                expected["result"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("agents")
+                    .is_some()
+            );
+        }
+        "subscription event with an extension field" => {
+            assert!(expected.as_object_mut().unwrap().remove("trace").is_some());
+            assert!(
+                expected["data"]["project"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("color")
+                    .is_some()
+            );
+        }
+        _ => {}
+    }
+    expected
+}
+
+fn check_optional_args(
+    example: &Example,
+    registry: &SchemaRegistry,
+    schema: SchemaIndex,
+    decoder: &RequestDecoder,
+) -> usize {
+    let mut checked = 0;
+    for property in example.message["args"].as_object().unwrap().keys() {
+        let mut shortened = example.message.clone();
+        shortened["args"].as_object_mut().unwrap().remove(property);
+        if registry.compiled.validate(&shortened, schema).is_err() {
+            continue;
+        }
+
+        let request = decoder.decode(shortened.clone()).unwrap_or_else(|error| {
+            panic!(
+                "{} failed strict Rust dispatch without args.{property}: {error:?}",
+                example.name
+            )
+        });
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            shortened,
+            "{} changed during typed round-trip without args.{property}",
+            example.name
+        );
+        checked += 1;
+    }
+    checked
+}
+
+#[test]
+fn core_ipc_conformance() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/core-ipc");
+    let mut schemas = Schemas::new();
+    let mut examples = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let file = entry.file_name().into_string().unwrap();
+        if file.ends_with(".schema.json") {
+            schemas.insert(
+                file,
+                serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap(),
+            );
+        } else if file.ends_with(".valid.json") || file.ends_with(".invalid.json") {
+            let cases: Cases = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+            examples.push((file, cases.cases));
+        }
+    }
+    examples.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(schemas.len(), 7);
+    assert_eq!(examples.len(), 10);
+
+    let mut open_registry = SchemaRegistry::new(&schemas);
+    let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
+    let envelope = open_registry.compile(ENVELOPE);
+    let decoder = RequestDecoder::new().unwrap();
+    let mut covered = HashSet::new();
+    let (mut valid, mut invalid) = (0, 0);
+    let mut optional_variants = 0;
+    for (file, cases) in &examples {
+        for example in cases {
+            let schema = open_registry.compile(&example.reference);
+            if file.ends_with(".invalid.json") {
+                assert!(
+                    open_registry
+                        .compiled
+                        .validate(&example.message, schema)
+                        .is_err(),
+                    "{} accepted invalid fixture {}",
+                    example.reference,
+                    example.name
+                );
+                if example.reference.ends_with("_request") {
+                    assert!(
+                        decoder.decode(example.message.clone()).is_err(),
+                        "Rust accepted {}",
+                        example.name
+                    );
+                }
+                if example.message["t"] == "ntf" {
+                    assert!(
+                        decoder
+                            .decode_notification(example.message.clone())
+                            .is_none(),
+                        "Rust accepted {}",
+                        example.name
+                    );
+                }
+                invalid += 1;
+                continue;
+            }
+
+            open_registry.assert_valid(schema, &example.message, &example.name);
+            open_registry.assert_valid(
+                envelope,
+                &example.message,
+                &format!("{} base envelope", example.name),
+            );
+            let open = round_trip::<Frame>(example);
+            assert!(
+                open_registry.compiled.validate(&open, envelope).is_ok(),
+                "{} failed base envelope round-trip",
+                example.name
+            );
+            let encoded = typed(example, &decoder);
+            let expected = remove_extensions(example);
+            assert_eq!(
+                encoded, expected,
+                "{} changed during typed round-trip",
+                example.name
+            );
+            open_registry.assert_valid(schema, &encoded, &format!("{} encoded", example.name));
+            if example.reference.ends_with("_request") {
+                optional_variants += check_optional_args(example, &open_registry, schema, &decoder);
+            }
+            if let Some(reference) = strict_ref(example) {
+                let strict = strict_registry.compile(reference);
+                strict_registry.assert_valid(
+                    strict,
+                    &encoded,
+                    &format!("{} strict encoded output", example.name),
+                );
+                if expected != example.message {
+                    assert!(
+                        strict_registry
+                            .compiled
+                            .validate(&example.message, strict)
+                            .is_err(),
+                        "strict output accepted the extension in {}",
+                        example.name
+                    );
+                }
+            }
+            covered.insert(example.reference.as_str());
+            valid += 1;
+        }
+    }
+
+    for (file, schema) in &schemas {
+        for (name, definition) in schema["$defs"].as_object().unwrap() {
+            let operation = ["_request", "_response", "_ntf"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+                && file != ENVELOPE;
+            let event = file == "events.schema.json" && definition.get("$ref").is_some();
+            if operation || event {
+                let reference = format!("{file}#/$defs/{name}");
+                assert!(
+                    covered.contains(reference.as_str()),
+                    "no valid example for {reference}"
+                );
+            }
+        }
+    }
+
+    // Write to the actual stdout so CI sees the count on a successful libtest run.
+    writeln!(
+        io::stdout().lock(),
+        "core_ipc_conformance: {} examples checked ({valid} valid, {invalid} invalid), {optional_variants} optional-argument variants checked",
+        valid + invalid
+    )
+    .unwrap();
+}
+
+#[test]
+fn decision_nine_dispatch() {
+    let decoder = RequestDecoder::new().unwrap();
+    let unknown =
+        json!({"t": "req", "id": 7, "op": "agent.start", "args": {"role": "lead"}, "trace": "abc"});
+    let error = decoder
+        .decode(unknown)
+        .err()
+        .expect("unknown operation must fail lookup");
+    assert_eq!(
+        serde_json::to_value(error.response(44).unwrap()).unwrap(),
+        json!({
+            "t": "res", "id": 7, "ok": false, "ev": 44, "error": {
+                "code": "unknown_op", "message": "agent.start is not in protocol 1",
+                "retryable": false, "admitted": false, "details": {"op": "agent.start"}
+            }
+        })
+    );
+
+    let known = json!({"t": "req", "id": 8, "op": "core.status", "args": {}, "trace": "abc"});
+    assert!(matches!(
+        decoder.decode(known),
+        Err(DecodeError::InvalidArgument { id: 8, .. })
+    ));
+
+    let malformed = json!({"t": "req", "id": 9, "op": "agent..start", "args": {}});
+    assert!(matches!(
+        decoder.decode(malformed),
+        Err(DecodeError::BadFrame)
+    ));
+
+    let reserved = json!({"t": "req", "id": 10, "op": "core.status", "args": {}, "approval": {"approval_id": "01a254c1-8b60-7105-8105-5eed00000105"}});
+    assert_eq!(
+        decoder.decode(reserved).err(),
+        Some(DecodeError::InvalidArgument {
+            id: 10,
+            pointer: "/approval".to_owned()
+        })
+    );
+
+    let notification = json!({"t": "ntf", "op": "agent.start", "args": {}});
+    assert!(decoder.decode_notification(notification).is_none());
+}
+
+#[test]
+fn schema_valid_request_rejected_by_rust_returns_internal() {
+    let decoder = RequestDecoder::new().unwrap();
+    // JSON Schema accepts 1.0 as an integer. Serde's u16 requires an integer token.
+    let request = json!({
+        "t": "req",
+        "id": 40,
+        "op": "terminal.close",
+        "op_id": "01a254c1-8b60-710c-810c-5eed0000010c",
+        "args": {
+            "terminal_id": "01a254bc-f780-7006-8006-5eed00000006",
+            "grace_ms": 1.0
+        }
+    });
+    let error = decoder
+        .decode(request)
+        .err()
+        .expect("the Rust type requires an integer token");
+    let response = serde_json::to_value(error.response(44).unwrap()).unwrap();
+    let incident = response["error"]["details"]["incident"]
+        .as_str()
+        .expect("an internal error must carry an incident ID");
+    assert!(!incident.is_empty());
+    assert_eq!(
+        response,
+        json!({
+            "t": "res", "id": 40, "ok": false, "ev": 44, "error": {
+                "code": "internal", "message": "Failed to decode a schema-valid request",
+                "retryable": false, "admitted": false, "details": {"incident": incident}
+            }
+        })
+    );
+}
+
+mod service_helpers;
+
+#[test]
+fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
+    use ade_core::{
+        store::{
+            Admission, Change, Completion, OperationProgress, OperationRequest, OperationScope,
+            ProjectRecord, Store, hash_arguments,
+        },
+        wire::{
+            common::{AuthScheme, Principal, PrincipalKind},
+            projects::{ProjectOrigin, ProjectState},
+            terminals::Survivors,
+        },
+    };
+    use ade_platform::fake::{FakeConfig, platform};
+    use uuid::Uuid;
+
+    let root = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let project_id = "01a254bc-f780-7001-8001-5eed00000001";
+    let (running, succeeded, interrupted) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let expired = "00000000-0000-7000-8000-000000000000";
+    let worktree_args = json!({
+        "worktree_id": "01a254bc-f780-7003-8003-5eed00000003", "delete_branch": true
+    });
+    let terminal_args = json!({"cwd": {"kind": "project", "project_id": project_id}});
+    {
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let project_dir = root.path().join("project");
+        let common_dir = project_dir.join(".git");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let project = ProjectRecord {
+            id: project_id.into(),
+            key: "project".into(),
+            name: "Project".into(),
+            path: project_dir.to_str().unwrap().into(),
+            canonical_path: platform.paths.canonicalize(&project_dir).unwrap(),
+            file_id: platform.paths.file_id(&project_dir).unwrap(),
+            common_dir: platform.paths.canonicalize(&common_dir).unwrap(),
+            common_dir_file_id: platform.paths.file_id(&common_dir).unwrap(),
+            default_branch: Some("main".into()),
+            state: ProjectState::Ok,
+            origin: ProjectOrigin::Local,
+            added_at: now,
+            updated_at: now,
+            removed_at: None,
+        };
+        store.apply(&[Change::PutProject(&project)]).unwrap();
+        for (id, op, phase, args) in [
+            (running, "worktree.remove", "removing", &worktree_args),
+            (succeeded, "worktree.remove", "done", &worktree_args),
+            (interrupted, "terminal.create", "spawning", &terminal_args),
+        ] {
+            let request = OperationRequest {
+                op_id: id,
+                op: op.into(),
+                args_hash: hash_arguments(args.as_object().unwrap()).unwrap(),
+                target: None,
+                scope: OperationScope::default(),
+                principal: Principal {
+                    kind: PrincipalKind::Owner,
+                    via: AuthScheme::Peer,
+                    role_id: None,
+                    project_id: None,
+                    generation: None,
+                    device_id: None,
+                },
+                core_instance: Uuid::now_v7().to_string(),
+            };
+            let progress = OperationProgress {
+                phase: Some(phase.into()),
+                plan: None,
+                trees: Vec::new(),
+                unit_kind: None,
+                survivors: Survivors::None,
+            };
+            assert_eq!(
+                store.admit(&request, &progress, now, &[]).unwrap(),
+                Admission::Admitted
+            );
+            if id == succeeded {
+                store
+                    .update_operation(
+                        id,
+                        &progress,
+                        Some(&Completion::Succeeded(Default::default())),
+                        now,
+                        &[],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
+    let mut core = service_helpers::Core::start(platform, machine.another_instance());
+    let mut control = core.connect();
+    let welcome = core.greet(&mut *control);
+    let ready = core.wait_initialized(&mut *control);
+    assert_eq!(ready["result"]["core"]["state"], "ready");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/core-ipc");
+    let schemas: Schemas = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter_map(|entry| {
+            let file = entry.file_name().into_string().unwrap();
+            file.ends_with(".schema.json").then(|| {
+                (
+                    file,
+                    serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap(),
+                )
+            })
+        })
+        .collect();
+    let mut outputs = SchemaRegistry::new(&strict_output_schemas(&schemas));
+    let ready_ref = outputs.compile("session.schema.json#/$defs/status_response");
+    outputs.assert_valid(ready_ref, &ready, "live core.status");
+    {
+        let mut subscriber = core.connect();
+        core.greet(&mut *subscriber);
+        let snapshot = core.request(
+            &mut *subscriber,
+            100,
+            "events.subscribe",
+            json!({"topics": ["projects"], "snapshot": true}),
+        );
+        let snapshot_ref = outputs.compile("session.schema.json#/$defs/subscribe_response");
+        outputs.assert_valid(snapshot_ref, &snapshot, "live project snapshot");
+        let project = &snapshot["result"]["snapshot"]["projects"][0];
+        assert_eq!(project["id"], project_id);
+        assert_eq!(project["origin"], json!({"kind": "local"}));
+    }
+    let valid: Cases = serde_json::from_str(include_str!(
+        "../../../contracts/core-ipc/session.valid.json"
+    ))
+    .unwrap();
+    let invalid: Cases = serde_json::from_str(include_str!(
+        "../../../contracts/core-ipc/session.invalid.json"
+    ))
+    .unwrap();
+
+    for example in valid.cases {
+        let mut request = example.message;
+        if request["t"] == "hello" {
+            if request["auth"]["scheme"] != "loopback-token" {
+                let mut socket = core.connect();
+                core.write(&mut *socket, &request);
+                let reply = core.read(&mut *socket);
+                let schema = outputs.compile("session.schema.json#/$defs/welcome");
+                outputs.assert_valid(schema, &reply, &example.name);
+                assert_eq!(reply["features"], json!([]));
+            }
+            continue;
+        }
+        if request["t"] == "res" {
+            let (call, code) = match example.name.as_str() {
+                "operation.get response, running with a phase" => (
+                    json!({"t":"req","id":6,"op":"operation.get","args":{"op_id":running}}),
+                    None,
+                ),
+                "operation.get response, succeeded" => (
+                    json!({"t":"req","id":6,"op":"operation.get","args":{"op_id":succeeded}}),
+                    None,
+                ),
+                "operation.get response, failed by interruption" => (
+                    json!({"t":"req","id":6,"op":"operation.get","args":{"op_id":interrupted}}),
+                    None,
+                ),
+                "operation.get for an expired id" => (
+                    json!({"t":"req","id":6,"op":"operation.get","args":{"op_id":expired}}),
+                    Some("op_id_expired"),
+                ),
+                "op_in_progress for a retried op_id" => (
+                    json!({"t":"req","id":10,"op":"worktree.remove","op_id":running,"args":worktree_args}),
+                    Some("op_in_progress"),
+                ),
+                "interrupted, admitted" => (
+                    json!({"t":"req","id":11,"op":"terminal.create","op_id":interrupted,"args":terminal_args}),
+                    Some("interrupted"),
+                ),
+                _ => continue,
+            };
+            core.write(&mut *control, &call);
+            let reply = core.read(&mut *control);
+            let schema = outputs.compile(&example.reference);
+            outputs.assert_valid(schema, &reply, &example.name);
+            assert_eq!(reply["id"], call["id"], "{}", example.name);
+            if let Some(code) = code {
+                assert_eq!(reply["error"]["code"], code, "{}", example.name);
+                assert_eq!(reply["error"]["admitted"], request["error"]["admitted"]);
+            } else {
+                let operation = &reply["result"]["operation"];
+                assert_eq!(operation["op_id"], call["args"]["op_id"]);
+                assert_eq!(
+                    operation["state"], request["result"]["operation"]["state"],
+                    "{}",
+                    example.name
+                );
+            }
+            continue;
+        }
+        if request["t"] != "req" {
+            continue;
+        }
+        let mut socket = core.connect();
+        core.greet(&mut *socket);
+        let op = request["op"].as_str().unwrap().to_string();
+        let mut expected_error = None;
+        match op.as_str() {
+            "core.status" if request.get("trace").is_some() => {
+                expected_error = Some("invalid_argument")
+            }
+            "events.subscribe" if request["args"].get("cursor").is_some() => {
+                // Supply the live epoch and head. The fixture's project id is
+                // present in the store and the protocol returns this exact cursor.
+                request["args"]["cursor"] =
+                    json!({"epoch": welcome["core"]["instance_id"], "ev": ready["ev"]});
+            }
+            "events.unsubscribe" => {
+                let subscribed = core.request(
+                    &mut *socket,
+                    90,
+                    "events.subscribe",
+                    json!({"topics": ["core"]}),
+                );
+                assert_eq!(subscribed["result"]["sub"], request["args"]["sub"]);
+            }
+            "operation.get" => {
+                request["args"]["op_id"] = json!(uuid::Uuid::now_v7());
+                expected_error = Some("not_found");
+            }
+            "agent.start" => expected_error = Some("unknown_op"),
+            _ => {}
+        }
+        core.write(&mut *socket, &request);
+        let reply = core.read(&mut *socket);
+        assert_eq!(reply["id"], request["id"], "{}", example.name);
+        if let Some(code) = expected_error {
+            let schema = outputs.compile(ERROR_V1);
+            outputs.assert_valid(schema, &reply, &example.name);
+            assert_eq!(reply["error"]["code"], code, "{}", example.name);
+        } else {
+            let response_ref = example.reference.replace("_request", "_response");
+            let schema = outputs.compile(&response_ref);
+            outputs.assert_valid(schema, &reply, &example.name);
+            assert_eq!(reply["ok"], true, "{}", example.name);
+            if request["args"].get("cursor").is_some() {
+                assert_eq!(
+                    reply["result"]["cursor"], request["args"]["cursor"],
+                    "{}",
+                    example.name
+                );
+            }
+        }
+    }
+
+    for example in invalid.cases {
+        let request = example.message;
+        if request["t"] != "hello" && request["t"] != "req" {
+            continue;
+        }
+        let mut socket = core.connect();
+        if request["t"] == "req" {
+            core.greet(&mut *socket);
+        }
+        core.write(&mut *socket, &request);
+        let reply = core.read(&mut *socket);
+        if request["t"] == "hello" || example.reference.ends_with("/request_base") {
+            let schema = outputs.compile("session.schema.json#/$defs/bye");
+            outputs.assert_valid(schema, &reply, &example.name);
+            assert_eq!(reply["code"], "bad_frame", "{}", example.name);
+        } else {
+            let schema = outputs.compile(ERROR_V1);
+            outputs.assert_valid(schema, &reply, &example.name);
+            assert_eq!(reply["id"], request["id"], "{}", example.name);
+            assert_eq!(
+                reply["error"]["code"], "invalid_argument",
+                "{}",
+                example.name
+            );
+        }
+    }
+
+    let mut subscriber = core.connect();
+    core.greet(&mut *subscriber);
+    let subscribed = core.request(
+        &mut *subscriber,
+        1,
+        "events.subscribe",
+        json!({"topics": ["core"], "snapshot": true}),
+    );
+    core.write(
+        &mut *subscriber,
+        &json!({"t": "req", "id": 2, "op": "core.reload_environment", "args": {}}),
+    );
+    let event = core.read(&mut *subscriber);
+    let event_ref = outputs.compile("events.schema.json#/$defs/core_updated");
+    outputs.assert_valid(event_ref, &event, "live core.updated");
+    assert_eq!(event["sub"], subscribed["result"]["sub"]);
+    let reply = core.read(&mut *subscriber);
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["ev"], event["ev"]);
+    let bye = core.stop(&mut *control);
+    let bye_ref = outputs.compile("session.schema.json#/$defs/bye");
+    outputs.assert_valid(bye_ref, &bye, "live shutdown bye");
+    assert_eq!(bye["code"], "shutting_down");
+}

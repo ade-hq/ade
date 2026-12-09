@@ -1,0 +1,20 @@
+mod ci;
+pub mod events;
+pub mod git;
+pub mod ipc;
+pub mod projects;
+pub mod pty;
+pub mod store;
+pub mod supervisor;
+pub mod wire;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotImplemented;
+
+impl std::fmt::Display for NotImplemented {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("not implemented")
+    }
+}
+
+impl std::error::Error for NotImplemented {}

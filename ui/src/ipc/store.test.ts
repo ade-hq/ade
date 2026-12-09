@@ -1,0 +1,183 @@
+import { expect, it, vi } from "vitest";
+import { createCoreStore } from "./store";
+import { CoreHarness } from "./fake/harness";
+import { fixtureCore, fixtureTerminalId, fixtureWelcome } from "./fake/core";
+import { CoreClient } from "./client";
+
+const epoch = fixtureWelcome.core.instance_id;
+const projectId = "01a254bc-f780-7001-8001-5eed00000001";
+
+it.each(["reconnect", "events.lagged"])(
+  "applies both journal events after %s even when the response cursor is at head",
+  async (recovery) => {
+    const fixture = await CoreClient.connect(fixtureCore());
+    const { terminals } = await fixture.request("terminal.list", {});
+    fixture.close();
+    const [terminal] = terminals;
+    if (!terminal) throw new Error("Missing fixture terminal");
+    const replayed = { ...terminal, id: projectId, title: "Replayed" };
+    const store = createCoreStore({ topics: ["terminals"] });
+    const core = new CoreHarness();
+    const first = await core.connect();
+    core.onRequest = (request) =>
+      core.reply(
+        request,
+        { sub: 1, cursor: { epoch, ev: 10 }, snapshot: { terminals } },
+        10,
+      );
+    await store.connect(first);
+    expect(store.terminals().map(({ id }) => id)).toEqual([fixtureTerminalId]);
+
+    const resumed = recovery === "reconnect" ? new CoreHarness() : core;
+    resumed.onRequest = (request) => {
+      if (request.op !== "events.subscribe") return;
+      resumed.reply(request, { sub: 2, cursor: { epoch, ev: 12 } }, 12);
+      resumed.frame({
+        t: "evt",
+        sub: 2,
+        name: "terminal.added",
+        ev: 11,
+        data: { terminal: replayed },
+      });
+      resumed.frame({
+        t: "evt",
+        sub: 2,
+        name: "terminal.removed",
+        ev: 12,
+        data: { terminal_id: fixtureTerminalId },
+      });
+    };
+    if (recovery === "reconnect") {
+      core.disconnect();
+      await store.connect(await resumed.connect());
+    } else {
+      core.frame({
+        t: "evt",
+        sub: 1,
+        name: "events.lagged",
+        data: { cursor: { epoch, ev: 10 } },
+      });
+    }
+
+    await vi.waitFor(() =>
+      expect(resumed.requests.at(-1)?.args).toEqual({
+        topics: ["terminals"],
+        cursor: { epoch, ev: 10 },
+      }),
+    );
+    expect(store.terminals().map(({ id }) => id)).toEqual([replayed.id]);
+    resumed.disconnect();
+  },
+);
+
+it("uses the lag notice cursor, fences responses, and snapshots after cursor expiry", async () => {
+  const store = createCoreStore({ topics: ["projects"] });
+  const core = new CoreHarness();
+  const client = await core.connect();
+  core.onRequest = (request) => {
+    if (request.op === "events.subscribe") {
+      const attempt = core.requests.filter(
+        (entry) => entry.op === "events.subscribe",
+      ).length;
+      if (attempt === 2) {
+        core.refuse(
+          request,
+          {
+            code: "cursor_expired",
+            admitted: false,
+            retryable: false,
+            message: "gone",
+            details: {},
+          },
+          10,
+        );
+      } else {
+        core.reply(
+          request,
+          {
+            sub: attempt,
+            cursor: { epoch, ev: 1 },
+            snapshot: { projects: [] },
+          },
+          1,
+        );
+        // The first event can follow the response in the same carrier callback.
+        core.frame({
+          t: "evt",
+          sub: attempt,
+          name: "project.removed",
+          ev: 3,
+          data: { project_id: projectId },
+        });
+      }
+    } else {
+      core.reply(request, { terminals: [] }, 9);
+    }
+  };
+  await store.connect(client);
+  expect(store.status()).toBe("live");
+  const fence = client.request("terminal.list", {});
+  core.frame({
+    t: "evt",
+    sub: 1,
+    name: "events.lagged",
+    data: { cursor: { epoch, ev: 3 } },
+  });
+  await fence;
+  await vi.waitFor(() =>
+    expect(
+      core.requests.filter(({ op }) => op === "events.subscribe"),
+    ).toHaveLength(3),
+  );
+  const subscribe = core.requests.filter(({ op }) => op === "events.subscribe");
+  expect(subscribe.map(({ args }) => args)).toEqual([
+    { topics: ["projects"], snapshot: true },
+    { topics: ["projects"], cursor: { epoch, ev: 3 } },
+    { topics: ["projects"], snapshot: true },
+  ]);
+  expect(store.status()).toBe("live");
+
+  core.disconnect();
+  const resumed = new CoreHarness();
+  const next = await resumed.connect();
+  resumed.onRequest = (request) =>
+    resumed.reply(request, { sub: 1, cursor: { epoch, ev: 3 } }, 3);
+  await store.connect(next);
+  expect(resumed.requests[0]?.args).toEqual({
+    topics: ["projects"],
+    cursor: { epoch, ev: 3 },
+  });
+  store.disconnect();
+  next.close();
+});
+
+it("the fixture returns the requested cursor before replaying its journal and sending live events", async () => {
+  const client = await CoreClient.connect(fixtureCore());
+  const { cursor } = await client.request("events.subscribe", {
+    topics: ["terminals"],
+    snapshot: true,
+  });
+  const attach = () =>
+    client.request("terminal.attach", { terminal_id: fixtureTerminalId });
+  const { stream } = await attach();
+  await client.request("terminal.detach", { stream });
+
+  const trace = vi.fn();
+  let resumedSub: number | undefined;
+  const unlisten = client.onEvent((event) => {
+    if (event.name === "terminal.updated" && event.sub === resumedSub)
+      trace(event.ev, event.data.terminal.attached);
+  });
+  await client.request(
+    "events.subscribe",
+    { topics: ["terminals"], cursor },
+    (result) => {
+      resumedSub = result.sub;
+      trace(result.cursor);
+    },
+  );
+  await attach();
+  expect(trace.mock.calls).toEqual([[cursor], [1, 1], [2, 0], [3, 1]]);
+  unlisten();
+  client.close();
+});

@@ -1,0 +1,707 @@
+/* The app frame: top bar, sections rail and drawer, the projects column's
+   filter, the project header and tabs, section pages and the notice. Built
+   from the shell's tokens in styles.css. */
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-inline-size: var(--touch-target);
+  min-block-size: var(--touch-target);
+  padding: 0;
+  border: 0;
+  border-radius: 0.625rem;
+  background: transparent;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.icon-button .icon {
+  color: inherit;
+}
+
+button.primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-color: transparent;
+  background: var(--accent-gradient);
+  color: var(--on-accent);
+}
+
+button.primary .icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  color: inherit;
+}
+
+/* Top bar */
+
+.topbar-menu {
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+
+.topbar-search {
+  position: relative;
+  flex: 1 1 16rem;
+  max-inline-size: 36rem;
+  min-inline-size: 0;
+}
+
+.topbar-search > .icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0.75rem;
+  translate: 0 -50%;
+  pointer-events: none;
+}
+
+.topbar-search input {
+  inline-size: 100%;
+  min-block-size: var(--touch-target);
+  padding: 0 5.5rem 0 2.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.topbar-search input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.topbar-kbd {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 0.5rem;
+  translate: 0 -50%;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--canvas);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.topbar-demo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.topbar-actions {
+  display: flex;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.topbar-search-toggle {
+  display: none;
+}
+
+.topbar-bell {
+  position: relative;
+}
+
+.topbar-dot {
+  position: absolute;
+  inset-block-start: 0.6rem;
+  inset-inline-end: 0.7rem;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--canvas);
+}
+
+@media (min-width: 75rem) {
+  .topbar-menu {
+    display: none;
+  }
+
+  /* The search starts where the projects column does. */
+  .wordmark {
+    flex: 0 0 calc(var(--sections-width) - var(--space-4) - var(--space-3));
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .topbar-kbd,
+  .topbar-search:not([data-open]) {
+    display: none;
+  }
+
+  .topbar-search-toggle {
+    display: inline-grid;
+  }
+
+  .topbar-search {
+    order: 1;
+    flex-basis: 100%;
+    max-inline-size: none;
+  }
+
+  .topbar-search input {
+    padding-inline-end: var(--space-3);
+  }
+
+  .topbar-demo {
+    order: 2;
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 22rem) {
+  .topbar-search-toggle {
+    display: none;
+  }
+}
+
+/* Sections: the rail and the drawer hold the same links. */
+
+.sections {
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-block-size: 0;
+  padding: var(--space-3);
+  border-inline-end: 1px solid var(--border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sections-nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sections-nav ul {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* Настройки sits at the rail's bottom, above the system line. */
+.sections-nav li[data-rail-end]:last-child {
+  margin-block-start: auto;
+}
+
+.section-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-3);
+  border: 1px solid transparent;
+  border-radius: 0.625rem;
+  color: var(--text-muted);
+  font-weight: 500;
+  text-decoration: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  transition: background-color var(--press);
+}
+
+.section-link .icon {
+  color: inherit;
+}
+
+.section-link[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 26%, var(--surface));
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sections-footer {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.system-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.625rem var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.system-state .state-dot {
+  margin: 0;
+  background: var(--ok);
+}
+
+.user-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  font-weight: 400;
+  text-align: start;
+}
+
+.user-avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border-radius: 50%;
+  background: var(--surface-raised);
+  font-weight: 700;
+}
+
+.user-text {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.user-name,
+.user-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-name {
+  font-weight: 600;
+}
+
+.user-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.drawer {
+  margin: 0;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: min(20rem, 86vw);
+  max-inline-size: none;
+  block-size: 100dvh;
+  max-block-size: none;
+  padding: 0;
+  border: 0;
+  border-inline-end: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.drawer::backdrop {
+  background: var(--overlay);
+}
+
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-4);
+  block-size: 100%;
+  padding: calc(env(safe-area-inset-top, 0px) + var(--space-3)) var(--space-3)
+    calc(env(safe-area-inset-bottom, 0px) + var(--space-3))
+    calc(env(safe-area-inset-left, 0px) + var(--space-3));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .drawer[open] {
+    animation: drawer-in 180ms ease-out;
+  }
+
+  @keyframes drawer-in {
+    from {
+      translate: -100% 0;
+    }
+  }
+}
+
+/* Projects column: filter and empty states. */
+
+.filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  margin-block-end: var(--space-3);
+  border-block-end: 1px solid var(--border);
+}
+
+.filter-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0.375rem;
+  border: 0;
+  border-radius: 0.5rem 0.5rem 0 0;
+  font-size: var(--text-sm);
+  background: transparent;
+  box-shadow: inset 0 -2px 0 transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.filter-tabs button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px 0 var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.filter-tabs .count {
+  min-inline-size: 1.25rem;
+  padding-inline: 0.25rem;
+  font-size: var(--text-xs);
+}
+
+.filter-empty {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  text-align: center;
+}
+
+.filter-empty .muted {
+  font-size: var(--text-sm);
+}
+
+/* Project page: header and tabs. */
+
+/* Above styles.css's `.project-page`, which also sets `.no-project`. */
+article.project-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-block-size: 100%;
+  max-inline-size: 90rem;
+  padding: var(--space-3) clamp(var(--space-4), 1.6vw, var(--space-6));
+}
+
+article.project-page > .back {
+  align-self: flex-start;
+}
+
+.project-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.project-head .project-icon.large {
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border-radius: 0.625rem;
+  font-size: var(--text-lg);
+}
+
+.project-head-text {
+  display: grid;
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.project-head-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.project-head-title h2 {
+  min-inline-size: 0;
+  overflow: hidden;
+  font-size: 1.375rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-head-kind {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-head-kind .state-line {
+  display: inline;
+}
+
+.project-head-kind .state-dot {
+  display: none;
+}
+
+.project-head-kind .path {
+  font-size: var(--text-xs);
+}
+
+.project-head-sep {
+  margin-inline: var(--space-2);
+}
+
+.project-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.state-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.625rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.state-badge .state-dot {
+  margin: 0;
+  background: currentColor;
+}
+
+.state-badge[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.state-badge[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.state-badge[data-tone="danger"] {
+  color: var(--danger);
+}
+
+/* ADE-10c's tab bar (team/ProjectTabs.tsx) in this frame's look: one row
+   that scrolls sideways when the pane is narrow. */
+.project-tabs > .project-tab {
+  min-block-size: var(--touch-target);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.project-tabs > .project-tab[aria-selected="true"] {
+  font-weight: 600;
+}
+
+.project-tabs > .project-tab .icon {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+}
+
+/* The overview fills the pane under the tabs; its grid stretches to it. */
+.project-panel.project-panel-overview:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+@container (max-width: 40rem) {
+  .project-head-title h2,
+  .project-head-kind {
+    white-space: normal;
+  }
+
+  .project-head-actions {
+    margin-inline-start: 0;
+  }
+}
+
+/* Sections other than Projects */
+
+.shell:has(.section-page) {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+
+.section-page {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  max-inline-size: 48rem;
+  padding: clamp(var(--space-4), 3vw, var(--space-8));
+}
+
+.section-page h2 {
+  font-size: var(--text-xl);
+}
+
+.section-empty {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.section-empty-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The notice */
+
+.notice-region {
+  position: fixed;
+  z-index: 10;
+  inset-inline: 0;
+  inset-block-end: calc(env(safe-area-inset-bottom, 0px) + var(--space-4));
+  display: flex;
+  justify-content: center;
+  padding-inline: var(--space-4);
+  pointer-events: none;
+}
+
+.notice {
+  max-inline-size: 32rem;
+  padding: 0.625rem var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  a.icon-button:hover,
+  .section-link:not([aria-current="page"]):hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text);
+  }
+
+  button.primary:not(:disabled):hover {
+    background: var(--accent-gradient);
+    filter: brightness(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-link {
+    transition: none;
+  }
+}
+
+.command-palette {
+  inset-block-start: min(10vh, 5rem);
+  margin: 0 auto;
+  inline-size: min(32rem, calc(100% - 2rem));
+  max-block-size: 80dvh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.command-palette::backdrop {
+  background: var(--overlay);
+}
+
+.command-palette-body {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.command-palette-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.command-palette-heading h2 {
+  font-size: var(--text-lg);
+}
+
+.command-palette input {
+  min-inline-size: 0;
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.command-palette-results {
+  display: grid;
+  gap: var(--space-1);
+  max-block-size: 45dvh;
+  overflow-y: auto;
+}
+
+.command-option {
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+}
+
+.command-option:hover,
+.command-option[aria-selected="true"] {
+  border-color: var(--border);
+  background: var(--canvas);
+}
+
+.language-setting {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.language-setting label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.language-setting select {
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}

@@ -1,0 +1,554 @@
+//! The per-instance journal and the ordered outboxes of connected clients.
+
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use serde::Serialize;
+use tokio::sync::Notify;
+
+use crate::{
+    ipc::Fault,
+    wire::{
+        common::{Cursor, ErrorCode, Seq, Topic},
+        envelope::{EventTag, Failure, Success},
+        events::{
+            Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
+        },
+        session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
+    },
+};
+
+pub(crate) type ConnectionId = u64;
+
+pub(crate) struct Hub {
+    epoch: String,
+    limits: Limits,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    head: Seq,
+    floor: Seq,
+    journal: VecDeque<Entry>,
+    next_connection: ConnectionId,
+    connections: BTreeMap<ConnectionId, Outbox>,
+}
+
+struct Entry {
+    ev: Seq,
+    at: Instant,
+    topic: Topic,
+    project: Option<String>,
+    data: SubscriptionData,
+}
+
+struct Subscription {
+    topics: Vec<Topic>,
+    project: Option<String>,
+    written: Seq,
+    pending: usize,
+}
+
+impl Subscription {
+    fn matches(&self, entry: &Entry) -> bool {
+        self.topics.contains(&entry.topic)
+            && (!matches!(entry.topic, Topic::Worktrees | Topic::Terminals)
+                || self.project.is_none()
+                || self.project == entry.project)
+    }
+}
+
+#[derive(Default)]
+struct Outbox {
+    notify: Arc<Notify>,
+    abort_write: Arc<Notify>,
+    next_stream: u32,
+    queue: VecDeque<Output>,
+    bytes: usize,
+    writing: usize,
+    closing: bool,
+    inflight: HashSet<u32>,
+    next_sub: u32,
+    subscriptions: BTreeMap<u32, Subscription>,
+}
+
+pub(crate) enum Output {
+    Response {
+        id: u32,
+        text: String,
+    },
+    Event {
+        sub: u32,
+        ev: Option<Seq>,
+        text: String,
+    },
+    Stream {
+        stream: u32,
+        text: String,
+    },
+    Binary {
+        stream: u32,
+        data: Vec<u8>,
+    },
+    Close(Fault),
+}
+
+pub(crate) enum RequestSlot {
+    Tracked,
+    Full,
+    Duplicate,
+    Closed,
+}
+
+impl Output {
+    fn len(&self) -> usize {
+        match self {
+            Self::Binary { data, .. } => data.len(),
+            _ => self.text().map_or(0, str::len),
+        }
+    }
+
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Response { text, .. } | Self::Event { text, .. } | Self::Stream { text, .. } => {
+                Some(text)
+            }
+            Self::Binary { .. } | Self::Close(_) => None,
+        }
+    }
+}
+
+impl Hub {
+    pub(crate) fn new(epoch: String, limits: Limits) -> Self {
+        Self {
+            epoch,
+            limits,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().expect("event hub poisoned")
+    }
+
+    pub(crate) fn attach(&self) -> (ConnectionId, Arc<Notify>) {
+        let mut state = self.lock();
+        let id = state.next_connection;
+        state.next_connection += 1;
+        let outbox = state.connections.entry(id).or_default();
+        (id, outbox.notify.clone())
+    }
+
+    pub(crate) fn write_abort(&self, id: ConnectionId) -> Arc<Notify> {
+        self.lock().connections[&id].abort_write.clone()
+    }
+
+    pub(crate) fn allocate_stream(&self, id: ConnectionId) -> Option<u32> {
+        let mut state = self.lock();
+        let outbox = state
+            .connections
+            .get_mut(&id)
+            .filter(|outbox| !outbox.closing)?;
+        outbox.next_stream = outbox.next_stream.checked_add(1)?;
+        Some(outbox.next_stream)
+    }
+
+    pub(crate) fn stream_event(&self, id: ConnectionId, stream: u32, event: StreamData) {
+        let text = encode(&StreamEvent {
+            t: EventTag::Evt,
+            stream,
+            event,
+        });
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.push(Output::Stream { stream, text }, &self.limits);
+        }
+    }
+
+    pub(crate) fn stream_binary(&self, id: ConnectionId, stream: u32, data: Vec<u8>) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.push(Output::Binary { stream, data }, &self.limits);
+        }
+    }
+
+    pub(crate) fn discard_stream(&self, id: ConnectionId, stream: u32) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.queue.retain(|item| {
+                if matches!(item,
+                    Output::Stream { stream: queued, .. } | Output::Binary { stream: queued, .. }
+                    if *queued == stream)
+                {
+                    outbox.bytes -= item.len();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    pub(crate) fn detach(&self, id: ConnectionId) {
+        self.lock().connections.remove(&id);
+    }
+
+    pub(crate) fn begin_request(&self, id: ConnectionId, request: u32) -> RequestSlot {
+        let mut state = self.lock();
+        let Some(outbox) = state
+            .connections
+            .get_mut(&id)
+            .filter(|outbox| !outbox.closing)
+        else {
+            return RequestSlot::Closed;
+        };
+        if outbox.inflight.contains(&request) {
+            return RequestSlot::Duplicate;
+        }
+        let full = outbox.inflight.len() as u64 >= self.limits.max_inflight;
+        outbox.inflight.insert(request);
+        if full {
+            RequestSlot::Full
+        } else {
+            RequestSlot::Tracked
+        }
+    }
+
+    pub(crate) fn finish_write(&self, id: ConnectionId, output: &Output) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.writing = 0;
+            if let Output::Response { id: request, .. } = output {
+                outbox.inflight.remove(request);
+            }
+        }
+    }
+
+    pub(crate) fn next(&self, id: ConnectionId) -> Option<Output> {
+        let mut state = self.lock();
+        let outbox = state.connections.get_mut(&id)?;
+        let output = outbox.queue.pop_front()?;
+        outbox.writing = output.len();
+        outbox.bytes -= outbox.writing;
+        // Each connection has one writer. This frame precedes any notice queued
+        // after this point, or the writer fails and the connection ends.
+        if let Output::Event {
+            sub, ev: Some(ev), ..
+        } = &output
+            && let Some(subscription) = outbox.subscriptions.get_mut(sub)
+        {
+            subscription.written = *ev;
+            subscription.pending -= 1;
+        }
+        Some(output)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn head(&self) -> Seq {
+        self.lock().head
+    }
+
+    pub(crate) fn respond<T: Serialize>(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        frame: impl FnOnce(Seq) -> T,
+    ) -> bool {
+        let mut state = self.lock();
+        let ev = state.head;
+        let frame = frame(ev);
+        let Some(outbox) = state.connections.get_mut(&connection) else {
+            return false;
+        };
+        let mut text = encode(&frame);
+        let too_large = text.len() as u64 > self.limits.max_frame_bytes;
+        if too_large {
+            text = encode(&response_failure(
+                id,
+                ev,
+                Fault::ResponseTooLarge(self.limits.max_frame_bytes),
+            ));
+        }
+        outbox.push(Output::Response { id, text }, &self.limits);
+        too_large
+    }
+
+    pub(crate) fn close(&self, id: ConnectionId, fault: Fault) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.close(fault, true);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        for outbox in self.lock().connections.values_mut() {
+            outbox.close(Fault::ShuttingDown, false);
+        }
+    }
+
+    fn evict(&self, state: &mut State, now: Instant) {
+        let age = Duration::from_millis(self.limits.journal_ms);
+        while state.journal.front().is_some_and(|entry| {
+            state.journal.len() as u64 > self.limits.journal_events
+                || now.duration_since(entry.at) >= age
+        }) {
+            state.floor = state.journal.pop_front().expect("journal head exists").ev;
+        }
+    }
+
+    /// Publish after the corresponding store transaction commits. Project
+    /// identity is supplied for terminal exit/removal events that only carry an id.
+    pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
+        use SubscriptionData::*;
+        let (topic, project) = match &data {
+            OperationUpdated { operation } if operation.op == crate::ipc::WORKTREE_UNLOCK_OP => {
+                return;
+            }
+            CoreUpdated(_) => (Topic::Core, None),
+            MachineLoadUpdated(_) => (Topic::Machine, None),
+            ProjectAdded { .. } | ProjectUpdated { .. } | ProjectRemoved { .. } => {
+                (Topic::Projects, None)
+            }
+            WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
+                (Topic::Worktrees, Some(worktree.project_id.clone()))
+            }
+            WorktreeRemoved { project_id, .. } => (Topic::Worktrees, Some(project_id.clone())),
+            TerminalAdded { terminal } | TerminalUpdated { terminal } => {
+                (Topic::Terminals, terminal.project_id.clone())
+            }
+            TerminalExited { .. } | TerminalRemoved { .. } => (Topic::Terminals, project),
+            OperationUpdated { .. } => (Topic::Operations, None),
+        };
+        let mut state = self.lock();
+        state.head += 1;
+        let now = Instant::now();
+        let entry = Entry {
+            ev: state.head,
+            at: now,
+            topic,
+            project,
+            data,
+        };
+        for outbox in state.connections.values_mut() {
+            let matches: Vec<_> = outbox
+                .subscriptions
+                .iter()
+                .filter_map(|(&sub, filter)| filter.matches(&entry).then_some(sub))
+                .collect();
+            for sub in matches {
+                outbox.event(sub, &entry, &self.epoch, &self.limits);
+            }
+        }
+        state.journal.push_back(entry);
+        self.evict(&mut state, now);
+    }
+
+    /// The caller serializes snapshot reads with mutations. The response
+    /// enters the outbox before the subscription is exposed to any publisher.
+    pub(crate) fn subscribe(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        args: SubscribeArgs,
+        snapshot: Option<SubscriptionSnapshot>,
+    ) -> Result<(), Fault> {
+        let mut state = self.lock();
+        self.evict(&mut state, Instant::now());
+        let head = state.head;
+        let start = args.cursor.as_ref().map_or(head, |cursor| cursor.ev);
+        if args
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.epoch != self.epoch)
+            || start < state.floor
+            || start > head
+        {
+            return Err(Fault::CursorExpired);
+        }
+
+        let State {
+            connections,
+            journal,
+            ..
+        } = &mut *state;
+        let Some(outbox) = connections
+            .get_mut(&connection)
+            .filter(|outbox| !outbox.closing)
+        else {
+            return Ok(());
+        };
+        let sub = outbox.next_sub.checked_add(1).ok_or(Fault::SlowConsumer)?;
+        let frame = Success::new(
+            id,
+            head,
+            SubscribeResult {
+                sub,
+                cursor: Cursor {
+                    epoch: self.epoch.clone(),
+                    ev: start,
+                },
+                snapshot,
+            },
+        );
+        let text = encode(&frame);
+        if text.len() as u64 > self.limits.max_frame_bytes {
+            return Err(Fault::ResponseTooLarge(self.limits.max_frame_bytes));
+        }
+
+        outbox.push(Output::Response { id, text }, &self.limits);
+        if outbox.closing {
+            return Ok(());
+        }
+        outbox.next_sub = sub;
+        let filter = Subscription {
+            topics: args.topics,
+            project: args.project_id,
+            written: start,
+            pending: 0,
+        };
+        let replay = journal
+            .iter()
+            .filter(|entry| entry.ev > start && filter.matches(entry));
+        let events: Vec<_> = replay.collect();
+        outbox.subscriptions.insert(sub, filter);
+        for entry in events {
+            outbox.event(sub, entry, &self.epoch, &self.limits);
+            if !outbox.subscriptions.contains_key(&sub) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unsubscribe(&self, connection: ConnectionId, sub: u32) -> bool {
+        self.lock()
+            .connections
+            .get_mut(&connection)
+            .is_some_and(|outbox| outbox.subscriptions.remove(&sub).is_some())
+    }
+}
+
+fn encode(frame: &impl Serialize) -> String {
+    serde_json::to_string(frame).expect("wire frame serializes")
+}
+
+impl Outbox {
+    fn push(&mut self, output: Output, limits: &Limits) {
+        if self.closing {
+            return;
+        }
+        self.bytes += output.len();
+        if (self.bytes + self.writing) as u64 > limits.max_outbound_bytes {
+            self.close(Fault::SlowConsumer, true);
+        } else {
+            self.queue.push_back(output);
+            self.notify.notify_one();
+        }
+    }
+
+    fn close(&mut self, fault: Fault, discard: bool) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        if discard {
+            self.queue.clear();
+            self.bytes = 0;
+            if self.writing != 0 {
+                self.abort_write.notify_one();
+            }
+        }
+        self.subscriptions.clear();
+        self.queue.push_back(Output::Close(fault));
+        self.notify.notify_one();
+    }
+
+    fn event(&mut self, sub: u32, entry: &Entry, epoch: &str, limits: &Limits) {
+        let Some(subscription) = self.subscriptions.get_mut(&sub) else {
+            return;
+        };
+        if subscription.pending as u64 >= limits.max_sub_pending {
+            self.lag(sub, epoch, limits);
+            return;
+        }
+        // SubscriptionData is flattened into the envelope, as in the public wire type.
+        #[derive(Serialize)]
+        struct Frame<'a> {
+            t: EventTag,
+            sub: u32,
+            ev: Seq,
+            #[serde(flatten)]
+            event: &'a SubscriptionData,
+        }
+        let text = encode(&Frame {
+            t: EventTag::Evt,
+            sub,
+            ev: entry.ev,
+            event: &entry.data,
+        });
+        if text.len() as u64 > limits.max_frame_bytes {
+            self.lag(sub, epoch, limits);
+            return;
+        }
+        subscription.pending += 1;
+        self.push(
+            Output::Event {
+                sub,
+                ev: Some(entry.ev),
+                text,
+            },
+            limits,
+        );
+    }
+
+    fn lag(&mut self, sub: u32, epoch: &str, limits: &Limits) {
+        let previous = self
+            .subscriptions
+            .remove(&sub)
+            .expect("subscription active");
+        let text = encode(&SubscriptionNotice {
+            t: EventTag::Evt,
+            sub,
+            name: NoticeName::EventsLagged,
+            data: Lagged {
+                cursor: Cursor {
+                    epoch: epoch.into(),
+                    ev: previous.written,
+                },
+            },
+        });
+        let mut first = None;
+        let mut kept = 0;
+        self.queue.retain(|item| {
+            if matches!(item, Output::Event { sub: pending, ev: Some(_), .. } if *pending == sub) {
+                first.get_or_insert(kept);
+                self.bytes -= item.len();
+                false
+            } else {
+                kept += 1;
+                true
+            }
+        });
+        // Insert exactly where the first discarded event used to be.
+        self.bytes += text.len();
+        if (self.bytes + self.writing) as u64 > limits.max_outbound_bytes {
+            self.close(Fault::SlowConsumer, true);
+        } else {
+            self.queue.insert(
+                first.unwrap_or(kept),
+                Output::Event {
+                    sub,
+                    ev: None,
+                    text,
+                },
+            );
+            self.notify.notify_one();
+        }
+    }
+}
+
+pub(crate) fn response_failure(id: u32, ev: Seq, fault: Fault) -> Failure<ErrorCode> {
+    Failure::new(id, ev, fault.into_error())
+}
+
+#[cfg(test)]
+mod tests;

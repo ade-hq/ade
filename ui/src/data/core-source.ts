@@ -1,0 +1,433 @@
+// The core-backed ProjectsSource: the desktop window's projects and worktrees
+// from `project.list`/`worktree.list` state, kept live by one
+// `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
+import { createSignal, untrack } from "solid-js";
+import { CoreClient, prepareOperation } from "../ipc/client";
+import { createCoreStore } from "../ipc/store";
+import type { Args, Mutation, Result } from "../ipc/wire";
+import type {
+  Common_Project,
+  Common_Worktree,
+  Session_status_result,
+} from "../ipc/wire.generated";
+import {
+  buildRemedy,
+  type CoreActions,
+  type CoreConnection,
+  type DesktopBuild,
+  type Project,
+  type ProjectsSource,
+  type Repository,
+  type RestartState,
+  type Worktree,
+} from "./projects-source";
+
+export function toProject(project: Common_Project): Project {
+  const { worktrees, terminals } = project.summary;
+  return {
+    id: project.id,
+    key: project.key,
+    name: project.name,
+    path: project.path,
+    canonical_path: project.canonical_path,
+    default_branch: project.default_branch,
+    state: project.state,
+    summary: {
+      worktrees: {
+        total: worktrees.total,
+        sibling: worktrees.sibling,
+        external: worktrees.external,
+        missing: worktrees.missing,
+      },
+      terminals: { running: terminals.running },
+    },
+  };
+}
+
+export function toWorktree(worktree: Common_Worktree): Worktree {
+  return {
+    id: worktree.id,
+    project_id: worktree.project_id,
+    path: worktree.path,
+    location: worktree.location,
+    task: worktree.task,
+    branch: worktree.branch,
+    state: worktree.state,
+  };
+}
+
+const locationOrder = { main: 0, sibling: 1, external: 2 } as const;
+
+/** One project's worktrees: the main worktree first, then by location and path. */
+export function projectWorktrees(
+  worktrees: readonly Common_Worktree[],
+  projectId: string,
+): Worktree[] {
+  return worktrees
+    .filter((worktree) => worktree.project_id === projectId)
+    .map(toWorktree)
+    .sort(
+      (a, b) =>
+        locationOrder[a.location] - locationOrder[b.location] ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+}
+
+/** Projects in the order the owner reads them: by name, then path. */
+export function projectList(projects: readonly Common_Project[]): Project[] {
+  return projects
+    .map(toProject)
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, "ru") ||
+        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+}
+
+export interface CoreSourceOptions {
+  connect: () => Promise<CoreClient>;
+  listRepositories: (root: string) => Promise<readonly Repository[]>;
+  /** Waits between attempts; tests replace it. */
+  wait?: (ms: number, cancel: Promise<void>) => Promise<void>;
+  /** This window's build and its sibling core's (ADE-10r); without it the window never reports a mismatch. */
+  desktopBuild?: () => Promise<DesktopBuild>;
+  /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
+  restartCore?: () => Promise<void>;
+  /** How long a restart waits for the replacement's `welcome`. */
+  restartBoundMs?: number;
+}
+
+export interface CoreSource extends ProjectsSource {
+  readonly core: CoreActions;
+  currentClient(): CoreClient | undefined;
+  projectCi(projectId: string): Promise<Result<"project.ci">>;
+  /** Connects; the window calls it after it reported ready. */
+  start(): void;
+  stop(): void;
+}
+
+/** How long a starting core may take to become ready before the attempt fails. */
+const READY_BOUND_MS = 60_000;
+/** How long a restart waits for the replacement to become live. */
+const RESTART_BOUND_MS = 60_000;
+
+/** A restart whose replacement did not come up as this window's build. */
+export class RestartIncomplete extends Error {
+  constructor(
+    readonly reason: "timeout" | "other_build",
+    readonly build: string | null,
+  ) {
+    super(
+      reason === "timeout"
+        ? "The replacement core did not connect in time"
+        : `The replacement core reports build ${build ?? "none"}`,
+    );
+  }
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
+function delay(ms: number, cancel: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void cancel.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+export class CoreNotReady extends Error {
+  constructor(readonly state: string) {
+    super(`The core is ${state}`);
+  }
+}
+
+export function createCoreSource(options: CoreSourceOptions): CoreSource {
+  const store = createCoreStore({
+    topics: ["core", "projects", "worktrees", "terminals", "operations"],
+  });
+  const wait = options.wait ?? delay;
+  const [connection, setConnection] = createSignal<CoreConnection>({
+    state: "connecting",
+  });
+  const [root, setRoot] = createSignal<string | null>(null);
+  const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
+  // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
+  const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
+  const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  // Set while a restart waits for its replacement; the run loop settles it on the next live connection.
+  let replacement:
+    { own: string; settle: (failure: Error | null) => void } | undefined;
+
+  async function readDesktop(): Promise<DesktopBuild | null> {
+    if (!options.desktopBuild) return null;
+    try {
+      const build = await options.desktopBuild();
+      setDesktop(build);
+      return build;
+    } catch {
+      return null;
+    }
+  }
+  let client: CoreClient | undefined;
+  let started = false;
+  let stopped = false;
+  let everLive = false;
+  const firstLive = deferred();
+  let wake = deferred();
+
+  async function ready(connected: CoreClient): Promise<Session_status_result> {
+    const deadline = Date.now() + READY_BOUND_MS;
+    for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
+      const status = await connected.request("core.status", {});
+      if (status.core.state === "ready") return status;
+      if (status.core.state !== "starting" || Date.now() > deadline)
+        throw new CoreNotReady(status.core.state);
+      await wait(pause, wake.promise);
+    }
+  }
+
+  async function run() {
+    for (let attempt = 0; !stopped; attempt++) {
+      setConnection({ state: "connecting" });
+      let connected: CoreClient | undefined;
+      try {
+        connected = await options.connect();
+        client = connected;
+        const lost = new Promise<Error>((resolve) => {
+          connected?.onClose(resolve);
+        });
+        const build = connected.welcome.core.build ?? null;
+        setCoreBuild(build);
+        const status = await ready(connected);
+        setRoot(status.projects_root);
+        await store.connect(connected);
+        if (store.status() !== "live")
+          throw store.error() ?? new Error("The core subscription failed");
+        attempt = 0;
+        everLive = true;
+        setConnection({ state: "live" });
+        firstLive.resolve();
+        void readDesktop();
+        const waiting = replacement;
+        if (waiting)
+          waiting.settle(
+            build === waiting.own
+              ? null
+              : new RestartIncomplete("other_build", build),
+          );
+        throw await lost;
+      } catch (error) {
+        connected?.close();
+        if (client === connected) client = undefined;
+        if (stopped) return;
+        const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
+        setConnection({ state: "failed", error, retryInMs });
+        await wait(retryInMs, wake.promise);
+        wake = deferred();
+      }
+    }
+  }
+
+  function live(): CoreClient {
+    if (!client || connection().state !== "live")
+      throw new CoreNotReady("disconnected");
+    return client;
+  }
+
+  async function perform<K extends Mutation>(
+    op: K,
+    args: Args<K>,
+    track?: (opId: string) => void,
+  ): Promise<Result<K>> {
+    const connected = live();
+    const operation = prepareOperation(op, args);
+    track?.(operation.opId);
+    return operation.attempt(connected);
+  }
+
+  /** Pending until the first snapshot; tracked, so the list follows events. */
+  function whenLive<T>(read: () => T): Promise<T> {
+    const value = read();
+    connection();
+    if (everLive) return Promise.resolve(value);
+    return firstLive.promise.then(() => untrack(read));
+  }
+
+  const core: CoreActions = {
+    connection,
+    coreState: () => store.core()?.core.state ?? null,
+    retry() {
+      wake.resolve();
+    },
+    projectsRoot: root,
+    buildCheck() {
+      const build = desktop();
+      if (build === null || connection().state !== "live") return null;
+      const core = coreBuild();
+      return core === build.own
+        ? null
+        : { own: build.own, core, remedy: buildRemedy(build) };
+    },
+    restart,
+    async requestRestart() {
+      setRestart({ step: "counting" });
+      try {
+        // Fresh at click time: the sibling may have changed, and the core may
+        // have started terminals the window has not heard of yet.
+        const [build, listed] = await Promise.all([
+          readDesktop(),
+          live().request("terminal.list", {}),
+        ]);
+        if (build === null || buildRemedy(build) !== "restart") {
+          setRestart({ step: "idle" });
+          return;
+        }
+        const running = listed.terminals.filter(
+          (terminal) =>
+            terminal.state === "running" || terminal.state === "starting",
+        ).length;
+        setRestart({ step: "confirm", running });
+      } catch (error) {
+        setRestart({ step: "failed", error });
+      }
+    },
+    async confirmRestart() {
+      const own = desktop()?.own;
+      if (!options.restartCore || !own) {
+        setRestart({
+          step: "failed",
+          error: new CoreNotReady("disconnected"),
+        });
+        return;
+      }
+      setRestart({ step: "restarting" });
+      const outcome = new Promise<Error | null>((settle) => {
+        replacement = { own, settle };
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await options.restartCore();
+        // The old connection ends with the old core; connect to the new one at once.
+        wake.resolve();
+        const failure = await Promise.race([
+          outcome,
+          new Promise<Error>((resolve) => {
+            timer = setTimeout(
+              () => resolve(new RestartIncomplete("timeout", null)),
+              options.restartBoundMs ?? RESTART_BOUND_MS,
+            );
+          }),
+        ]);
+        setRestart(
+          failure ? { step: "failed", error: failure } : { step: "idle" },
+        );
+      } catch (error) {
+        setRestart({ step: "failed", error });
+      } finally {
+        clearTimeout(timer);
+        replacement = undefined;
+      }
+    },
+    cancelRestart() {
+      setRestart({ step: "idle" });
+    },
+    dismissRestart() {
+      setRestart({ step: "idle" });
+      wake.resolve();
+    },
+    async listRepositories() {
+      const folder = root();
+      if (!folder)
+        throw new Error("The core has not named the projects folder");
+      return options.listRepositories(folder);
+    },
+    async registerProject(path, track) {
+      const result = await perform("project.register", { path }, track);
+      return toProject(result.project);
+    },
+    async removeProject(projectId, track) {
+      await perform("project.remove", { project_id: projectId }, track);
+    },
+    async createWorktree(input, track) {
+      await perform(
+        "worktree.create",
+        {
+          project_id: input.projectId,
+          task: input.task,
+          branch: { name: input.branch, mode: "new" },
+          base: { ref: input.base },
+        },
+        track,
+      );
+    },
+    async removeWorktree(input, track) {
+      await perform(
+        "worktree.remove",
+        input.confirmExternal
+          ? { worktree_id: input.worktreeId, confirm_external: true }
+          : { worktree_id: input.worktreeId },
+        track,
+      );
+    },
+    async reconcileWorktrees(projectId) {
+      await live().request("worktree.list", { project_id: projectId });
+    },
+    terminalClient: () => (connection().state === "live" ? client : undefined),
+    terminals: (projectId) =>
+      store
+        .terminals()
+        .filter((terminal) => terminal.project_id === projectId)
+        .sort((a, b) => a.position - b.position),
+    async createTerminal(projectId, track) {
+      const { terminal } = await perform(
+        "terminal.create",
+        { cwd: { kind: "project", project_id: projectId } },
+        track,
+      );
+      return terminal;
+    },
+    async closeTerminal(terminal, track) {
+      await perform(
+        "terminal.close",
+        { terminal_id: terminal.id, expect_generation: terminal.generation },
+        track,
+      );
+    },
+    phase(opId) {
+      return (
+        store.operations().find((operation) => operation.op_id === opId)
+          ?.phase ?? null
+      );
+    },
+  };
+
+  return {
+    core,
+    currentClient: core.terminalClient,
+    projectCi: async (projectId) =>
+      live().request("project.ci", { project_id: projectId }),
+    listProjects: () => whenLive(() => projectList(store.projects())),
+    listWorktrees: (projectId) =>
+      whenLive(() => projectWorktrees(store.worktrees(), projectId)),
+    start() {
+      if (started) return;
+      started = true;
+      void readDesktop();
+      void run();
+    },
+    stop() {
+      stopped = true;
+      store.disconnect();
+      client?.close();
+      wake.resolve();
+    },
+  };
+}

@@ -1,0 +1,12 @@
+ops/
+node_modules/
+target/
+dist/
+.env*
+!.env.example
+.tmp/
+artifacts/
+test-results/
+playwright-report/
+/app/src-tauri/gen/
+/app/src-tauri/binaries/

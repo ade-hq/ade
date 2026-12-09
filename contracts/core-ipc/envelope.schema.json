@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/envelope.schema.json",
+  "title": "ADE core IPC v1: JSON frame envelope",
+  "description": "Base shapes of every JSON text frame (sections 2.4 and 2.6). The bases are extensible: any operation name of the documented syntax and unknown top-level fields pass. Family schemas validate each operation strictly after dispatch. The root validates any frame at envelope level only.",
+  "oneOf": [
+    { "$ref": "session.schema.json#/$defs/hello" },
+    { "$ref": "session.schema.json#/$defs/welcome" },
+    { "$ref": "session.schema.json#/$defs/bye" },
+    { "$ref": "#/$defs/request_base" },
+    { "$ref": "#/$defs/response_ok" },
+    { "$ref": "#/$defs/error_response" },
+    { "$ref": "#/$defs/sub_event_base" },
+    { "$ref": "#/$defs/sub_notice_base" },
+    { "$ref": "#/$defs/stream_event_base" },
+    { "$ref": "#/$defs/ntf_base" }
+  ],
+  "$defs": {
+    "approval": {
+      "description": "Reserved for S12: single-use owner approval for exactly this operation and target. An S1 core answers invalid_argument at /approval.",
+      "type": "object",
+      "required": ["approval_id"],
+      "properties": { "approval_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "request_base": {
+      "type": "object",
+      "required": ["t", "id", "op", "args"],
+      "properties": {
+        "t": { "const": "req" },
+        "id": { "$ref": "common.schema.json#/$defs/U32" },
+        "op": { "$ref": "common.schema.json#/$defs/OpNameSyntax" },
+        "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "args": { "type": "object" },
+        "approval": { "$ref": "#/$defs/approval" }
+      }
+    },
+    "response_ok": {
+      "type": "object",
+      "required": ["t", "id", "ok", "ev", "result"],
+      "properties": {
+        "t": { "const": "res" },
+        "id": { "$ref": "common.schema.json#/$defs/U32" },
+        "ok": { "const": true },
+        "ev": { "$ref": "common.schema.json#/$defs/Seq" },
+        "result": { "type": "object" }
+      }
+    },
+    "error_response": {
+      "type": "object",
+      "required": ["t", "id", "ok", "ev", "error"],
+      "properties": {
+        "t": { "const": "res" },
+        "id": { "$ref": "common.schema.json#/$defs/U32" },
+        "ok": { "const": false },
+        "ev": { "$ref": "common.schema.json#/$defs/Seq" },
+        "error": { "$ref": "common.schema.json#/$defs/Error" }
+      }
+    },
+    "error_response_v1": {
+      "description": "A failed response as a protocol-1 core sends it (section 2.10).",
+      "$ref": "#/$defs/error_response",
+      "properties": { "error": { "$ref": "common.schema.json#/$defs/ErrorV1" } }
+    },
+    "sub_event_base": {
+      "type": "object",
+      "required": ["t", "sub", "ev", "name", "data"],
+      "properties": {
+        "t": { "const": "evt" },
+        "sub": { "$ref": "common.schema.json#/$defs/U32" },
+        "ev": { "$ref": "common.schema.json#/$defs/Seq" },
+        "name": { "$ref": "common.schema.json#/$defs/OpNameSyntax" },
+        "data": { "type": "object" }
+      },
+      "not": { "required": ["stream"] }
+    },
+    "sub_notice_base": {
+      "type": "object",
+      "required": ["t", "sub", "name", "data"],
+      "properties": {
+        "t": { "const": "evt" },
+        "sub": { "$ref": "common.schema.json#/$defs/U32" },
+        "name": { "type": "string", "pattern": "^events\\.[a-z_]+$" },
+        "data": { "type": "object" }
+      },
+      "not": { "anyOf": [{ "required": ["ev"] }, { "required": ["stream"] }] }
+    },
+    "stream_event_base": {
+      "type": "object",
+      "required": ["t", "stream", "name", "data"],
+      "properties": {
+        "t": { "const": "evt" },
+        "stream": { "$ref": "common.schema.json#/$defs/U32" },
+        "name": { "type": "string", "pattern": "^stream\\.[a-z_]+$" },
+        "data": { "type": "object" }
+      },
+      "not": { "required": ["sub"] }
+    },
+    "ntf_base": {
+      "type": "object",
+      "required": ["t", "op", "args"],
+      "properties": { "t": { "const": "ntf" }, "op": { "$ref": "common.schema.json#/$defs/OpNameSyntax" }, "args": { "type": "object" } }
+    }
+  }
+}

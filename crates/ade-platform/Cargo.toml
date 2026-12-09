@@ -1,0 +1,113 @@
+[package]
+name = "ade-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license-file = "../../LICENSE"
+description = "Every OS-specific line of ADE: PTY, process trees, local IPC, core lifetime, paths, shells, secrets, trace."
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+path = "src/lib.rs"
+
+# The contract's fixture child (docs/contracts/platform.md, 1.7).
+[[bin]]
+name = "ade-platform-fixture"
+path = "src/bin/ade-platform-fixture.rs"
+test = false
+bench = false
+
+# Every test target the platform cards need, registered by P0 (platform.md, section 10).
+# Each OS file compiles to an empty target on the other systems.
+[[test]]
+name = "contract"
+path = "tests/contract.rs"
+
+[[test]]
+name = "linux_pty_process"
+path = "tests/linux/pty_process.rs"
+
+[[test]]
+name = "linux_services"
+path = "tests/linux/services.rs"
+
+[[test]]
+name = "windows_pty_process"
+path = "tests/windows/pty_process.rs"
+
+[[test]]
+name = "windows_ipc_lifetime"
+path = "tests/windows/ipc_lifetime.rs"
+
+[[test]]
+name = "windows_paths_shell_secrets"
+path = "tests/windows/paths_shell_secrets.rs"
+
+[[test]]
+name = "macos_pty_process"
+path = "tests/macos/pty_process.rs"
+
+[[test]]
+name = "macos_ipc_lifetime"
+path = "tests/macos/ipc_lifetime.rs"
+
+[[test]]
+name = "macos_paths_shell_secrets"
+path = "tests/macos/paths_shell_secrets.rs"
+
+# Section 13 of the contract. Any other crate, or another windows-sys feature, goes through the lead.
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["io-util", "net", "rt", "signal", "sync", "time"] }
+zeroize = "1.9.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7 = { version = "=0.7.3", features = ["unstable"] }
+zbus = { version = "6.6.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-service-management = "0.3.2"
+security-framework = "3.7.0"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101.0"
+features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Environment",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

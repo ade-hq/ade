@@ -1,0 +1,94 @@
+// The project page's header: icon, name with its state, where it lives, and
+// the project's actions. The actions do nothing yet and say so when pressed.
+import { Show } from "solid-js";
+import {
+  isActiveProject,
+  ProjectIcon,
+  ProjectStateLine,
+} from "../components/ProjectsRail";
+import type { Project } from "../data/projects-source";
+import { strings } from "../strings";
+import { MoreIcon, OpenIcon, PlayIcon } from "./icons";
+import { useNotice } from "./notice";
+
+const text = strings.shell;
+
+function StateBadge(props: { project: Project }) {
+  const tone = () =>
+    props.project.state === "not_a_repository"
+      ? "danger"
+      : props.project.state !== "ok"
+        ? "warn"
+        : isActiveProject(props.project)
+          ? "ok"
+          : "idle";
+  return (
+    <span class="state-badge" data-tone={tone()}>
+      <span class="state-dot" aria-hidden="true" />
+      <Show
+        when={props.project.state === "ok"}
+        fallback={strings.projects.state[props.project.state]}
+      >
+        {isActiveProject(props.project) ? text.badge.active : text.badge.idle}
+      </Show>
+    </span>
+  );
+}
+
+export function ProjectHeader(props: { project: Project }) {
+  const notice = useNotice();
+  return (
+    <div class="project-head">
+      <ProjectIcon name={props.project.name} large />
+      <div class="project-head-text">
+        <div class="project-head-title">
+          <h2 id="project-title" tabindex="-1" title={props.project.name}>
+            {props.project.name}
+          </h2>
+          <StateBadge project={props.project} />
+        </div>
+        <p class="project-head-kind">
+          <span class="path" translate="no" title={props.project.path}>
+            {props.project.path}
+          </span>
+          <span class="project-head-sep" aria-hidden="true">
+            ·
+          </span>
+          <ProjectStateLine project={props.project} />
+          <span class="project-head-sep" aria-hidden="true">
+            ·
+          </span>
+          <span translate="no">
+            {text.header.defaultBranch(props.project.default_branch)}
+          </span>
+        </p>
+      </div>
+      <div class="project-head-actions">
+        <button
+          type="button"
+          class="ov-button"
+          onClick={() => notice.say(text.later.ide)}
+        >
+          <OpenIcon />
+          {text.header.openIde}
+        </button>
+        <button
+          type="button"
+          class="ov-button"
+          onClick={() => notice.say(text.later.run)}
+        >
+          <PlayIcon />
+          {text.header.run}
+        </button>
+        <button
+          type="button"
+          class="icon-button"
+          aria-label={text.header.more}
+          onClick={() => notice.say(text.later.more)}
+        >
+          <MoreIcon />
+        </button>
+      </div>
+    </div>
+  );
+}

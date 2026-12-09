@@ -1,0 +1,4 @@
+title = "ADE history scan"
+
+[extend]
+useDefault = true

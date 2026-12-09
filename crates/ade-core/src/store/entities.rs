@@ -1,0 +1,448 @@
+//! Registry and terminal metadata (core IPC §4.3–§4.6, §6.3).
+
+use rusqlite::{Connection, Params, Row, ToSql, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+use super::{
+    BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
+    TerminalRecord, Uuid, WorktreeRecord,
+};
+
+impl Store {
+    /// Read a project by id, including a removed project (§4.3).
+    pub fn project(&self, id: &str) -> Result<Option<ProjectRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM projects WHERE id = ?1",
+            [id],
+            project,
+        )
+    }
+
+    /// List projects for display or registry identity checks (§4.3).
+    pub fn projects(&self, include_removed: bool) -> Result<Vec<ProjectRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM projects WHERE ?1 OR removed_at IS NULL ORDER BY added_at, id",
+            [include_removed],
+            project,
+        )
+    }
+
+    /// Read a worktree by id (§4.4).
+    pub fn worktree(&self, id: &str) -> Result<Option<WorktreeRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM worktrees WHERE id = ?1",
+            [id],
+            worktree,
+        )
+    }
+
+    /// List a project's recorded worktrees for display or reconciliation
+    /// (§4.4.1, §4.4.6).
+    pub fn worktrees(&self, project_id: &str) -> Result<Vec<WorktreeRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM worktrees WHERE project_id = ?1 ORDER BY location <> 'main', path, id",
+            [project_id],
+            worktree,
+        )
+    }
+
+    /// Read a terminal by id, including a closed terminal (§4.5.9).
+    pub fn terminal(&self, id: &str) -> Result<Option<TerminalRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM terminals WHERE id = ?1",
+            [id],
+            terminal,
+        )
+    }
+
+    /// List terminals, optionally scoped to a project, in tab order (§4.5.2).
+    pub fn terminals(
+        &self,
+        project_id: Option<&str>,
+        include_closed: bool,
+    ) -> Result<Vec<TerminalRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM terminals WHERE (?1 IS NULL OR project_id = ?1)
+             AND (?2 OR state <> 'closed') ORDER BY position, id",
+            params![project_id, include_closed],
+            terminal,
+        )
+    }
+
+    /// Read one generation (§4.5.10).
+    pub fn generation(
+        &self,
+        terminal_id: &str,
+        n: u64,
+    ) -> Result<Option<GenerationRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM generations WHERE terminal_id = ?1 AND n = ?2",
+            params![terminal_id, sqlite_integer(n)?],
+            generation,
+        )
+    }
+
+    /// List the generations of one terminal, or all for startup recovery
+    /// (§1.7, §4.5.10, §4.6).
+    pub fn generations(
+        &self,
+        terminal_id: Option<&str>,
+    ) -> Result<Vec<GenerationRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM generations WHERE ?1 IS NULL OR terminal_id = ?1 ORDER BY terminal_id, n",
+            [terminal_id],
+            generation,
+        )
+    }
+
+    /// Commit entity changes without an operation receipt, for example
+    /// reconciliation, terminal exit or title/size metadata (§4.4.6, §4.5).
+    pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        apply_changes(&transaction, changes)?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+pub(super) fn apply_changes(
+    connection: &Connection,
+    changes: &[Change<'_>],
+) -> Result<(), StoreError> {
+    for change in changes {
+        match change {
+            Change::PutProject(record) => put_project(connection, record)?,
+            Change::PutWorktree(record) => put_worktree(connection, record)?,
+            Change::RemoveWorktree(id) => {
+                connection.execute("DELETE FROM worktrees WHERE id = ?1", [id])?;
+            }
+            Change::PutTerminal(record) => put_terminal(connection, record)?,
+            Change::PutGeneration(record) => put_generation(connection, record)?,
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn read_one<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    let mut statement = connection.prepare(sql)?;
+    statement.query(params)?.next()?.map(decode).transpose()
+}
+
+pub(super) fn read_many<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl Params,
+    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    connection
+        .prepare(sql)?
+        .query_and_then(params, decode)?
+        .collect()
+}
+
+pub(super) fn from_json<T: DeserializeOwned>(row: &Row<'_>, column: &str) -> Result<T, StoreError> {
+    Ok(serde_json::from_str(
+        row.get_ref(column)?
+            .as_str()
+            .map_err(|_| StoreError::InvalidData("expected a JSON text column"))?,
+    )?)
+}
+
+pub(super) fn optional_json<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &str,
+) -> Result<Option<T>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|value| serde_json::from_str(&value).map_err(Into::into))
+        .transpose()
+}
+
+pub(super) fn to_json<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    Ok(serde_json::to_string(value)?)
+}
+
+pub(super) fn to_optional_json<T: Serialize>(
+    value: Option<&T>,
+) -> Result<Option<String>, StoreError> {
+    value.map(to_json).transpose()
+}
+
+pub(super) fn from_text<T: DeserializeOwned>(row: &Row<'_>, column: &str) -> Result<T, StoreError> {
+    from_string(row.get(column)?)
+}
+
+pub(super) fn optional_text<T: DeserializeOwned>(
+    row: &Row<'_>,
+    column: &str,
+) -> Result<Option<T>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(from_string)
+        .transpose()
+}
+
+fn from_string<T: DeserializeOwned>(value: String) -> Result<T, StoreError> {
+    Ok(T::deserialize(serde_json::Value::String(value))?)
+}
+
+pub(super) fn enum_text(value: impl Serialize) -> Result<String, StoreError> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(value) => Ok(value),
+        _ => Err(StoreError::InvalidData(
+            "expected an enum with a text representation",
+        )),
+    }
+}
+
+pub(super) fn optional_enum_text(
+    value: Option<impl Serialize>,
+) -> Result<Option<String>, StoreError> {
+    value.map(enum_text).transpose()
+}
+
+fn optional_uuid(row: &Row<'_>, column: &str) -> Result<Option<Uuid>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|value| super::operations::parse_uuid(&value))
+        .transpose()
+}
+
+fn sqlite_integer(value: u64) -> Result<i64, StoreError> {
+    i64::try_from(value).map_err(|_| StoreError::InvalidData("value exceeds SQLite integer range"))
+}
+
+fn unsigned(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| StoreError::InvalidData("negative value in an unsigned field"))
+}
+
+fn project(row: &Row<'_>) -> Result<ProjectRecord, StoreError> {
+    Ok(ProjectRecord {
+        id: row.get("id")?,
+        key: row.get("key")?,
+        name: row.get("name")?,
+        path: row.get("path")?,
+        canonical_path: from_text(row, "canonical_path")?,
+        file_id: from_text(row, "file_id")?,
+        common_dir: from_text(row, "common_dir")?,
+        common_dir_file_id: from_text(row, "common_dir_file_id")?,
+        default_branch: row.get("default_branch")?,
+        state: from_text(row, "state")?,
+        origin: from_json(row, "origin")?,
+        added_at: row.get("added_at")?,
+        updated_at: row.get("updated_at")?,
+        removed_at: row.get("removed_at")?,
+    })
+}
+
+fn worktree(row: &Row<'_>) -> Result<WorktreeRecord, StoreError> {
+    Ok(WorktreeRecord {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        path: row.get("path")?,
+        canonical_path: optional_text(row, "canonical_path")?,
+        file_id: optional_text(row, "file_id")?,
+        admin_dir: optional_text(row, "admin_dir")?,
+        location: from_text(row, "location")?,
+        origin: from_text(row, "origin")?,
+        task: row.get("task")?,
+        branch: row.get("branch")?,
+        head: row.get("head")?,
+        base_commit: row.get("base_commit")?,
+        state: from_text(row, "state")?,
+        prior_state: optional_text(row, "prior_state")?,
+        locked: if row.get("locked")? {
+            Some(Lock {
+                reason: row.get("locked_reason")?,
+            })
+        } else {
+            None
+        },
+        prunable_reason: row.get("prunable_reason")?,
+        path_issue: optional_text(row, "path_issue")?,
+        failure: optional_json(row, "failure")?,
+        created_op: optional_uuid(row, "created_op")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        seen_at: row.get("seen_at")?,
+    })
+}
+
+fn terminal(row: &Row<'_>) -> Result<TerminalRecord, StoreError> {
+    Ok(TerminalRecord {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        worktree_id: row.get("worktree_id")?,
+        cwd: row.get("cwd")?,
+        cwd_canonical: from_text(row, "cwd_canonical")?,
+        shell: super::Shell {
+            program: row.get("shell_program")?,
+            args: from_json(row, "shell_args")?,
+        },
+        env_names: from_json(row, "env_names")?,
+        title_user: row.get("title_user")?,
+        size: super::Size {
+            cols: row.get("cols")?,
+            rows: row.get("rows")?,
+        },
+        state: from_text(row, "state")?,
+        generation: unsigned(row.get("generation")?)?,
+        position: unsigned(row.get("position")?)?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        closed_at: row.get("closed_at")?,
+    })
+}
+
+fn generation(row: &Row<'_>) -> Result<GenerationRecord, StoreError> {
+    Ok(GenerationRecord {
+        terminal_id: row.get("terminal_id")?,
+        n: unsigned(row.get("n")?)?,
+        op_id: optional_uuid(row, "op_id")?,
+        state: from_text(row, "state")?,
+        boot: BootId::parse(
+            row.get_ref("boot")?
+                .as_str()
+                .map_err(|_| StoreError::InvalidData("expected a boot identity"))?,
+        ),
+        process: optional_json(row, "process")?,
+        tree: optional_json(row, "tree")?,
+        unit_kind: from_text(row, "unit_kind")?,
+        cwd_canonical: from_text(row, "cwd_canonical")?,
+        core_instance: row.get("core_instance")?,
+        started_at: row.get("started_at")?,
+        ended_at: row.get("ended_at")?,
+        end_reason: optional_text(row, "end_reason")?,
+        exit_status: optional_json(row, "exit_status")?,
+        forced: row.get("forced")?,
+        final_seq: row
+            .get::<_, Option<i64>>("final_seq")?
+            .map(unsigned)
+            .transpose()?,
+        survivors: from_text(row, "survivors")?,
+    })
+}
+
+// Keep insert-only identity separate from fields that can change. REPLACE
+// would delete the old row and run the foreign key actions on its dependents.
+macro_rules! upsert {
+    ($connection:expr, $table:ident, [$($key:ident: $key_value:expr),+],
+        [$($insert:ident: $insert_value:expr),*], {$($field:ident: $value:expr),+ $(,)?}) => {{
+        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| concat!(
+            "INSERT INTO ", stringify!($table), "(",
+            $(stringify!($key), ",",)+
+            $(stringify!($insert), ",",)*
+            $(stringify!($field), ",",)+
+            ") VALUES (",
+            $(":", stringify!($key), ",",)+
+            $(":", stringify!($insert), ",",)*
+            $(":", stringify!($field), ",",)+
+            ") ON CONFLICT(",
+            $(stringify!($key), ",",)+
+            ") DO UPDATE SET ",
+            $(stringify!($field), "=excluded.", stringify!($field), ",",)+
+            ";"
+        ).replace(",)", ")").replace(",;", ""));
+        let parameters: &[(&str, &dyn ToSql)] = &[
+            $((concat!(":", stringify!($key)), &$key_value),)+
+            $((concat!(":", stringify!($insert)), &$insert_value),)*
+            $((concat!(":", stringify!($field)), &$value),)+
+        ];
+        $connection.execute(SQL.as_str(), parameters)?;
+        Ok(())
+    }};
+}
+
+fn put_project(connection: &Connection, record: &ProjectRecord) -> Result<(), StoreError> {
+    upsert!(connection, projects, [id: record.id], [], {
+        key: record.key,
+        name: record.name,
+        path: record.path,
+        canonical_path: record.canonical_path.as_str(),
+        file_id: record.file_id.as_str(),
+        common_dir: record.common_dir.as_str(),
+        common_dir_file_id: record.common_dir_file_id.as_str(),
+        default_branch: record.default_branch,
+        state: enum_text(record.state)?,
+        origin: to_json(&record.origin)?,
+        added_at: record.added_at,
+        updated_at: record.updated_at,
+        removed_at: record.removed_at,
+    })
+}
+
+fn put_worktree(connection: &Connection, record: &WorktreeRecord) -> Result<(), StoreError> {
+    upsert!(connection, worktrees, [id: record.id], [created_op: record.created_op.map(|id| id.to_string())], {
+        project_id: record.project_id,
+        path: record.path,
+        canonical_path: record.canonical_path.as_ref().map(super::CanonicalPath::as_str),
+        file_id: record.file_id.as_ref().map(FileId::as_str),
+        admin_dir: record.admin_dir.as_ref().map(super::CanonicalPath::as_str),
+        location: enum_text(record.location)?,
+        origin: enum_text(record.origin)?,
+        task: record.task,
+        branch: record.branch,
+        head: record.head,
+        base_commit: record.base_commit,
+        state: enum_text(record.state)?,
+        prior_state: optional_enum_text(record.prior_state)?,
+        locked: record.locked.is_some(),
+        locked_reason: record.locked.as_ref().and_then(|lock| lock.reason.as_deref()),
+        prunable_reason: record.prunable_reason,
+        path_issue: optional_enum_text(record.path_issue)?,
+        failure: to_optional_json(record.failure.as_ref())?,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+        seen_at: record.seen_at,
+    })
+}
+
+fn put_terminal(connection: &Connection, record: &TerminalRecord) -> Result<(), StoreError> {
+    upsert!(connection, terminals, [id: record.id], [], {
+        project_id: record.project_id,
+        worktree_id: record.worktree_id,
+        cwd: record.cwd,
+        cwd_canonical: record.cwd_canonical.as_str(),
+        shell_program: record.shell.program,
+        shell_args: to_json(&record.shell.args)?,
+        env_names: to_json(&record.env_names)?,
+        title_user: record.title_user,
+        cols: record.size.cols,
+        rows: record.size.rows,
+        state: enum_text(record.state)?,
+        generation: sqlite_integer(record.generation)?,
+        position: sqlite_integer(record.position)?,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+        closed_at: record.closed_at,
+    })
+}
+
+fn put_generation(connection: &Connection, record: &GenerationRecord) -> Result<(), StoreError> {
+    upsert!(connection, generations, [terminal_id: record.terminal_id, n: sqlite_integer(record.n)?], [op_id: record.op_id.map(|id| id.to_string())], {
+        state: enum_text(record.state)?,
+        boot: record.boot.as_str(),
+        process: to_optional_json(record.process.as_ref())?,
+        tree: to_optional_json(record.tree.as_ref())?,
+        unit_kind: enum_text(record.unit_kind)?,
+        cwd_canonical: record.cwd_canonical.as_str(),
+        core_instance: record.core_instance,
+        started_at: record.started_at,
+        ended_at: record.ended_at,
+        end_reason: optional_enum_text(record.end_reason)?,
+        exit_status: to_optional_json(record.exit_status.as_ref())?,
+        forced: record.forced,
+        final_seq: record.final_seq.map(sqlite_integer).transpose()?,
+        survivors: enum_text(record.survivors)?,
+    })
+}

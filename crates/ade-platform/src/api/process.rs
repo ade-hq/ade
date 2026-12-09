@@ -1,0 +1,213 @@
+//! Process trees, containment and survivors (contract 1.5).
+
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::ipc::UserId;
+use crate::error::PlatformError;
+use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
+
+/// How long `ProcessTree::members` and `ProcessTree::unit` may block (1.5).
+pub const MEMBERS_BOUND: Duration = Duration::from_secs(1);
+/// How long `ProcessSupervisor::spawn_piped` and `find_survivors` may block (1.5).
+pub const SUPERVISOR_BOUND: Duration = Duration::from_secs(5);
+/// After the kill step of a stop, how long the platform waits for the root and the unit (1.4.3).
+pub const KILL_WAIT: Duration = Duration::from_secs(2);
+/// The grace of the close sequence a Windows `signal(Hangup)` queues on a PTY tree (1.6).
+pub const WINDOWS_HANGUP_GRACE: Duration = Duration::from_secs(3);
+
+/// One containment unit: the first process (the root) and everything it starts.
+pub trait ProcessTree: Send + Sync {
+    fn identity(&self) -> &ProcessIdentity;
+    fn containment(&self) -> &Containment;
+    /// Blocking, bounded by 1 s. Live members, the root included while it lives. Past the bound:
+    /// what was found so far, with `complete: false`.
+    fn members(&self) -> Result<Members, PlatformError>;
+    /// To every member, mapped per 1.6.
+    fn signal(&self, signal: Signal) -> Result<(), PlatformError>;
+    /// The root's exit status, without blocking.
+    fn try_wait(&self) -> Result<Option<ExitStatus>, PlatformError>;
+    /// Blocking up to `timeout`: the root's exit status.
+    fn wait(&self, timeout: Duration) -> Result<Option<ExitStatus>, PlatformError>;
+    /// Blocking, bounded by 1 s: whether anything of the unit still lives. The root can exit first.
+    /// May be called again after a stop to clear an earlier `Unknown`.
+    fn unit(&self) -> Result<UnitState, PlatformError>;
+    /// Blocking, bounded by grace + 4 s. Piped tree: `first` (Hangup or Terminate) to every member, up to
+    /// `grace` for the unit to empty, then Kill. PTY tree: the close sequence of 1.4.3, whose first
+    /// step is the hangup. Idempotent. Timeout or any other error means the stop proved nothing.
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError>;
+    /// What the core stores so a restarted core can find survivors (1.5.2).
+    fn record(&self) -> Result<RecordedTree, PlatformError>;
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Members {
+    pub processes: Vec<ProcessIdentity>,
+    pub complete: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum UnitState {
+    /// Proven empty by a complete check made after the stop: the cgroup's `cgroup.events` reads
+    /// `populated 0` (which covers its whole subtree), or the job's `ActiveProcesses` is 0.
+    Empty,
+    /// Proven: this many members live (cgroup or job).
+    Live { members: usize },
+    /// Session mode: nothing found, which does not prove the unit is empty.
+    NoneFound,
+    /// Session mode: these members were found.
+    Found { members: Vec<ProcessIdentity> },
+    /// The check could not finish: it timed out, an OS call failed, or the unit was still being
+    /// killed when the bound passed. Proves nothing.
+    Unknown { reason: &'static str },
+}
+
+impl UnitState {
+    /// True only for Empty. The single test behind the core's `none` (decision 16).
+    pub fn proves_empty(&self) -> bool {
+        matches!(self, UnitState::Empty)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StopReport {
+    /// The root's own status, recorded when it exited, before or during the stop. Unknown only when
+    /// the root could not be reaped within the bound.
+    pub root: ExitStatus,
+    /// True when the platform had to kill.
+    pub forced: bool,
+    pub unit: UnitState,
+}
+
+/// Whether S1 crash recovery may call `ProcessSupervisor::kill_survivor`
+/// on this host. macOS cannot fence PID reuse across check and kill
+/// (platform.md §1.5.2).
+pub const fn can_kill_recovery_survivors() -> bool {
+    cfg!(any(target_os = "linux", target_os = "windows"))
+}
+
+pub trait ProcessSupervisor: Send + Sync {
+    /// Blocking, bounded by 5 s. A child with pipes instead of a PTY (Git, a client's JSON-RPC server,
+    /// the shell probe of 5.3), in its own containment unit, with no console window on Windows.
+    fn spawn_piped(
+        &self,
+        spec: &LaunchSpec,
+        stdio: PipedStdio,
+    ) -> Result<PipedChild, PlatformError>;
+    /// Blocking, bounded by 5 s. After a core restart: for each record, the live processes that
+    /// provably belong to it (1.5.2).
+    fn find_survivors(&self, recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError>;
+    /// Kills one survivor only if it is still that process (1.5.2). Takes only an `exact` entry;
+    /// `related` entries are bare identities and cannot be passed.
+    fn kill_survivor(&self, survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError>;
+    /// The calling process.
+    fn current(&self) -> Result<ProcessIdentity, PlatformError>;
+    /// The current boot (1.3, decision 18). Linux and macOS: Known; Windows: Unknown.
+    fn boot_id(&self) -> BootId;
+    /// The OS user this process runs as; equal to `PeerIdentity::user` of a same-user peer (2.2).
+    fn current_user(&self) -> UserId;
+}
+
+/// false: the stream goes to the null device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PipedStdio {
+    pub stdin: bool,
+    pub stdout: bool,
+    pub stderr: bool,
+}
+
+pub struct PipedChild {
+    pub stdin: Option<Box<dyn Write + Send>>,
+    pub stdout: Option<Box<dyn Read + Send>>,
+    pub stderr: Option<Box<dyn Read + Send>>,
+    pub tree: Box<dyn ProcessTree>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RecordedTree {
+    pub tag: String,
+    /// Kind and id of the unit.
+    pub containment: Containment,
+    pub root: ProcessIdentity,
+    /// Members seen when the record was taken, with their start times.
+    pub members: Vec<ProcessIdentity>,
+}
+
+#[derive(Debug)]
+pub struct Survivors {
+    pub tag: String,
+    /// Live processes whose identity equals a recorded root or member exactly. The only ones
+    /// `kill_survivor` accepts.
+    pub exact: Vec<ExactSurvivor>,
+    /// Live processes tied to the record only by session or terminal number and start time. Such
+    /// numbers can be reused after a crash, so these are evidence for `possible`, never for a kill.
+    pub related: Vec<ProcessIdentity>,
+    /// True only when the check finished and left out or skipped no process; an empty complete
+    /// answer needs `populated 0`, a proven-absent cgroup or `ActiveProcesses` 0 (1.5.2).
+    pub complete: bool,
+}
+
+/// Made only by `find_survivors`. It has no `Deserialize`, so it cannot come from the store or the
+/// wire.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExactSurvivor {
+    identity: ProcessIdentity,
+    tag: String,
+}
+
+impl ExactSurvivor {
+    /// Only this crate's `find_survivors` implementations make one.
+    pub(crate) fn new(identity: ProcessIdentity, tag: String) -> Self {
+        ExactSurvivor { identity, tag }
+    }
+
+    pub fn identity(&self) -> &ProcessIdentity {
+        &self.identity
+    }
+
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KillOutcome {
+    Killed,
+    AlreadyGone,
+    NotSameProcess,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_empty_proves_empty() {
+        assert!(UnitState::Empty.proves_empty());
+        assert!(!UnitState::Live { members: 0 }.proves_empty());
+        assert!(!UnitState::NoneFound.proves_empty());
+        assert!(!UnitState::Found { members: vec![] }.proves_empty());
+        assert!(!UnitState::Unknown { reason: "x" }.proves_empty());
+    }
+
+    #[test]
+    fn recorded_tree_json_matches_the_contract() {
+        let json = r#"{"tag":"term_01J:3","containment":{"kind":"session","sid":48211,"tty":34817},"root":{"pid":48211,"started":"1765185600123456","boot":"6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9"},"members":[{"pid":48230,"started":"1765185603000001","boot":"6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9"}]}"#;
+        let tree: RecordedTree = serde_json::from_str(json).unwrap();
+        assert_eq!(tree.root.pid, 48211);
+        assert_eq!(serde_json::to_string(&tree).unwrap(), json);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    #[test]
+    fn survivor_kill_requires_a_platform_that_can_fence_pid_reuse() {
+        match std::env::consts::OS {
+            "linux" | "windows" => assert!(super::can_kill_recovery_survivors()),
+            _ => assert!(!super::can_kill_recovery_survivors()),
+        }
+    }
+}

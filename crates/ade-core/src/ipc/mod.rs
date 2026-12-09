@@ -1,0 +1,447 @@
+//! Protocol 1 session establishment and dispatch shared by both carriers.
+
+#[cfg(all(feature = "test-loopback", not(debug_assertions)))]
+compile_error!("test-loopback cannot be enabled in a release build");
+
+mod dispatch;
+mod local;
+mod receipts;
+#[cfg(feature = "test-loopback")]
+pub(crate) mod websocket;
+
+use std::{sync::Arc, time::Duration};
+
+use boon::{Compiler, SchemaIndex, Schemas, SchemeUrlLoader};
+use serde_json::{Value, json};
+use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use uuid::Uuid;
+
+use crate::{
+    events::{Output, RequestSlot},
+    supervisor::Service,
+    wire::{
+        JsonObject, RequestDecoder,
+        common::{AuthScheme, Error, ErrorCode, Grant, Principal, PrincipalKind, Scope},
+        session::{Bye, ByeTag, Hello, Limits, Welcome, WelcomeTag},
+    },
+};
+
+pub(crate) use dispatch::module_error;
+pub(crate) use local::Local;
+pub use receipts::Receipt;
+pub(crate) use receipts::{WORKTREE_UNLOCK_OP, operation as operation_view};
+
+pub(crate) const HELLO_BYTES: u64 = 65_536;
+const HANDSHAKE_WRITE_BOUND: Duration = Duration::from_secs(1);
+
+pub fn default_limits() -> Limits {
+    Limits {
+        max_frame_bytes: 4_194_304,
+        max_inflight: 64,
+        max_input_bytes: 65_536,
+        input_queue_bytes: 1_048_576,
+        max_snapshot_bytes: 2_097_152,
+        journal_events: 10_000,
+        journal_ms: 600_000,
+        max_sub_pending: 2_000,
+        max_outbound_bytes: 16_777_216,
+        hello_timeout_ms: 5_000,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Fault {
+    BadFrame(&'static str),
+    FrameTooLarge(u64),
+    UnsupportedVersion,
+    Unauthenticated,
+    TooManyRequests(u64),
+    CursorExpired,
+    ResponseTooLarge(u64),
+    ShuttingDown,
+    SlowConsumer,
+}
+
+impl Fault {
+    pub(crate) fn into_error(self) -> Error<ErrorCode> {
+        use ErrorCode as Code;
+        let (code, message, retryable, details) = match self {
+            Self::BadFrame(reason) => (
+                Code::BadFrame,
+                "Invalid protocol frame",
+                false,
+                json!({"reason": reason}),
+            ),
+            Self::FrameTooLarge(limit) => (
+                Code::FrameTooLarge,
+                "Frame exceeds the size limit",
+                false,
+                json!({"limit": limit}),
+            ),
+            Self::UnsupportedVersion => (
+                Code::UnsupportedVersion,
+                "No common protocol version",
+                false,
+                json!({"supported": [1]}),
+            ),
+            Self::Unauthenticated => (
+                Code::Unauthenticated,
+                "Authentication failed",
+                false,
+                json!({}),
+            ),
+            Self::TooManyRequests(limit) => (
+                Code::TooManyRequests,
+                "Too many requests in flight",
+                true,
+                json!({"limit": limit}),
+            ),
+            Self::CursorExpired => (
+                Code::CursorExpired,
+                "The cursor is outside this instance's journal",
+                false,
+                json!({}),
+            ),
+            Self::ResponseTooLarge(limit) => (
+                Code::ResponseTooLarge,
+                "Response exceeds the frame limit",
+                false,
+                json!({"limit": limit}),
+            ),
+            Self::ShuttingDown => (Code::ShuttingDown, "The core is stopping", true, json!({})),
+            Self::SlowConsumer => (
+                Code::SlowConsumer,
+                "The connection's outbound queue is full",
+                true,
+                json!({}),
+            ),
+        };
+        error(code, message, retryable, details)
+    }
+
+    pub(crate) fn bye(self) -> String {
+        let cause = self.into_error();
+        let code = serde_json::to_value(cause.code).expect("error code serializes");
+        serde_json::to_string(&Bye {
+            t: ByeTag::Bye,
+            code: code.as_str().expect("error code is a string").into(),
+            message: cause.message,
+            reconnect_after_ms: cause.retryable.then_some(250),
+            details: (!cause.details.is_empty()).then_some(cause.details),
+        })
+        .expect("bye serializes")
+    }
+}
+
+pub(crate) fn error(
+    code: ErrorCode,
+    message: &str,
+    retryable: bool,
+    details: Value,
+) -> Error<ErrorCode> {
+    Error {
+        code,
+        message: message.into(),
+        retryable,
+        admitted: false,
+        details: details
+            .as_object()
+            .expect("error details are an object")
+            .clone(),
+    }
+}
+
+pub(crate) fn internal() -> Error<ErrorCode> {
+    error(
+        ErrorCode::Internal,
+        "The operation could not be completed",
+        false,
+        json!({"incident": Uuid::now_v7()}),
+    )
+}
+
+pub(crate) fn not_found(kind: &str, id: impl ToString) -> Error<ErrorCode> {
+    error(
+        ErrorCode::NotFound,
+        "No such entity",
+        false,
+        json!({"kind": kind, "id": id.to_string()}),
+    )
+}
+
+pub(crate) fn object(value: impl serde::Serialize) -> JsonObject {
+    match serde_json::to_value(value).expect("wire object serializes") {
+        Value::Object(fields) => fields,
+        _ => unreachable!("expected a wire object"),
+    }
+}
+
+pub(crate) struct Decoder {
+    pub requests: RequestDecoder,
+    schemas: Schemas,
+    hello: SchemaIndex,
+}
+
+impl Decoder {
+    pub(crate) fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let requests = RequestDecoder::new()?;
+        let mut compiler = Compiler::new();
+        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+        for data in [
+            include_str!("../../../../contracts/core-ipc/common.schema.json"),
+            include_str!("../../../../contracts/core-ipc/session.schema.json"),
+        ] {
+            let schema: Value = serde_json::from_str(data)?;
+            let id = schema["$id"]
+                .as_str()
+                .expect("embedded schema id")
+                .to_owned();
+            compiler.add_resource(&id, schema)?;
+        }
+        let mut schemas = Schemas::new();
+        let hello = compiler.compile(
+            "https://ade.invalid/core-ipc/v1/session.schema.json#/$defs/hello",
+            &mut schemas,
+        )?;
+        Ok(Self {
+            requests,
+            schemas,
+            hello,
+        })
+    }
+
+    fn hello(&self, value: Value) -> Result<Hello, Fault> {
+        if value.get("t").and_then(Value::as_str) != Some("hello") {
+            return Err(Fault::BadFrame("before_welcome"));
+        }
+        self.schemas
+            .validate(&value, self.hello)
+            .map_err(|_| Fault::BadFrame("syntax"))?;
+        let hello: Hello = serde_json::from_value(value).map_err(|_| Fault::BadFrame("syntax"))?;
+        if !hello.protocol.versions.contains(&1) {
+            return Err(Fault::UnsupportedVersion);
+        }
+        Ok(hello)
+    }
+}
+
+pub(crate) enum Authentication {
+    Peer,
+    #[cfg(feature = "test-loopback")]
+    Loopback(Arc<str>),
+}
+
+impl Authentication {
+    fn principal(&self, hello: &Hello) -> Result<Principal, Fault> {
+        let via = match (self, &hello.auth) {
+            (Self::Peer, None) => AuthScheme::Peer,
+            (Self::Peer, Some(auth)) if auth.scheme == AuthScheme::Peer && auth.proof.is_none() => {
+                AuthScheme::Peer
+            }
+            #[cfg(feature = "test-loopback")]
+            (Self::Loopback(secret), Some(auth))
+                if auth.scheme == AuthScheme::LoopbackToken
+                    && auth
+                        .proof
+                        .as_ref()
+                        .is_some_and(|proof| websocket::token_matches(secret, proof)) =>
+            {
+                AuthScheme::LoopbackToken
+            }
+            _ => return Err(Fault::Unauthenticated),
+        };
+        Ok(Principal {
+            kind: PrincipalKind::Owner,
+            via,
+            role_id: None,
+            project_id: None,
+            generation: None,
+            device_id: None,
+        })
+    }
+}
+
+pub(crate) enum Receive {
+    Text(String),
+    Fault(Fault),
+    End,
+}
+
+pub(crate) trait Carrier: Send {
+    async fn receive(&mut self, limit: u64) -> Receive;
+    async fn send(&mut self, text: &str) -> std::io::Result<()>;
+    async fn send_binary(&mut self, data: &[u8]) -> std::io::Result<()>;
+    async fn close(&mut self, fault: Fault);
+}
+
+pub(crate) async fn connection(
+    service: Arc<Service>,
+    mut carrier: impl Carrier,
+    auth: Authentication,
+    remaining_hello_time: Duration,
+) {
+    let hello = match timeout(remaining_hello_time, carrier.receive(HELLO_BYTES)).await {
+        Ok(Receive::Text(text)) => parse(&text).and_then(|frame| service.decoder.hello(frame)),
+        Ok(Receive::Fault(fault)) => Err(fault),
+        Ok(Receive::End) => return,
+        Err(_) => Err(Fault::BadFrame("before_welcome")),
+    };
+    let principal = match hello.and_then(|hello| auth.principal(&hello)) {
+        Ok(principal) => principal,
+        Err(fault) => {
+            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+            return;
+        }
+    };
+
+    let (id, wake) = service.hub.attach();
+    let abort_write = service.hub.write_abort(id);
+    let welcome = Welcome {
+        t: WelcomeTag::Welcome,
+        protocol: 1,
+        core: service.status_data().core,
+        features: vec![],
+        limits: service.limits.clone(),
+        principal: principal.clone(),
+        grants: vec![Grant {
+            ops: vec!["*".into()],
+            scope: Scope::All,
+        }],
+        session: None,
+    };
+    let greeting = serde_json::to_string(&welcome).expect("welcome serializes");
+    if !matches!(
+        timeout(HANDSHAKE_WRITE_BOUND, carrier.send(&greeting)).await,
+        Ok(Ok(()))
+    ) {
+        service.hub.detach(id);
+        return;
+    }
+
+    let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
+    let worker_service = service.clone();
+    let worker_principal = principal.clone();
+    let dispatcher = tokio::spawn(async move {
+        while let Some(message) = pending.recv().await {
+            let service = worker_service.clone();
+            let principal = worker_principal.clone();
+            if tokio::task::spawn_blocking(move || service.dispatch(id, &principal, message))
+                .await
+                .is_err()
+            {
+                service_failure(&worker_service, id);
+                return;
+            }
+        }
+    });
+    let mut blocking_requests = JoinSet::new();
+    loop {
+        if let Some(output) = service.hub.next(id) {
+            match output {
+                Output::Close(fault) => {
+                    let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+                    break;
+                }
+                output => {
+                    let write = async {
+                        match &output {
+                            Output::Binary { data, .. } => carrier.send_binary(data).await,
+                            _ => carrier.send(output.text().expect("text frame")).await,
+                        }
+                    };
+                    // A paused reader may resume while its outbox is within the byte limit.
+                    // Once the hub discards a partially written frame, only EOF is safe.
+                    let written = tokio::select! {
+                        biased;
+                        result = write => result.is_ok(),
+                        _ = abort_write.notified() => false,
+                    };
+                    if !written {
+                        break;
+                    }
+                    service.hub.finish_write(id, &output);
+                }
+            }
+            continue;
+        }
+
+        let received = tokio::select! {
+            _ = wake.notified() => continue,
+            result = blocking_requests.join_next(), if !blocking_requests.is_empty() => {
+                if result.is_some_and(|result| result.is_err()) {
+                    service_failure(&service, id);
+                }
+                continue;
+            }
+            value = carrier.receive(service.limits.max_frame_bytes) => value,
+        };
+        let message = match received {
+            Receive::Text(text) => match parse(&text) {
+                Ok(message) => message,
+                Err(fault) => {
+                    service.hub.close(id, fault);
+                    continue;
+                }
+            },
+            Receive::Fault(fault) => {
+                service.hub.close(id, fault);
+                continue;
+            }
+            Receive::End => break,
+        };
+        match message.get("t").and_then(Value::as_str) {
+            Some("ntf") => {
+                // Acknowledgement can wait for the terminal's renderer and pump
+                // a new window. Keep that work off the shared runtime thread.
+                let worker = service.clone();
+                if tokio::task::spawn_blocking(move || worker.notification(id, message))
+                    .await
+                    .is_err()
+                {
+                    service_failure(&service, id);
+                }
+            }
+            Some("req") => {
+                let call = match service.decode_call(message) {
+                    Ok(call) => call,
+                    Err(fault) => {
+                        service.hub.close(id, fault);
+                        continue;
+                    }
+                };
+                match service.hub.begin_request(id, call.id) {
+                    RequestSlot::Tracked if call.may_wait_on_platform() => {
+                        // Independent repository turns share the connection's in-flight limit.
+                        let service = service.clone();
+                        let principal = principal.clone();
+                        blocking_requests
+                            .spawn_blocking(move || service.dispatch(id, &principal, call));
+                    }
+                    RequestSlot::Tracked => {
+                        if requests.try_send(call).is_err() {
+                            service.hub.close(id, Fault::SlowConsumer);
+                        }
+                    }
+                    RequestSlot::Duplicate => {
+                        service.hub.close(id, Fault::BadFrame("duplicate_id"))
+                    }
+                    RequestSlot::Full => service.overload(id, &call),
+                    RequestSlot::Closed => {}
+                }
+            }
+            _ => service.hub.close(id, Fault::BadFrame("type")),
+        }
+    }
+    service.hub.detach(id);
+    dispatcher.abort();
+    // Detaching terminal streams also shares the renderer and store locks.
+    let _ = tokio::task::spawn_blocking(move || service.pty.disconnect(&service, id)).await;
+}
+
+fn service_failure(service: &Service, id: crate::events::ConnectionId) {
+    service.hub.close(id, Fault::ShuttingDown);
+}
+
+fn parse(text: &str) -> Result<Value, Fault> {
+    serde_json::from_str(text).map_err(|_| Fault::BadFrame("syntax"))
+}

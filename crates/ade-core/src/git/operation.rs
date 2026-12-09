@@ -1,0 +1,487 @@
+use std::ffi::OsString;
+use std::path::Path;
+
+use ade_platform::{CanonicalPath, FileId};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{json, to_value};
+
+use crate::store::{
+    Admission, Change, Completion, Millis, OperationLookup, OperationProgress, OperationRecord,
+    OperationRequest, OperationTarget, WorktreeRecord,
+};
+use crate::wire::JsonObject;
+use crate::wire::common::{Operation, OperationOutcome};
+use crate::wire::projects::ProjectSummary;
+use crate::wire::terminals::Survivors;
+use crate::wire::worktrees::{BranchMode, Evidence, Worktree};
+
+use super::registry::view;
+use super::runner::CommandResult;
+use super::{Error, GitContext, SubscriptionData, error, internal, now, store_error, timestamp};
+
+pub(super) const UNLOCK_OPERATION: &str = "worktree.unlock";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct CreatePlan {
+    pub branch: String,
+    pub mode: BranchMode,
+    pub commit: String,
+    pub verified: Option<CheckoutIdentity>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CheckoutIdentity {
+    pub path: CanonicalPath,
+    pub file_id: FileId,
+    pub admin_dir: CanonicalPath,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct RemovalRepositoryIdentity {
+    pub path: CanonicalPath,
+    pub file_id: FileId,
+    pub common_dir: CanonicalPath,
+    pub common_dir_file_id: FileId,
+}
+
+impl From<&crate::store::ProjectRecord> for RemovalRepositoryIdentity {
+    fn from(project: &crate::store::ProjectRecord) -> Self {
+        Self {
+            path: project.canonical_path.clone(),
+            file_id: project.file_id.clone(),
+            common_dir: project.common_dir.clone(),
+            common_dir_file_id: project.common_dir_file_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct RemovePlan {
+    pub evidence: Evidence,
+    pub repository: RemovalRepositoryIdentity,
+    pub recorded: CheckoutIdentity,
+    pub branch_tip: Option<String>,
+    pub delete_branch: bool,
+    pub default_branch: Option<String>,
+    pub prior_failure: Option<Error>,
+    pub branch_deleted: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct UnlockPlan {
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Effect {
+    Create(CreatePlan),
+    Remove(Box<RemovePlan>),
+    Unlock(UnlockPlan),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Launch {
+    pub tag: String,
+    pub cwd: CanonicalPath,
+    pub boot: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Plan {
+    #[serde(flatten)]
+    pub effect: Effect,
+    pub sequence: u64,
+    pub launch: Option<Launch>,
+}
+
+pub(super) struct Pending {
+    pub row: WorktreeRecord,
+    pub request: OperationRequest,
+    pub progress: OperationProgress,
+    pub plan: Plan,
+    created_at: Millis,
+}
+
+impl Pending {
+    pub fn new(
+        request: &OperationRequest,
+        row: WorktreeRecord,
+        phase: &str,
+        effect: Effect,
+    ) -> Result<Self, Error> {
+        let mut request = request.clone();
+        request.scope.project_id = Some(row.project_id.clone());
+        request.scope.task.clone_from(&row.task);
+        request.target = Some(OperationTarget {
+            kind: "worktree".into(),
+            id: row.id.clone(),
+        });
+        let plan = Plan {
+            effect,
+            sequence: 0,
+            launch: None,
+        };
+        let progress = OperationProgress {
+            phase: Some(phase.into()),
+            plan: Some(object(&plan)?),
+            trees: Vec::new(),
+            unit_kind: None,
+            survivors: Survivors::None,
+        };
+        Ok(Self {
+            row,
+            request,
+            progress,
+            plan,
+            created_at: now(),
+        })
+    }
+
+    pub fn from_record(row: WorktreeRecord, record: &OperationRecord) -> Result<Self, Error> {
+        let plan = plan_of(record)?;
+        Ok(Self {
+            row,
+            request: record.request.clone(),
+            progress: record.progress.clone(),
+            plan,
+            created_at: record.created_at,
+        })
+    }
+
+    pub fn admit<T: DeserializeOwned>(
+        &self,
+        context: &GitContext<'_>,
+        entity: Option<Change<'_>>,
+    ) -> Result<Option<T>, Error> {
+        let before = entity
+            .as_ref()
+            .and_then(|_| summary(context, &self.row.project_id));
+        let admission = context
+            .store()?
+            .admit(
+                &self.request,
+                &self.progress,
+                self.created_at,
+                entity.as_slice(),
+            )
+            .map_err(store_error)?;
+        match admission {
+            Admission::Admitted => {
+                if let Some(change) = entity {
+                    publish_worktree(context, change, self.request.op == "worktree.create");
+                    publish_summary(context, &self.row.project_id, before);
+                }
+                self.publish(context, self.created_at, None);
+                Ok(None)
+            }
+            Admission::Replay(record) => replay(&record, &self.request).map(Some),
+            Admission::Expired => Err(expired()),
+            Admission::Future => Err(future()),
+            Admission::Conflict => Err(id_conflict(&self.request)),
+        }
+    }
+
+    pub fn set_phase(&mut self, context: &GitContext<'_>, phase: &str) -> Result<(), Error> {
+        self.progress.phase = Some(phase.into());
+        self.commit(context, None, None)
+    }
+
+    pub fn clear_launch(&mut self) {
+        self.plan.launch = None;
+        self.progress.trees.clear();
+        self.progress.unit_kind = None;
+        self.progress.survivors = Survivors::None;
+    }
+
+    pub fn launch(
+        &mut self,
+        context: &GitContext<'_>,
+        phase: &str,
+        cwd: &CanonicalPath,
+    ) -> Result<(), Error> {
+        self.plan.sequence += 1;
+        let tag = format!("git:{}:{}", self.request.op_id, self.plan.sequence);
+        self.plan.launch = Some(Launch {
+            tag,
+            cwd: cwd.clone(),
+            boot: context.runner.platform.processes.boot_id().as_str().into(),
+        });
+        self.progress.trees.clear();
+        self.progress.unit_kind = Some(context.runner.unit_kind()?);
+        self.progress.phase = Some(phase.into());
+        self.commit(context, None, None)
+    }
+
+    pub fn spawn(
+        &mut self,
+        context: &GitContext<'_>,
+        cwd: &Path,
+        args: &[OsString],
+    ) -> Result<Vec<u8>, Error> {
+        let tag = self.plan.launch.as_ref().ok_or_else(internal)?.tag.clone();
+        let CommandResult { result, possible } = context.runner.mutate(cwd, args, tag, |tree| {
+            self.progress
+                .trees
+                .push(tree.record().map_err(super::platform_error)?);
+            self.commit_record(context)
+        });
+        self.progress.survivors = if possible {
+            Survivors::Possible
+        } else {
+            Survivors::None
+        };
+        if !possible {
+            self.clear_launch();
+        }
+        result.and_then(super::GitOutput::checked)
+    }
+
+    pub fn finish<T: Serialize>(
+        &mut self,
+        context: &GitContext<'_>,
+        change: Change<'_>,
+        result: Result<T, Error>,
+    ) -> Result<T, Error> {
+        let result = result.map_err(|mut failure| {
+            failure.admitted = true;
+            failure
+        });
+        let completion = match &result {
+            Ok(value) => Completion::Succeeded(object(value)?),
+            Err(failure) => Completion::Failed(failure.clone()),
+        };
+        self.commit(context, Some(&completion), Some(change))?;
+        result
+    }
+
+    pub fn fail_with_survivors<T: Serialize>(
+        &mut self,
+        context: &GitContext<'_>,
+        failure: Error,
+    ) -> Result<T, Error> {
+        let (row, failure) = self.survivor_row(failure);
+        self.finish(context, Change::PutWorktree(&row), Err(failure))
+    }
+
+    pub fn survivor_row(&self, failure: Error) -> (WorktreeRecord, Error) {
+        let mut failure = self.settlement_error(failure);
+        failure.admitted = true;
+        failure
+            .details
+            .insert("survivors".into(), json!("possible"));
+        let mut row = self.row.clone();
+        row.prior_state = row.prior_state.or(Some(row.state));
+        row.state = crate::wire::worktrees::State::Failed;
+        row.failure = Some(failure.clone());
+        row.updated_at = now();
+        (row, failure)
+    }
+
+    pub fn settlement_error(&self, mut failure: Error) -> Error {
+        if let Some(phase) = &self.progress.phase {
+            failure.details.insert("phase".into(), json!(phase));
+        }
+        failure
+    }
+
+    fn commit_record(&self, context: &GitContext<'_>) -> Result<(), Error> {
+        context
+            .store()?
+            .update_operation(self.request.op_id, &self.progress, None, now(), &[])
+            .map_err(store_error)
+    }
+
+    fn commit(
+        &mut self,
+        context: &GitContext<'_>,
+        completion: Option<&Completion>,
+        change: Option<Change<'_>>,
+    ) -> Result<(), Error> {
+        self.progress.plan = Some(object(&self.plan)?);
+        let before = change
+            .as_ref()
+            .and_then(|_| summary(context, &self.row.project_id));
+        let at = now();
+        let updated = context.store()?.update_operation(
+            self.request.op_id,
+            &self.progress,
+            completion,
+            at,
+            change.as_slice(),
+        );
+        updated.map_err(|failure| {
+            let mut failure = store_error(failure);
+            failure.admitted = true;
+            failure
+        })?;
+        if let Some(change) = change {
+            match change {
+                Change::RemoveWorktree(_) => publish_removed(context, &self.row),
+                _ => publish_worktree(context, change, false),
+            }
+            publish_summary(context, &self.row.project_id, before);
+        }
+        self.publish(context, at, completion);
+        Ok(())
+    }
+
+    fn publish(&self, context: &GitContext<'_>, at: Millis, completion: Option<&Completion>) {
+        if self.request.op == UNLOCK_OPERATION {
+            return;
+        }
+        let outcome = match completion {
+            None => OperationOutcome::Running,
+            Some(Completion::Succeeded(result)) => OperationOutcome::Succeeded {
+                result: result.clone(),
+            },
+            Some(Completion::Failed(error)) => OperationOutcome::Failed {
+                error: error.clone(),
+            },
+        };
+        (context.publish)(SubscriptionData::OperationUpdated {
+            operation: Operation {
+                op_id: self.request.op_id.to_string(),
+                op: self.request.op.clone(),
+                outcome,
+                phase: self.progress.phase.clone(),
+                created_at: timestamp(self.created_at),
+                updated_at: timestamp(at.max(self.created_at)),
+            },
+        });
+    }
+}
+
+pub(super) fn lookup<T: DeserializeOwned>(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+) -> Result<Option<T>, Error> {
+    match context
+        .store()?
+        .operation(request.op_id, now())
+        .map_err(store_error)?
+    {
+        OperationLookup::Missing => Ok(None),
+        OperationLookup::Expired => Err(expired()),
+        OperationLookup::Future => Err(future()),
+        OperationLookup::Found(record) => replay(&record, request).map(Some),
+    }
+}
+
+fn replay<T: DeserializeOwned>(
+    record: &OperationRecord,
+    request: &OperationRequest,
+) -> Result<T, Error> {
+    if record.request.op != request.op || record.request.args_hash != request.args_hash {
+        return Err(id_conflict(request));
+    }
+    match &record.finished {
+        Some((_, Completion::Succeeded(value))) => {
+            serde_json::from_value(value.clone().into()).map_err(|_| internal())
+        }
+        Some((_, Completion::Failed(failure))) => Err(failure.clone()),
+        None => {
+            let mut failure = error("op_in_progress", "Operation is still running", json!({}));
+            failure.admitted = true;
+            Err(failure)
+        }
+    }
+}
+
+fn expired() -> Error {
+    error(
+        "op_id_expired",
+        "Operation id is outside the receipt window",
+        json!({}),
+    )
+}
+
+fn future() -> Error {
+    error(
+        "invalid_argument",
+        "Operation id is too far in the future",
+        json!({"pointer": "/op_id"}),
+    )
+}
+
+fn id_conflict(request: &OperationRequest) -> Error {
+    error(
+        "op_id_conflict",
+        "Operation id was used for another request",
+        json!({"op": request.op}),
+    )
+}
+
+pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
+    let plan = record.progress.plan.clone().ok_or_else(internal)?;
+    serde_json::from_value(plan.into()).map_err(|_| internal())
+}
+
+pub(super) fn is_git_operation(op: &str) -> bool {
+    matches!(op, "worktree.create" | "worktree.remove" | UNLOCK_OPERATION)
+}
+
+fn object(value: &impl Serialize) -> Result<JsonObject, Error> {
+    to_value(value)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .ok_or_else(internal)
+}
+
+pub(super) fn publish_worktree(context: &GitContext<'_>, change: Change<'_>, added: bool) {
+    match change {
+        Change::PutWorktree(row) => {
+            let holders = super::project_holders(context, &row.project_id)
+                .ok()
+                .and_then(|mut map| map.remove(&row.id))
+                .unwrap_or_default();
+            publish_row(context, view(row, holders), added);
+        }
+        Change::RemoveWorktree(id) => {
+            // Deletion events are published by the caller, which still has the row's scope.
+            let _ = id;
+        }
+        _ => {}
+    }
+}
+
+/// The project's summary, read before a worktree change; none if the project
+/// cannot be read, in which case the change publishes the summary it finds.
+pub(super) fn summary(context: &GitContext<'_>, project_id: &str) -> Option<ProjectSummary> {
+    crate::projects::current(context, project_id)
+        .ok()
+        .map(|project| project.summary)
+}
+
+/// `project.updated` with the fresh summary when a worktree change, or a
+/// reconciliation by `worktree.list`, altered the counts the rail and the
+/// project header show (§7.1).
+pub(super) fn publish_summary(
+    context: &GitContext<'_>,
+    project_id: &str,
+    before: Option<ProjectSummary>,
+) {
+    let Ok(project) = crate::projects::current(context, project_id) else {
+        return;
+    };
+    if before.as_ref() != Some(&project.summary) {
+        (context.publish)(SubscriptionData::ProjectUpdated { project });
+    }
+}
+
+fn publish_row(context: &GitContext<'_>, worktree: Worktree, added: bool) {
+    (context.publish)(if added {
+        SubscriptionData::WorktreeAdded { worktree }
+    } else {
+        SubscriptionData::WorktreeUpdated { worktree }
+    });
+}
+
+pub(super) fn publish_removed(context: &GitContext<'_>, row: &WorktreeRecord) {
+    (context.publish)(SubscriptionData::WorktreeRemoved {
+        worktree_id: row.id.clone(),
+        project_id: row.project_id.clone(),
+    });
+}

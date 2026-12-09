@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  [[ $remote_ref == refs/heads/main ]] || continue
+  [[ $local_sha != 0000000000000000000000000000000000000000 ]] || { echo 'merge-guard: deletion of main refused' >&2; exit 1; }
+  if [[ ! $remote_sha =~ ^0+$ ]] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
+    echo 'merge-guard: main push is not a known fast-forward' >&2; exit 1
+  fi
+  [[ -n ${ADE_REVIEWED_SHA:-} ]] || { echo 'merge-guard: ADE_REVIEWED_SHA required' >&2; exit 1; }
+  node "$(git rev-parse --show-toplevel)/scripts/merge-guard.mjs" "$local_sha" "$ADE_REVIEWED_SHA"
+done

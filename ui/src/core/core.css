@@ -1,0 +1,284 @@
+/* The real source's controls: connection state, first-run hint, forms,
+   confirmations and the core's errors. Tokens from styles.css only. */
+
+.core-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.core-status[data-core="connecting"] {
+  color: var(--text-muted);
+}
+
+.core-status[data-core="failed"] {
+  flex: 1 1 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.core-status[data-core="other-build"],
+.core-status[data-core="restart-failed"] {
+  flex: 1 1 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.core-status[data-core="restart-failed"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+
+.core-status[data-core="other-build"] p,
+.core-status[data-core="restart-failed"] p {
+  margin: 0;
+}
+
+.core-build-ids {
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
+.core-build-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.core-error {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.core-error p {
+  margin: 0;
+}
+
+.core-error-detail {
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.core-progress {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+
+.first-run {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.first-run h3 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.first-run p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.first-run-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.candidates {
+  display: grid;
+}
+
+.candidate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+}
+
+.candidate-text {
+  display: grid;
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+}
+
+.candidate-name {
+  font-family: var(--font-terminal);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.candidate .path {
+  color: var(--text-muted);
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.core-dialog {
+  inline-size: min(32rem, calc(100vw - 2 * var(--space-4)));
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.core-dialog::backdrop {
+  background: color-mix(in srgb, var(--canvas) 70%, transparent);
+}
+
+.core-dialog h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.core-form {
+  display: grid;
+  gap: var(--space-2);
+  max-inline-size: 40rem;
+}
+
+.core-form h4 {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-md);
+}
+
+.core-form label {
+  margin-block-start: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.core-form input {
+  min-block-size: var(--touch-target);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-terminal);
+}
+
+.core-form input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.core-form .muted {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.core-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.project-terminals {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--space-2);
+  margin-block-start: var(--space-5);
+}
+
+.project-terminals h4 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.project-terminal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.project-terminal-actions select {
+  min-block-size: var(--touch-target);
+  max-inline-size: 100%;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.core-worktree-list {
+  border-block-end: 1px solid var(--border);
+}
+
+/* Removal, its confirmation, progress and error take a whole row of the
+   worktree's grid (overview.css .wt-entry). */
+.core-worktree > button {
+  justify-self: start;
+}
+
+.core-worktree > .core-confirm,
+.core-worktree > .core-progress,
+.core-worktree > .core-error {
+  grid-column: 1 / -1;
+}
+
+.tab-panel > .core-form {
+  margin-block-start: var(--space-4);
+}
+
+.core-removal {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.core-confirm {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.core-confirm p {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The core's state in the sections footer (shell.css .system-state). */
+.system-state[data-tone="warn"] .state-dot {
+  background: var(--warn);
+}
+
+.system-state[data-tone="danger"] .state-dot {
+  background: var(--danger);
+}
+
+.system-state[data-tone="muted"] .state-dot {
+  background: var(--text-muted);
+}

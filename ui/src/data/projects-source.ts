@@ -1,0 +1,195 @@
+// The one interface the interface reads projects and worktrees through.
+// Field names follow the project and worktree records of docs/contracts/core-ipc.md
+// (ADE-9b, under review): only the fields the shell shows, no schema import.
+// The demo source implements it, and in the desktop window the core-backed
+// source (core-source.ts) does, with the core's actions on top.
+import { createContext } from "solid-js";
+import type { CoreClient } from "../ipc/client";
+import type { Common_Terminal } from "../ipc/wire.generated";
+
+export type ProjectState =
+  "ok" | "missing" | "not_a_repository" | "identity_changed";
+
+export interface ProjectSummary {
+  /** `total` counts every worktree Git lists, the main one included. */
+  worktrees: {
+    total: number;
+    sibling: number;
+    external: number;
+    missing: number;
+  };
+  terminals: { running: number };
+}
+
+export interface Project {
+  id: string;
+  key: string;
+  /** Display name; by default the directory's own name. */
+  name: string;
+  /** Display path, as the owner gave it or as Git reports it. */
+  path: string;
+  /** The core's canonical path; the demo has none. */
+  canonical_path?: string;
+  default_branch: string | null;
+  state: ProjectState;
+  summary: ProjectSummary;
+}
+
+export type WorktreeLocation = "main" | "sibling" | "external";
+
+export type WorktreeState =
+  "creating" | "ready" | "missing" | "removing" | "failed";
+
+export interface Worktree {
+  id: string;
+  project_id: string;
+  /** Path as Git reports it. */
+  path: string;
+  location: WorktreeLocation;
+  /** Folder name under `<root>/.worktrees/<key>/`; sibling worktrees only. */
+  task: string | null;
+  /** Short branch name; null when detached. */
+  branch: string | null;
+  state: WorktreeState;
+}
+
+export interface ProjectsSource {
+  listProjects(): Promise<readonly Project[]>;
+  /** Every worktree Git lists for the project, the main worktree first. */
+  listWorktrees(projectId: string): Promise<readonly Worktree[]>;
+  /** The core-backed source's connection and actions; the demo has none. */
+  readonly core?: CoreActions;
+}
+
+/** A Git repository directly under the projects folder, for the first-run hint. */
+export interface Repository {
+  name: string;
+  path: string;
+}
+
+export type CoreConnection =
+  | { state: "connecting" }
+  | { state: "live" }
+  | { state: "failed"; error: unknown; retryInMs: number };
+
+/** The core's own state while connected (core-ipc 3): `ready` when it serves. */
+export type CoreState = "starting" | "ready" | "degraded" | "stopping";
+
+export interface RemoveWorktree {
+  worktreeId: string;
+  /** An external worktree: the owner confirmed its path (core-ipc 4.4.3). */
+  confirmExternal: boolean;
+}
+
+export interface CreateWorktree {
+  projectId: string;
+  /** Folder name under `<root>/.worktrees/<key>/`. */
+  task: string;
+  /** A new branch from `base`. */
+  branch: string;
+  base: string;
+}
+
+/** What the desktop bridge's `desktop_build` reports (ADE-10r). */
+export interface DesktopBuild {
+  own: string;
+  /** A build outside the packaging script. */
+  development: boolean;
+  /** What the `ade-core` beside the window reports; null when missing. */
+  sibling: string | null;
+}
+
+/**
+ * What the window offers for a core of another build: a restart only when
+ * its sibling core is from its own build; otherwise a way out that stops
+ * nothing.
+ */
+export type BuildRemedy = "restart" | "development" | "reopen";
+
+export interface BuildCheck {
+  own: string;
+  /** The live core's build; null for a core older than ADE-10r. */
+  core: string | null;
+  remedy: BuildRemedy;
+}
+
+export function buildRemedy(build: DesktopBuild): BuildRemedy {
+  if (build.sibling === build.own) return "restart";
+  return build.development ? "development" : "reopen";
+}
+
+export type RestartState =
+  | { step: "idle" }
+  | { step: "counting" }
+  | { step: "confirm"; running: number }
+  | { step: "restarting" }
+  | { step: "failed"; error: unknown };
+
+/**
+ * What the real source adds. Each action resolves when the core answers and
+ * rejects with the core's error; `progress` follows the action's operation.
+ */
+export interface CoreActions {
+  connection(): CoreConnection;
+  /** The core's state from its subscription, null before the first snapshot. */
+  coreState(): CoreState | null;
+  retry(): void;
+  /** The projects folder the core reads, once connected. */
+  projectsRoot(): string | null;
+  /**
+   * ADE-10r: the live core is from another build than this window, and what
+   * the window can do about it; null when they match or the window has no
+   * build to compare.
+   */
+  buildCheck(): BuildCheck | null;
+  /** The restart the owner started, kept across the old core's disconnect. */
+  restart(): RestartState;
+  /** Reads the sibling core and a fresh terminal count, then asks. */
+  requestRestart(): Promise<void>;
+  /** Stops the core, starts its replacement and waits for its `welcome`. */
+  confirmRestart(): Promise<void>;
+  cancelRestart(): void;
+  /** Leaves a failed restart and connects again. */
+  dismissRestart(): void;
+  listRepositories(): Promise<readonly Repository[]>;
+  registerProject(
+    path: string,
+    track?: (opId: string) => void,
+  ): Promise<Project>;
+  removeProject(
+    projectId: string,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  createWorktree(
+    input: CreateWorktree,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  removeWorktree(
+    input: RemoveWorktree,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  /**
+   * Has the core read Git again for the project (`worktree.list`, core-ipc
+   * 4.4.1); what changed arrives through the subscription.
+   */
+  reconcileWorktrees(projectId: string): Promise<void>;
+  terminalClient(): CoreClient | undefined;
+  terminals(projectId: string): Common_Terminal[];
+  createTerminal(
+    projectId: string,
+    track?: (opId: string) => void,
+  ): Promise<Common_Terminal>;
+  closeTerminal(
+    terminal: Common_Terminal,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  /** The phase the core last recorded for an operation, null before the first. */
+  phase(opId: string): string | null;
+}
+
+/** Linked worktrees: the ones beside the project, not its own checkout. */
+export function linkedWorktreeCount(project: Project): number {
+  return project.summary.worktrees.sibling + project.summary.worktrees.external;
+}
+
+export const ProjectsSourceContext = createContext<ProjectsSource>();

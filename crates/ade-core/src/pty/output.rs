@@ -1,0 +1,384 @@
+//! Reader-side ring and attachment delivery. Platform callbacks only append
+//! bytes or settlements and wake the terminal worker.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+use ade_platform::{OutputEnd, PtyOutput, Settled};
+use tokio::sync::Notify;
+
+use crate::{
+    events::{ConnectionId, Hub},
+    wire::{
+        common::Size,
+        events::{ResyncReason, SnapshotEncoding, StreamData, StreamEndReason},
+        terminals::{Mode, ModeUsed},
+    },
+};
+
+use super::screen::Screen;
+
+const CHUNK: usize = 65_536;
+const MARKS: usize = 1024;
+pub(super) type Key = (ConnectionId, u32);
+
+pub(super) struct Ring {
+    pub wake: Notify,
+    capacity: usize,
+    state: Mutex<Bytes>,
+}
+
+#[derive(Default)]
+struct Bytes {
+    data: VecDeque<u8>,
+    head: u64,
+    closed: bool,
+    settled: Vec<Settled>,
+}
+
+impl Bytes {
+    fn base(&self) -> u64 {
+        self.head - self.data.len() as u64
+    }
+
+    fn copy(&self, from: u64, end: u64) -> Vec<u8> {
+        let base = self.base();
+        let start = from.saturating_sub(base) as usize;
+        let stop = end.saturating_sub(base) as usize;
+        self.data.range(start..stop).copied().collect()
+    }
+}
+
+impl Ring {
+    pub fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            wake: Notify::new(),
+            capacity,
+            state: Mutex::default(),
+        })
+    }
+
+    pub fn head(&self) -> u64 {
+        self.state.lock().expect("PTY ring poisoned").head
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().expect("PTY ring poisoned").closed
+    }
+
+    pub fn next_generation(&self) -> u64 {
+        let mut state = self.state.lock().expect("PTY ring poisoned");
+        state.closed = false;
+        state.settled.clear();
+        state.head
+    }
+
+    pub fn take_settled(&self) -> Vec<Settled> {
+        std::mem::take(&mut self.state.lock().expect("PTY ring poisoned").settled)
+    }
+}
+
+pub(super) struct Sink(pub Arc<Ring>);
+
+impl PtyOutput for Sink {
+    fn bytes(&self, chunk: &[u8]) {
+        let mut state = self.0.state.lock().expect("PTY ring poisoned");
+        let tail = &chunk[chunk.len().saturating_sub(self.0.capacity)..];
+        let excess = (state.data.len() + tail.len()).saturating_sub(self.0.capacity);
+        state.data.drain(..excess);
+        state.data.extend(tail);
+        state.head += chunk.len() as u64;
+        self.0.wake.notify_one();
+    }
+
+    fn closed(&self, _: OutputEnd) {
+        self.0.state.lock().expect("PTY ring poisoned").closed = true;
+        self.0.wake.notify_one();
+    }
+
+    fn settled(&self, result: Settled) {
+        self.0
+            .state
+            .lock()
+            .expect("PTY ring poisoned")
+            .settled
+            .push(result);
+        self.0.wake.notify_one();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Mark {
+    Size(Size),
+    Generation(u64),
+}
+
+struct Attachment {
+    mode: Mode,
+    opened: bool,
+    snap: u32,
+    snap_acked: bool,
+    snapshot_needed: bool,
+    sent: u64,
+    acked: u64,
+    mark_next: u64,
+    window: u64,
+}
+
+pub(super) struct Streams {
+    attachments: BTreeMap<Key, Attachment>,
+    marks: VecDeque<(u64, Mark)>,
+    first_mark: u64,
+    lost_mark: Option<u64>,
+    pub screen: Screen,
+    pub generation: u64,
+    pub size: Size,
+}
+
+impl Streams {
+    pub fn new(size: Size, generation: u64) -> Self {
+        Self {
+            screen: Screen::new(size),
+            size,
+            generation,
+            marks: VecDeque::new(),
+            first_mark: 0,
+            lost_mark: None,
+            attachments: BTreeMap::new(),
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.attachments.len() as u64
+    }
+
+    pub fn mode(&self, key: Key) -> Option<Mode> {
+        self.attachments.get(&key).map(|attachment| attachment.mode)
+    }
+
+    pub fn mark(&mut self, seq: u64, mark: Mark) {
+        match mark {
+            Mark::Size(size) => {
+                self.size = size;
+                self.screen.resize(size);
+            }
+            Mark::Generation(generation) => {
+                self.generation = generation;
+                self.screen.new_generation(seq, self.size);
+            }
+        }
+        self.marks.push_back((seq, mark));
+        if self.marks.len() > MARKS {
+            self.lost_mark = self.marks.pop_front().map(|(seq, _)| seq);
+            self.first_mark += 1;
+        }
+    }
+
+    pub fn attach(
+        &mut self,
+        ring: &Ring,
+        key: Key,
+        mode: Mode,
+        resume: Option<u64>,
+        window: u64,
+    ) -> ModeUsed {
+        let bytes = ring.state.lock().expect("PTY ring poisoned");
+        let resume = resume.filter(|&seq| {
+            seq >= bytes.base() && seq <= bytes.head && self.lost_mark.is_none_or(|lost| seq > lost)
+        });
+        let sent = resume.unwrap_or(bytes.head);
+        let mark_next =
+            self.first_mark + self.marks.iter().take_while(|(seq, _)| *seq < sent).count() as u64;
+        self.attachments.insert(
+            key,
+            Attachment {
+                mode,
+                opened: false,
+                snap: 0,
+                snap_acked: true,
+                snapshot_needed: resume.is_none(),
+                sent,
+                acked: sent,
+                mark_next,
+                window,
+            },
+        );
+        if resume.is_some() {
+            ModeUsed::Replay
+        } else {
+            ModeUsed::Snapshot
+        }
+    }
+
+    pub fn open(&mut self, key: Key) {
+        if let Some(attachment) = self.attachments.get_mut(&key) {
+            attachment.opened = true;
+        }
+    }
+
+    pub fn detach(&mut self, hub: &Hub, key: Key) -> bool {
+        if self.attachments.remove(&key).is_none() {
+            return false;
+        }
+        hub.discard_stream(key.0, key.1);
+        true
+    }
+
+    pub fn disconnect(&mut self, connection: ConnectionId) -> bool {
+        let count = self.attachments.len();
+        self.attachments.retain(|&(id, _), _| id != connection);
+        count != self.attachments.len()
+    }
+
+    pub fn ack(&mut self, key: Key, snap: u32, seq: u64) -> bool {
+        let Some(attachment) = self.attachments.get_mut(&key) else {
+            return true;
+        };
+        if snap == attachment.snap && seq <= attachment.sent {
+            attachment.acked = attachment.acked.max(seq);
+            attachment.snap_acked = true;
+        }
+        snap <= attachment.snap && seq <= attachment.sent
+    }
+
+    pub fn render(&mut self, ring: &Ring) -> bool {
+        let end = ring.head();
+        let mut overrun = false;
+        while self.screen.scan() < end {
+            let (base, next, data) = {
+                let bytes = ring.state.lock().expect("PTY ring poisoned");
+                let base = bytes.base();
+                let from = if self.screen.cut() < base {
+                    base
+                } else {
+                    self.screen.scan()
+                };
+                let next = from.max(end.min(from + CHUNK as u64));
+                (base, next, bytes.copy(from, next))
+            };
+            overrun |= self.screen.render(base, next, &data, self.size);
+        }
+        overrun
+    }
+
+    pub fn pump(&mut self, hub: &Hub, ring: &Ring, snapshot_lines: usize, max_snapshot: usize) {
+        let mut snapshot = None;
+        for (&key, attachment) in &mut self.attachments {
+            if !attachment.opened {
+                continue;
+            }
+            let (base, head) = {
+                let bytes = ring.state.lock().expect("PTY ring poisoned");
+                (bytes.base(), bytes.head)
+            };
+            let lagged = !attachment.snapshot_needed
+                && (attachment.sent < base || attachment.mark_next < self.first_mark);
+            if attachment.snapshot_needed || lagged {
+                // A second snapshot waits until the first has been applied.
+                if !attachment.snap_acked || self.screen.cut() < base {
+                    continue;
+                }
+                if lagged {
+                    hub.discard_stream(key.0, key.1);
+                    event(
+                        hub,
+                        key,
+                        StreamData::Resync {
+                            reason: ResyncReason::Lagged,
+                        },
+                    );
+                }
+                let payload = snapshot
+                    .get_or_insert_with(|| self.screen.snapshot(snapshot_lines, max_snapshot));
+                let seq = self.screen.cut();
+                attachment.snap += 1;
+                attachment.snap_acked = false;
+                attachment.acked = seq;
+                attachment.sent = seq;
+                attachment.snapshot_needed = false;
+                attachment.mark_next = self.first_mark + self.marks.len() as u64;
+                event(
+                    hub,
+                    key,
+                    StreamData::Snapshot {
+                        snap: attachment.snap,
+                        seq,
+                        generation: self.generation,
+                        cols: self.size.cols,
+                        rows: self.size.rows,
+                        encoding: SnapshotEncoding::VtReplay1,
+                        bytes: payload.len() as u32,
+                    },
+                );
+                let chunks = payload.chunks(CHUNK);
+                let count = chunks.len();
+                for (index, chunk) in chunks.enumerate() {
+                    binary(hub, key, 2, u8::from(index + 1 == count), seq, chunk);
+                }
+            }
+            loop {
+                let mark = self
+                    .marks
+                    .get(attachment.mark_next.saturating_sub(self.first_mark) as usize);
+                if let Some(&(seq, mark)) = mark
+                    && seq <= attachment.sent
+                {
+                    event(
+                        hub,
+                        key,
+                        match mark {
+                            Mark::Size(size) => StreamData::Resized {
+                                seq,
+                                cols: size.cols,
+                                rows: size.rows,
+                            },
+                            Mark::Generation(generation) => {
+                                StreamData::Generation { seq, generation }
+                            }
+                        },
+                    );
+                    attachment.mark_next += 1;
+                    continue;
+                }
+                let end = head
+                    .min(attachment.acked + attachment.window)
+                    .min(attachment.sent + CHUNK as u64)
+                    .min(mark.map_or(u64::MAX, |(seq, _)| *seq));
+                if end <= attachment.sent {
+                    break;
+                }
+                let data = {
+                    let bytes = ring.state.lock().expect("PTY ring poisoned");
+                    if attachment.sent < bytes.base() {
+                        // The reader advanced while this attachment was being pumped.
+                        break;
+                    }
+                    bytes.copy(attachment.sent, end)
+                };
+                binary(hub, key, 1, 0, attachment.sent, &data);
+                attachment.sent = end;
+            }
+        }
+    }
+
+    pub fn end(&mut self, hub: &Hub, reason: StreamEndReason, final_seq: u64) {
+        for (key, _) in std::mem::take(&mut self.attachments) {
+            event(hub, key, StreamData::Ended { reason, final_seq });
+        }
+    }
+}
+
+fn event(hub: &Hub, (connection, stream): Key, event: StreamData) {
+    hub.stream_event(connection, stream, event);
+}
+
+fn binary(hub: &Hub, (connection, stream): Key, kind: u8, flags: u8, seq: u64, bytes: &[u8]) {
+    let mut data = Vec::with_capacity(16 + bytes.len());
+    data.extend([kind, flags, 0, 0]);
+    data.extend(stream.to_be_bytes());
+    data.extend(seq.to_be_bytes());
+    data.extend(bytes);
+    hub.stream_binary(connection, stream, data);
+}

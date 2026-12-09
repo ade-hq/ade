@@ -1,0 +1,1802 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/common.schema.json",
+  "title": "ADE core IPC v1: shared definitions",
+  "description": "Ids, paths, entities and the error registry shared by every family. docs/contracts/core-ipc.md sections 2.9, 4, 5 and 7. Objects the core sends are open (clients ignore unknown fields); request arguments are strict in the family schemas.",
+  "$defs": {
+    "Uuid7": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "U32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "Seq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "Timestamp": {
+      "description": "RFC 3339 date-time in UTC with milliseconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "AbsPath": {
+      "description": "A canonical path the core can act on: Unix from /, or a Windows drive path such as C:\\ (section 4.1).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32767,
+      "pattern": "^(?:/|[A-Za-z]:\\\\)[^\\u0000]*$"
+    },
+    "DisplayPath": {
+      "description": "A path as the user gave it or Git reports it: any spelling, an extended \\\\?\\C:\\ path included, or for information a refused path (UNC; non-UTF-8 with U+FFFD for undecodable bytes). Section 4.1.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32767,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "PathArg": {
+      "description": "A path in a request. After schema validation the core refuses a relative path (invalid_argument) and what Paths::canonicalize refuses (path_unsupported: non-UTF-8, UNC, device, dot_component), section 4.1.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32767,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "CommitId": { "type": "string", "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$" },
+    "Slug": {
+      "description": "Project keys and task slugs (section 4.1, lead decision 10).",
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$",
+      "not": {
+        "enum": [
+          "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3",
+          "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"
+        ]
+      }
+    },
+    "BranchName": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^-\\s]" },
+    "Base64": { "type": "string", "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" },
+    "Cursor": {
+      "type": "object",
+      "required": ["epoch", "ev"],
+      "properties": { "epoch": { "$ref": "#/$defs/Uuid7" }, "ev": { "$ref": "#/$defs/Seq" } }
+    },
+    "OpNameSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+$" },
+    "OpName": {
+      "description": "Operations of protocol 1 without optional features (section 4.1).",
+      "enum": [
+        "core.status", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
+        "project.ci", "project.register", "project.remove", "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
+        "terminal.attach", "terminal.detach", "terminal.input", "terminal.resize", "terminal.signal", "terminal.rename", "terminal.close",
+        "terminal.respawn", "stream.ack"
+      ]
+    },
+    "Topic": { "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] },
+    "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
+    "ErrorCode": {
+      "description": "The closed v1 vocabulary (section 2.9). capability_revoked, approval_required, approval_invalid and session_expired are reserved for S7 and S12.",
+      "enum": [
+        "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
+        "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
+        "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
+        "op_id_expired", "interrupted", "not_found", "already_exists", "conflict", "timeout", "unavailable", "unsupported", "os_error",
+        "internal", "cursor_expired", "path_not_found", "path_outside_root", "path_unsupported", "path_too_long", "not_a_repository",
+        "not_main_worktree", "project_key_taken", "project_has_live_terminals", "repository_identity_mismatch",
+        "worktree_identity_mismatch", "base_not_found", "base_moved", "branch_exists", "branch_not_found", "branch_checked_out",
+        "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
+        "worktree_has_holders", "worktree_has_survivors", "branch_not_merged_or_pushed", "branch_not_merged", "external_needs_confirm",
+        "git_failed", "terminal_not_running", "terminal_running", "generation_mismatch", "stream_not_found", "stream_view_only",
+        "cwd_invalid", "shell_not_found", "spawn_failed", "input_busy", "pty_io"
+      ]
+    },
+    "Error": {
+      "description": "Open shape clients decode. ErrorV1 pins what a protocol-1 core sends.",
+      "type": "object",
+      "required": ["code", "message", "retryable", "admitted", "details"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ErrorCodeSyntax" },
+        "message": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "retryable": { "type": "boolean" },
+        "admitted": { "type": "boolean" },
+        "details": { "type": "object" }
+      }
+    },
+    "DetailsByCode": {
+      "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
+      "allOf": [
+        {
+          "if": { "properties": { "code": { "const": "bad_frame" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": { "reason": { "enum": ["syntax", "utf8", "type", "client_binary", "duplicate_id", "before_welcome"] } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "frame_too_large" } } },
+          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "unsupported_version" } } },
+          "then": {
+            "properties": {
+              "details": { "required": ["supported"], "properties": { "supported": { "type": "array", "items": { "type": "integer" } } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "unknown_op" } } },
+          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "invalid_argument" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["pointer"],
+                "properties": { "pointer": { "type": "string" }, "reason": { "type": "string", "minLength": 1, "maxLength": 64 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "too_many_requests" } } },
+          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "not_ready" } } },
+          "then": {
+            "properties": {
+              "details": { "required": ["retry_after_ms"], "properties": { "retry_after_ms": { "type": "integer", "minimum": 0 } } }
+            }
+          }
+        },
+        { "if": { "properties": { "code": { "const": "shutting_down" } } }, "then": { "properties": { "details": { "properties": {} } } } },
+        {
+          "if": { "properties": { "code": { "const": "store_unavailable" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["state"],
+                "properties": { "state": { "enum": ["store_too_new", "migration_failed", "foreign", "unavailable"] } }
+              }
+            }
+          }
+        },
+        { "if": { "properties": { "code": { "const": "slow_consumer" } } }, "then": { "properties": { "details": { "properties": {} } } } },
+        {
+          "if": { "properties": { "code": { "const": "response_too_large" } } },
+          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "unauthenticated" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "permission_denied" } } },
+          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "capability_revoked" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "approval_required" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "approval_invalid" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "session_expired" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "op_id_conflict" } } },
+          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+        },
+        { "if": { "properties": { "code": { "const": "op_in_progress" } } }, "then": { "properties": { "details": { "properties": {} } } } },
+        { "if": { "properties": { "code": { "const": "op_id_expired" } } }, "then": { "properties": { "details": { "properties": {} } } } },
+        {
+          "if": { "properties": { "code": { "const": "interrupted" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["phase"],
+                "properties": {
+                  "phase": { "type": "string", "maxLength": 64 },
+                  "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
+                  "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "found": { "enum": ["foreign", "gone"] },
+                  "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "survivors": { "const": "possible" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "not_found" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["kind", "id"],
+                "properties": { "kind": { "type": "string", "maxLength": 1000 }, "id": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "already_exists" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["kind", "id"],
+                "properties": { "kind": { "type": "string", "maxLength": 1000 }, "id": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "conflict" } } },
+          "then": {
+            "properties": { "details": { "required": ["state"], "properties": { "state": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "timeout" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["what", "after_ms"],
+                "properties": {
+                  "what": { "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment"] },
+                  "after_ms": { "type": "integer", "minimum": 0 },
+                  "phase": { "type": "string", "maxLength": 64 },
+                  "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
+                  "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "found": { "enum": ["foreign", "gone"] },
+                  "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "survivors": { "const": "possible" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "unavailable" } } },
+          "then": {
+            "properties": { "details": { "required": ["dependency"], "properties": { "dependency": { "enum": ["git", "shell"] } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "unsupported" } } },
+          "then": {
+            "properties": { "details": { "required": ["what"], "properties": { "what": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "os_error" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["platform_code", "op"],
+                "properties": { "platform_code": { "type": "string", "maxLength": 1000 }, "op": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "internal" } } },
+          "then": {
+            "properties": { "details": { "required": ["incident"], "properties": { "incident": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        { "if": { "properties": { "code": { "const": "cursor_expired" } } }, "then": { "properties": { "details": { "properties": {} } } } },
+        {
+          "if": { "properties": { "code": { "const": "path_not_found" } } },
+          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "path_outside_root" } } },
+          "then": { "properties": { "details": { "required": ["root"], "properties": { "root": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "path_unsupported" } } },
+          "then": {
+            "properties": {
+              "details": { "required": ["reason"], "properties": { "reason": { "enum": ["non_utf8", "unc", "device", "dot_component"] } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "path_too_long" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["len", "max"],
+                "properties": { "len": { "type": "integer", "minimum": 0 }, "max": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "not_a_repository" } } },
+          "then": { "properties": { "details": { "required": ["reason"], "properties": { "reason": { "enum": ["no_git", "bare"] } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "not_main_worktree" } } },
+          "then": { "properties": { "details": { "required": ["toplevel"], "properties": { "toplevel": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "project_key_taken" } } },
+          "then": {
+            "properties": { "details": { "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "project_has_live_terminals" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["terminal_ids"],
+                "properties": { "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "repository_identity_mismatch" } } },
+          "then": { "properties": { "details": { "required": ["expected", "actual"], "properties": { "expected": {}, "actual": {} } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_identity_mismatch" } } },
+          "then": { "properties": { "details": { "required": ["expected", "actual"], "properties": { "expected": {}, "actual": {} } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "base_not_found" } } },
+          "then": { "properties": { "details": { "required": ["ref"], "properties": { "ref": { "type": "string", "maxLength": 1000 } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "base_moved" } } },
+          "then": { "properties": { "details": { "required": ["actual"], "properties": { "actual": { "$ref": "#/$defs/CommitId" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "branch_exists" } } },
+          "then": {
+            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "branch_not_found" } } },
+          "then": {
+            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "branch_checked_out" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["branch", "worktree_path"],
+                "properties": { "branch": { "type": "string", "maxLength": 1000 }, "worktree_path": { "type": "string" } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "invalid_branch_name" } } },
+          "then": {
+            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_path_taken" } } },
+          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_is_main" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_locked" } } },
+          "then": {
+            "properties": {
+              "details": { "required": ["reason"], "properties": { "reason": { "type": ["string", "null"], "maxLength": 1000 } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_dirty" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["modified", "untracked"],
+                "properties": { "modified": { "type": "integer", "minimum": 0 }, "untracked": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_has_ignored" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["count", "digest", "groups", "truncated"],
+                "properties": {
+                  "count": { "type": "integer", "minimum": 1 },
+                  "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "groups": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "object",
+                      "required": ["path", "files"],
+                      "properties": {
+                        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                        "files": { "type": "integer", "minimum": 1 }
+                      }
+                    }
+                  },
+                  "truncated": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_has_holders" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["holders"],
+                "properties": { "holders": { "type": "array", "items": { "$ref": "#/$defs/Holder" } } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "worktree_has_survivors" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["terminal_ids", "op_ids"],
+                "properties": {
+                  "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } },
+                  "op_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "branch_not_merged_or_pushed" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["branch", "head", "checked"],
+                "properties": {
+                  "branch": { "type": "string", "maxLength": 1000 },
+                  "head": { "$ref": "#/$defs/CommitId" },
+                  "checked": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["ref", "commit"],
+                      "properties": { "ref": { "type": "string", "minLength": 1 }, "commit": { "$ref": "#/$defs/CommitId" } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "branch_not_merged" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["branch", "head", "default_branch"],
+                "properties": {
+                  "branch": { "type": "string", "maxLength": 1000 },
+                  "head": { "$ref": "#/$defs/CommitId" },
+                  "default_branch": { "type": ["string", "null"], "maxLength": 255 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "external_needs_confirm" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "git_failed" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["exit_code", "stderr_tail"],
+                "properties": {
+                  "exit_code": { "type": "integer" },
+                  "stderr_tail": { "type": "string", "minLength": 0, "maxLength": 2048 },
+                  "phase": { "type": "string", "maxLength": 64 },
+                  "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
+                  "leftover_path": { "type": "string", "maxLength": 32767 },
+                  "found": { "enum": ["foreign", "gone"] },
+                  "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "survivors": { "const": "possible" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "terminal_not_running" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["state"],
+                "properties": { "state": { "type": "string", "maxLength": 1000 }, "written": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "terminal_running" } } },
+          "then": { "properties": { "details": { "properties": {} } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "generation_mismatch" } } },
+          "then": {
+            "properties": { "details": { "required": ["current"], "properties": { "current": { "type": "integer", "minimum": 1 } } } }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "stream_not_found" } } },
+          "then": { "properties": { "details": { "required": ["stream"], "properties": { "stream": { "$ref": "#/$defs/U32" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "stream_view_only" } } },
+          "then": { "properties": { "details": { "required": ["stream"], "properties": { "stream": { "$ref": "#/$defs/U32" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "cwd_invalid" } } },
+          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "shell_not_found" } } },
+          "then": { "properties": { "details": { "required": ["program"], "properties": { "program": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "spawn_failed" } } },
+          "then": {
+            "properties": {
+              "details": { "required": ["platform_code"], "properties": { "platform_code": { "type": "string", "maxLength": 1000 } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "input_busy" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["queued_bytes", "limit"],
+                "properties": { "queued_bytes": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "pty_io" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["platform_code"],
+                "properties": {
+                  "platform_code": { "type": "string", "maxLength": 1000 },
+                  "written": { "type": "integer", "minimum": 0 },
+                  "unsettled": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ErrorV1": {
+      "description": "Error as a protocol-1 core sends it: closed code list, required details per code, admitted fixed where the code decides it (section 2.9).",
+      "allOf": [
+        { "$ref": "#/$defs/Error" },
+        { "properties": { "code": { "$ref": "#/$defs/ErrorCode" } } },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
+                  "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
+                  "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
+                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged"
+                ]
+              }
+            }
+          },
+          "then": { "properties": { "admitted": { "const": false } } }
+        },
+        {
+          "if": { "properties": { "code": { "enum": ["interrupted", "spawn_failed", "worktree_has_ignored"] } } },
+          "then": { "properties": { "admitted": { "const": true } } }
+        },
+        { "$ref": "#/$defs/DetailsByCode" }
+      ]
+    },
+    "CoreState": { "enum": ["starting", "ready", "degraded", "stopping"] },
+    "CoreInfo": {
+      "type": "object",
+      "required": ["version", "instance_id", "boot", "state", "started_at"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "instance_id": { "$ref": "#/$defs/Uuid7" },
+        "installation_id": { "$ref": "#/$defs/Uuid7" },
+        "build": { "description": "The build id, <version>-<release>+<commit> (ADE-10r); absent from older cores.", "type": "string", "minLength": 1, "maxLength": 128 },
+        "boot": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "state": { "$ref": "#/$defs/CoreState" },
+        "started_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "StoreInfo": {
+      "type": "object",
+      "required": ["state", "schema_version", "path", "last_backup", "last_backup_missing"],
+      "properties": {
+        "state": { "enum": ["opening", "migrating", "ok", "store_too_new", "migration_failed", "foreign", "unavailable"] },
+        "schema_version": { "type": ["integer", "null"], "minimum": 0 },
+        "path": { "$ref": "#/$defs/AbsPath" },
+        "last_backup": { "oneOf": [{ "$ref": "#/$defs/AbsPath" }, { "type": "null" }] },
+        "last_backup_missing": { "type": "boolean" }
+      }
+    },
+    "GitInfo": {
+      "type": "object",
+      "required": ["available", "version"],
+      "properties": { "available": { "type": "boolean" }, "version": { "type": ["string", "null"], "maxLength": 64 } }
+    },
+    "EnvInfo": {
+      "type": "object",
+      "required": ["source", "warning", "read_at"],
+      "properties": {
+        "source": { "enum": ["login_shell", "user_profile_block", "inherited"] },
+        "warning": { "type": ["string", "null"], "maxLength": 2000 },
+        "read_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "ProcessIdentity": {
+      "description": "platform.md ProcessIdentity; started is a decimal string (section 4.1).",
+      "type": "object",
+      "required": ["pid", "started", "boot"],
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "started": { "type": "string", "pattern": "^[0-9]{1,20}$" },
+        "boot": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "ExitStatus": {
+      "description": "platform.md 1.3 ExitStatus in its serde form, forwarded unchanged (lead decision 6, section 4.1).",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "code"],
+          "properties": { "kind": { "const": "unix_code" }, "code": { "type": "integer", "minimum": 0, "maximum": 255 } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "signal", "core_dumped"],
+          "properties": {
+            "kind": { "const": "unix_signal" },
+            "signal": { "type": "integer", "minimum": 1, "maximum": 255 },
+            "name": { "type": ["string", "null"], "maxLength": 32 },
+            "core_dumped": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "code"],
+          "properties": { "kind": { "const": "windows_code" }, "code": { "$ref": "#/$defs/U32" } }
+        },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "unknown" } } }
+      ]
+    },
+    "EndReason": { "enum": ["exited", "closed", "core_stop", "core_crash", "reboot", "spawn_failed"] },
+    "Exit": {
+      "type": "object",
+      "required": ["status", "reason", "forced", "at"],
+      "properties": {
+        "status": { "$ref": "#/$defs/ExitStatus" },
+        "reason": { "$ref": "#/$defs/EndReason" },
+        "forced": { "type": "boolean" },
+        "at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "Size": {
+      "type": "object",
+      "required": ["cols", "rows"],
+      "properties": {
+        "cols": { "type": "integer", "minimum": 2, "maximum": 500 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 500 }
+      }
+    },
+    "SizeArgs": { "$ref": "#/$defs/Size", "unevaluatedProperties": false },
+    "ProjectOrigin": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "local" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "inviter_installation_id"],
+          "properties": {
+            "kind": { "const": "invited" },
+            "inviter_installation_id": { "$ref": "#/$defs/Uuid7" }
+          }
+        }
+      ]
+    },
+    "Project": {
+      "type": "object",
+      "required": ["id", "key", "name", "path", "canonical_path", "common_dir", "default_branch", "state", "summary", "added_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "key": { "$ref": "#/$defs/Slug" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "canonical_path": { "$ref": "#/$defs/AbsPath" },
+        "common_dir": { "$ref": "#/$defs/AbsPath" },
+        "default_branch": { "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] },
+        "state": { "enum": ["ok", "missing", "not_a_repository", "identity_changed"] },
+        "origin": { "$ref": "#/$defs/ProjectOrigin" },
+        "summary": {
+          "type": "object",
+          "required": ["worktrees", "terminals"],
+          "properties": {
+            "worktrees": {
+              "type": "object",
+              "required": ["total", "sibling", "external", "missing", "possible_survivors"],
+              "properties": {
+                "total": { "type": "integer", "minimum": 0 },
+                "sibling": { "type": "integer", "minimum": 0 },
+                "external": { "type": "integer", "minimum": 0 },
+                "missing": { "type": "integer", "minimum": 0 },
+                "possible_survivors": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "terminals": { "type": "object", "required": ["running"], "properties": { "running": { "type": "integer", "minimum": 0 } } }
+          }
+        },
+        "added_at": { "$ref": "#/$defs/Timestamp" },
+        "agent_mode": {
+          "description": "S2 agents feature (adapters.md 9): single or team. Absent without the feature.",
+          "$ref": "#/$defs/AdapterAgentMode"
+        }
+      }
+    },
+    "Holder": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "terminal_id", "state"],
+          "properties": {
+            "kind": { "const": "terminal" },
+            "terminal_id": { "$ref": "#/$defs/Uuid7" },
+            "state": { "enum": ["starting", "running"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "terminal_id", "generation"],
+          "properties": {
+            "kind": { "const": "possible_survivors" },
+            "terminal_id": { "$ref": "#/$defs/Uuid7" },
+            "generation": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "op_id"],
+          "properties": { "kind": { "const": "possible_git_survivors" }, "op_id": { "$ref": "#/$defs/Uuid7" } }
+        }
+      ]
+    },
+    "WorktreeStatus": {
+      "type": "object",
+      "required": ["modified", "untracked", "ignored", "upstream", "ahead", "behind", "computed_at"],
+      "properties": {
+        "modified": { "type": "integer", "minimum": 0 },
+        "untracked": { "type": "integer", "minimum": 0 },
+        "ignored": { "type": "integer", "minimum": 0 },
+        "upstream": { "type": ["string", "null"], "maxLength": 255 },
+        "ahead": { "type": ["integer", "null"], "minimum": 0 },
+        "behind": { "type": ["integer", "null"], "minimum": 0 },
+        "computed_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "Worktree": {
+      "type": "object",
+      "required": [
+        "id", "project_id", "path", "canonical_path", "location", "origin", "task", "branch", "head", "base_commit", "state", "locked",
+        "prunable", "path_issue", "holders", "created_at", "updated_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "canonical_path": { "oneOf": [{ "$ref": "#/$defs/AbsPath" }, { "type": "null" }] },
+        "location": { "enum": ["main", "sibling", "external"] },
+        "origin": { "enum": ["ade", "discovered"] },
+        "task": { "type": ["string", "null"], "minLength": 1, "maxLength": 255 },
+        "branch": { "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] },
+        "head": { "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+        "base_commit": { "oneOf": [{ "$ref": "#/$defs/CommitId" }, { "type": "null" }] },
+        "state": { "enum": ["creating", "ready", "missing", "removing", "failed"] },
+        "locked": {
+          "oneOf": [
+            { "type": "object", "required": ["reason"], "properties": { "reason": { "type": ["string", "null"], "maxLength": 1000 } } },
+            { "type": "null" }
+          ]
+        },
+        "prunable": { "type": ["string", "null"], "maxLength": 1000 },
+        "path_issue": { "enum": [null, "non_utf8", "unc", "too_long"] },
+        "failure": { "$ref": "#/$defs/Error" },
+        "holders": { "type": "array", "items": { "$ref": "#/$defs/Holder" } },
+        "status": { "$ref": "#/$defs/WorktreeStatus" },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "failed" } } },
+          "then": { "required": ["failure"] },
+          "else": { "not": { "required": ["failure"] } }
+        },
+        {
+          "if": { "properties": { "location": { "const": "sibling" } } },
+          "then": { "properties": { "task": { "type": "string" } } },
+          "else": { "properties": { "task": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "origin": { "const": "ade" }, "location": { "const": "sibling" } } },
+          "then": { "properties": { "task": { "$ref": "#/$defs/Slug" } } }
+        },
+        {
+          "if": { "properties": { "path_issue": { "type": "null" } } },
+          "then": { "properties": { "canonical_path": { "$ref": "#/$defs/AbsPath" } } },
+          "else": { "properties": { "canonical_path": { "type": "null" } } }
+        }
+      ]
+    },
+    "Shell": {
+      "type": "object",
+      "required": ["program", "args"],
+      "properties": {
+        "program": { "$ref": "#/$defs/DisplayPath" },
+        "args": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 0, "maxLength": 4096 } }
+      }
+    },
+    "TerminalState": { "enum": ["starting", "running", "exited", "lost", "closed"] },
+    "Terminal": {
+      "type": "object",
+      "required": [
+        "id", "project_id", "worktree_id", "cwd", "shell", "title", "title_user", "title_program", "size", "state", "generation", "process",
+        "exit", "survivors", "output_epoch", "seq_head", "attached", "position", "created_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "worktree_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "cwd": { "$ref": "#/$defs/DisplayPath" },
+        "shell": { "$ref": "#/$defs/Shell" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "title_user": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 },
+        "title_program": { "type": ["string", "null"], "maxLength": 200 },
+        "size": { "$ref": "#/$defs/Size" },
+        "state": { "$ref": "#/$defs/TerminalState" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "process": { "oneOf": [{ "$ref": "#/$defs/ProcessIdentity" }, { "type": "null" }] },
+        "exit": { "oneOf": [{ "$ref": "#/$defs/Exit" }, { "type": "null" }] },
+        "survivors": { "enum": ["none", "possible"] },
+        "output_epoch": { "$ref": "#/$defs/Uuid7" },
+        "seq_head": { "$ref": "#/$defs/Seq" },
+        "attached": { "type": "integer", "minimum": 0 },
+        "position": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "accounts": {
+          "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/AccountBinding" }
+        },
+        "agent": {
+          "description": "S2 agents feature (adapters.md 1.1): present exactly when the terminal is a role tab. Absent without the feature.",
+          "$ref": "#/$defs/AdapterBinding"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "running" } } },
+          "then": { "properties": { "process": { "$ref": "#/$defs/ProcessIdentity" }, "exit": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "state": { "enum": ["exited", "lost"] } } },
+          "then": { "properties": { "process": { "type": "null" }, "exit": { "$ref": "#/$defs/Exit" } } }
+        }
+      ]
+    },
+    "AdapterModel": {
+      "description": "S2 agents feature, docs/contracts/adapters.md. A model name or alias passed to the agent CLI as written (4.3); ADE keeps no list of models.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+\\[\\]-]{0,199}$"
+    },
+    "AdapterEffort": {
+      "description": "A reasoning effort passed as written (adapters.md 4.3), for example low, medium, high, xhigh or max.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "AdapterPrompt": { "description": "A first prompt (adapters.md 2.1 step 6). Never stored after the launch.", "type": "string", "minLength": 1, "maxLength": 65536 },
+    "AdapterVendorSessionId": {
+      "description": "The agent CLI's own session id: a Claude Code session id, Codex thread id, Qwen Code session id or Antigravity conversation id (adapters.md 1.1).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$"
+    },
+    "AdapterState": {
+      "description": "What the agent in a role tab is doing (adapters.md 6.1). unknown: the adapter has no source for it.",
+      "enum": ["starting", "running", "waiting_input", "waiting_approval", "at_limit", "ended", "unknown"]
+    },
+    "AdapterSessionMode": { "description": "new starts a vendor session; resume continues the bound one (adapters.md 5.1).", "enum": ["new", "resume"] },
+    "AdapterVerification": {
+      "description": "pending: no id verified yet. verified: launch-correlated evidence (adapters.md 5.2). unverified: an in-generation change the adapter cannot verify.",
+      "enum": ["pending", "verified", "unverified"]
+    },
+    "AdapterSession": {
+      "description": "A vendor session bound to a role (adapters.md 5). Only a verified binding can be resumed or moved.",
+      "type": "object",
+      "required": ["client", "id", "bound_by", "verification", "resumable"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] },
+        "bound_by": { "oneOf": [{ "enum": ["launch", "transition"] }, { "type": "null" }] },
+        "verification": { "$ref": "#/$defs/AdapterVerification" },
+        "resumable": { "type": "boolean" },
+        "bound_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AdapterLimit": {
+      "description": "Why the turn stopped at a limit and when it resets, if known (adapters.md 6.1-6.3). The account's limit reading (accounts.md) fills resets_at when the agent CLI's report has none.",
+      "type": "object",
+      "required": ["kind", "resets_at", "source"],
+      "properties": {
+        "kind": { "enum": ["usage_limit", "rate_limit", "credits_depleted", "spend_limit", "unknown"] },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "source": { "enum": ["forwarder", "session_file", "account_reading"] }
+      }
+    },
+    "AdapterTokens": {
+      "description": "Token counts (adapters.md 7). input_tokens excludes cache reads and writes; output_tokens includes reasoning.",
+      "type": "object",
+      "required": ["input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens"],
+      "properties": {
+        "input_tokens": { "type": "integer", "minimum": 0 },
+        "cache_read_tokens": { "type": "integer", "minimum": 0 },
+        "cache_write_tokens": { "type": "integer", "minimum": 0 },
+        "output_tokens": { "type": "integer", "minimum": 0 },
+        "reasoning_tokens": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "AdapterUsageSource": { "enum": ["transcript", "session_file", "statusline", "hook"] },
+    "AdapterNote": {
+      "description": "Why a role tab shows less than usual (adapters.md 6.1).",
+      "enum": [
+        "hooks_disabled", "hooks_pending", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
+        "lease_held", "usage_unreadable"
+      ]
+    },
+    "AdapterBinding": {
+      "description": "Terminal.agent: present exactly when the terminal is a role tab (adapters.md 1.1). The tab's account is in Terminal.accounts (accounts.md).",
+      "type": "object",
+      "required": [
+        "role_id", "client", "session_mode", "model", "effort", "session", "state", "state_since", "idle_confirmed_at", "limit", "last_error", "usage",
+        "notes"
+      ],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "session_mode": { "$ref": "#/$defs/AdapterSessionMode" },
+        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
+        "session": { "$ref": "#/$defs/AdapterSession" },
+        "state": { "$ref": "#/$defs/AdapterState" },
+        "state_since": { "$ref": "#/$defs/Timestamp" },
+        "idle_confirmed_at": {
+          "description": "Confirmed idle (adapters.md 6.1): set by the agent CLI's idle evidence (Claude Code: idle_prompt), cleared by activity: tab input, any later hook report, or a status line report whose prompt_id or cost.total_api_duration_ms changed. Unchanged status line refreshes keep it. Operations that must not interrupt work need it; the state alone is for display.",
+          "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }]
+        },
+        "limit": { "oneOf": [{ "$ref": "#/$defs/AdapterLimit" }, { "type": "null" }] },
+        "last_error": { "type": ["string", "null"], "maxLength": 2000 },
+        "usage": {
+          "description": "This generation's totals so far; null before the first reading.",
+          "oneOf": [{ "$ref": "#/$defs/AdapterTokens" }, { "type": "null" }]
+        },
+        "notes": { "type": "array", "maxItems": 9, "uniqueItems": true, "items": { "$ref": "#/$defs/AdapterNote" } }
+      }
+    },
+    "AdapterAgentMode": { "description": "Project.agent_mode (adapters.md 9). single: one agent and no team.", "enum": ["single", "team"] },
+    "AdapterRole": {
+      "description": "A named seat in a project that one agent CLI fills at a time (adapters.md 1.1). Its saved account per client is accounts.md's role_accounts (3.4); account.resolve with role_id shows it.",
+      "type": "object",
+      "required": [
+        "id", "project_id", "key", "title", "client", "model", "effort", "worktree_id", "terminal_id", "session", "history", "state", "created_at",
+        "updated_at", "removed_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "key": { "$ref": "#/$defs/Slug" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
+        "worktree_id": { "description": "null: the project's main worktree.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "terminal_id": { "description": "The role tab; null before the first start.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "session": { "oneOf": [{ "$ref": "#/$defs/AdapterSession" }, { "type": "null" }] },
+        "history": { "description": "Earlier vendor sessions, newest first, for display; resuming one is card S2-11 (adapters.md I5).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/AdapterSession" } },
+        "state": { "oneOf": [{ "$ref": "#/$defs/AdapterState" }, { "const": "never_started" }] },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" },
+        "removed_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AdapterCwd": {
+      "description": "Where a role works: one of the project's worktrees or its main worktree (core-ipc 4.5.3).",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "worktree_id"],
+          "properties": { "kind": { "const": "worktree" }, "worktree_id": { "$ref": "#/$defs/Uuid7" } },
+          "additionalProperties": false
+        },
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "project" } }, "additionalProperties": false }
+      ]
+    },
+    "AdapterReportSource": {
+      "description": "Which forwarder sent a report (adapters.md 3).",
+      "enum": ["claude_hook", "claude_statusline", "codex_notify", "qwen_hook", "antigravity_hook"]
+    },
+    "AdapterUsageKey": {
+      "description": "The order and identity of a usage bucket (adapters.md 8). session_id and model are empty strings when unknown.",
+      "type": "object",
+      "required": ["hour", "terminal_id", "generation", "session_id", "model"],
+      "properties": {
+        "hour": { "$ref": "#/$defs/Timestamp" },
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "session_id": { "type": "string", "maxLength": 200 },
+        "model": { "type": "string", "maxLength": 200 }
+      },
+      "additionalProperties": false
+    },
+    "AdapterUsageBucket": {
+      "description": "Usage of one generation, vendor session and model in one UTC hour (adapters.md 7).",
+      "type": "object",
+      "required": [
+        "project_id", "role_id", "terminal_id", "generation", "client", "account_id", "session_id", "model", "hour", "tokens", "cost_usd_estimate",
+        "source"
+      ],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "session_id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] },
+        "model": { "type": ["string", "null"], "maxLength": 200 },
+        "hour": { "$ref": "#/$defs/Timestamp" },
+        "tokens": { "$ref": "#/$defs/AdapterTokens" },
+        "cost_usd_estimate": { "description": "The agent CLI's own estimate, never computed by ADE.", "type": ["number", "null"], "minimum": 0 },
+        "source": { "$ref": "#/$defs/AdapterUsageSource" }
+      }
+    },
+    "AdapterErrorCode": {
+      "description": "Error codes the agents feature adds (adapters.md 8). A core sends them only on a connection that negotiated the agents feature (core-ipc 2.7, 2.9).",
+      "enum": ["role_running", "single_agent_project", "not_resumable", "session_busy", "role_tab", "not_idle"]
+    },
+    "AdapterTopic": { "description": "Event topic the agents feature adds (adapters.md 8).", "const": "roles" },
+    "adapter_role_data": { "type": "object", "required": ["role"], "properties": { "role": { "$ref": "#/$defs/AdapterRole" } } },
+    "adapter_role_removed_data": {
+      "type": "object",
+      "required": ["role_id", "project_id"],
+      "properties": { "role_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" } }
+    },
+    "adapter_start_args": {
+      "description": "agent.start (op_id, adapters.md 8): create the role if new, its tab, and a new vendor session.",
+      "type": "object",
+      "required": ["project_id", "role", "client"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role": {
+          "type": "object",
+          "required": ["key", "title"],
+          "properties": { "key": { "$ref": "#/$defs/Slug" }, "title": { "type": "string", "minLength": 1, "maxLength": 80 } },
+          "additionalProperties": false
+        },
+        "cwd": { "$ref": "#/$defs/AdapterCwd" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "size": { "$ref": "#/$defs/SizeArgs" }
+      },
+      "additionalProperties": false
+    },
+    "adapter_start_result": {
+      "type": "object",
+      "required": ["role", "terminal"],
+      "properties": { "role": { "$ref": "#/$defs/AdapterRole" }, "terminal": { "$ref": "#/$defs/Terminal" } }
+    },
+    "adapter_relaunch_args": {
+      "description": "agent.relaunch (op_id, adapters.md 8): restart, resume or replace in the same tab.",
+      "type": "object",
+      "required": ["role_id", "expect_generation", "session"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "expect_generation": { "type": "integer", "minimum": 1 },
+        "session": { "$ref": "#/$defs/AdapterSessionMode" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" },
+        "wait_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      },
+      "additionalProperties": false
+    },
+    "adapter_relaunch_result": {
+      "type": "object",
+      "required": ["role", "terminal"],
+      "properties": { "role": { "$ref": "#/$defs/AdapterRole" }, "terminal": { "$ref": "#/$defs/Terminal" } }
+    },
+    "adapter_stop_args": {
+      "description": "agent.stop (op_id, adapters.md 8). The tab stays, exited, with Resume.",
+      "type": "object",
+      "required": ["role_id", "expect_generation"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "expect_generation": { "type": "integer", "minimum": 1 },
+        "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      },
+      "additionalProperties": false
+    },
+    "adapter_stop_result": {
+      "type": "object",
+      "required": ["role", "terminal", "outcome"],
+      "properties": {
+        "role": { "$ref": "#/$defs/AdapterRole" },
+        "terminal": { "$ref": "#/$defs/Terminal" },
+        "outcome": { "enum": ["graceful", "forced", "already_exited"] }
+      }
+    },
+    "adapter_role_list_args": {
+      "type": "object",
+      "properties": { "project_id": { "$ref": "#/$defs/Uuid7" }, "include_removed": { "type": "boolean" } },
+      "additionalProperties": false
+    },
+    "adapter_role_list_result": {
+      "type": "object",
+      "required": ["roles"],
+      "properties": { "roles": { "type": "array", "items": { "$ref": "#/$defs/AdapterRole" } } }
+    },
+    "adapter_role_remove_args": {
+      "description": "role.remove (op_id, adapters.md 8): stop, close the tab, mark the role removed.",
+      "type": "object",
+      "required": ["role_id"],
+      "properties": { "role_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "adapter_role_remove_result": { "type": "object", "required": ["role_id"], "properties": { "role_id": { "$ref": "#/$defs/Uuid7" } } },
+    "adapter_report_args": {
+      "description": "adapter.report notification from `ade-core --ade-hook` (adapters.md 3). Never answered.",
+      "type": "object",
+      "required": ["terminal_id", "generation", "source", "event", "payload", "truncated", "payload_bytes"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "source": { "$ref": "#/$defs/AdapterReportSource" },
+        "event": {
+          "description": "The hook event from the forwarder's command line (Claude Code), else null.",
+          "oneOf": [{ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" }, { "type": "null" }]
+        },
+        "payload": { "description": "The agent CLI's JSON object as received, at most 256 KiB; {} when truncated.", "type": "object" },
+        "truncated": { "type": "boolean" },
+        "payload_bytes": { "description": "Bytes the forwarder read; above 262144 when truncated.", "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "adapter_usage_args": {
+      "description": "agent.usage (adapters.md 7, 8): buckets for a project or a role in [from, to), ordered by AdapterUsageKey. Neither id: every project.",
+      "type": "object",
+      "required": ["from"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "from": { "$ref": "#/$defs/Timestamp" },
+        "to": { "$ref": "#/$defs/Timestamp" },
+        "after": { "$ref": "#/$defs/AdapterUsageKey" }
+      },
+      "additionalProperties": false
+    },
+    "adapter_usage_result": {
+      "type": "object",
+      "required": ["buckets", "next"],
+      "properties": {
+        "buckets": { "type": "array", "maxItems": 10000, "items": { "$ref": "#/$defs/AdapterUsageBucket" } },
+        "next": { "description": "Pass as after for the next page; null at the end.", "oneOf": [{ "$ref": "#/$defs/AdapterUsageKey" }, { "type": "null" }] }
+      }
+    },
+    "Operation": {
+      "type": "object",
+      "required": ["op_id", "op", "state", "phase", "created_at", "updated_at"],
+      "properties": {
+        "op_id": { "$ref": "#/$defs/Uuid7" },
+        "op": { "$ref": "#/$defs/OpNameSyntax" },
+        "state": { "enum": ["running", "succeeded", "failed"] },
+        "phase": { "type": ["string", "null"], "maxLength": 64 },
+        "result": { "type": "object" },
+        "error": { "$ref": "#/$defs/Error" },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "succeeded" } } },
+          "then": { "required": ["result"], "not": { "required": ["error"] } }
+        },
+        { "if": { "properties": { "state": { "const": "failed" } } }, "then": { "required": ["error"], "not": { "required": ["result"] } } },
+        {
+          "if": { "properties": { "state": { "const": "running" } } },
+          "then": { "allOf": [{ "not": { "required": ["result"] } }, { "not": { "required": ["error"] } }] }
+        }
+      ]
+    },
+    "Scope": {
+      "description": "Grant scope. S1 sends only kind all; project, task and generation are reserved for S12.",
+      "oneOf": [
+        { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "all" } } },
+        {
+          "type": "object",
+          "required": ["kind", "project_id"],
+          "properties": { "kind": { "const": "project" }, "project_id": { "$ref": "#/$defs/Uuid7" } }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "project_id", "task"],
+          "properties": {
+            "kind": { "const": "task" },
+            "project_id": { "$ref": "#/$defs/Uuid7" },
+            "task": { "type": "string", "minLength": 1, "maxLength": 255 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "terminal_id", "generation"],
+          "properties": {
+            "kind": { "const": "generation" },
+            "terminal_id": { "$ref": "#/$defs/Uuid7" },
+            "generation": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "Grant": {
+      "type": "object",
+      "required": ["ops", "scope"],
+      "properties": {
+        "ops": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/OpNameSyntax" }] } },
+        "scope": { "$ref": "#/$defs/Scope" }
+      }
+    },
+    "Principal": {
+      "type": "object",
+      "required": ["kind", "via"],
+      "properties": {
+        "kind": { "enum": ["owner", "role", "duty", "cli", "phone"] },
+        "via": { "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session"] },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "device_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "description": "S1 sends only kind owner via peer (loopback-token in test builds). role, duty, cli (S12) and phone (S7) are reserved.",
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "owner" } } },
+          "then": { "properties": { "via": { "enum": ["peer", "loopback-token", "owner-credential", "cli-approval"] } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "phone" } } },
+          "then": { "required": ["device_id"], "properties": { "via": { "const": "phone-session" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["role", "duty"] } } },
+          "then": { "required": ["role_id", "project_id", "generation"], "properties": { "via": { "const": "role-capability" } } }
+        },
+        { "if": { "properties": { "kind": { "const": "cli" } } }, "then": { "properties": { "via": { "const": "cli-approval" } } } }
+      ]
+    },
+    "AccountClient": {
+      "description": "S10 accounts feature, docs/contracts/accounts.md. A client ADE starts: Claude Code, Codex, Qwen Code, Antigravity CLI (1.2).",
+      "enum": ["claude_code", "codex", "qwen_code", "antigravity"]
+    },
+    "AccountKind": {
+      "description": "How the account pays (1.4). api_key and prepaid are metered; only a subscription whose overage is none is non-metered (5.3).",
+      "enum": ["subscription", "api_key", "prepaid"]
+    },
+    "AccountOverage": {
+      "description": "Whether a subscription can spend money past its plan (accounts.md 1.4). none: the owner marked it as having no paid overage; only the owner sets none, never ADE. possible: it can (Claude usage credits, ChatGPT credits or automatic reload, Antigravity useG1Credits); set by the owner or by ADE on evidence. unknown: the default for a new account, counted as metered.",
+      "enum": ["none", "possible", "unknown"]
+    },
+    "Account": {
+      "description": "One sign-in of one client with its own home folder (accounts.md 1.3). The core's account registry is the only source for the window, the terminal tabs and the phone. ADE never reads the credentials inside the home.",
+      "type": "object",
+      "required": ["id", "client", "label", "kind", "overage", "home", "is_default", "sign_in", "limits", "projection", "created_at", "updated_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "$ref": "#/$defs/AccountKind" },
+        "overage": { "$ref": "#/$defs/AccountOverage" },
+        "home": { "$ref": "#/$defs/AccountHome" },
+        "is_default": { "description": "At most one default account per client (1.6).", "type": "boolean" },
+        "sign_in": { "$ref": "#/$defs/AccountSignIn" },
+        "limits": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] },
+        "projection": {
+          "description": "Who writes skills and rules into the home (2.5): ade (S11 projection), external (another generator, such as Rulesync, owns it; ADE writes nothing), none (ADE writes nothing). An adopted home starts as none and becomes ade only with the owner's confirmation that no other writer targets it (confirm_sole_writer).",
+          "enum": ["ade", "external", "none"]
+        },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "AccountHome": {
+      "description": "The client's home folder for this account (accounts.md 2). location client_default means the client's documented default (~/.claude, ~/.codex, ~/.qwen, ~/.gemini/antigravity-cli): ADE then removes the home variable at launch instead of setting it (3.2).",
+      "type": "object",
+      "required": ["path", "canonical_path", "location", "origin", "state"],
+      "properties": {
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "canonical_path": { "oneOf": [{ "$ref": "#/$defs/AbsPath" }, { "type": "null" }] },
+        "location": { "enum": ["client_default", "ade", "elsewhere"] },
+        "origin": { "enum": ["adopted", "created"] },
+        "state": { "enum": ["ok", "missing", "not_a_directory"] }
+      }
+    },
+    "AccountSignIn": {
+      "description": "What ADE last learned about the sign-in (accounts.md 1.5). configured: a credential source exists but the client offers no status check. unknown: no evidence yet.",
+      "type": "object",
+      "required": ["state", "source", "method", "identity", "plan", "expires_at", "checked_at"],
+      "properties": {
+        "state": { "enum": ["signed_in", "signed_out", "expired", "configured", "unknown"] },
+        "source": { "enum": ["vendor_status", "credential_present", "session", "none"] },
+        "method": { "description": "The client's own word for the method, such as claude.ai, api_key, chatgpt, apiKey.", "type": ["string", "null"], "maxLength": 64 },
+        "identity": { "description": "The e-mail or account name the client reports, for display only.", "type": ["string", "null"], "maxLength": 320 },
+        "plan": { "description": "The plan name the client reports, such as pro or plus.", "type": ["string", "null"], "maxLength": 64 },
+        "expires_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "checked_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AccountLimitReading": {
+      "description": "One reading of an account's limits (accounts.md 4). verdict is room only when the reading has at least one window, every window the source reports was read, none is reached and each is at or below the room threshold; anything else is full or unknown, and unknown counts as full. An empty or partial reading never qualifies a move target.",
+      "type": "object",
+      "required": ["source", "read_at", "verdict", "windows"],
+      "properties": {
+        "source": { "enum": ["claude_statusline", "claude_usage_command", "codex_app_server", "agy_usage", "qwen_quota_error"] },
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "verdict": { "enum": ["room", "full", "unknown"] },
+        "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } }
+      }
+    },
+    "AccountLimitWindow": {
+      "type": "object",
+      "required": ["name", "used_percent", "resets_at", "window_minutes", "reached"],
+      "properties": {
+        "name": { "description": "The client's name for the window or bucket, such as five_hour, seven_day, codex or a model group.", "type": "string", "minLength": 1, "maxLength": 64 },
+        "used_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "window_minutes": { "type": ["integer", "null"], "minimum": 1 },
+        "reached": { "type": "boolean" }
+      }
+    },
+    "AccountClientInfo": {
+      "description": "A client as detection found it (accounts.md 2.1).",
+      "type": "object",
+      "required": ["client", "installed", "program", "version", "home_variable", "default_home", "multi_account", "checked_at"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "installed": { "type": "boolean" },
+        "program": { "oneOf": [{ "$ref": "#/$defs/DisplayPath" }, { "type": "null" }] },
+        "version": { "type": ["string", "null"], "maxLength": 64 },
+        "home_variable": { "description": "CLAUDE_CONFIG_DIR, CODEX_HOME, QWEN_HOME; null for Antigravity, which documents none.", "type": ["string", "null"], "maxLength": 64 },
+        "default_home": { "$ref": "#/$defs/DisplayPath" },
+        "multi_account": { "description": "False when the client documents no way to keep two sign-ins apart (Antigravity).", "type": "boolean" },
+        "checked_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "AccountHomeCandidate": {
+      "description": "An existing home ADE found and offers to register in place (accounts.md 2.2).",
+      "type": "object",
+      "required": ["client", "path", "found_by", "exists", "account_id", "generator"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "found_by": { "enum": ["client_default", "environment"] },
+        "exists": { "type": "boolean" },
+        "account_id": { "description": "The account already registered for this home, or null.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "generator": { "oneOf": [{ "$ref": "#/$defs/AccountGenerator" }, { "type": "null" }] }
+      }
+    },
+    "AccountGenerator": {
+      "description": "A hint that another generator writes into a home (accounts.md 2.5). No hint proves nothing. evidence names files and markers, never their contents.",
+      "type": "object",
+      "required": ["name", "evidence"],
+      "properties": {
+        "name": { "enum": ["rulesync", "unknown"] },
+        "evidence": { "type": "array", "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 512 } }
+      }
+    },
+    "AccountBinding": {
+      "description": "Which account a launch or a shell tab uses for one client, and which rule of the launch order chose it (accounts.md 3.1).",
+      "type": "object",
+      "required": ["client", "account_id", "resolved_by"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "resolved_by": { "enum": ["explicit", "role", "project", "client_default"] }
+      }
+    },
+    "AccountSpendCap": {
+      "description": "The owner's cap for a metered account in one project (accounts.md 3.4). Stored only: S4's spend ledger enforces it, and until then no move, by hand or automatic, lands on a metered or unknown-overage target (5.1). Amounts in minor units of the currency.",
+      "type": "object",
+      "required": ["amount_minor", "currency", "period"],
+      "properties": {
+        "amount_minor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+        "period": { "enum": ["day", "week", "month"] }
+      }
+    },
+    "AccountProjectEntry": {
+      "type": "object",
+      "required": ["account_id", "spend_cap"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "spend_cap": { "oneOf": [{ "$ref": "#/$defs/AccountSpendCap" }, { "type": "null" }] }
+      }
+    },
+    "AccountProjectSettings": {
+      "description": "A project's accounts (accounts.md 3.4, 5.3): allowed accounts in preference order (the first allowed account of a client is the project's preferred one, and the list is the only source of automatic move targets) and the per-project switch for automatic moves.",
+      "type": "object",
+      "required": ["project_id", "auto_move", "allowed"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "auto_move": { "description": "Automatic moves (5.1). False until S4 enforces spend caps; until then a core refuses true.", "type": "boolean" },
+        "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
+      }
+    },
+    "AccountMoveEvidence": {
+      "description": "A verified limit prompt (accounts.md 5.2): the client's own signal and the fresh reading that confirmed it. A successful move that carries evidence writes a departure (5.3).",
+      "type": "object",
+      "required": ["signal", "detail", "reading"],
+      "properties": {
+        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted"] },
+        "detail": { "type": "string", "maxLength": 512 },
+        "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
+      }
+    },
+    "AccountMove": {
+      "description": "Moving one agent session to another account of the same client (accounts.md 5.4). One move per role at a time, by hand or automatic.",
+      "type": "object",
+      "required": [
+        "move_id", "terminal_id", "role_id", "client", "from_account_id", "to_account_id", "trigger", "evidence", "vendor_session_id", "state",
+        "outcome", "lost", "failure", "created_at", "updated_at"
+      ],
+      "properties": {
+        "move_id": { "$ref": "#/$defs/Uuid7" },
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "from_account_id": { "$ref": "#/$defs/Uuid7" },
+        "to_account_id": { "$ref": "#/$defs/Uuid7" },
+        "trigger": { "enum": ["manual", "limit_prompt"] },
+        "evidence": { "oneOf": [{ "$ref": "#/$defs/AccountMoveEvidence" }, { "type": "null" }] },
+        "vendor_session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "state": { "enum": ["waiting_turn_end", "stopping", "preparing", "starting", "verifying", "rolling_back", "done", "failed"] },
+        "outcome": {
+          "description": "moved: running in the target account. rolled_back: the move failed and the session runs again on the old account; lost says what the restart could not bring back. old_lost: neither could start; the tab is exited and keeps the old binding.",
+          "enum": ["moved", "rolled_back", "old_lost", null]
+        },
+        "lost": {
+          "description": "What a failed move could not bring back (5.4): pending_continuation (a continuation the client had scheduled), prompt_input (text typed but not sent). Empty for moved.",
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": { "enum": ["pending_continuation", "prompt_input"] }
+        },
+        "failure": { "oneOf": [{ "$ref": "#/$defs/Error" }, { "type": "null" }] },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "AccountMoveSkip": {
+      "description": "A target the admission rule turned down (accounts.md 5.3).",
+      "type": "object",
+      "required": ["account_id", "reason"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered"] }
+      }
+    },
+    "AccountMoveBlocked": {
+      "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
+      "type": "object",
+      "required": ["block_id", "terminal_id", "role_id", "client", "from_account_id", "evidence", "skipped", "created_at"],
+      "properties": {
+        "block_id": { "$ref": "#/$defs/Uuid7" },
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "from_account_id": { "$ref": "#/$defs/Uuid7" },
+        "evidence": { "$ref": "#/$defs/AccountMoveEvidence" },
+        "skipped": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountMoveSkip" } },
+        "created_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "AccountErrorCode": {
+      "description": "Error codes the accounts feature adds (accounts.md 6.4). A core sends them only on a connection that negotiated the accounts feature (core-ipc 2.7, 2.9).",
+      "enum": [
+        "no_account", "account_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
+        "no_move_target", "metered_target", "move_not_supported", "projection_needs_confirm"
+      ]
+    },
+    "AccountTopic": { "description": "Event topic the accounts feature adds (accounts.md 6.3).", "const": "accounts" },
+    "account_data": {
+      "type": "object",
+      "required": ["account"],
+      "properties": { "account": { "$ref": "#/$defs/Account" } }
+    },
+    "account_removed_data": {
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } }
+    },
+    "account_project_data": {
+      "type": "object",
+      "required": ["settings"],
+      "properties": { "settings": { "$ref": "#/$defs/AccountProjectSettings" } }
+    },
+    "account_move_data": {
+      "type": "object",
+      "required": ["move"],
+      "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    },
+    "account_move_blocked_data": {
+      "type": "object",
+      "required": ["block"],
+      "properties": { "block": { "$ref": "#/$defs/AccountMoveBlocked" } }
+    },
+    "account_detect_args": { "type": "object", "maxProperties": 0 },
+    "account_detect_result": {
+      "type": "object",
+      "required": ["clients", "candidates"],
+      "properties": {
+        "clients": { "type": "array", "items": { "$ref": "#/$defs/AccountClientInfo" } },
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/AccountHomeCandidate" } }
+      }
+    },
+    "account_list_args": {
+      "type": "object",
+      "properties": { "client": { "$ref": "#/$defs/AccountClient" } },
+      "additionalProperties": false
+    },
+    "account_list_result": {
+      "type": "object",
+      "required": ["accounts"],
+      "properties": { "accounts": { "type": "array", "items": { "$ref": "#/$defs/Account" } } }
+    },
+    "account_register_args": {
+      "description": "Register an existing home in place (op_id). ADE moves and copies nothing.",
+      "type": "object",
+      "required": ["client", "path", "kind"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "path": { "$ref": "#/$defs/PathArg" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "$ref": "#/$defs/AccountKind" },
+        "overage": { "$ref": "#/$defs/AccountOverage" },
+        "projection": { "enum": ["ade", "external", "none"] },
+        "confirm_sole_writer": { "description": "The owner confirmed that no other tool writes skills or rules into this home any more. Required for projection ade on an adopted home (2.5).", "type": "boolean" },
+        "make_default": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "account_register_result": {
+      "type": "object",
+      "required": ["account", "outcome"],
+      "properties": { "account": { "$ref": "#/$defs/Account" }, "outcome": { "enum": ["registered", "restored"] } }
+    },
+    "account_create_args": {
+      "description": "Create a new home under ADE's accounts folder and register it (op_id).",
+      "type": "object",
+      "required": ["client", "label", "kind"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "$ref": "#/$defs/AccountKind" },
+        "overage": { "$ref": "#/$defs/AccountOverage" },
+        "make_default": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "account_create_result": {
+      "type": "object",
+      "required": ["account"],
+      "properties": { "account": { "$ref": "#/$defs/Account" } }
+    },
+    "account_update_args": {
+      "type": "object",
+      "required": ["account_id"],
+      "minProperties": 2,
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "$ref": "#/$defs/AccountKind" },
+        "overage": { "$ref": "#/$defs/AccountOverage" },
+        "projection": { "enum": ["ade", "external", "none"] },
+        "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "account_update_result": {
+      "type": "object",
+      "required": ["account"],
+      "properties": { "account": { "$ref": "#/$defs/Account" } }
+    },
+    "account_set_default_args": {
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_set_default_result": {
+      "type": "object",
+      "required": ["account", "previous_default_id"],
+      "properties": {
+        "account": { "$ref": "#/$defs/Account" },
+        "previous_default_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+      }
+    },
+    "account_remove_args": {
+      "description": "Remove the account from ADE (op_id). The home folder and the credentials in it stay untouched.",
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_remove_result": {
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } }
+    },
+    "account_check_sign_in_args": {
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_check_sign_in_result": {
+      "type": "object",
+      "required": ["account"],
+      "properties": { "account": { "$ref": "#/$defs/Account" } }
+    },
+    "account_sign_in_args": {
+      "description": "Open a terminal tab that runs the client's own subscription sign-in in the account's home (op_id, accounts.md 1.8). Refused for api_key and prepaid accounts, which the owner sets up with the vendor's own steps.",
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_sign_in_result": {
+      "type": "object",
+      "required": ["terminal_id"],
+      "properties": { "terminal_id": { "$ref": "#/$defs/Uuid7" } }
+    },
+    "account_read_limits_args": {
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_read_limits_result": {
+      "type": "object",
+      "required": ["account_id", "reading"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
+      }
+    },
+    "account_resolve_args": {
+      "description": "Which account a launch would use (accounts.md 3.1), shown before the owner starts an agent or a tab.",
+      "type": "object",
+      "required": ["client"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "project_id": { "$ref": "#/$defs/Uuid7" }
+      },
+      "additionalProperties": false
+    },
+    "account_resolve_result": {
+      "type": "object",
+      "required": ["binding", "account"],
+      "properties": { "binding": { "$ref": "#/$defs/AccountBinding" }, "account": { "$ref": "#/$defs/Account" } }
+    },
+    "account_project_get_args": {
+      "type": "object",
+      "required": ["project_id"],
+      "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_project_get_result": {
+      "type": "object",
+      "required": ["settings"],
+      "properties": { "settings": { "$ref": "#/$defs/AccountProjectSettings" } }
+    },
+    "account_project_set_args": {
+      "description": "Replace a project's account settings (by value).",
+      "type": "object",
+      "required": ["project_id", "auto_move", "allowed"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/Uuid7" },
+        "auto_move": { "description": "Refused as true until S4 enforces spend caps (5.1).", "type": "boolean" },
+        "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
+      },
+      "additionalProperties": false
+    },
+    "account_project_set_result": {
+      "type": "object",
+      "required": ["settings"],
+      "properties": { "settings": { "$ref": "#/$defs/AccountProjectSettings" } }
+    },
+    "account_move_args": {
+      "description": "Move the agent session in a tab to another account by hand (op_id, accounts.md 5.1, 5.3).",
+      "type": "object",
+      "required": ["terminal_id", "expect_generation", "to_account_id"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "expect_generation": { "type": "integer", "minimum": 1 },
+        "to_account_id": { "$ref": "#/$defs/Uuid7" },
+        "confirm_spend": { "description": "The owner saw, for this move, the warning that the target may spend money and confirmed it. Counts only after S4 enforces a project cap: until then a metered or unknown-overage target is refused with metered_target whatever this says; after S4 such a target needs this and the enforced cap (5.1).", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "account_move_result": {
+      "type": "object",
+      "required": ["move"],
+      "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    },
+    "account_move_get_args": {
+      "type": "object",
+      "required": ["move_id"],
+      "properties": { "move_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_move_get_result": {
+      "type": "object",
+      "required": ["move"],
+      "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    }
+  }
+}

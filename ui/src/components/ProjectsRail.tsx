@@ -1,0 +1,302 @@
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import { FirstRun } from "../core/FirstRun";
+import { NewProjectButton } from "../core/NewProject";
+import { linkedWorktreeCount, type Project } from "../data/projects-source";
+import { initial } from "../format";
+import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
+import { opensInPlace } from "../shell/Sections";
+import { strings } from "../strings";
+
+const text = strings.projects;
+const filterText = strings.shell.filter;
+const cardText = strings.shell.card;
+
+/** A project with a live terminal: the «Активные» filter and the green dot. */
+export function isActiveProject(project: Project): boolean {
+  return project.state === "ok" && project.summary.terminals.running > 0;
+}
+
+/** The row's dot: green when active, amber or red for a problem, grey otherwise. */
+function projectTone(project: Project): "active" | "idle" | "warn" | "danger" {
+  if (project.state === "not_a_repository") return "danger";
+  if (project.state !== "ok") return "warn";
+  return isActiveProject(project) ? "active" : "idle";
+}
+
+export function ProjectIcon(props: { name: string; large?: boolean }) {
+  return (
+    <span class={["project-icon", { large: props.large }]} aria-hidden="true">
+      {initial(props.name)}
+    </span>
+  );
+}
+
+/** The line under a project's name: a problem if there is one, else its worktrees and live terminals. */
+export function ProjectStateLine(props: { project: Project }) {
+  return (
+    <span
+      class="state-line"
+      data-state={props.project.state}
+      data-active={
+        props.project.state === "ok" &&
+        props.project.summary.terminals.running > 0
+          ? ""
+          : undefined
+      }
+    >
+      <span class="state-dot" aria-hidden="true" />
+      <span>
+        <Show
+          when={props.project.state === "ok"}
+          fallback={text.state[props.project.state]}
+        >
+          {text.worktreeCount(linkedWorktreeCount(props.project))}
+          <Show when={props.project.summary.terminals.running > 0}>
+            {" · "}
+            {text.runningTerminals(props.project.summary.terminals.running)}
+          </Show>
+        </Show>
+      </span>
+    </span>
+  );
+}
+
+/**
+ * A path on one line with the ellipsis in the middle: the start shrinks first,
+ * the last folder stays readable (it shrinks too only when it alone is wider).
+ */
+function MiddlePath(props: { path: string }) {
+  const cut = () => {
+    const at = props.path.replace(/[\\/]+$/, "").search(/[^\\/]+$/);
+    return at > 0 ? at : 0;
+  };
+  return (
+    <span class="project-item-path path" translate="no">
+      <span class="path-start">{props.path.slice(0, cut())}</span>
+      <span class="path-end">{props.path.slice(cut())}</span>
+    </span>
+  );
+}
+
+/**
+ * The row's last line in one fixed format: worktrees and live terminals as
+ * figures under their icons, or the problem when the folder is not usable.
+ * The figures are hidden from screen readers, which read the words instead.
+ */
+function ProjectCounts(props: { project: Project; id: string }) {
+  const worktrees = () => linkedWorktreeCount(props.project);
+  const running = () => props.project.summary.terminals.running;
+  return (
+    <Show
+      when={props.project.state === "ok"}
+      fallback={
+        <span
+          id={props.id}
+          class="project-item-counts"
+          data-state={props.project.state}
+        >
+          <span class="project-item-problem">
+            {text.state[props.project.state]}
+          </span>
+        </span>
+      }
+    >
+      <span id={props.id} class="project-item-counts">
+        <span class="visually-hidden">
+          {cardText.counts(
+            text.worktreeCount(worktrees()),
+            running() > 0
+              ? text.runningTerminals(running())
+              : cardText.noTerminals,
+          )}
+        </span>
+        <span class="project-item-figures" aria-hidden="true">
+          <span class="project-item-figure">
+            <BranchIcon />
+            {strings.number(worktrees())}
+          </span>
+          <span class="project-item-sep">·</span>
+          <span
+            class="project-item-figure"
+            data-live={running() > 0 ? "" : undefined}
+          >
+            <TerminalIcon />
+            {strings.number(running())}
+          </span>
+        </span>
+      </span>
+    </Show>
+  );
+}
+
+function ProjectItem(props: {
+  project: Project;
+  selected: boolean;
+  href: string;
+  onOpen: (projectId: string) => void;
+}) {
+  const nameId = createUniqueId();
+  const detailsId = createUniqueId();
+  return (
+    <a
+      class="project-item"
+      href={props.href}
+      data-project-id={props.project.id}
+      aria-current={props.selected ? "page" : undefined}
+      aria-labelledby={nameId}
+      aria-describedby={detailsId}
+      title={cardText.tooltip(props.project.name, props.project.path)}
+      onClick={(event) => {
+        if (!opensInPlace(event)) return;
+        event.preventDefault();
+        props.onOpen(props.project.id);
+      }}
+    >
+      <ProjectIcon name={props.project.name} />
+      <span class="project-item-text">
+        <span id={nameId} class="project-item-name">
+          {props.project.name}
+        </span>
+        <MiddlePath path={props.project.path} />
+        <ProjectCounts project={props.project} id={detailsId} />
+      </span>
+      <span
+        class="project-dot"
+        data-tone={projectTone(props.project)}
+        aria-hidden="true"
+      />
+    </a>
+  );
+}
+
+type ProjectFilter = "all" | "active" | "archive";
+const filters: readonly ProjectFilter[] = ["all", "active", "archive"];
+
+function matches(project: Project, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase(strings.locale);
+  if (!needle) return true;
+  return [project.name, project.path].some((field) =>
+    field.toLocaleLowerCase(strings.locale).includes(needle),
+  );
+}
+
+function FilterEmpty(props: { title: string; text?: string }) {
+  return (
+    <div class="filter-empty" role="status">
+      <p class="empty-title">{props.title}</p>
+      <Show when={props.text}>{(line) => <p class="muted">{line()}</p>}</Show>
+    </div>
+  );
+}
+
+export function ProjectsRail(props: {
+  projects: readonly Project[];
+  selectedId: string | null;
+  href: (projectId: string) => string;
+  onOpen: (projectId: string) => void;
+  /** The top bar's search text; it narrows every filter. */
+  query: string;
+  /** Opens «Новый проект»; without it the button waits for its card. */
+  onNewProject?: () => void;
+}) {
+  const [filter, setFilter] = createSignal<ProjectFilter>("all");
+  const found = createMemo(() =>
+    props.projects.filter((project) => matches(project, props.query)),
+  );
+  const counts = createMemo((): Record<ProjectFilter, number> => ({
+    all: props.projects.length,
+    active: props.projects.filter(isActiveProject).length,
+    // No project leaves the list yet (`project.remove` comes later).
+    archive: 0,
+  }));
+  const shown = createMemo(() => {
+    const current = filter();
+    if (current === "archive") return [];
+    return current === "active" ? found().filter(isActiveProject) : found();
+  });
+
+  return (
+    <nav id="projects" class="rail" aria-labelledby="projects-heading">
+      <div class="rail-heading">
+        <h2 id="projects-heading" tabindex="-1">
+          {text.heading}
+        </h2>
+        {/* The real source adds a project by path; the demo opens the wizard. */}
+        <NewProjectButton
+          fallback={
+            <button
+              type="button"
+              class="primary"
+              data-new-project=""
+              disabled={!props.onNewProject}
+              onClick={() => props.onNewProject?.()}
+            >
+              <PlusIcon />
+              {text.newProject}
+            </button>
+          }
+        />
+      </div>
+      <Show
+        when={props.projects.length > 0}
+        fallback={
+          <section class="empty-list" aria-label={text.listLabel}>
+            <h3>{text.emptyTitle}</h3>
+            <p>{text.emptyText}</p>
+          </section>
+        }
+      >
+        <div class="filter-tabs" role="group" aria-label={filterText.label}>
+          <For each={filters}>
+            {(name) => (
+              <button
+                type="button"
+                aria-pressed={filter() === name ? "true" : "false"}
+                onClick={() => setFilter(name)}
+              >
+                {filterText[name]}{" "}
+                <span class="count">{strings.number(counts()[name])}</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <Show
+          when={shown().length > 0}
+          fallback={
+            filter() === "archive" ? (
+              <FilterEmpty
+                title={filterText.archiveEmpty}
+                text={filterText.archiveText}
+              />
+            ) : props.query.trim() ? (
+              <FilterEmpty
+                title={strings.shell.search.noResults(props.query.trim())}
+              />
+            ) : (
+              <FilterEmpty
+                title={filterText.noneActive}
+                text={filterText.noneActiveText}
+              />
+            )
+          }
+        >
+          <ul class="project-list" aria-label={text.listLabel}>
+            <For each={shown()}>
+              {(project) => (
+                <li>
+                  <ProjectItem
+                    project={project}
+                    selected={props.selectedId === project.id}
+                    href={props.href(project.id)}
+                    onOpen={props.onOpen}
+                  />
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Show>
+      <FirstRun projects={props.projects} />
+    </nav>
+  );
+}

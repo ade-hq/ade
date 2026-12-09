@@ -1,0 +1,319 @@
+/* «Новый проект»: a header with «Отмена», the
+   four steps, one card per question. Built on the shell's tokens; the role
+   form inside the team step brings its own styles from team.css. */
+
+.wizard {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  max-inline-size: 60rem;
+  margin-inline: auto;
+  padding: clamp(var(--space-4), 3vw, var(--space-8));
+  padding-block-end: var(--space-8);
+}
+
+.wizard :is(h2, h3, h4, h5, ol, dl, dd, fieldset) {
+  margin: 0;
+}
+
+.wizard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.wizard-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--accent-primary) 18%, var(--canvas));
+}
+
+.wizard-icon .icon {
+  color: var(--text);
+}
+
+.wizard-head-text {
+  display: grid;
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+}
+
+.wizard-head h2 {
+  font-size: 1.375rem;
+  line-height: 1.2;
+}
+
+.wizard-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.wizard-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-step-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-variant-numeric: tabular-nums;
+}
+
+.wizard-step[data-state="current"] {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.wizard-step[data-state="current"] .wizard-step-mark {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--on-accent);
+}
+
+.wizard-step[data-state="done"] .wizard-step-mark {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/* The step's name is enough on screen; the «готово» stays for the reader. */
+.wizard-step[data-state="done"] .wizard-step-name {
+  color: var(--text);
+}
+
+.wizard-card {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  padding: var(--space-4) clamp(var(--space-4), 3vw, var(--space-6));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.wizard-card > h3 {
+  font-size: var(--text-lg);
+}
+
+.wizard-paths {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-paths > div {
+  display: grid;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--canvas);
+}
+
+.wizard-paths dd {
+  overflow-wrap: anywhere;
+}
+
+.wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--border);
+}
+
+.wizard-actions > button {
+  flex: 1 1 8rem;
+}
+
+.wizard-team-step,
+.wizard-team,
+.wizard-role,
+.wizard-plan {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.wizard-team-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  overflow-wrap: anywhere;
+}
+
+.wizard-member > * {
+  grid-column: 1;
+  min-inline-size: 0;
+}
+
+.wizard-member-name {
+  font-weight: 650;
+}
+
+.wizard-member-hint,
+.wizard-member-cost,
+.wizard-member-state {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-member-model {
+  font-size: var(--text-sm);
+}
+
+.wizard-member[data-added] .wizard-member-state {
+  color: var(--accent-text);
+}
+
+.wizard-member-remove {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  align-self: center;
+}
+
+.wizard-total {
+  font-weight: 650;
+}
+
+.wizard-add {
+  justify-self: start;
+}
+
+.wizard-role {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.wizard-role > h4 {
+  font-size: var(--text-md);
+}
+
+.wizard-answers {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-answers h4 {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-answers dl {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-answers dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--canvas);
+}
+
+.wizard-answers dt {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-answers dd {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+}
+
+.wizard-answers dl > div > .team-link {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  min-block-size: var(--touch-target);
+}
+
+@container (min-width: 44rem) {
+  .wizard-paths > div {
+    grid-template-columns: 11rem minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .wizard-actions > button {
+    flex: 0 0 auto;
+  }
+
+  .wizard-member {
+    grid-template-columns:
+      minmax(8rem, 1fr) minmax(10rem, 1.4fr) minmax(8rem, 1fr)
+      auto;
+    align-items: center;
+  }
+
+  .wizard-member > * {
+    grid-column: auto;
+  }
+
+  .wizard-member-name {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .wizard-member-hint {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .wizard-member-model {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .wizard-member-cost {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .wizard-member-state {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  .wizard-member-remove {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+  }
+}
+
+.wizard-existing {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-existing .team-link {
+  justify-self: start;
+  min-block-size: var(--touch-target);
+  display: inline-flex;
+  align-items: center;
+}

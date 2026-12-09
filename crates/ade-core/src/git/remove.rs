@@ -1,0 +1,707 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fmt::Write;
+use std::path::Path;
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::store::{Change, OperationRequest, ProjectRecord, WorktreeRecord};
+use crate::wire::terminals::Survivors;
+use crate::wire::worktrees::{
+    BranchDisposition, BranchOutcome, Evidence, EvidenceKind, Holder, KeepReason, Location,
+    PathIssue, RemoveArgs, RemoveResult, State,
+};
+
+use super::create::{admitted, owns_creation_lock, path_exists, resolve_ref};
+use super::operation::{CheckoutIdentity, Effect, Pending, RemovePlan, lookup};
+use super::porcelain::{GitStatus, status};
+use super::registry::{find_listed, inspect_checkout, project, read_for_project, worktree};
+use super::runner::git_failure;
+use super::{
+    Error, GitContext, GitRunner, PorcelainWorktree, error, git, internal, now, read_git_worktrees,
+};
+
+/// Handle worktree.remove with the dispatcher's authorized operation identity (§4.4.5, §2.8).
+pub fn remove_worktree(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+) -> Result<RemoveResult, Error> {
+    if let Some(replay) = lookup(context, request)? {
+        return Ok(replay);
+    }
+    let initial = worktree(context, &args.worktree_id)?;
+    let initial_project = project(context, &initial.project_id)?;
+    let turn = context.queue.enter(&initial_project.common_dir)?;
+    if let Some(replay) = lookup(context, request)? {
+        return Ok(replay);
+    }
+    let mut row = worktree(context, &args.worktree_id)?;
+    let mut project = project(context, &row.project_id)?;
+    check_row(&row, &args)?;
+    let listed = read_for_project(context, &turn, &mut project, false)?;
+    let found =
+        find_listed(context, &row, &listed)?.ok_or_else(|| worktree_mismatch(&row, None))?;
+    let checkout = inspect_checkout(context, found).map_err(|_| worktree_mismatch(&row, None))?;
+    if row.file_id.as_ref() != Some(&checkout.file_id) {
+        return Err(worktree_mismatch(&row, Some(&checkout)));
+    }
+
+    let mut holders = super::project_holders(context, &project.id)?
+        .remove(&row.id)
+        .unwrap_or_default();
+    let live = holders
+        .iter()
+        .filter(|holder| matches!(holder, Holder::Terminal { .. }))
+        .collect::<Vec<_>>();
+    if !live.is_empty() {
+        return Err(error(
+            "worktree_has_holders",
+            "A live terminal uses this worktree",
+            json!({"holders": live}),
+        ));
+    }
+
+    super::recovery::clear_for_removal(context, &turn, &project, &listed)?;
+    row = worktree(context, &args.worktree_id)?;
+    check_row(&row, &args)?;
+    if row.file_id.as_ref() != Some(&checkout.file_id) {
+        return Err(worktree_mismatch(&row, Some(&checkout)));
+    }
+    holders = super::project_holders(context, &project.id)?
+        .remove(&row.id)
+        .unwrap_or_default();
+    let terminal_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleSurvivors { terminal_id, .. } => Some(terminal_id),
+            _ => None,
+        })
+        .collect();
+    let op_ids: BTreeSet<_> = holders
+        .iter()
+        .filter_map(|holder| match holder {
+            Holder::PossibleGitSurvivors { op_id } => Some(op_id),
+            _ => None,
+        })
+        .collect();
+    if !terminal_ids.is_empty() || !op_ids.is_empty() {
+        return Err(error(
+            "worktree_has_survivors",
+            "A process tree may still use this worktree",
+            json!({
+                "terminal_ids": terminal_ids, "op_ids": op_ids,
+            }),
+        ));
+    }
+    let own_lock = row.state == State::Failed && owns_creation_lock(&row, found.locked.as_ref());
+    if let Some(lock) = &found.locked
+        && !own_lock
+    {
+        return Err(error(
+            "worktree_locked",
+            "Worktree is locked",
+            json!({"reason": lock.reason}),
+        ));
+    }
+
+    let path = checkout.path.as_path();
+    check_clean(&status(context.runner, path, &["--untracked-files=all"])?)?;
+    let evidence = publication_evidence(context, &project, &checkout)?;
+    let delete_branch = args.delete_branch.unwrap_or(false);
+    if delete_branch
+        && checkout.branch.is_some()
+        && checkout.head.is_some()
+        && evidence.kind != EvidenceKind::Merged
+    {
+        return Err(error(
+            "branch_not_merged",
+            "Branch is not merged into the local default branch",
+            json!({
+                "branch": checkout.branch, "head": checkout.head, "default_branch": project.default_branch,
+            }),
+        ));
+    }
+    let cwd = project.canonical_path.as_path();
+    let branch_tip = branch_tip(context.runner, cwd, checkout.branch.as_deref())?;
+    if delete_branch && checkout.branch.is_some() && branch_tip != checkout.head {
+        return Err(error(
+            "branch_not_merged",
+            "Branch moved during the removal checks",
+            json!({
+                "branch": checkout.branch, "head": branch_tip.or(checkout.head.clone()), "default_branch": project.default_branch,
+            }),
+        ));
+    }
+    let effect = Effect::Remove(Box::new(RemovePlan {
+        evidence,
+        repository: (&project).into(),
+        recorded: checkout.clone(),
+        branch_tip,
+        delete_branch,
+        default_branch: project.default_branch.clone(),
+        prior_failure: row.failure.clone(),
+        branch_deleted: false,
+    }));
+    row.prior_state = Some(row.state);
+    row.state = State::Removing;
+    row.failure = None;
+    row.updated_at = now();
+    let mut operation = Pending::new(request, row, "checked", effect)?;
+    if let Some(replay) = operation.admit(context, Some(Change::PutWorktree(&operation.row)))? {
+        return Ok(replay);
+    }
+
+    operation.launch(context, "removing_tree", &project.canonical_path)?;
+    let last = status(
+        context.runner,
+        path,
+        &["--untracked-files=all", "--ignored=traditional"],
+    )
+    .and_then(|status| {
+        check_clean(&status)?;
+        check_ignored(&status, args.ignored_digest.as_deref())
+    });
+    if let Err(failure) = last {
+        operation.clear_launch();
+        let row = restored_row(&operation)?;
+        return operation.finish(context, Change::PutWorktree(&row), Err(failure));
+    }
+    let mut command: Vec<OsString> = ["worktree", "remove"].into_iter().map(Into::into).collect();
+    if own_lock {
+        command.extend(["--force".into(), OsString::from("--force")]);
+    }
+    command.push("--".into());
+    command.push(OsString::from(path));
+    let cause = match operation.spawn(context, cwd, &command) {
+        Ok(_) => None,
+        Err(failure) if operation.progress.survivors == Survivors::Possible => {
+            return operation.fail_with_survivors(context, failure);
+        }
+        Err(failure) => Some(failure),
+    };
+    operation.set_phase(context, "removing_tree")?;
+    let listed = read_git_worktrees(context.runner, cwd).map_err(admitted)?;
+    if cause.is_some()
+        || find_listed(context, &operation.row, &listed)?.is_some()
+        || path_exists(path)?
+    {
+        return settle_remove(
+            context,
+            &project,
+            &mut operation,
+            &listed,
+            cause.unwrap_or_else(|| git_failure("Git did not remove the checkout")),
+            false,
+        );
+    }
+
+    operation.set_phase(context, "tree_removed")?;
+    let branch = match delete_branch_step(context, &project, &mut operation, &listed) {
+        Ok(branch) => branch,
+        Err(failure) if operation.progress.survivors == Survivors::Possible => {
+            return finish_branch_with_survivors(context, &mut operation, failure);
+        }
+        Err(failure) => return Err(failure),
+    };
+    complete_remove(context, &mut operation, branch, false)
+}
+
+fn check_row(row: &WorktreeRecord, args: &RemoveArgs) -> Result<(), Error> {
+    if row.location == Location::Main {
+        return Err(error(
+            "worktree_is_main",
+            "The main worktree cannot be removed",
+            json!({}),
+        ));
+    }
+    if !matches!(row.state, State::Ready | State::Failed) {
+        return Err(error(
+            "conflict",
+            "Worktree is unavailable for removal",
+            json!({"state": row.state}),
+        ));
+    }
+    if let Some(issue) = row.path_issue {
+        let reason = match issue {
+            PathIssue::NonUtf8 => "non_utf8",
+            PathIssue::Unc => "unc",
+            PathIssue::TooLong => {
+                return Err(error(
+                    "path_too_long",
+                    "Worktree path is too long",
+                    json!({
+                        "len": row.path.len(), "max": 32767,
+                    }),
+                ));
+            }
+        };
+        return Err(error(
+            "path_unsupported",
+            "Worktree path is unsupported",
+            json!({"reason": reason}),
+        ));
+    }
+    if row.location == Location::External && args.confirm_external != Some(true) {
+        return Err(error(
+            "external_needs_confirm",
+            "External worktree removal needs confirmation",
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn worktree_mismatch(row: &WorktreeRecord, actual: Option<&CheckoutIdentity>) -> Error {
+    error(
+        "worktree_identity_mismatch",
+        "Worktree identity changed",
+        json!({
+            "expected": {"path": row.canonical_path, "file_id": row.file_id}, "actual": actual,
+        }),
+    )
+}
+
+fn check_clean(status: &GitStatus) -> Result<(), Error> {
+    if status.modified != 0 || status.untracked != 0 {
+        return Err(error(
+            "worktree_dirty",
+            "Worktree has modified or untracked files",
+            json!({
+                "modified": status.modified, "untracked": status.untracked,
+            }),
+        ));
+    }
+    Ok(())
+}
+
+fn check_ignored(status: &GitStatus, confirmed: Option<&str>) -> Result<(), Error> {
+    if status.ignored.is_empty() {
+        return Ok(());
+    }
+    let mut hasher = Sha256::new();
+    let mut counts = BTreeMap::<&[u8], u64>::new();
+    for path in &status.ignored {
+        hasher.update(path);
+        hasher.update([0]);
+        let group = path.split(|byte| *byte == b'/').next().unwrap_or(path);
+        *counts.entry(group).or_default() += 1;
+    }
+    let mut digest = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(&mut digest, "{byte:02x}").map_err(|_| internal())?;
+    }
+    if confirmed == Some(digest.as_str()) {
+        return Ok(());
+    }
+    let groups: Vec<_> = counts.iter().take(100).map(|(path, files)| {
+        json!({"path": String::from_utf8_lossy(path).chars().take(4096).collect::<String>(), "files": files})
+    }).collect();
+    Err(error(
+        "worktree_has_ignored",
+        "Ignored files need removal confirmation",
+        json!({
+            "count": status.ignored.len(), "digest": digest, "groups": groups, "truncated": counts.len() > 100,
+        }),
+    ))
+}
+
+fn publication_evidence(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    checkout: &CheckoutIdentity,
+) -> Result<Evidence, Error> {
+    let Some(head) = &checkout.head else {
+        return Ok(Evidence {
+            kind: EvidenceKind::Unborn,
+            r#ref: None,
+            commit: None,
+        });
+    };
+    let runner = context.runner;
+    let cwd = project.canonical_path.as_path();
+    let mut checked = Vec::new();
+    if let Some(default) = &project.default_branch
+        && checkout.branch.as_ref() != Some(default)
+    {
+        let reference = format!("refs/heads/{default}");
+        if let Some(commit) = resolve_ref(runner, cwd, &reference)? {
+            if ancestor(runner, cwd, head, &commit)? {
+                return Ok(Evidence {
+                    kind: EvidenceKind::Merged,
+                    r#ref: Some(reference),
+                    commit: Some(commit),
+                });
+            }
+            checked.push(json!({"ref": reference, "commit": commit}));
+        }
+    }
+    if let Some(branch) = &checkout.branch
+        && let Some(reference) = upstream(runner, checkout.path.as_path(), branch)?
+        && let Some(commit) = resolve_ref(runner, cwd, &reference)?
+    {
+        if ancestor(runner, cwd, head, &commit)? {
+            return Ok(Evidence {
+                kind: EvidenceKind::Pushed,
+                r#ref: Some(reference),
+                commit: Some(commit),
+            });
+        }
+        checked.push(json!({"ref": reference, "commit": commit}));
+    }
+    Err(error(
+        "branch_not_merged_or_pushed",
+        "No local merge or remote-tracking ref contains the commit",
+        json!({
+            "branch": checkout.branch.as_deref().unwrap_or(""), "head": head, "checked": checked,
+        }),
+    ))
+}
+
+fn upstream(runner: &GitRunner, cwd: &Path, branch: &str) -> Result<Option<String>, Error> {
+    let reference = format!("refs/heads/{branch}");
+    let result = git(
+        runner,
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)%00%(upstream:remotename)",
+            "--",
+            &reference,
+        ],
+    )?
+    .checked()?;
+    let Ok(result) = std::str::from_utf8(&result) else {
+        return Ok(None);
+    };
+    let Some((upstream, remote)) = result.trim_end_matches(['\r', '\n']).split_once('\0') else {
+        return Ok(None);
+    };
+    if !upstream.starts_with("refs/remotes/") || remote.is_empty() || remote == "." {
+        return Ok(None);
+    }
+    let configured = git(runner, cwd, &["remote"])?.checked()?;
+    Ok(String::from_utf8_lossy(&configured)
+        .lines()
+        .any(|name| name == remote)
+        .then(|| upstream.to_owned()))
+}
+
+fn branch_tip(
+    runner: &GitRunner,
+    cwd: &Path,
+    branch: Option<&str>,
+) -> Result<Option<String>, Error> {
+    match branch {
+        Some(branch) => resolve_ref(runner, cwd, &format!("refs/heads/{branch}")),
+        None => Ok(None),
+    }
+}
+
+fn ancestor(runner: &GitRunner, cwd: &Path, commit: &str, target: &str) -> Result<bool, Error> {
+    let result = git(
+        runner,
+        cwd,
+        &["merge-base", "--is-ancestor", commit, target],
+    )?;
+    match result.exit_code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => result.checked().map(|_| false),
+    }
+}
+
+fn delete_branch_step(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    operation: &mut Pending,
+    listed: &[PorcelainWorktree],
+) -> Result<BranchOutcome, Error> {
+    let plan = remove_plan(operation)?.clone();
+    let Some(branch) = plan.recorded.branch.as_ref().filter(|_| plan.delete_branch) else {
+        return Ok(untried(&plan));
+    };
+    if listed
+        .iter()
+        .any(|item| item.branch.as_ref() == Some(branch))
+    {
+        return Ok(kept(KeepReason::CheckedOut));
+    }
+    let cwd = project.canonical_path.as_path();
+    let Some(tip) = plan.branch_tip.as_ref() else {
+        return Ok(outcome(BranchDisposition::NotFound));
+    };
+    let reference = format!("refs/heads/{branch}");
+    match resolve_ref(context.runner, cwd, &reference) {
+        Ok(None) => return Ok(outcome(BranchDisposition::NotFound)),
+        Ok(Some(current)) if current != *tip => return Ok(kept(KeepReason::Moved)),
+        Ok(Some(_)) => {}
+        Err(failure) => return Ok(branch_failure(&failure)),
+    }
+    let Some(default) = plan.default_branch.as_ref() else {
+        return Ok(kept(KeepReason::NotMerged));
+    };
+    let merged =
+        resolve_ref(context.runner, cwd, &format!("refs/heads/{default}")).and_then(|commit| {
+            match commit {
+                Some(commit) => ancestor(context.runner, cwd, tip, &commit),
+                None => Ok(false),
+            }
+        });
+    match merged {
+        Ok(true) => {}
+        Ok(false) => return Ok(kept(KeepReason::NotMerged)),
+        Err(failure) => return Ok(branch_failure(&failure)),
+    }
+    operation.launch(context, "deleting_branch", &project.canonical_path)?;
+    let args = [
+        "update-ref".into(),
+        "--no-deref".into(),
+        "-d".into(),
+        reference.into(),
+        tip.into(),
+    ];
+    if let Err(failure) = operation.spawn(context, cwd, &args) {
+        if operation.progress.survivors == Survivors::Possible {
+            return Err(failure);
+        }
+        return Ok(branch_after_attempt(
+            context.runner,
+            cwd,
+            &plan,
+            Some(&failure),
+        ));
+    }
+
+    if let Effect::Remove(plan) = &mut operation.plan.effect {
+        plan.branch_deleted = true;
+    }
+    operation.set_phase(context, "deleting_branch")?;
+    let section = format!("branch.{branch}");
+    match branch_config_exists(context.runner, cwd, &section) {
+        Ok(true) => {}
+        Ok(false) => return Ok(outcome(BranchDisposition::Deleted)),
+        Err(_) => {
+            context.runner.platform.trace.emit(
+                "git",
+                None,
+                ade_platform::Stage::Core("branch_config_cleanup_failed"),
+            );
+            return Ok(outcome(BranchDisposition::Deleted));
+        }
+    }
+    operation.launch(context, "deleting_branch", &project.canonical_path)?;
+    let args = [
+        "config".into(),
+        "--local".into(),
+        "--remove-section".into(),
+        section.into(),
+    ];
+    if let Err(failure) = operation.spawn(context, cwd, &args) {
+        context.runner.platform.trace.emit(
+            "git",
+            None,
+            ade_platform::Stage::Core("branch_config_cleanup_failed"),
+        );
+        if operation.progress.survivors == Survivors::Possible {
+            return Err(failure);
+        }
+    }
+    Ok(outcome(BranchDisposition::Deleted))
+}
+
+fn branch_config_exists(runner: &GitRunner, cwd: &Path, section: &str) -> Result<bool, Error> {
+    let names = git(
+        runner,
+        cwd,
+        &["config", "--local", "--null", "--name-only", "--list"],
+    )?
+    .checked()?;
+    Ok(names.split(|byte| *byte == 0).any(|name| {
+        std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| name.rsplit_once('.'))
+            .is_some_and(|(prefix, _)| prefix == section)
+    }))
+}
+
+pub(super) fn finish_branch_with_survivors(
+    context: &GitContext<'_>,
+    operation: &mut Pending,
+    failure: Error,
+) -> Result<RemoveResult, Error> {
+    let plan = remove_plan(operation)?;
+    let branch = if plan.branch_deleted {
+        outcome(BranchDisposition::Deleted)
+    } else {
+        kept(KeepReason::Interrupted)
+    };
+    let result = RemoveResult {
+        removed_path: operation.row.path.clone(),
+        evidence: plan.evidence.clone(),
+        branch,
+    };
+    let (row, _) = operation.survivor_row(failure);
+    operation.finish(context, Change::PutWorktree(&row), Ok(result))
+}
+
+pub(super) fn settle_remove(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    operation: &mut Pending,
+    listed: &[PorcelainWorktree],
+    cause: Error,
+    row_only: bool,
+) -> Result<RemoveResult, Error> {
+    let plan = remove_plan(operation)?.clone();
+    let mut cause = operation.settlement_error(cause);
+    let phase = operation.progress.phase.as_deref().ok_or_else(internal)?;
+    if phase == "tree_removed" || phase == "deleting_branch" {
+        let branch = if plan.branch_deleted {
+            outcome(BranchDisposition::Deleted)
+        } else if phase == "deleting_branch" {
+            let live = (cause.code != "interrupted").then_some(&cause);
+            branch_after_attempt(
+                context.runner,
+                project.canonical_path.as_path(),
+                &plan,
+                live,
+            )
+        } else {
+            untried(&plan)
+        };
+        return complete_remove(context, operation, branch, row_only);
+    }
+    let item = find_listed(context, &operation.row, listed)?;
+    if phase == "checked" {
+        if item.is_some() {
+            let row = restored_row(operation)?;
+            return super::recovery::finish(
+                context,
+                operation,
+                Change::PutWorktree(&row),
+                Err(cause),
+                row_only,
+            );
+        }
+        cause.details.insert("found".into(), json!("gone"));
+    } else if let Some(item) = item {
+        if inspect_checkout(context, item)
+            .is_ok_and(|identity| identity.file_id == plan.recorded.file_id)
+        {
+            let row = restored_row(operation)?;
+            return super::recovery::finish(
+                context,
+                operation,
+                Change::PutWorktree(&row),
+                Err(cause),
+                row_only,
+            );
+        }
+        cause
+            .details
+            .insert("leftover_path".into(), json!(operation.row.path));
+    } else if !path_exists(plan.recorded.path.as_path())? {
+        return complete_remove(context, operation, untried(&plan), row_only);
+    } else {
+        cause
+            .details
+            .insert("leftover_path".into(), json!(operation.row.path));
+    }
+    let id = operation.row.id.clone();
+    super::recovery::finish(
+        context,
+        operation,
+        Change::RemoveWorktree(&id),
+        Err(cause),
+        row_only,
+    )
+}
+
+fn branch_after_attempt(
+    runner: &GitRunner,
+    cwd: &Path,
+    plan: &RemovePlan,
+    live: Option<&Error>,
+) -> BranchOutcome {
+    match branch_tip(runner, cwd, plan.recorded.branch.as_deref()) {
+        Ok(None) => outcome(BranchDisposition::Deleted),
+        Ok(tip) if tip != plan.branch_tip => kept(KeepReason::Moved),
+        Ok(_) => live.map_or_else(|| kept(KeepReason::Interrupted), branch_failure),
+        Err(failure) => branch_failure(&failure),
+    }
+}
+
+fn branch_failure(error: &Error) -> BranchOutcome {
+    let mut result = kept(KeepReason::GitFailed);
+    result.detail = error
+        .details
+        .get("stderr_tail")
+        .and_then(|tail| tail.as_str())
+        .map(str::to_owned);
+    result
+}
+
+fn outcome(outcome: BranchDisposition) -> BranchOutcome {
+    BranchOutcome {
+        outcome,
+        reason: None,
+        detail: None,
+    }
+}
+
+fn kept(reason: KeepReason) -> BranchOutcome {
+    BranchOutcome {
+        outcome: BranchDisposition::Kept,
+        reason: Some(reason),
+        detail: None,
+    }
+}
+
+fn untried(plan: &RemovePlan) -> BranchOutcome {
+    if !plan.delete_branch {
+        outcome(BranchDisposition::NotRequested)
+    } else if plan.recorded.branch.is_none() || plan.branch_tip.is_none() {
+        outcome(BranchDisposition::NotFound)
+    } else {
+        kept(KeepReason::NotTried)
+    }
+}
+
+fn complete_remove(
+    context: &GitContext<'_>,
+    operation: &mut Pending,
+    branch: BranchOutcome,
+    row_only: bool,
+) -> Result<RemoveResult, Error> {
+    let result = RemoveResult {
+        removed_path: operation.row.path.clone(),
+        evidence: remove_plan(operation)?.evidence.clone(),
+        branch,
+    };
+    let id = operation.row.id.clone();
+    super::recovery::finish(
+        context,
+        operation,
+        Change::RemoveWorktree(&id),
+        Ok(result),
+        row_only,
+    )
+}
+
+fn remove_plan(operation: &Pending) -> Result<&RemovePlan, Error> {
+    match &operation.plan.effect {
+        Effect::Remove(plan) => Ok(plan),
+        _ => Err(internal()),
+    }
+}
+
+fn restored_row(operation: &Pending) -> Result<WorktreeRecord, Error> {
+    let mut row = operation.row.clone();
+    row.state = row.prior_state.take().ok_or_else(internal)?;
+    row.failure
+        .clone_from(&remove_plan(operation)?.prior_failure);
+    row.updated_at = now();
+    Ok(row)
+}

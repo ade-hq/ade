@@ -1,0 +1,33 @@
+{
+  "$comment": "Conformance cases for docs/contracts/core-ipc.md, family projects. Each case must fail its ref (section 2.10).",
+  "cases": [
+    {"name": "register without op_id", "ref": "projects.schema.json#/$defs/register_request", "why": "writes need op_id",
+     "message": { "t": "req", "id": 11, "op": "project.register", "args": { "path": "/home/user/project/demo" } }},
+    {"name": "register with a relative path", "ref": "projects.schema.json#/$defs/register_request", "why": "path is non-empty",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "" } }},
+    {"name": "register with a key containing an underscore", "ref": "projects.schema.json#/$defs/register_request", "why": "slug is a-z, 0-9 and -",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/my_app", "key": "my_app" } }},
+    {"name": "register with an uppercase key", "ref": "projects.schema.json#/$defs/register_request", "why": "slug is lowercase",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/Demo", "key": "Demo" } }},
+    {"name": "register with a key ending in a dash", "ref": "projects.schema.json#/$defs/register_request", "why": "no trailing dash",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/demo", "key": "demo-" } }},
+    {"name": "register with a device-name key", "ref": "projects.schema.json#/$defs/register_request", "why": "Windows device names are refused",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/con", "key": "con" } }},
+    {"name": "register with a 65-character key", "ref": "projects.schema.json#/$defs/register_request", "why": "slug is at most 64 characters",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/x", "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }},
+    {"name": "register with a dotted key", "ref": "projects.schema.json#/$defs/register_request", "why": "dots are not in the slug rule",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/x.y", "key": "x.y" } }},
+    {"name": "register with an unknown argument", "ref": "projects.schema.json#/$defs/register_request", "why": "args are strict",
+     "message": { "t": "req", "id": 11, "op": "project.register", "op_id": "01a254c1-8b60-7100-8100-5eed00000100", "args": { "path": "/home/user/project/demo", "clone": true } }},
+    {"name": "register response without outcome", "ref": "projects.schema.json#/$defs/register_response", "why": "outcome is required",
+     "message": { "t": "res", "id": 11, "ok": true, "ev": 45, "result": { "project": { "id": "01a254bc-f780-7001-8001-5eed00000001", "key": "demo", "name": "demo", "path": "/home/user/project/demo", "canonical_path": "/home/user/project/demo", "common_dir": "/home/user/project/demo/.git", "default_branch": "main", "state": "ok", "summary": { "worktrees": { "total": 3, "sibling": 1, "external": 1, "missing": 0, "possible_survivors": 0 }, "terminals": { "running": 1 } }, "added_at": "2026-12-08T08:20:00.000Z" } } }},
+    {"name": "project without key", "ref": "projects.schema.json#/$defs/list_response", "why": "key is required",
+     "message": { "t": "res", "id": 10, "ok": true, "ev": 41, "result": { "root": "/home/user/project", "projects": [{ "id": "01a254bc-f780-7001-8001-5eed00000001", "name": "demo", "path": "/home/user/project/demo", "canonical_path": "/home/user/project/demo", "common_dir": "/home/user/project/demo/.git", "default_branch": "main", "state": "ok", "summary": { "worktrees": { "total": 3, "sibling": 1, "external": 1, "missing": 0, "possible_survivors": 0 }, "terminals": { "running": 1 } }, "added_at": "2026-12-08T08:20:00.000Z" }] } }},
+    {"name": "project summary without possible_survivors", "ref": "projects.schema.json#/$defs/list_response", "why": "possible_survivors is required",
+     "message": { "t": "res", "id": 10, "ok": true, "ev": 41, "result": { "root": "/home/user/project", "projects": [{ "id": "01a254bc-f780-7001-8001-5eed00000001", "key": "demo", "name": "demo", "path": "/home/user/project/demo", "canonical_path": "/home/user/project/demo", "common_dir": "/home/user/project/demo/.git", "default_branch": "main", "state": "ok", "summary": { "worktrees": { "total": 1, "sibling": 0, "external": 0, "missing": 0 }, "terminals": { "running": 0 } }, "added_at": "2026-12-08T08:20:00.000Z" }] } }},
+    {"name": "remove response with the old empty result", "ref": "projects.schema.json#/$defs/remove_response", "why": "project_id is required",
+     "message": { "t": "res", "id": 12, "ok": true, "ev": 52, "result": {} }},
+    {"name": "project_key_taken without project_id", "ref": "envelope.schema.json#/$defs/error_response_v1", "why": "details.project_id is required",
+     "message": { "t": "res", "id": 11, "ok": false, "ev": 44, "error": { "code": "project_key_taken", "message": "x", "retryable": false, "admitted": false, "details": {} } }}
+  ]
+}

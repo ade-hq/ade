@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# The Linux package the owner installs: an RPM of the desktop window with the core beside it
+# (platform.md 9.4: `bundled_exe("ade-core")`). The default tauri.conf.json declares no sidecar;
+# only this script stages the core and passes the overlay that declares it.
+set -euo pipefail
+
+# The RPM release number (ADE-10r): it grows with every build, so `dnf install` of a newer RPM
+# upgrades the one installed. CI passes the workflow's run number; a local bundle names its own.
+release=${ADE_BUILD_RELEASE:-}
+if [[ ! $release =~ ^[1-9][0-9]{0,8}$ ]]; then
+  echo "Set ADE_BUILD_RELEASE to the RPM release number, a positive integer (CI: the run number)" >&2
+  exit 1
+fi
+# The build id compiled into the core and the window (crates/ade-platform/src/build_id.rs).
+ADE_BUILD_COMMIT=${ADE_BUILD_COMMIT:-$(git rev-parse HEAD)}
+export ADE_BUILD_RELEASE ADE_BUILD_COMMIT
+
+node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn
+target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+triple=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --locked --release -p ade-core --target-dir "$target"
+# A release core cannot carry the test loopback: ade-core refuses it at compile time.
+core="$target/release/ade-core"
+
+staged=app/src-tauri/binaries
+mkdir -p "$staged"
+cp "$core" "$staged/ade-core-$triple"
+trap 'rm -rf -- "$staged"' EXIT
+
+export CARGO_TARGET_DIR="$target"
+node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles rpm \
+  --config app/src-tauri/tauri.rpm.conf.json \
+  --config "{\"bundle\":{\"linux\":{\"rpm\":{\"release\":\"$release\"}}}}"
+
+mkdir -p artifacts/desktop
+rpm=$(find "$target/release/bundle/rpm" -maxdepth 1 -name '*.rpm' -newer "$staged/ade-core-$triple" | head -n 1)
+if [[ -z $rpm ]]; then
+  echo "The bundler produced no RPM" >&2
+  exit 1
+fi
+if [[ $(basename "$rpm") != *"-$release."* ]]; then
+  echo "The RPM $(basename "$rpm") does not carry release $release" >&2
+  exit 1
+fi
+cp "$rpm" artifacts/desktop/
+echo "RPM: artifacts/desktop/$(basename "$rpm")"
+if command -v rpm >/dev/null; then
+  rpm -qpi "$rpm" | sed -n '1,4p'
+  rpm -qpl "$rpm"
+  rpm -qpR "$rpm"
+  if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-core'; then
+    echo "The RPM does not hold the core at /usr/bin/ade-core" >&2
+    exit 1
+  fi
+fi

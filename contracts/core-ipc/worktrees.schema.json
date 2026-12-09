@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/worktrees.schema.json",
+  "title": "ADE core IPC v1: worktrees family",
+  "description": "worktree.list, worktree.create, worktree.remove (section 4.4).",
+  "$defs": {
+    "list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "worktree.list" },
+        "args": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" }, "status": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["worktrees"],
+          "properties": { "worktrees": { "type": "array", "minItems": 1, "items": { "$ref": "common.schema.json#/$defs/Worktree" } } }
+        }
+      }
+    },
+    "create_args": {
+      "type": "object",
+      "required": ["project_id", "task", "branch"],
+      "properties": {
+        "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "task": { "$ref": "common.schema.json#/$defs/Slug" },
+        "branch": {
+          "type": "object",
+          "required": ["name", "mode"],
+          "properties": { "name": { "$ref": "common.schema.json#/$defs/BranchName" }, "mode": { "enum": ["new", "existing"] } },
+          "additionalProperties": false
+        },
+        "base": {
+          "type": "object",
+          "required": ["ref"],
+          "properties": {
+            "ref": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^-\\s]" },
+            "expect_commit": { "$ref": "common.schema.json#/$defs/CommitId" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "branch": { "properties": { "mode": { "const": "new" } } } } },
+      "then": { "required": ["base"] },
+      "else": { "not": { "required": ["base"] } }
+    },
+    "create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "worktree.create" }, "args": { "$ref": "#/$defs/create_args" } },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["worktree"],
+          "properties": {
+            "worktree": {
+              "allOf": [
+                { "$ref": "common.schema.json#/$defs/Worktree" },
+                {
+                  "properties": {
+                    "location": { "const": "sibling" },
+                    "origin": { "const": "ade" },
+                    "state": { "const": "ready" },
+                    "task": { "$ref": "common.schema.json#/$defs/Slug" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "remove_args": {
+      "type": "object",
+      "required": ["worktree_id"],
+      "properties": {
+        "worktree_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "delete_branch": { "type": "boolean" },
+        "confirm_external": { "type": "boolean" },
+        "ignored_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    "remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "worktree.remove" }, "args": { "$ref": "#/$defs/remove_args" } },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "Evidence": {
+      "type": "object",
+      "required": ["kind", "ref", "commit"],
+      "properties": {
+        "kind": { "enum": ["merged", "pushed", "unborn"] },
+        "ref": { "type": ["string", "null"], "maxLength": 255 },
+        "commit": { "oneOf": [{ "$ref": "common.schema.json#/$defs/CommitId" }, { "type": "null" }] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["merged", "pushed"] } } },
+          "then": {
+            "properties": { "ref": { "type": "string", "minLength": 1 }, "commit": { "$ref": "common.schema.json#/$defs/CommitId" } }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "unborn" } } },
+          "then": { "properties": { "ref": { "type": "null" }, "commit": { "type": "null" } } }
+        }
+      ]
+    },
+    "BranchOutcome": {
+      "type": "object",
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["not_requested", "deleted", "kept", "not_found"] },
+        "reason": { "enum": ["not_tried", "interrupted", "moved", "checked_out", "not_merged", "git_failed"] },
+        "detail": { "type": "string", "minLength": 0, "maxLength": 2048 }
+      },
+      "if": { "properties": { "outcome": { "const": "kept" } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
+    },
+    "remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["removed_path", "evidence", "branch"],
+          "properties": {
+            "removed_path": { "$ref": "common.schema.json#/$defs/DisplayPath" },
+            "evidence": { "$ref": "#/$defs/Evidence" },
+            "branch": { "$ref": "#/$defs/BranchOutcome" }
+          }
+        }
+      }
+    }
+  }
+}

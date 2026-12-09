@@ -1,0 +1,51 @@
+//! Windows: assembles the platform from the OS cards' modules (contract section 10). Owned by P0;
+//! each card replaces only its own files, whose constructors keep the signatures called here.
+//! The Task Scheduler template `core-task.xml.in` (W2) sits beside these files.
+mod conpty;
+mod env;
+mod ipc;
+mod job;
+mod lifetime;
+mod paths;
+mod pipe;
+mod pipes;
+mod process;
+mod pty;
+mod secrets;
+mod security;
+mod session_window;
+mod shell;
+mod spawn;
+
+use std::sync::Arc;
+
+use crate::api::sandbox::NoSandbox;
+use crate::{NativeContext, Platform, PlatformError, Sandbox};
+
+pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
+    let processes = process::supervisor(&ctx)?;
+    let pty = pty::pty_system(&ctx)?;
+    let paths = match ctx.paths_override.clone() {
+        Some(paths) => paths,
+        None => paths::paths(&ctx)?,
+    };
+    let ipc = ipc::local_ipc(&ctx, &paths, &processes)?;
+    let lifetime = lifetime::core_lifetime(&ctx, &paths, &processes)?;
+    let shells = shell::shells(&ctx, &paths, &processes)?;
+    let secrets = secrets::secret_store(&ctx)?;
+    let sandbox: Arc<dyn Sandbox> = Arc::new(NoSandbox {
+        reason: "no sandbox on Windows until S9 qualifies one (contract section 7)",
+    });
+    Ok(Platform {
+        machine_load: Arc::new(crate::api::machine::UnsupportedMachineLoad),
+        pty,
+        processes,
+        ipc,
+        lifetime,
+        paths,
+        shells,
+        secrets,
+        sandbox,
+        trace: ctx.trace.clone(),
+    })
+}

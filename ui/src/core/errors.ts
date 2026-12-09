@@ -1,0 +1,75 @@
+// The owner reads the core's and the bridge's errors in Russian: one line by
+// the error's code, and the core's own words below it for the details.
+import { BridgeEnded, BridgeError } from "../ipc/carriers";
+import { CoreBye, CoreError } from "../ipc/client";
+import { CoreNotReady, RestartIncomplete } from "../data/core-source";
+import { strings } from "../strings";
+
+const text = strings.core;
+
+export interface ErrorText {
+  /** The Russian line. */
+  text: string;
+  /** The code and the core's own message, when there is one. */
+  detail: string | null;
+}
+
+function byCode(code: string): string {
+  return text.errors[code] ?? text.unknownError(code);
+}
+
+function what(details: Record<string, unknown>): string | null {
+  const value = details.what ?? details.reason;
+  return typeof value === "string" ? value : null;
+}
+
+export function describeError(error: unknown): ErrorText {
+  if (error instanceof CoreError) {
+    const named = what(error.payload.details);
+    return {
+      text: byCode(error.code),
+      detail: [text.errorCode(error.code), error.message, named]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  if (error instanceof BridgeError)
+    return { text: byCode(error.code), detail: error.detail || null };
+  if (error instanceof BridgeEnded)
+    return {
+      text: byCode("connection_closed"),
+      detail: error.detail ?? error.reason,
+    };
+  if (error instanceof CoreBye)
+    return {
+      text: byCode("connection_closed"),
+      detail: `${error.frame.code}: ${error.frame.message}`,
+    };
+  if (error instanceof RestartIncomplete)
+    return {
+      text: text.build.incomplete(error.reason, error.build),
+      detail: null,
+    };
+  if (error instanceof CoreNotReady)
+    return {
+      text: byCode(
+        error.state === "degraded"
+          ? "store_unavailable"
+          : error.state === "disconnected"
+            ? "not_connected"
+            : "not_ready",
+      ),
+      detail: error.message,
+    };
+  if (error instanceof Error)
+    return { text: text.unexpected, detail: error.message };
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const { code, detail } = error as { code: unknown; detail?: unknown };
+    if (typeof code === "string")
+      return {
+        text: byCode(code),
+        detail: typeof detail === "string" ? detail : null,
+      };
+  }
+  return { text: text.unexpected, detail: String(error) };
+}

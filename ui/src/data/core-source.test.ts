@@ -1,0 +1,659 @@
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import { BridgeError } from "../ipc/carriers";
+import { CoreClient, CoreError } from "../ipc/client";
+import { CoreHarness, type Request } from "../ipc/fake/harness";
+import { fixtureWelcome } from "../ipc/fake/core";
+import type { Common_Project, Common_Worktree } from "../ipc/wire.generated";
+import {
+  createCoreSource,
+  projectList,
+  projectWorktrees,
+  toProject,
+} from "./core-source";
+import { createDemoSource } from "./demo-source";
+
+const epoch = fixtureWelcome.core.instance_id;
+const at = "2026-12-09T00:00:00.000Z";
+const root = "/home/owner/project";
+
+function project(id: string, name: string): Common_Project {
+  return {
+    id,
+    key: name,
+    name,
+    path: `${root}/${name}`,
+    canonical_path: `${root}/${name}`,
+    common_dir: `${root}/${name}/.git`,
+    default_branch: "main",
+    state: "ok",
+    origin: { kind: "local" },
+    summary: {
+      worktrees: {
+        total: 2,
+        sibling: 1,
+        external: 0,
+        missing: 0,
+        possible_survivors: 0,
+      },
+      terminals: { running: 0 },
+    },
+    added_at: at,
+  };
+}
+
+function worktree(
+  id: string,
+  projectId: string,
+  location: Common_Worktree["location"],
+  path: string,
+): Common_Worktree {
+  return {
+    id,
+    project_id: projectId,
+    path,
+    canonical_path: path,
+    location,
+    origin: location === "sibling" ? "ade" : "discovered",
+    task: location === "sibling" ? (path.split("/").at(-1) ?? null) : null,
+    branch: "main",
+    head: null,
+    base_commit: null,
+    state: "ready",
+    locked: null,
+    prunable: null,
+    path_issue: null,
+    holders: [],
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+const alpha = project("01a254bc-f780-7001-8001-000000000001", "alpha");
+const beta = project("01a254bc-f780-7001-8001-000000000002", "beta");
+const alphaMain = worktree("w1", alpha.id, "main", `${root}/alpha`);
+const alphaTask = worktree(
+  "w2",
+  alpha.id,
+  "sibling",
+  `${root}/.worktrees/alpha/task-1`,
+);
+const alphaOutside = worktree("w3", alpha.id, "external", "/srv/alpha-x");
+const betaMain = worktree("w4", beta.id, "main", `${root}/beta`);
+
+function status(state: string) {
+  return {
+    core: {
+      version: "0.1.0",
+      instance_id: epoch,
+      boot: "test",
+      state,
+      started_at: at,
+    },
+    projects_root: root,
+  };
+}
+
+describe("projects source mapping", () => {
+  it("keeps the project fields the shell shows", () => {
+    expect(toProject(alpha)).toEqual({
+      id: alpha.id,
+      key: "alpha",
+      name: "alpha",
+      path: `${root}/alpha`,
+      canonical_path: `${root}/alpha`,
+      default_branch: "main",
+      state: "ok",
+      summary: {
+        worktrees: { total: 2, sibling: 1, external: 0, missing: 0 },
+        terminals: { running: 0 },
+      },
+    });
+  });
+
+  it("lists one project's worktrees, main first, then beside it, then outside", () => {
+    const listed = projectWorktrees(
+      [alphaOutside, betaMain, alphaTask, alphaMain],
+      alpha.id,
+    );
+    expect(listed.map(({ id }) => id)).toEqual(["w1", "w2", "w3"]);
+    expect(listed[1]).toEqual({
+      id: "w2",
+      project_id: alpha.id,
+      path: `${root}/.worktrees/alpha/task-1`,
+      location: "sibling",
+      task: "task-1",
+      branch: "main",
+      state: "ready",
+    });
+  });
+
+  it("orders projects by name", () => {
+    expect(projectList([beta, alpha]).map(({ name }) => name)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+  });
+});
+
+function serve(core: CoreHarness, states: string[] = ["ready"]) {
+  const pending = [...states];
+  core.onRequest = (request: Request) => {
+    if (request.op === "core.status")
+      core.reply(request, status(pending.shift() ?? "ready"));
+    else if (request.op === "events.subscribe")
+      core.reply(
+        request,
+        {
+          sub: 1,
+          cursor: { epoch, ev: 5 },
+          snapshot: {
+            projects: [beta, alpha],
+            worktrees: [alphaTask, alphaMain, betaMain],
+            operations: [],
+          },
+        },
+        5,
+      );
+  };
+}
+
+const immediate = () => Promise.resolve();
+
+/** The client writes a request a few microtasks after the call. */
+async function sent(core: CoreHarness, op: string): Promise<Request> {
+  await vi.waitFor(() => expect(core.requests.at(-1)?.op).toBe(op));
+  const request = core.requests.at(-1);
+  if (!request) throw new Error(`No ${op} request`);
+  return request;
+}
+
+describe("core-backed projects source", () => {
+  it("lists the core's projects and worktrees and follows its events", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const projects = source.listProjects();
+    source.start();
+    expect((await projects).map(({ name }) => name)).toEqual(["alpha", "beta"]);
+    flush();
+    expect(source.core.connection()).toEqual({ state: "live" });
+    expect(source.core.projectsRoot()).toBe(root);
+    expect((await source.listWorktrees(alpha.id)).map(({ id }) => id)).toEqual([
+      "w1",
+      "w2",
+    ]);
+
+    core.frame({
+      t: "evt",
+      sub: 1,
+      ev: 6,
+      name: "worktree.added",
+      data: { worktree: alphaOutside },
+    });
+    flush();
+    expect((await source.listWorktrees(alpha.id)).map(({ id }) => id)).toEqual([
+      "w1",
+      "w2",
+      "w3",
+    ]);
+    core.frame({
+      t: "evt",
+      sub: 1,
+      ev: 7,
+      name: "worktree.removed",
+      data: { worktree_id: "w2", project_id: alpha.id },
+    });
+    flush();
+    expect((await source.listWorktrees(alpha.id)).map(({ id }) => id)).toEqual([
+      "w1",
+      "w3",
+    ]);
+    source.stop();
+  });
+
+  it("waits for a starting core before it subscribes", async () => {
+    const core = new CoreHarness();
+    serve(core, ["starting", "starting", "ready"]);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    source.start();
+    await source.listProjects();
+    expect(core.requests.map(({ op }) => op)).toEqual([
+      "core.status",
+      "core.status",
+      "core.status",
+      "events.subscribe",
+    ]);
+    source.stop();
+  });
+
+  it("sends actions with operation ids and reports the core's phase and errors", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    source.start();
+    await source.listProjects();
+
+    const tracked: string[] = [];
+    const register = source.core.registerProject(`${root}/gamma`, (opId) =>
+      tracked.push(opId),
+    );
+    const request = await sent(core, "project.register");
+    expect(request).toMatchObject({
+      op: "project.register",
+      args: { path: `${root}/gamma` },
+      op_id: tracked[0],
+    });
+    core.frame({
+      t: "evt",
+      sub: 1,
+      ev: 8,
+      name: "operation.updated",
+      data: {
+        operation: {
+          op_id: tracked[0] ?? "",
+          op: "project.register",
+          state: "running",
+          phase: "prepared",
+          created_at: at,
+          updated_at: at,
+        },
+      },
+    });
+    flush();
+    expect(source.core.phase(tracked[0] ?? "")).toBe("prepared");
+    core.reply(request, {
+      project: project("01a254bc-f780-7001-8001-000000000003", "gamma"),
+      outcome: "registered",
+    });
+    await expect(register).resolves.toMatchObject({ name: "gamma" });
+
+    const create = source.core.createWorktree({
+      projectId: alpha.id,
+      task: "task-2",
+      branch: "task-2",
+      base: "main",
+    });
+    const created = await sent(core, "worktree.create");
+    expect(created).toMatchObject({
+      op: "worktree.create",
+      args: {
+        project_id: alpha.id,
+        task: "task-2",
+        branch: { name: "task-2", mode: "new" },
+        base: { ref: "main" },
+      },
+    });
+    expect(created.op_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/);
+    core.refuse(created, {
+      code: "branch_exists",
+      message: "branch task-2 exists",
+      retryable: false,
+      admitted: false,
+      details: {},
+    });
+    await expect(create).rejects.toBeInstanceOf(CoreError);
+
+    const remove = source.core.removeWorktree({
+      worktreeId: "w2",
+      confirmExternal: false,
+    });
+    const removal = await sent(core, "worktree.remove");
+    expect(removal.args).toEqual({ worktree_id: "w2" });
+    core.reply(removal, {});
+    await remove;
+    source.stop();
+  });
+
+  it("confirms an external removal and has the core read Git again", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    const projects = source.listProjects();
+    source.start();
+    await projects;
+
+    // The owner confirmed the external path in the row (core-ipc 4.4.3).
+    const remove = source.core.removeWorktree({
+      worktreeId: "w3",
+      confirmExternal: true,
+    });
+    const removal = await sent(core, "worktree.remove");
+    expect(removal.args).toEqual({ worktree_id: "w3", confirm_external: true });
+    core.reply(removal, {});
+    await remove;
+
+    // Opening the Worktree tab reconciles with Git (core-ipc 4.4.1).
+    const reconcile = source.core.reconcileWorktrees(alpha.id);
+    const listing = await sent(core, "worktree.list");
+    expect(listing.args).toEqual({ project_id: alpha.id });
+    core.reply(listing, { worktrees: [] });
+    await reconcile;
+    source.stop();
+  });
+
+  it("shows a failed connection and connects again on retry", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    let attempts = 0;
+    let wake: (() => void) | undefined;
+    const source = createCoreSource({
+      connect: () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new BridgeError("core_unreachable", "no endpoint"))
+          : core.connect();
+      },
+      listRepositories: async () => [],
+      wait: (_ms, cancel) =>
+        new Promise<void>((resolve) => {
+          wake = resolve;
+          void cancel.then(resolve);
+        }),
+    });
+    source.start();
+    await vi.waitFor(() =>
+      expect(source.core.connection().state).toBe("failed"),
+    );
+    const failed = source.core.connection();
+    expect(failed.state === "failed" && failed.error).toMatchObject({
+      code: "core_unreachable",
+    });
+    await expect(source.core.registerProject("/x")).rejects.toThrow(
+      "disconnected",
+    );
+    source.core.retry();
+    await source.listProjects();
+    flush();
+    expect(attempts).toBe(2);
+    expect(source.core.connection()).toEqual({ state: "live" });
+    wake?.();
+    source.stop();
+  });
+});
+
+const own = "0.1.0-8+fc7944e0a1b2";
+const old = "0.1.0-7+20e4cbb1a2b3";
+
+function welcomeOf(build: string | undefined) {
+  return {
+    ...fixtureWelcome,
+    core: {
+      ...fixtureWelcome.core,
+      ...(build === undefined ? {} : { build }),
+    },
+  };
+}
+
+/** A core whose `terminal.list` answers with `states`, whatever the snapshot said. */
+function serveList(core: CoreHarness, states: () => string[]) {
+  serve(core);
+  const base = core.onRequest;
+  core.onRequest = (request) => {
+    if (request.op === "terminal.list")
+      core.reply(request, {
+        terminals: states().map((state) => ({ state })),
+      });
+    else base?.(request);
+  };
+}
+
+function packaged(sibling: string | null = own, development = false) {
+  return async () => ({ own, development, sibling });
+}
+
+describe("build check (ADE-10r)", () => {
+  async function check(
+    core: string | undefined,
+    desktopBuild?: () => Promise<{
+      own: string;
+      development: boolean;
+      sibling: string | null;
+    }>,
+  ) {
+    const harness = new CoreHarness();
+    serve(harness);
+    const source = createCoreSource({
+      connect: () => harness.connect(welcomeOf(core)),
+      listRepositories: async () => [],
+      wait: immediate,
+      ...(desktopBuild ? { desktopBuild } : {}),
+    });
+    source.start();
+    await source.listProjects();
+    // Past every pending microtask, the window's own build read included.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    const found = source.core.buildCheck();
+    source.stop();
+    return found;
+  }
+
+  it("shows nothing while the core is from the window's build", async () => {
+    expect(await check(own, packaged())).toBe(null);
+  });
+
+  it("offers the restart when the sibling core is the window's build", async () => {
+    expect(await check(old, packaged())).toEqual({
+      own,
+      core: old,
+      remedy: "restart",
+    });
+    expect(await check(undefined, packaged())).toEqual({
+      own,
+      core: null,
+      remedy: "restart",
+    });
+  });
+
+  it("offers no restart without a sibling core of the window's build", async () => {
+    expect(await check(old, packaged(null, true))).toMatchObject({
+      remedy: "development",
+    });
+    expect(await check(old, packaged(old))).toMatchObject({
+      remedy: "reopen",
+    });
+    expect(await check(old, packaged(null))).toMatchObject({
+      remedy: "reopen",
+    });
+  });
+
+  it("shows nothing without the window's own build or in the demo", async () => {
+    expect(await check(old)).toBe(null);
+    expect(createDemoSource("demo").core).toBeUndefined();
+  });
+});
+
+describe("core restart (ADE-10r)", () => {
+  function setup(
+    options: {
+      sibling?: string | null;
+      states?: () => string[];
+      welcomes?: (string | undefined)[];
+      restartCore?: (harness: CoreHarness) => Promise<void>;
+      connect?: (attempt: number, harness: CoreHarness) => Promise<CoreClient>;
+      restartBoundMs?: number;
+    } = {},
+  ) {
+    const harness = new CoreHarness();
+    serveList(harness, options.states ?? (() => []));
+    const welcomes = [...(options.welcomes ?? [old, own])];
+    let attempts = 0;
+    const restarts: string[] = [];
+    const source = createCoreSource({
+      connect: () => {
+        attempts += 1;
+        if (options.connect && attempts > 1)
+          return options.connect(attempts, harness);
+        return harness.connect(welcomeOf(welcomes.shift() ?? own));
+      },
+      listRepositories: async () => [],
+      wait: (_ms, cancel) => cancel,
+      desktopBuild: packaged(
+        options.sibling === undefined ? own : options.sibling,
+      ),
+      restartCore: async () => {
+        restarts.push("restart");
+        if (options.restartCore) await options.restartCore(harness);
+        else harness.disconnect();
+      },
+      ...(options.restartBoundMs === undefined
+        ? {}
+        : { restartBoundMs: options.restartBoundMs }),
+    });
+    return { harness, source, restarts, attempts: () => attempts };
+  }
+
+  async function live(source: ReturnType<typeof setup>["source"]) {
+    source.start();
+    await source.listProjects();
+    await vi.waitFor(() => {
+      flush();
+      expect(source.core.buildCheck()).toMatchObject({ remedy: "restart" });
+    });
+  }
+
+  it("counts the core's terminals at click time, not from the snapshot", async () => {
+    let states: string[] = [];
+    const { harness, source, restarts } = setup({ states: () => states });
+    await live(source);
+
+    // The snapshot had no terminals; the core has started one since.
+    states = ["starting", "exited"];
+    await source.core.requestRestart();
+    flush();
+    expect(harness.requests.at(-1)?.op).toBe("terminal.list");
+    expect(source.core.restart()).toEqual({ step: "confirm", running: 1 });
+    expect(restarts).toEqual([]);
+    source.core.cancelRestart();
+    flush();
+    expect(source.core.restart()).toEqual({ step: "idle" });
+    expect(restarts).toEqual([]);
+    source.stop();
+  });
+
+  it("asks first even with no terminal running", async () => {
+    const { source, restarts } = setup();
+    await live(source);
+    await source.core.requestRestart();
+    flush();
+    expect(source.core.restart()).toEqual({ step: "confirm", running: 0 });
+    expect(restarts).toEqual([]);
+    source.stop();
+  });
+
+  it("does not ask or restart once the sibling is from another build", async () => {
+    const harness = new CoreHarness();
+    serveList(harness, () => []);
+    let sibling: string | null = own;
+    const restarts: string[] = [];
+    const source = createCoreSource({
+      connect: () => harness.connect(welcomeOf(old)),
+      listRepositories: async () => [],
+      wait: (_ms, cancel) => cancel,
+      desktopBuild: async () => ({ own, development: false, sibling }),
+      restartCore: async () => {
+        restarts.push("restart");
+      },
+    });
+    source.start();
+    await source.listProjects();
+    await vi.waitFor(() => {
+      flush();
+      expect(source.core.buildCheck()).toMatchObject({ remedy: "restart" });
+    });
+    // A package upgrade replaced the sibling after the notice appeared.
+    sibling = "0.1.0-9+0123456789ab";
+    await source.core.requestRestart();
+    flush();
+    expect(source.core.restart()).toEqual({ step: "idle" });
+    expect(restarts).toEqual([]);
+    source.stop();
+  });
+
+  it("finishes on the replacement's welcome of the window's build", async () => {
+    const { source, restarts, attempts } = setup();
+    await live(source);
+    await source.core.requestRestart();
+    await source.core.confirmRestart();
+    flush();
+    expect(restarts).toEqual(["restart"]);
+    expect(attempts()).toBe(2);
+    expect(source.core.restart()).toEqual({ step: "idle" });
+    expect(source.core.buildCheck()).toBe(null);
+    source.stop();
+  });
+
+  it("keeps a failed start after the old core is gone", async () => {
+    const { source, restarts } = setup({
+      restartCore: async (harness) => {
+        harness.disconnect();
+        throw new BridgeError("core_unreachable", "start failed");
+      },
+      connect: () =>
+        Promise.reject(new BridgeError("core_unreachable", "no endpoint")),
+    });
+    await live(source);
+    await source.core.requestRestart();
+    await source.core.confirmRestart();
+    await vi.waitFor(() => {
+      flush();
+      expect(source.core.connection().state).toBe("failed");
+    });
+    flush();
+    const restart = source.core.restart();
+    expect(restarts).toEqual(["restart"]);
+    expect(restart.step === "failed" && restart.error).toMatchObject({
+      code: "core_unreachable",
+      detail: "start failed",
+    });
+    source.core.dismissRestart();
+    flush();
+    expect(source.core.restart()).toEqual({ step: "idle" });
+    source.stop();
+  });
+
+  it("fails when the replacement is another build or never connects", async () => {
+    const other = setup({ welcomes: [old, old] });
+    await live(other.source);
+    await other.source.core.requestRestart();
+    await other.source.core.confirmRestart();
+    flush();
+    const mismatch = other.source.core.restart();
+    expect(mismatch.step === "failed" && mismatch.error).toMatchObject({
+      reason: "other_build",
+      build: old,
+    });
+    other.source.stop();
+
+    const silent = setup({
+      connect: () => new Promise<CoreClient>(() => undefined),
+      restartBoundMs: 10,
+    });
+    await live(silent.source);
+    await silent.source.core.requestRestart();
+    await silent.source.core.confirmRestart();
+    flush();
+    const timeout = silent.source.core.restart();
+    expect(timeout.step === "failed" && timeout.error).toMatchObject({
+      reason: "timeout",
+    });
+    silent.source.stop();
+  });
+});

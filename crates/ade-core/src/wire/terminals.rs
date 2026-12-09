@@ -1,0 +1,272 @@
+use serde::{Deserialize, Serialize};
+
+use super::{
+    common::{Exit, ProcessIdentity, Seq, Size, Timestamp, Uuid7},
+    envelope::{NotificationTag, Success},
+};
+
+wire_enum!(State {
+    Starting,
+    Running,
+    Exited,
+    Lost,
+    Closed
+});
+wire_enum!(Survivors { None, Possible });
+wire_enum!(Mode { Control, View });
+wire_enum!(ModeUsed { Replay, Snapshot });
+wire_enum!(CloseOutcome {
+    Graceful,
+    Forced,
+    AlreadyExited,
+    AlreadyClosed,
+    EndedByRestart,
+    SpawnFailed
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Signal {
+    Int,
+    Term,
+    Hup,
+    Kill,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shell {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub id: Uuid7,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub project_id: Option<Uuid7>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub worktree_id: Option<Uuid7>,
+    pub cwd: String,
+    pub shell: Shell,
+    pub title: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title_user: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title_program: Option<String>,
+    pub size: Size,
+    pub state: State,
+    pub generation: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub process: Option<ProcessIdentity>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub exit: Option<Exit>,
+    pub survivors: Survivors,
+    pub output_epoch: Uuid7,
+    pub seq_head: Seq,
+    pub attached: u64,
+    pub position: u64,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_closed: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListResult {
+    pub terminals: Vec<Terminal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cwd {
+    Worktree { worktree_id: Uuid7 },
+    Project { project_id: Uuid7 },
+    Path { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvEntry {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateArgs {
+    pub cwd: Cwd,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellArgs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<EnvEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalResult {
+    pub terminal: Terminal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resume {
+    pub epoch: Uuid7,
+    pub seq: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachArgs {
+    pub terminal_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachResult {
+    pub stream: u32,
+    pub mode: Mode,
+    pub mode_used: ModeUsed,
+    pub generation: u64,
+    pub state: State,
+    pub size: Size,
+    pub output_epoch: Uuid7,
+    pub seq_head: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetachArgs {
+    pub stream: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachResult {
+    pub stream: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputArgs {
+    pub stream: u32,
+    pub expect_generation: u64,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputResult {
+    pub written: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResizeArgs {
+    pub stream: u32,
+    pub expect_generation: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizeResult {
+    pub size: Size,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignalArgs {
+    pub stream: u32,
+    pub expect_generation: u64,
+    pub signal: Signal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignalResult {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameArgs {
+    pub terminal_id: Uuid7,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseArgs {
+    pub terminal_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grace_ms: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseResult {
+    pub terminal: Terminal,
+    pub outcome: CloseOutcome,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RespawnArgs {
+    pub terminal_id: Uuid7,
+    pub expect_generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<EnvEntry>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotificationOp {
+    #[serde(rename = "stream.ack")]
+    StreamAck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckNotification {
+    pub t: NotificationTag,
+    pub op: NotificationOp,
+    pub args: AckArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckArgs {
+    pub stream: u32,
+    pub snap: u32,
+    pub seq: Seq,
+}
+
+pub type ListResponse = Success<ListResult>;
+pub type CreateResponse = Success<TerminalResult>;
+pub type AttachResponse = Success<AttachResult>;
+pub type DetachResponse = Success<DetachResult>;
+pub type InputResponse = Success<InputResult>;
+pub type ResizeResponse = Success<ResizeResult>;
+pub type SignalResponse = Success<SignalResult>;
+pub type RenameResponse = Success<TerminalResult>;
+pub type CloseResponse = Success<CloseResult>;
+pub type RespawnResponse = Success<TerminalResult>;

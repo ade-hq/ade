@@ -1,0 +1,598 @@
+// The one form for a standing role (ADE-10m): the project's «Добавить роль»
+// on «Агенты» and the team step of «Новый проект».
+// Same fields, same plan and cost before «Да»; the caller says where it runs
+// and what «Да» does. The owner's words only: no files, commands or ids.
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Bar, usageTone } from "../overview/parts";
+import { strings } from "../strings";
+import {
+  emptyDraft,
+  forecast,
+  formErrors,
+  maxInstruction,
+  maxRoleName,
+  nothingPlanned,
+  roleName,
+  roomiestAccount,
+  toChoice,
+  type FormErrors,
+  type Planned,
+  type RoleChoice,
+  type RoleMember,
+  type RoleDraft,
+} from "./roles";
+import { TeamBack } from "./parts";
+import { clientModel, isExhausted, type TeamSession } from "./session";
+import {
+  roleAreas,
+  standingReasons,
+  type Account,
+  type ClientId,
+  type RemovedRole,
+  type RoleOptions,
+} from "./team-source";
+
+const text = strings.team.roleForm;
+const clients = Object.keys(strings.team.clients) as ClientId[];
+
+/** A heading at the level the caller's outline needs. */
+function Heading(props: { level: 4 | 5; children: JSX.Element }) {
+  return (
+    <Show when={props.level === 4} fallback={<h5>{props.children}</h5>}>
+      <h4>{props.children}</h4>
+    </Show>
+  );
+}
+
+/**
+ * The accounts of one client as choices, each with its use as «Лимиты»
+ * shows it. The role form and «Снять паузу» pick an account with it.
+ */
+export function AccountChoices(props: {
+  name: string;
+  accounts: readonly Account[];
+  selected: string | null;
+  planned: Planned;
+  invalid?: boolean;
+  describedBy?: string;
+  onSelect: (account: string) => void;
+}) {
+  return (
+    <div
+      class="choices role-accounts"
+      role="radiogroup"
+      aria-invalid={props.invalid ? "true" : undefined}
+      aria-describedby={props.describedBy}
+    >
+      <For each={props.accounts}>
+        {(account) => {
+          const week = () =>
+            Math.min(
+              100,
+              account.week + (props.planned.get(account.name) ?? 0),
+            );
+          return (
+            <label class="choice role-account">
+              <input
+                type="radio"
+                name={props.name}
+                value={account.name}
+                checked={props.selected === account.name}
+                onChange={() => props.onSelect(account.name)}
+              />
+              <span class="choice-text">
+                <span class="choice-label" translate="no">
+                  {account.name}
+                </span>{" "}
+                <span class="choice-detail">
+                  {text.usage(account.fiveHour, week())}
+                </span>{" "}
+                <Show
+                  when={isExhausted(account)}
+                  fallback={
+                    <span class="choice-detail">{text.left(week())}</span>
+                  }
+                >
+                  <span class="choice-warning">
+                    {text.spent(account.reset ?? null)}
+                  </span>
+                </Show>
+                <Bar value={week()} tone={usageTone(week())} />
+              </span>
+            </label>
+          );
+        }}
+      </For>
+    </div>
+  );
+}
+
+export function RoleForm(props: {
+  options: RoleOptions;
+  /** Roles on the team, the wizard's planned ones too, for the name check. */
+  team: readonly RoleMember[];
+  /** Roles removed from the project; one of the same name comes back. */
+  removed: readonly RemovedRole[];
+  /** Week share the wizard already planned on each account. */
+  planned: Planned;
+  /** Where «Да» leads: a project's running team, or the wizard's draft. */
+  place: "project" | "wizard";
+  /** The id of the caller's title for this form. */
+  labelledBy: string;
+  /** Level of the form's own section headings in the caller's outline. */
+  level: 4 | 5;
+  onSubmit: (role: RoleChoice) => void;
+  onCancel: () => void;
+}) {
+  const ids = {
+    area: createUniqueId(),
+    areaHint: createUniqueId(),
+    name: createUniqueId(),
+    nameHint: createUniqueId(),
+    nameError: createUniqueId(),
+    model: createUniqueId(),
+    modelHint: createUniqueId(),
+    account: createUniqueId(),
+    accountHint: createUniqueId(),
+    accountError: createUniqueId(),
+    reason: createUniqueId(),
+    reasonNote: createUniqueId(),
+    reasonError: createUniqueId(),
+    instruction: createUniqueId(),
+    instructionHint: createUniqueId(),
+  };
+  const [draft, setDraft] = createSignal<RoleDraft>(() =>
+    emptyDraft(props.options, props.planned),
+  );
+  // Errors show once «Да» was pressed, then follow the fields.
+  const [checked, setChecked] = createSignal(false);
+  let form: HTMLFormElement | undefined;
+
+  const change = (patch: Partial<RoleDraft>) =>
+    setDraft((current) => ({ ...current, ...patch }));
+
+  const errors = createMemo((): FormErrors =>
+    formErrors(draft(), props.options, props.team, props.planned),
+  );
+  const shown = (key: keyof FormErrors) => (checked() ? errors()[key] : null);
+  const outlook = createMemo(() =>
+    forecast(props.options, draft(), props.planned),
+  );
+  const accounts = createMemo(() =>
+    props.options.accounts.filter(
+      (account) => account.client === draft().client,
+    ),
+  );
+  const name = () => roleName(draft());
+  const comesBack = createMemo(() => {
+    const wanted = name().toLocaleLowerCase(strings.locale);
+    if (!wanted) return undefined;
+    return props.removed.find(
+      (entry) =>
+        entry.agent.name.trim().toLocaleLowerCase(strings.locale) === wanted,
+    );
+  });
+  const by = () => (props.place === "project" ? text.by.pm : text.by.newPm);
+  /** Why nothing would start on the chosen account, if so. */
+  const noRoom = createMemo(() => {
+    const { account, room } = outlook();
+    if (!account || room !== "none") return null;
+    return text.noRoom(
+      account.name,
+      isExhausted(account) ? (account.reset ?? null) : null,
+    );
+  });
+  const modelLabel = () => clientModel(draft());
+
+  const nameError = () => {
+    const problem = shown("name");
+    switch (problem) {
+      case "empty":
+        return text.errors.empty;
+      case "long":
+        return text.errors.long;
+      case "taken":
+        return text.errors.taken(name());
+      case "paused":
+        return text.errors.paused(name());
+      default:
+        return null;
+    }
+  };
+
+  /** The first field a failed check points at, in the form's order. */
+  const firstInvalid = (): HTMLElement | null => {
+    const found = errors();
+    const selector =
+      found.name !== null
+        ? draft().area === "other"
+          ? `#${ids.name}`
+          : `input[name="${ids.area}"]:checked`
+        : found.account
+          ? `input[name="${ids.account}"]:checked, input[name="${ids.account}"], #${ids.model}`
+          : found.reason
+            ? `input[name="${ids.reason}"]`
+            : null;
+    return selector
+      ? (form?.querySelector<HTMLElement>(selector) ?? null)
+      : null;
+  };
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    setChecked(true);
+    const role = toChoice(draft(), props.options, props.team, props.planned);
+    if (role) {
+      props.onSubmit(role);
+      return;
+    }
+    firstInvalid()?.focus();
+  };
+
+  return (
+    <form
+      class="role-form"
+      aria-labelledby={props.labelledBy}
+      novalidate
+      ref={(element) => (form = element)}
+      onSubmit={submit}
+    >
+      <p class="role-form-intro">{text.intro}</p>
+
+      <div class="role-form-grid">
+        <div class="role-form-fields">
+          <fieldset
+            class="role-field"
+            aria-describedby={
+              draft().area !== "other" && nameError()
+                ? `${ids.nameError} ${ids.areaHint}`
+                : ids.areaHint
+            }
+          >
+            <legend>{text.area}</legend>
+            <div class="role-chips">
+              <For each={roleAreas}>
+                {(area) => (
+                  <label class="role-chip">
+                    <input
+                      type="radio"
+                      name={ids.area}
+                      value={area}
+                      checked={draft().area === area}
+                      onChange={() => change({ area })}
+                    />
+                    <span>{text.areas[area]}</span>
+                  </label>
+                )}
+              </For>
+            </div>
+            <p id={ids.areaHint} class="role-hint">
+              {text.areaHints[draft().area]}
+            </p>
+            <Show when={draft().area !== "other" && nameError()}>
+              {(message) => (
+                <p id={ids.nameError} class="role-error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          </fieldset>
+
+          <Show when={draft().area === "other"}>
+            <div class="role-field">
+              <label for={ids.name}>{text.name}</label>
+              <input
+                id={ids.name}
+                class="role-input"
+                type="text"
+                autocomplete="off"
+                maxlength={maxRoleName + 10}
+                value={draft().customName}
+                aria-invalid={nameError() ? "true" : undefined}
+                aria-describedby={
+                  nameError()
+                    ? `${ids.nameError} ${ids.nameHint}`
+                    : ids.nameHint
+                }
+                onInput={(event) =>
+                  change({ customName: event.currentTarget.value })
+                }
+              />
+              <p id={ids.nameHint} class="role-hint">
+                {text.nameHint}
+              </p>
+              <Show when={nameError()}>
+                {(message) => (
+                  <p id={ids.nameError} class="role-error" role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+            </div>
+          </Show>
+
+          <div class="role-field">
+            <label for={ids.model}>{text.model}</label>
+            <select
+              id={ids.model}
+              class="role-input"
+              aria-describedby={ids.modelHint}
+              onChange={(event) => {
+                const [client, model] = event.currentTarget.value.split("|");
+                const picked = clients.find((item) => item === client);
+                if (!picked || !model) return;
+                change({
+                  client: picked,
+                  model,
+                  account:
+                    picked === draft().client
+                      ? draft().account
+                      : roomiestAccount(props.options, picked, props.planned),
+                });
+              }}
+            >
+              <For each={clients}>
+                {(client) => (
+                  <Show when={props.options.models[client].length > 0}>
+                    <optgroup label={strings.team.clients[client]}>
+                      <For each={props.options.models[client]}>
+                        {(model) => (
+                          <option
+                            value={`${client}|${model}`}
+                            selected={
+                              draft().client === client &&
+                              draft().model === model
+                            }
+                          >
+                            {strings.team.clientModel(
+                              strings.team.clients[client],
+                              model,
+                            )}
+                          </option>
+                        )}
+                      </For>
+                    </optgroup>
+                  </Show>
+                )}
+              </For>
+            </select>
+            <p id={ids.modelHint} class="role-hint">
+              {text.modelHint}
+            </p>
+          </div>
+
+          <fieldset
+            class="role-field"
+            aria-describedby={
+              shown("account")
+                ? `${ids.accountError} ${ids.accountHint}`
+                : ids.accountHint
+            }
+          >
+            <legend>{text.account}</legend>
+            <p id={ids.accountHint} class="role-hint">
+              {props.place === "wizard"
+                ? text.accountHintPlanned
+                : text.accountHint}
+            </p>
+            <Show
+              when={accounts().length > 0}
+              fallback={
+                <p class="role-error">
+                  {text.noAccounts(strings.team.clients[draft().client])}
+                </p>
+              }
+            >
+              <AccountChoices
+                name={ids.account}
+                accounts={accounts()}
+                selected={draft().account}
+                planned={props.planned}
+                invalid={Boolean(shown("account"))}
+                onSelect={(account) => change({ account })}
+              />
+            </Show>
+            <Show when={shown("account")}>
+              <p id={ids.accountError} class="role-error" role="alert">
+                {text.errors.account}
+              </p>
+            </Show>
+          </fieldset>
+
+          <fieldset
+            class="role-field"
+            aria-describedby={
+              shown("reason")
+                ? `${ids.reasonError} ${ids.reasonNote}`
+                : ids.reasonNote
+            }
+          >
+            <legend>{text.reason}</legend>
+            <div
+              class="choices"
+              role="radiogroup"
+              aria-invalid={shown("reason") ? "true" : undefined}
+            >
+              <For each={standingReasons}>
+                {(reason) => (
+                  <label class="choice">
+                    <input
+                      type="radio"
+                      name={ids.reason}
+                      value={reason}
+                      checked={draft().reason === reason}
+                      onChange={() => change({ reason })}
+                    />
+                    <span class="choice-text">
+                      <span>{text.reasons[reason]}</span>
+                    </span>
+                  </label>
+                )}
+              </For>
+            </div>
+            <p id={ids.reasonNote} class="role-hint">
+              {text.reasonNote}
+            </p>
+            <Show when={shown("reason")}>
+              <p id={ids.reasonError} class="role-error" role="alert">
+                {text.errors.reason}
+              </p>
+            </Show>
+          </fieldset>
+
+          <div class="role-field">
+            <label for={ids.instruction}>{text.instruction}</label>
+            <textarea
+              id={ids.instruction}
+              class="role-input"
+              rows="3"
+              maxlength={maxInstruction}
+              aria-describedby={ids.instructionHint}
+              value={draft().instruction}
+              onInput={(event) =>
+                change({ instruction: event.currentTarget.value })
+              }
+            />
+            <p id={ids.instructionHint} class="role-hint">
+              {text.instructionHint}
+            </p>
+          </div>
+        </div>
+
+        <div class="role-form-side">
+          <section class="role-plan" aria-label={text.plan}>
+            <Heading level={props.level}>{text.plan}</Heading>
+            <ol class="role-steps">
+              <li>
+                <span>{text.steps.brief}</span>
+                <span class="role-step-by">{by()}</span>
+              </li>
+              <li>
+                <span>{text.steps.launch(modelLabel(), draft().account)}</span>
+                <span class="role-step-by">{text.by.ade}</span>
+              </li>
+              <li>
+                <span>{text.steps.roster}</span>
+                <span class="role-step-by">{by()}</span>
+              </li>
+              <li>
+                <span>{text.steps.watch}</span>
+                <span class="role-step-by">{text.by.ade}</span>
+              </li>
+            </ol>
+            <Show when={props.place === "wizard"}>
+              <p class="role-hint">{text.withProject}</p>
+            </Show>
+            <Show when={comesBack()}>
+              {(entry) => (
+                <p class="role-note">
+                  {text.revive(entry().agent.name, entry().removedAt)}
+                </p>
+              )}
+            </Show>
+          </section>
+
+          <section class="role-cost" aria-label={text.cost}>
+            <Heading level={props.level}>{text.cost}</Heading>
+            <p class="role-cost-model">
+              <span class="role-cost-strong">{modelLabel()}</span>
+              <Show when={draft().account}>
+                {(account) => (
+                  <>
+                    {", "}
+                    <span translate="no">{account()}</span>
+                  </>
+                )}
+              </Show>
+            </p>
+            <Show when={outlook().account}>
+              {(account) => (
+                <div class="role-cost-week">
+                  <Show
+                    when={outlook().after !== null && outlook().before !== null}
+                    fallback={<p>{text.weekUnknown(account().name)}</p>}
+                  >
+                    <p>
+                      {text.week(
+                        account().name,
+                        outlook().before ?? 0,
+                        Math.min(100, outlook().after ?? 0),
+                      )}
+                      <Show when={account().reset}>
+                        {(reset) => <>{`, ${text.reset(reset())}`}</>}
+                      </Show>
+                    </p>
+                    <Bar
+                      value={outlook().after ?? 0}
+                      tone={usageTone(outlook().after ?? 0)}
+                    />
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <p>
+              <Show when={outlook().cost} fallback={text.moneyUnknown}>
+                {(cost) => text.money(cost().usd7d)}
+              </Show>
+            </p>
+            <p class="role-hint">{text.idle}</p>
+            <Show when={noRoom()}>
+              {(message) => <p class="role-warning">{message()}</p>}
+            </Show>
+            <Show when={outlook().room === "tight" && outlook().account}>
+              {(account) => (
+                <p class="role-warning">{text.tight(account().name)}</p>
+              )}
+            </Show>
+          </section>
+
+          <div class="role-form-actions">
+            <button type="button" onClick={() => props.onCancel()}>
+              {text.cancel}
+            </button>
+            <button type="submit" class="team-confirm">
+              {text.confirm}
+            </button>
+          </div>
+          <p class="team-dialog-note">{text.note}</p>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+/** «Добавить роль» on the «Агенты» tab: the form as a view of its own. */
+export function AddRoleView(props: {
+  session: TeamSession;
+  backLabel: string;
+  onBack: () => void;
+  /** The role is on the team and starting; focus goes to its row. */
+  onAdded: (agentId: string) => void;
+}) {
+  const titleId = createUniqueId();
+  const options = (): RoleOptions => ({
+    accounts: props.session.team.accounts,
+    models: props.session.team.models,
+    costs: props.session.team.costs ?? [],
+  });
+  return (
+    <div class="team-view role-add-view" role="group" aria-labelledby={titleId}>
+      <TeamBack label={props.backLabel} onBack={props.onBack} />
+      <h3 id={titleId} tabindex="-1" data-view-title>
+        {text.title}
+      </h3>
+      <RoleForm
+        options={options()}
+        team={props.session.team.agents}
+        removed={props.session.removed()}
+        planned={nothingPlanned}
+        place="project"
+        labelledBy={titleId}
+        level={4}
+        onSubmit={(role) => props.onAdded(props.session.addRole(role))}
+        onCancel={props.onBack}
+      />
+    </div>
+  );
+}

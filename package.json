@@ -1,0 +1,57 @@
+{
+  "name": "ade",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://adehq.ai",
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "build": "vite build --config ui/vite.config.ts",
+    "build:desktop": "bun run build && cargo build --locked --release -p ade-desktop -p ade-core",
+    "format:check": "prettier --check package.json scripts ui app/src-tauri/tauri.conf.json .github/workflows/gate.yml",
+    "lint": "oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui scripts",
+    "types": "tsc --noEmit -p ui/tsconfig.json",
+    "format:rust": "cargo fmt --all --check",
+    "lint:rust": "cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets --features test-loopback -- -D warnings",
+    "check": "bun run format:check && bun run lint && bun run types && bun run format:rust && node scripts/check-policy.mjs && node --test scripts/merge-guard.fixture.mjs && bun run build && bun run lint:rust && bash scripts/check-targets.sh",
+    "test:ui": "vitest run --config ui/vite.config.ts",
+    "test:rust": "cargo test --locked --workspace",
+    "test:rust:loopback": "cargo test --locked -p ade-core --features test-loopback",
+    "test:rust:desktop-e2e": "cargo test --locked -p ade-desktop --features e2e",
+    "test": "bun run test:ui && bun run build && bun run test:rust && bun run test:rust:loopback && bun run test:rust:desktop-e2e",
+    "e2e:browser": "bash scripts/browser-e2e.sh",
+    "e2e:desktop": "bash scripts/desktop-smoke.sh",
+    "e2e:core": "bash scripts/desktop-e2e.sh",
+    "bundle:linux": "bash scripts/bundle-linux.sh",
+    "e2e": "bun run build && bun run e2e:browser && bun run e2e:desktop && bun run e2e:core",
+    "publish:secrets": "bash scripts/scan-history.sh",
+    "publish:rust-licenses": "bash scripts/check-rust-licenses.sh",
+    "publish:npm-licenses": "node scripts/check-npm-licenses.mjs",
+    "gate": "bun run check && bun run test && bun run e2e && bun run publish:secrets && bun run publish:rust-licenses && bun run publish:npm-licenses"
+  },
+  "dependencies": {
+    "@solidjs/web": "2.0.5",
+    "@tauri-apps/api": "2.13.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "solid-js": "2.0.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "24.19.4",
+    "oxlint": "1.97.0",
+    "prettier": "3.10.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
+  },
+  "trustedDependencies": []
+}
