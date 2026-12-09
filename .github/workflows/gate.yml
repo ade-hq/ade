@@ -300,52 +300,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  paint-proof:
-    name: ADE-50 paint proof (20 launches and 20 switches)
-    needs: plan
-    if: github.repository == 'ade-hq/ade' && github.ref == 'refs/heads/dev-ade-50-paint-flake' && needs.plan.outputs.lane == 'full'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env: *desktop-env
-    steps:
-      - *checkout
-      - *setup-node
-      - *desktop-setup
-      - *restore-bun
-      - *install
-      - *restore-cargo
-      - *build-web
-      - name: Verify 20 WebGL captures per site with a real scroll each time
-        run: |
-          sed -i '1i globalThis.ADE_E2E_PAINT_PROOF = true;' ui/e2e/desktop/real-core.js
-          bun run e2e:core
-          for width in 1440 390; do
-            log="artifacts/desktop-e2e/desktop-$width.log"
-            awk '
-              /^ADE_E2E agent-(1440|390)-proof-[0-9]+: renderer=webgl / {
-                name = $2
-                sub(/:$/, "", name)
-                pixels = ""
-              }
-              /^ADE_E2E terminal paint: / && name != "" { pixels = $4 }
-              /^ADE_E2E paint-proof agent-/ {
-                if ($3 != name || pixels == "" || $4 !~ /^scroll=0->[1-9]/ || $5 !~ /^region=/) exit 1
-                print $0 " pixels=" pixels
-                name = ""
-                count++
-              }
-              END { if (count != 20) exit 1 }
-            ' "$log"
-          done
-      - name: Upload proof logs and screenshots
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-paint-proof
-          path: artifacts/desktop-e2e/
-          if-no-files-found: ignore
-          retention-days: 7
-
   history-and-dependencies:
     name: History and dependencies
     needs: plan

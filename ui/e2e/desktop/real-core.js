@@ -404,39 +404,7 @@
     throw new Error("timed out waiting for a stable terminal row in view");
   }
 
-  const paintProof = globalThis.ADE_E2E_PAINT_PROOF === true;
-
-  async function resetPaintScroll() {
-    if (!paintProof) return;
-    const pane = document.querySelector(".pane");
-    const scroller =
-      pane && getComputedStyle(pane).overflowY === "auto"
-        ? pane
-        : document.scrollingElement;
-    scroller.scrollTop = 0;
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve)),
-    );
-    if (scroller.scrollTop !== 0) {
-      throw new Error(`paint proof did not reach top: ${scroller.scrollTop}`);
-    }
-    return { scroller };
-  }
-
-  function scrollToAgent(proof) {
-    const before = proof?.scroller.scrollTop;
-    terminalPanel().scrollIntoView({ block: "start" });
-    if (!proof) return;
-    const after = proof.scroller.scrollTop;
-    if (before !== 0 || after <= before) {
-      throw new Error(
-        `paint proof did not scroll from top: ${before}->${after}`,
-      );
-    }
-    proof.movement = `${before}->${after}`;
-  }
-
-  async function agentShot(name, marker, proof) {
+  async function agentShot(name, marker) {
     await document.fonts.ready;
     const { renderer, screen, rows, gridRows } = await terminalLayout(name);
     if (renderer === "dom") {
@@ -449,16 +417,8 @@
     }
     // The fixture starts with its marker on row one. Sample that row to exclude the cursor.
     const paintRegion = await terminalRowInView(screen, gridRows);
-    try {
-      if (!(await call("e2e_shot", { name, paintRegion }))) {
-        throw new Error("a WebGL terminal needs a display capture");
-      }
-    } finally {
-      if (proof) {
-        await log(
-          `paint-proof ${name} scroll=${proof.movement} region=${paintRegion.left},${paintRegion.top},${paintRegion.right},${paintRegion.bottom}`,
-        );
-      }
+    if (!(await call("e2e_shot", { name, paintRegion }))) {
+      throw new Error("a WebGL terminal needs a display capture");
     }
     await log(`pass screenshot ${name}`);
   }
@@ -875,7 +835,7 @@
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  async function reopenAgent(proof, proveProcess = true) {
+  async function reopenAgent() {
     await check(
       "reopen the window and reattach to the same Claude process",
       async () => {
@@ -888,9 +848,9 @@
         if (!option) throw new Error("the Claude Code terminal is missing");
         selectOption(select, option.value);
         // Scroll before waiting for the restored output, away from capture.
-        scrollToAgent(proof);
+        terminalPanel().scrollIntoView({ block: "start" });
         await shellOutput("ADE18-CLAUDE-alpha-1");
-        if (proveProcess) command(await shellInput(), "prove");
+        command(await shellInput(), "prove");
         await shellOutput("ADE18-SAME-yes");
       },
     );
@@ -1128,32 +1088,16 @@
       'select[aria-label="Активный терминал"]',
     );
     const shell = select.value;
-    const launches = paintProof ? 20 : 1;
-    for (let run = 1; run <= launches; run += 1) {
-      const proof = await resetPaintScroll();
-      await check(
-        "start Claude from the project terminal controls",
-        async () => {
-          await press("Запустить Claude", terminalPanel());
-          scrollToAgent(proof);
-          await shellOutput("ADE18-CLAUDE-alpha-1");
-          command(await shellInput(), "remember");
-          await shellOutput("ADE18-REMEMBERED");
-        },
-      );
-      await check("Claude output paints after launch", () =>
-        agentShot(
-          proof ? `agent-1440-proof-${run}` : "agent-1440",
-          "ADE18-CLAUDE-alpha-1",
-          proof,
-        ),
-      );
-      if (run < launches) {
-        await press("Завершить терминал", terminalPanel());
-        await until("the shell selected again", () => select.value === shell);
-        await shellOutput("load-started");
-      }
-    }
+    await check("start Claude from the project terminal controls", async () => {
+      await press("Запустить Claude", terminalPanel());
+      terminalPanel().scrollIntoView({ block: "start" });
+      await shellOutput("ADE18-CLAUDE-alpha-1");
+      command(await shellInput(), "remember");
+      await shellOutput("ADE18-REMEMBERED");
+    });
+    await check("Claude output paints after launch", () =>
+      agentShot("agent-1440", "ADE18-CLAUDE-alpha-1"),
+    );
     await check(
       "Shift+Enter differs by launch kind and the alternate screen receives mouse and shell Ctrl+K",
       async () => {
@@ -1259,12 +1203,7 @@
     await terminalLayout("terminal-reopened-390");
     await shot("terminal-reopened-390");
     await projectLoad(390);
-    const initialProof = await resetPaintScroll();
-    const select = terminalPanel().querySelector(
-      'select[aria-label="Активный терминал"]',
-    );
-    const shell = select.value;
-    await reopenAgent(initialProof);
+    await reopenAgent();
     await check("phone: agent terminal controls fit the window", () => {
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
@@ -1282,23 +1221,8 @@
       }
     });
     await check("Claude output paints after switching terminals", () =>
-      agentShot(
-        initialProof ? "agent-390-proof-1" : "agent-390",
-        "ADE18-CLAUDE-alpha-1",
-        initialProof,
-      ),
+      agentShot("agent-390", "ADE18-CLAUDE-alpha-1"),
     );
-    if (initialProof) {
-      for (let run = 2; run <= 20; run += 1) {
-        selectOption(select, shell);
-        await shellOutput("load-started");
-        const proof = await resetPaintScroll();
-        await reopenAgent(proof, false);
-        await check("Claude output paints after switching terminals", () =>
-          agentShot(`agent-390-proof-${run}`, "ADE18-CLAUDE-alpha-1", proof),
-        );
-      }
-    }
     await check("restart the same Claude terminal after it exits", async () => {
       command(await shellInput(), "exit");
       await until(
