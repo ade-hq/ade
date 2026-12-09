@@ -111,11 +111,13 @@ async function openAgents(page: Page) {
 /** Open a project from the list; on the phone the list is behind «Все проекты». */
 async function openProject(page: Page, name: string) {
   const list = page.getByRole("list", { name: "Список проектов" });
-  if (!(await list.isVisible()))
-    await page
-      .getByRole("article")
-      .getByRole("button", { name: "Все проекты", exact: true })
-      .click();
+  const back = page
+    .getByRole("article")
+    .getByRole("button", { name: "Все проекты", exact: true });
+  // Right after a click the page may not have changed yet: wait for one of the two views
+  // before choosing between them.
+  await expect(list.or(back).first()).toBeVisible();
+  if (!(await list.isVisible())) await back.click();
   await list.getByRole("link", { name, exact: true }).click();
   await expect(
     page
@@ -494,6 +496,10 @@ for (const { width, height } of [
         page.getByRole("heading", { level: 2, name: "Новый проект" }),
       ).toBeFocused();
       await page.getByRole("button", { name: "Отмена", exact: true }).click();
+      // Leaving the wizard puts focus back on «Новый проект» once it has closed.
+      await expect(
+        page.getByRole("button", { name: "Новый проект" }),
+      ).toBeFocused();
       await openProject(page, "Лотос");
       await agentsTab(page);
       await expect(

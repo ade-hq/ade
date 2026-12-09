@@ -21,6 +21,10 @@ for target in x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin; do
       export CC_x86_64_apple_darwin=${CC_x86_64_apple_darwin:-clang}
       export AR_aarch64_apple_darwin=${AR_aarch64_apple_darwin:-llvm-ar}
       export AR_x86_64_apple_darwin=${AR_x86_64_apple_darwin:-llvm-ar}
+      # ade-core builds SQLite from its bundled C source, which needs the Apple SDK's headers.
+      # With this, libsqlite3-sys takes the same bundled Rust bindings without compiling SQLite:
+      # a check links nothing, and the native macOS job builds and links SQLite for real.
+      export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
     fi
     cargo check --locked --workspace --all-targets --target "$target"
     cargo clippy --locked --workspace --all-targets --target "$target" -- -D warnings

@@ -1,7 +1,11 @@
 use std::{
     io::{Read as _, Write as _},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -203,9 +207,10 @@ impl Core {
                 refresh_pause: None,
             });
         }
-        // The fake shell a terminal starts: it waits until the core ends it.
+        // The fake shell a terminal starts, at the default shell's path: it waits until the core
+        // ends it.
         machine.register_program(
-            "/bin/bash",
+            platform.shells.default_shell().unwrap().program,
             Arc::new(|ctx: ProcCtx, _| while ctx.next_event(true, BOUND).is_ok() {}),
         );
         let state = platform.paths.dirs().state.clone();
@@ -360,12 +365,24 @@ impl Drop for Core {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// The port of one test's LAN listener. A port the OS handed out and the test let go could be
+/// taken by any socket before the core bound it. These lie below 32768, outside the ephemeral
+/// range of every supported OS (Linux 32768-60999, Windows and macOS 49152-65535), so no
+/// `bind(0)` or `connect()` gets one. Each test takes the next port of its process's block, and
+/// the block starts at an offset from the process id, so two test processes do not walk the same
+/// ports.
+fn lan_port() -> u16 {
+    const FIRST: u32 = 20_000;
+    const BLOCK: u32 = 32;
+    const BLOCKS: u32 = (32_768 - FIRST) / BLOCK;
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
+    assert!(
+        taken < BLOCK,
+        "more LAN listeners than a block of {BLOCK} ports"
+    );
+    let block = std::process::id() % BLOCKS;
+    u16::try_from(FIRST + block * BLOCK + taken).expect("below 32768")
 }
 
 fn browser(port: u16, origin: &str) -> WebSocket<TcpStream> {
@@ -496,7 +513,7 @@ fn pair_device(
 fn revoking_a_device_closes_its_connection_and_refuses_its_token() {
     let core = Core::start();
     let mut owner = core.owner();
-    let port = free_port();
+    let port = lan_port();
     let origin = format!("http://127.0.0.1:{port}");
 
     let status = core.request(
@@ -588,7 +605,7 @@ fn revoking_a_device_closes_its_connection_and_refuses_its_token() {
 fn a_page_from_another_origin_cannot_open_the_protocol() {
     let core = Core::start();
     let mut owner = core.owner();
-    let port = free_port();
+    let port = lan_port();
     let status = core.request(
         &mut *owner,
         2,
@@ -638,7 +655,7 @@ fn a_page_from_another_origin_cannot_open_the_protocol() {
 fn a_terminal_the_device_queued_before_its_revoke_is_never_admitted() {
     let core = Core::start();
     let mut owner = core.owner();
-    let port = free_port();
+    let port = lan_port();
     let origin = format!("http://127.0.0.1:{port}");
     let status = core.request(
         &mut *owner,
@@ -710,7 +727,7 @@ fn a_terminal_the_device_queued_before_its_revoke_is_never_admitted() {
 fn a_page_under_another_host_name_cannot_open_the_protocol() {
     let core = Core::start();
     let mut owner = core.owner();
-    let port = free_port();
+    let port = lan_port();
     let status = core.request(
         &mut *owner,
         2,
@@ -750,7 +767,7 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
     }
     let core = Core::with_git();
     let mut owner = core.owner();
-    let port = free_port();
+    let port = lan_port();
     let origin = format!("http://127.0.0.1:{port}");
     let status = core.request(
         &mut *owner,

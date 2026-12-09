@@ -28,10 +28,13 @@ fn names_utf8(value: Option<&OsStr>) -> bool {
 }
 
 impl Shells for FakeShells {
+    /// The login shell at `<root>/bin/bash`. A real default shell is an absolute path (5.1), and
+    /// a path under the fake's root is absolute on every host, where `/bin/bash` is not on
+    /// Windows. A test that starts the default shell registers its program at this path.
     fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
         Ok(ShellInfo {
             kind: ShellKind::Bash,
-            program: PathBuf::from("/bin/bash"),
+            program: self.inst.root.join("bin").join("bash"),
             args: vec![OsString::from("-l")],
             version: None,
         })
