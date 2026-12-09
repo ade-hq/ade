@@ -18,6 +18,7 @@ pub mod envelope;
 pub mod events;
 pub mod lan;
 pub mod projects;
+pub mod remote;
 pub mod requests;
 pub mod session;
 pub mod telemetry;

@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/remote.schema.json",
+  "title": "ADE core IPC v1: remote family",
+  "description": "remote.status, remote.pairing_offer and remote.pair (section 4.8): ADE through our relay, phone off the home network.",
+  "$defs": {
+    "EndpointId": {
+      "description": "An iroh endpoint id: the Ed25519 public key in lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Secret": {
+      "description": "The QR link's c: base64url without padding of at least 16 random bytes.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,128}$"
+    },
+    "Offer": {
+      "description": "The pairing offer in force: the link the QR code holds, valid 10 minutes, and the typed 6-digit code with the LAN rules (5 minutes, 5 attempts). Either pairs one device and ends both.",
+      "type": "object",
+      "required": [
+        "link",
+        "qr",
+        "expires_at",
+        "code",
+        "code_expires_at",
+        "attempts_left"
+      ],
+      "properties": {
+        "link": {
+          "description": "<app_url>/#v=1&n=<endpoint id>&r=<relay URL, URL-encoded>&c=<secret>. Only what the phone page takes (core-ipc.md 4.8): an https app and relay, or an app on localhost, 127.0.0.1 or [::1], which may also name an http relay on one of those hosts.",
+          "type": "string",
+          "pattern": "^(?:https://[^/?#@]+/#v=1&n=[0-9a-f]{64}&r=https%3A%2F%2F(?:[a-z0-9-]+(?:\\.[a-z0-9-]+)*|%5B%3A%3A1%5D)|https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]{1,5})?/#v=1&n=[0-9a-f]{64}&r=(?:https%3A%2F%2F(?:[a-z0-9-]+(?:\\.[a-z0-9-]+)*|%5B%3A%3A1%5D)|http%3A%2F%2F(?:localhost|127\\.0\\.0\\.1|%5B%3A%3A1%5D)))(?:%3A[0-9]{1,5})?&c=[A-Za-z0-9_-]{22,128}$",
+          "maxLength": 2048
+        },
+        "qr": {
+          "description": "The link as a QR code, error correction M: one string per row, 1 for a dark module, without the quiet zone.",
+          "type": "array",
+          "minItems": 21,
+          "maxItems": 177,
+          "items": { "type": "string", "pattern": "^[01]{21,177}$" }
+        },
+        "expires_at": {
+          "description": "When the link stops pairing.",
+          "$ref": "common.schema.json#/$defs/Timestamp"
+        },
+        "code": {
+          "description": "The typed code; null once it expired, paired or ran out of attempts.",
+          "oneOf": [
+            { "$ref": "lan.schema.json#/$defs/PairingCode" },
+            { "type": "null" }
+          ]
+        },
+        "code_expires_at": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/Timestamp" },
+            { "type": "null" }
+          ]
+        },
+        "attempts_left": { "type": "integer", "minimum": 0, "maximum": 5 }
+      }
+    },
+    "status_result": {
+      "type": "object",
+      "required": ["state", "endpoint_id", "relay_url", "failure", "pairing"],
+      "properties": {
+        "state": {
+          "description": "off: the endpoint is not started (no remote device paired and no offer asked for since the core started). connecting: started, the relay is not reached yet or was lost. online: connected to the relay. failed: failure says why; the next pairing offer tries again.",
+          "enum": ["off", "connecting", "online", "failed"]
+        },
+        "endpoint_id": {
+          "description": "This core's endpoint id; null until the endpoint starts.",
+          "oneOf": [{ "$ref": "#/$defs/EndpointId" }, { "type": "null" }]
+        },
+        "relay_url": {
+          "description": "The relay from config.toml, without a trailing slash: https, or http on localhost, 127.0.0.1 or [::1] (core-ipc.md 4.8).",
+          "type": "string",
+          "pattern": "^(?:https://(?:[a-z0-9-]+(?:\\.[a-z0-9-]+)*|\\[::1\\])|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]))(?::[0-9]{1,5})?$"
+        },
+        "failure": {
+          "description": "null unless state is failed. key_unavailable: <state>/remote.key cannot be read or written. os_error: the endpoint could not bind.",
+          "oneOf": [
+            { "enum": ["key_unavailable", "os_error"] },
+            { "type": "null" }
+          ]
+        },
+        "pairing": {
+          "oneOf": [{ "$ref": "#/$defs/Offer" }, { "type": "null" }]
+        }
+      }
+    },
+    "status_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "remote.status" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "status_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/status_result" }
+      }
+    },
+    "pairing_offer_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "remote.pairing_offer" },
+        "args": { "type": "object", "maxProperties": 0 },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "pairing_offer_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/Offer" }
+      }
+    },
+    "pair_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "remote.pair" },
+        "args": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "secret": { "$ref": "#/$defs/Secret" },
+            "code": { "$ref": "lan.schema.json#/$defs/PairingCode" },
+            "name": { "$ref": "lan.schema.json#/$defs/DeviceName" }
+          },
+          "additionalProperties": false,
+          "oneOf": [{ "required": ["secret"] }, { "required": ["code"] }]
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "pair_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["device_id"],
+          "properties": {
+            "device_id": { "$ref": "common.schema.json#/$defs/Uuid7" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1115,6 +1115,7 @@
 
     await open("settings");
     await shot("settings-terminal-1440");
+    await remotePairing();
     // Last: minimize may hide the window where a compositor honours it.
     await windowFrame();
   }
@@ -1250,6 +1251,74 @@
       );
     });
     await shot("settings-390");
+    await remotePairing();
+  }
+
+  // Names the first part of the pairing link that is not as expected. The link
+  // holds a pairing secret, so a failure names the part and never its value.
+  function linkProblem(link) {
+    const [page, fragment, extra] = link.split("#");
+    if (page !== "http://127.0.0.1:47398/") return "page";
+    if (fragment === undefined || extra !== undefined) return "fragment";
+    const fields = fragment.split("&").map((pair) => pair.split("="));
+    const expected = [
+      ["v", /^1$/],
+      ["n", /^[0-9a-f]{64}$/],
+      ["r", /^http%3A%2F%2F127\.0\.0\.1%3A47399$/],
+      ["c", /^[A-Za-z0-9_-]{22}$/],
+    ];
+    if (fields.length !== expected.length) return "number of fields";
+    for (const [index, [name, pattern]] of expected.entries()) {
+      const [key, value, more] = fields[index];
+      if (key !== name || more !== undefined || !pattern.test(value ?? ""))
+        return `field ${name}`;
+    }
+    return null;
+  }
+
+  // ADE-43a: the QR block for phone access through the relay. The relay in
+  // config.toml is a loopback port where nothing listens, so the endpoint stays
+  // connecting while the offer is shown; the phone side is ADE-43b's e2e.
+  async function remotePairing() {
+    const width = window.innerWidth;
+    const remote = () => document.querySelector("section.remote");
+    await check(`${width}: show a pairing QR code for the phone`, async () => {
+      const offer = await until("the QR button", () => {
+        const found = remote()?.querySelector("[data-remote-offer]");
+        return found && !found.disabled ? found : null;
+      });
+      const before = remote().querySelector("input[readonly]")?.value ?? null;
+      offer.click();
+      const link = await until("a fresh pairing link", () => {
+        const value = remote()?.querySelector("input[readonly]")?.value;
+        return value && value !== before ? value : null;
+      });
+      const wrong = linkProblem(link);
+      if (wrong)
+        throw new Error(`the pairing link's ${wrong} is not as expected`);
+      const size = remote().querySelector("[data-remote-qr]")?.viewBox.baseVal;
+      if (!size || size.width < 29) throw new Error("no QR code drawn");
+      await until("the typed code", () =>
+        /^\d{6}$/.test(
+          text(remote().querySelector("[data-remote-code]")).replace(/\s/g, ""),
+        )
+          ? true
+          : null,
+      );
+      await until("the endpoint started", () =>
+        remote().querySelector(
+          '.remote-state[data-remote="connecting"], .remote-state[data-remote="online"]',
+        ),
+      );
+    });
+    // The window checks that follow measure the header where it was, so every
+    // container the block scrolls into view goes back afterwards.
+    const scrolled = [];
+    for (let node = remote(); node; node = node.parentElement)
+      scrolled.push([node, node.scrollTop]);
+    remote().scrollIntoView({ block: "start" });
+    await shot(`remote-qr-${width}`);
+    for (const [node, top] of scrolled) node.scrollTop = top;
   }
 
   async function open(section) {

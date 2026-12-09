@@ -5,6 +5,7 @@ pub mod ipc;
 mod lan;
 pub mod projects;
 pub mod pty;
+mod remote;
 pub mod store;
 pub mod supervisor;
 pub mod wire;

@@ -18,6 +18,11 @@ chrono = { version = "0.4", default-features = false, features = ["now"] }
 getrandom = "0.4"
 # The LAN listener (core IPC 4.7) reads each request head before it serves a file or upgrades.
 httparse = "1.10"
+# The remote endpoint (core IPC 4.8): QUIC dialled by public key through our relay. Ring only: the
+# endpoint uses no n0 address lookup, portmapper or metrics.
+iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
+# The pairing panel's QR code (core IPC 4.8): the matrix only, no image formats.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 # SQLite is built from the bundled source on every platform, so each build runs the same SQLite;
 # system libraries lag behind the API `modern_sqlite` uses (macOS 15's lacks
 # sqlite3_set_clientdata).
@@ -32,8 +37,14 @@ toml = "=1.2.3"
 # The LAN listener (core IPC 4.7) and the test loopback carrier need the synchronous handshake and
 # plain WebSockets.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# config.toml's relay_url and app_url (core IPC §4.8) are checked as origins.
+url = "2.5"
 uuid = { version = "1", features = ["v7", "serde"] }
 vt100 = "0.18.1"
 
 [dev-dependencies]
+# The remote endpoint's tests run their own relay on loopback, never n0's or ours.
+iroh-relay = { version = "=1.6.0", default-features = false, features = ["server"] }
 tempfile = "3"
+# The remote tests run the relay and the phone endpoint beside the core's own runtime.
+tokio = { version = "=1.54.1", features = ["rt-multi-thread"] }

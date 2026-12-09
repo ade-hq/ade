@@ -1,22 +1,23 @@
-//! The local endpoint uses a length and type prefix over the platform byte stream.
+//! The local endpoint uses a length and type prefix over the platform byte stream. The remote
+//! endpoint's iroh stream (§4.8) uses the same framing.
 
 use std::io;
 
 use ade_platform::IpcStream;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::{Carrier, Fault, Receive};
 
-pub(crate) struct Local {
-    stream: Box<dyn IpcStream>,
+pub(crate) struct Local<S = Box<dyn IpcStream>> {
+    stream: S,
     header: [u8; 5],
     header_read: usize,
     body: Vec<u8>,
     body_read: usize,
 }
 
-impl Local {
-    pub(crate) fn new(stream: Box<dyn IpcStream>) -> Self {
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> Local<S> {
+    pub(crate) fn new(stream: S) -> Self {
         Self {
             stream,
             header: [0; 5],
@@ -24,6 +25,10 @@ impl Local {
             body: Vec::new(),
             body_read: 0,
         }
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut S {
+        &mut self.stream
     }
 
     async fn read_frame(&mut self, limit: u64) -> io::Result<Receive> {
@@ -91,7 +96,7 @@ impl Local {
     }
 }
 
-impl Carrier for Local {
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> Carrier for Local<S> {
     async fn receive(&mut self, limit: u64) -> Receive {
         self.read_frame(limit).await.unwrap_or(Receive::End)
     }

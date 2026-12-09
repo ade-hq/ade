@@ -20,6 +20,7 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/events.schema.json"),
     include_str!("../../../../contracts/core-ipc/lan.schema.json"),
     include_str!("../../../../contracts/core-ipc/projects.schema.json"),
+    include_str!("../../../../contracts/core-ipc/remote.schema.json"),
     include_str!("../../../../contracts/core-ipc/session.schema.json"),
     include_str!("../../../../contracts/core-ipc/terminals.schema.json"),
     include_str!("../../../../contracts/core-ipc/worktrees.schema.json"),

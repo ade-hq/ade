@@ -365,6 +365,11 @@ impl Service {
                 Request::DeviceList(_) => object(self.lan.devices()),
                 Request::DeviceRevoke(call) => object(self.lan.revoke(self, &call.args.device_id)?),
                 Request::DevicePair(call) => object(self.lan.pair(self, &call.args)?),
+                Request::RemoteStatus(_) => object(self.remote.status()),
+                Request::RemotePairingOffer(_) => object(self.remote.pairing_offer(self)?),
+                Request::RemotePair(call) => {
+                    object(self.lan.pair_remote(self, connection, &call.args)?)
+                }
                 request => {
                     let store = self.store_handle().ok_or_else(internal)?;
                     let receipt = if let Some(op_id) = op_id {

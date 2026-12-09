@@ -145,7 +145,11 @@ chmod 700 "$home/bin/gh"
 printf '%s\n' 'export PATH="$HOME/bin:$PATH"' >"$home/.bash_profile"
 export PATH="$home/bin:$PATH"
 install -d -m 0700 "$root" "$root/config"
-printf 'config_version = 1\nprojects_root = "%s"\n' "$projects" >"$root/config/config.toml"
+# The pairing panel's step starts the core's remote endpoint (ADE-43a). Its relay is a loopback
+# port in our range where nothing listens: the endpoint keeps trying it and never leaves the runner.
+# A plain http relay needs the app on loopback too (core IPC 4.8); nothing serves that port either.
+printf 'config_version = 1\nprojects_root = "%s"\nrelay_url = "%s"\napp_url = "%s"\n' \
+  "$projects" "http://127.0.0.1:47399" "http://127.0.0.1:47398" >"$root/config/config.toml"
 
 # Nothing here may reach the runner's own session: no user bus, scratch home and runtime.
 unset DBUS_SESSION_BUS_ADDRESS GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN

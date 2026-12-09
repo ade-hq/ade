@@ -1,0 +1,57 @@
+/* Phone access over the internet: the QR block in the desktop settings,
+   beside the LAN block of lan.css and from the same tokens. */
+
+.remote {
+  display: grid;
+  gap: var(--space-2);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--border);
+}
+
+.remote-state {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.remote-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.remote-qr {
+  flex-shrink: 0;
+  inline-size: min(100%, 15rem);
+  block-size: auto;
+  aspect-ratio: 1;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.remote-qr-field {
+  fill: var(--qr-light);
+}
+
+.remote-qr-modules {
+  fill: var(--qr-dark);
+}
+
+.remote-offer-text {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.remote-link-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.remote-link-row input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-family: var(--font-terminal);
+  font-size: var(--text-sm);
+}

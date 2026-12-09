@@ -62,9 +62,9 @@ When `CoreLifetime::stop_requested()` resolves (a `CoreLifetime::stop` call, the
 1. switches to `stopping`, calls `InstanceGuard::set_phase(Stopping)` and `CoreLifetime::notify_stopping()`, and answers new requests with `shutting_down`;
 2. gives accepted requests up to 1 s to finish, then ends every running generation in parallel by the close procedure of 4.5.9, with grace `stop_grace_ms` from the configuration (default 3,000, at most 10,000), and records each with `end_reason: core_stop`;
 3. leaves running operations for the next start to settle (4.6);
-4. commits, sends `bye` with `shutting_down` to every connection, closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0.
+4. commits, sends `bye` with `shutting_down` to every connection, closes the remote endpoint (4.8), closes the store, calls `Trace::flush(2 s)` (platform.md 1.7) and exits 0.
 
-Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 8,000 ms`, at most 18 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
+Per terminal, step 2 is one `PtyControl::close(grace)`, bounded by `grace + 4 s` including the end of output (platform.md 1.4.3, 4.5.9). Terminals stop in parallel. With up to 1 s for request draining, 1 s for connection draining, 1 s for the remote endpoint to tell its peers and 2 s for the trace flush, the ordered-stop bound for these waits is `stop_grace_ms + 9,000 ms`, at most 19 s. Lead decision 4 has the Linux unit send the stop signal to the core only (`KillMode=mixed`) so the core ends its children in this order. platform.md 3.2 sets `SHUTDOWN_BUDGET` to 35 s and `TimeoutStopSec=45`.
 
 ### 1.6 Crash, logout, reboot: what is lost, what is restored
 
@@ -93,12 +93,13 @@ Git-dependent recovery runs in step 5 with the list it needs; nothing settles wo
 
 ## 2. Transport and framing
 
-### 2.1 One protocol, three carriers
+### 2.1 One protocol, four carriers
 
 | Carrier | Used by | Stage | Message boundary |
 | --- | --- | --- | --- |
 | Local endpoint (`LocalIpc`: a Unix socket, a named pipe on Windows) | Desktop bridge; later the CLI (S12) | S1 | Length-prefixed frames (2.2) |
 | WebSocket on the LAN listener, plain HTTP in the first cut (4.7) | A browser on the home network, the phone's included | S7 first cut (ADE-26) | One WebSocket message per frame (2.3) |
+| One QUIC stream of the remote endpoint, through our relay (4.8) | The owner's phone away from the home network | S7 remote, step A (ADE-43) | Length-prefixed frames as 2.2 |
 | WebSocket on 127.0.0.1, test builds only | Playwright e2e of the built UI | S1 | As 2.3 |
 
 The core has one dispatcher (2.6). Every carrier delivers the same frames to it, and an operation behaves the same on every carrier except for the principal and grants that authentication gives (section 3).
@@ -333,7 +334,7 @@ A platform code added later maps to `os_error` until this table names it.
 
 `contracts/core-ipc/<family>.valid.json` and `<family>.invalid.json` each hold `{"$comment", "cases": [...]}`; a case is `{"name", "ref", "message"}` plus `"why"` in invalid cases. `ref` is a schema location relative to `contracts/core-ipc/`, such as `projects.schema.json#/$defs/register_request`. All schema `$id`s live under `https://ade.invalid/core-ipc/v1/` (the `.invalid` top-level domain never resolves), so a test loads every schema file into one registry and resolves `ref` against it. The S1 core card turns these into tests: each valid case validates against its `ref` and against the base envelope; each invalid case fails its `ref`; the core's own encoder output for each operation and event validates against its `ref` and against the strict copy below. Failed responses use `envelope.schema.json#/$defs/error_response_v1`, which pins the closed v1 error vocabulary; clients use the open `error_response`.
 
-The strict copy closes each object where its declaration is complete, not at every node that lists properties (lead decision 9). It is made mechanically from the seven files:
+The strict copy closes each object where its declaration is complete, not at every node that lists properties (lead decision 9). It is made mechanically from the schema files:
 
 - Add `"unevaluatedProperties": false` to every schema object in value position: a message definition the core sends (every response, `welcome`, `bye`, every subscription event and notice and every stream event), the value of a `properties` entry, or the value of `items`, when that object reaches at least one `properties` keyword through itself or its in-place applicators (`$ref`, `allOf`, `anyOf`, `oneOf`, `then`, `else`).
 - Change nothing inside an `if` or a `not`, which test a value and declare nothing, and change nothing else.
@@ -414,6 +415,17 @@ Anything else, a token the core does not know, and a token of a revoked device g
 Why the token rides in `hello` and not in a cookie. The owner accepted plain HTTP on the home network (decision 45), and browsers do not keep a `Secure` cookie from a plain HTTP page, so the cookie this section used to plan has nothing to stand on until TLS. On one unencrypted connection a cookie and a frame are equally visible on the network; the frame keeps the token out of every HTTP request for the interface's files.
 
 Deferred to a later S7 cut, with TLS: a session cookie (`Secure`, `HttpOnly`, `SameSite`) in place of the token in `hello`, sessions that expire (`welcome.session` `{id, expires_at, permissions}`, `session_expired`), and per-device permissions: `terminal.input`, `terminal.resize`, and `cli.approve` for S12's approvals. In the first cut a paired device may type into terminals like the owner at the machine.
+
+### 3.4 S7 remote: phones through our relay
+
+The remote endpoint (4.8) accepts two schemes, neither with a `proof`; the local endpoint and the LAN listener accept neither. The QUIC handshake proves the phone's endpoint id with the phone's key, so the id is the credential and no token travels (ADE-43 addendum 1).
+
+| `hello.auth` | `welcome.principal` | `welcome.grants` |
+| --- | --- | --- |
+| `{"scheme": "remote-pairing"}` | `{"kind": "pairing", "via": "remote-pairing"}` | `[{"ops": ["remote.pair"], "scope": {"kind": "all"}}]` |
+| `{"scheme": "remote-session"}` from a paired endpoint id | `{"kind": "phone", "via": "remote-session", "device_id": ...}` | The grant of `phone-session` (3.3) |
+
+`remote-session` from an endpoint id that is not paired or was revoked, any `proof`, and any other scheme give `unauthenticated`. A pairing connection may call only `remote.pair` and gets `permission_denied` for anything else, so an endpoint id the core has not paired gets only the pairing exchange. A paired phone cannot call the LAN or remote families: it cannot pair more devices or stop its own revocation. The phone keeps its secret key in its browser's storage for the page's origin; a phone that lost it pairs again.
 
 ## 4. S1 operations
 
@@ -774,7 +786,7 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 The first cut of S7 (ADE-26). The owner accepted plain HTTP on the home network (decision 45) and asked for protection in proportion (decision 54): one-time codes with few attempts and hashed tokens, no TLS and no accounts in this cut.
 
-**Settings and devices** live in `<state>/lan.json`, not in the store: `{"version": 1, "enabled", "port", "devices": [{"id", "name", "token_sha256", "paired_at", "last_seen_at"}]}`, times in Unix milliseconds. The core writes it whole (temporary file, flush, rename, directory flush) before it answers a change. A missing file means off, port 8740, no devices. A file the core cannot read is left as it is and the defaults apply until the owner changes a setting, which overwrites it; the devices it held then pair again. Keeping it out of the store spares a store migration that an older core would refuse (6.4), and none of it shares a transaction with projects or terminals.
+**Settings and devices** live in `<state>/lan.json`, not in the store: `{"version": 1, "enabled", "port", "devices": [{"id", "name", "token_sha256", "paired_at", "last_seen_at"}]}`, times in Unix milliseconds. The devices paired through the relay are in `remote.json` (4.8), so this file keeps the form a core before 4.8 reads and writes. The core writes it whole (temporary file, owner-only before its first byte by `Paths::ensure_private_file` (platform.md 4.6), flush, rename, directory flush) before it answers a change. A missing file means off, port 8740, no devices. A file the core cannot read is left as it is and the defaults apply until the owner changes a setting, which overwrites it; the devices it held then pair again. Keeping it out of the store spares a store migration that an older core would refuse (6.4), and none of it shares a transaction with projects or terminals.
 
 **The listener.** Off by default. While the switch is on, the core binds `<address>:<port>` on each candidate of `NetworkSource::lan_candidates` (platform.md 16) that is a private IPv4 address (RFC 1918: `10/8`, `172.16/12`, `192.168/16`), at most 16, sorted. It never binds loopback, link-local, carrier-grade NAT (`100.64/10`) or a public address; when no private address remains, the listener does not start. Every 30 s while the switch is on, the core retries a failed start and rebinds when the addresses changed (a new DHCP lease, another Wi-Fi network). Turning the switch off stops accepting, closes every LAN connection with `bye` `shutting_down`, and ends the code in force. The core's ordered stop (1.5) stops the listener first.
 
@@ -788,9 +800,35 @@ On the listener, `GET /core` is the protocol's WebSocket (2.3) with the schemes 
 
 **`device.pair`** `{code, name}`, called by a browser connected with `phone-pairing`, returns `{device_id, token}`. The token is base64 of 32 random bytes and is shown only here: the core stores its SHA-256 with the device's name (1 to 64 characters, trimmed). A wrong code spends one attempt and the fifth wrong attempt ends the code; an expired code ends at once. Errors: `pairing_code_invalid`; `internal` when `lan.json` cannot be written, and then the code is spent and nothing is stored. The browser keeps the token in its `localStorage` for the listener's origin and connects again with `phone-session`.
 
-**`device.list`** `{}` returns `{devices}`, each `{id, name, paired_at, last_seen_at, connected}`. `last_seen_at` is null until the device's first connection and is updated when one of its connections opens or closes.
+**`device.list`** `{}` returns `{devices}`, each `{id, name, access, paired_at, last_seen_at, connected}`; `access` is `lan` for a browser paired here and `remote` for a phone paired through the relay (4.8). `last_seen_at` is null until the device's first connection and is updated when one of its connections opens or closes.
 
-**`device.revoke`** `{device_id}` returns `{device_id}`. The core removes the device from `lan.json` first, then closes each of its live connections at once: queued output is discarded, `bye` `capability_revoked` and WebSocket close 1008 follow. From then on its token gives `unauthenticated`. A connection whose `hello` passed just before the removal is refused when it registers, so none outlives the answer. Requests the device sent before the revoke may still be on their way, for example `terminal.create` waiting in a repository lane (4.4.7), so every effect of a device passes a fence as it takes place: durable admission (2.8), terminal input, signals, resizes and renames. A device's `worktree.list` has no effect to fence: it reads the registry without reconciling (4.4.1). The revoke adds the device to the fence after `lan.json` and before it answers. Nothing of the device takes effect after the answer: such a request ends with `capability_revoked` and leaves no receipt. What passed before (an admitted operation, input already queued for the terminal) settles as usual. Turning the listener off closes the connections but revokes no device. Errors: `not_found` (`kind: "device"`).
+**`device.revoke`** `{device_id}` returns `{device_id}`. The core removes the device from its file first (`lan.json`, or `remote.json` for a phone paired through the relay, 4.8), then closes each of its live connections at once: queued output is discarded, `bye` `capability_revoked` and WebSocket close 1008 follow. From then on its token gives `unauthenticated`. A connection whose `hello` passed just before the removal is refused when it registers, so none outlives the answer. Requests the device sent before the revoke may still be on their way, for example `terminal.create` waiting in a repository lane (4.4.7), so every effect of a device passes a fence as it takes place: durable admission (2.8), terminal input, signals, resizes and renames. A device's `worktree.list` has no effect to fence: it reads the registry without reconciling (4.4.1). The revoke adds the device to the fence after the file is written and before it answers. Nothing of the device takes effect after the answer: such a request ends with `capability_revoked` and leaves no receipt. What passed before (an admitted operation, input already queued for the terminal) settles as usual. Turning the listener off closes the connections but revokes no device. Errors: `not_found` (`kind: "device"`).
+
+### 4.8 Remote family (`remote.schema.json`): ADE through our relay
+
+Step A of ADE-43: the owner's phone reaches the owner's own core away from the home network. Every ADE dials out to the relay, so no port opens on the computer or the router. The connection is iroh (QUIC) between the core's endpoint and the phone's, encrypted with their keys; the relay forwards packets it cannot read and learns the two endpoint ids.
+
+**The endpoint.** iroh 1.6 with the `Minimal` preset and `tls-ring`: our relay only, no n0 relay, no address lookup through n0's DNS, no port mapping. ALPN `adehq/core/1`. The core's Ed25519 secret key is `<state>/remote.key` (64 hex digits), written by the procedure of 4.7 when the endpoint first starts, owner-only before its first byte; its public key is the core's endpoint id. An existing key file is made owner-only (platform.md 4.6) before it is read, its contents unchanged. A file that exists but holds no key is left as it is and the endpoint fails with `key_unavailable`: writing a new key would change the endpoint id and cut off every paired phone. The key never appears in a frame, a log or a trace.
+
+The endpoint starts with the core when `remote.json` holds a device, otherwise on the owner's first `remote.pairing_offer`, and runs until the core stops. A core that never paired a phone opens no connection to the relay. The ordered stop (1.5) stops accepting first, and closes the endpoint after the connections got their `bye`, within 1 s.
+
+**Configuration** (`config.toml`): `relay_url`, default `https://relay.adehq.dev`, and `app_url`, default `https://app.adehq.dev`. The core takes the origins the phone page (ADE-43b) takes, so every QR code it shows can pair. Each must be an `https` origin: no path, query, fragment or user name, and no host that ends in a dot (WebKit refuses TLS for such names, ADE-43 decision 1). Plain `http` is taken only for the host `localhost`, `127.0.0.1` or `[::1]`, which browsers treat as secure; an `http` relay also needs `app_url` on one of those hosts, because the phone dials a plain relay only from a page there. The relay's host is labels of lowercase letters, digits and hyphens joined by dots, or `[::1]`. Anything else stops the start with `invalid_config`. Plain `http` on loopback is for tests: the relay tests and the desktop e2e run with an `http` relay and app on `127.0.0.1`.
+
+**The carrier** (ADE-43 addendum 2). The phone opens one bidirectional stream per connection. Frames are those of the local endpoint (2.2), with its limits: `u32` length, `u8` type, payload; at most 65,537 bytes before `welcome` and `max_frame_bytes + 1` after. Terminal output and snapshots go as type `0x01` frames (2.5). A binary frame from the phone, an unknown type, invalid UTF-8 or invalid JSON close the connection with `bad_frame`. The `hello` deadline (`hello_timeout_ms`) starts when the endpoint accepts the connection and covers the QUIC handshake and the opening of the stream. A connection the core ends gets `bye`, the end of the core's send stream, then a QUIC application close with the code of 2.3: 1008 for `unauthenticated` and `capability_revoked`, 1009 for `frame_too_large`, 4001 `shutting_down`, 4002 `unsupported_version`, 4004 `slow_consumer`, 4003 for `bad_frame` and any other fault, 0 otherwise. Who may connect is 3.4.
+
+**Remote devices** live in `<state>/remote.json`: `{"version": 1, "devices": [{"id", "name", "endpoint_id", "paired_at", "last_seen_at"}]}`, written as `lan.json` is (4.7). `lan.json` keeps the form of 4.7, so a core before 4.8 reads it as before and never sees `remote.json`; going back to such a core and forward again keeps every pairing. A missing `remote.json` means no remote device. One the core cannot read is left as it is and no remote device is known until the owner pairs a phone through the relay, which overwrites it. In memory both kinds form one device list behind one lock and one fence: `device.list` lists both kinds (`access` `remote` here), and `device.revoke` removes either kind with the same order, fence and close (`bye` `capability_revoked`, close code 1008). Turning the LAN switch off closes LAN connections only. `last_seen_at` is kept as in 4.7.
+
+**`remote.status`** `{}` returns `{state, endpoint_id, relay_url, failure, pairing}`. `state` is `off` (not started), `connecting` (started, the relay not reached yet or lost), `online` (connected to the relay) or `failed`, and then `failure` is `key_unavailable` (`remote.key` cannot be read or written) or `os_error` (the endpoint could not bind); the next offer tries again. `endpoint_id` is null until the endpoint starts. `relay_url` is the configured relay without a trailing slash. `pairing` is the offer in force or null. Events: none; the pairing panel asks again every 2 s while it is open.
+
+**`remote.pairing_offer`** `{}` starts the endpoint when it is off and returns a new offer, which replaces the one in force: `{link, qr, expires_at, code, code_expires_at, attempts_left}`.
+
+- `link` is `<app_url>/#v=1&n=<endpoint id>&r=<relay_url, percent-encoded>&c=<secret>` (ADE-43 addendum 3), for example `https://app.adehq.dev/#v=1&n=4e3a…e6d5&r=https%3A%2F%2Frelay.adehq.dev&c=QUFBQUFBQUFBQUFBQUFBQQ`. Everything after `#` stays in the phone's browser and reaches no server. The secret `c` is base64url without padding of 16 bytes from the OS generator; the link pairs until `expires_at`, 10 minutes.
+- `qr` is the link as a QR code with error correction M: one string of `0` and `1` per row, `1` for a dark module, without the quiet zone. The window draws it.
+- `code` is a 6-digit code to type, with the rules of 4.7: 5 minutes, 5 attempts. It is null once it expired or ran out of attempts. A phone types it only when it already knows the endpoint id (ADE-43 addendum 1).
+
+Either credential pairs one device and ends the whole offer. The offer lives in memory: a restart of the core ends it, and the window can show a fresh one at any time (ADE-43 decision 5). Errors: `unavailable` with `dependency` `remote_endpoint` and `failure` `key_unavailable` when the key cannot be read or written.
+
+**`remote.pair`** `{secret | code, name}`, called by a `remote-pairing` connection with exactly one of `secret` and `code` and a name of 1 to 64 characters (trimmed), returns `{device_id}` and stores the connection's endpoint id as a remote device. An endpoint id already paired keeps its device id and takes the new name. The secret is compared in constant time. A wrong secret spends nothing, since 128 random bits are not guessed; a wrong code spends one attempt, and the fifth ends the code but not the link. An expired offer ends at once. Errors: `pairing_code_invalid` with `reason` `none`, `expired` or `wrong` (with `attempts_left` for a code); `internal` when `remote.json` cannot be written, and then the offer is spent and nothing is stored. The phone then closes the connection and connects again with `remote-session`.
 
 ## 5. Terminal streams
 
@@ -863,7 +901,7 @@ The core takes its directories from `Paths::dirs()` (platform.md 4.2 places each
 
 | Role | S1 contents |
 | --- | --- |
-| config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`. Read at start. |
+| config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`, `relay_url`, `app_url` (4.8). Read at start. |
 | state | `ade.sqlite3` with its `-wal` and `-shm`; `backups/`. |
 | logs | The core's log, with no argument values, environment values or terminal data (2.4). |
 | data | the platform's `empty/` from `Paths::empty_dir()` (4.4.3); nothing else in S1 (S6 puts speech models here). |

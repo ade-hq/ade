@@ -28,6 +28,18 @@ pub fn paths_dirs_private(env: &Env) {
     }
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dirs.state.join("private-file");
+        std::fs::write(&path, "secret\n").expect("file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("loose");
+        let file = std::fs::File::open(&path).expect("open");
+        paths.ensure_private_file(&file).expect("private file");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600, "a file with looser bits is narrowed");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "secret\n");
+    }
+    #[cfg(unix)]
+    {
         let target = env.dir.join("target");
         std::fs::create_dir_all(&target).expect("target");
         let link = env.dir.join("link");

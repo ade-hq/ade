@@ -270,6 +270,8 @@ pub enum AuthScheme {
     CliApproval,
     PhoneSession,
     PhonePairing,
+    RemoteSession,
+    RemotePairing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

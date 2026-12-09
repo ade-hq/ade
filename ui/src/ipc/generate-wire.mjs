@@ -15,6 +15,7 @@ const families = [
   "worktrees",
   "terminals",
   "lan",
+  "remote",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -165,7 +166,14 @@ function declaration(name, type) {
 }
 
 const operations = {};
-for (const family of ["session", "projects", "worktrees", "terminals", "lan"]) {
+for (const family of [
+  "session",
+  "projects",
+  "worktrees",
+  "terminals",
+  "lan",
+  "remote",
+]) {
   for (const [name, request] of Object.entries(schemas[family])) {
     if (!name.endsWith("_request")) continue;
     const response = schemas[family][name.replace(/_request$/, "_response")];

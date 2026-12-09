@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ade.invalid/core-ipc/v1/lan.schema.json",
   "title": "ADE core IPC v1: LAN access family",
-  "description": "lan.status, lan.configure, lan.pairing_code, device.list, device.revoke and device.pair (section 4.7): ADE in a browser on the home network, S7 first cut.",
+  "description": "lan.status, lan.configure, lan.pairing_code, device.list, device.revoke and device.pair (section 4.7): ADE in a browser on the home network, S7 first cut. device.list and device.revoke also cover the remote devices of section 4.8.",
   "$defs": {
     "Port": {
       "description": "The LAN listener's TCP port. Ports below 1024 need privileges the core does not have.",
@@ -34,10 +34,14 @@
     },
     "Device": {
       "type": "object",
-      "required": ["id", "name", "paired_at", "last_seen_at", "connected"],
+      "required": ["id", "name", "access", "paired_at", "last_seen_at", "connected"],
       "properties": {
         "id": { "$ref": "common.schema.json#/$defs/Uuid7" },
         "name": { "$ref": "#/$defs/DeviceName" },
+        "access": {
+          "description": "lan: a browser on the home network, paired with device.pair, holding a token (section 4.7). remote: an endpoint paired with remote.pair through the relay, known by its endpoint key (section 4.8).",
+          "enum": ["lan", "remote"]
+        },
         "paired_at": { "$ref": "common.schema.json#/$defs/Timestamp" },
         "last_seen_at": {
           "description": "When a connection of this device last opened or closed; null before its first connection.",

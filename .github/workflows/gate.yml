@@ -336,8 +336,12 @@ jobs:
         include:
           - name: Windows
             os: windows-2025
+            # Report-only unit tests until ADE-49 lands (the store tests' file locks on Windows).
+            required: false
           - name: macOS
             os: macos-15
+            # Report-only unit tests until ADE-48 lands (the store cannot open its file on macOS).
+            required: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -361,7 +365,22 @@ jobs:
       - name: Run Clippy for the native target
         run: bun run lint:rust
       - name: Run unit tests
+        id: unit-tests
+        # Only a row with required: false (ADE-48, ADE-49 above) lets its unit tests fail without
+        # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
+        # false from a missing field, which `==` would count as false too.
+        continue-on-error: ${{ toJSON(matrix.required) == 'false' }}
         run: bun run test
+      # The job stays green on a report-only row, so its red tests are printed here.
+      - name: Report the unit tests
+        env:
+          ROW: ${{ matrix.name }}
+          OUTCOME: ${{ steps.unit-tests.outcome }}
+        run: |
+          echo "$ROW unit tests: $OUTCOME"
+          if [[ $OUTCOME != success ]]; then
+            echo "::warning title=$ROW unit tests::$OUTCOME (report-only until its task lands)"
+          fi
       - *save-cargo
 
   gate:

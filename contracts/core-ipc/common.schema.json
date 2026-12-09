@@ -262,7 +262,15 @@
         {
           "if": { "properties": { "code": { "const": "unavailable" } } },
           "then": {
-            "properties": { "details": { "required": ["dependency"], "properties": { "dependency": { "enum": ["git", "shell"] } } } }
+            "properties": {
+              "details": {
+                "required": ["dependency"],
+                "properties": {
+                  "dependency": { "description": "remote_endpoint: the remote endpoint of section 4.8 cannot start; failure says why.", "enum": ["git", "shell", "remote_endpoint"] },
+                  "failure": { "enum": ["key_unavailable", "os_error"] }
+                }
+              }
+            }
           }
         },
         {
@@ -1321,14 +1329,14 @@
       "properties": {
         "kind": { "enum": ["owner", "role", "duty", "cli", "phone", "pairing"] },
         "via": {
-          "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session", "phone-pairing"]
+          "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session", "phone-pairing", "remote-session", "remote-pairing"]
         },
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "generation": { "type": "integer", "minimum": 1 },
         "device_id": { "$ref": "#/$defs/Uuid7" }
       },
-      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. role, duty and cli (S12) are reserved.",
+      "description": "The local endpoint sends kind owner via peer (loopback-token in test builds). The LAN listener (section 4.7) sends phone via phone-session for a paired device and pairing via phone-pairing for a browser that is pairing. The remote endpoint (section 4.8) sends phone via remote-session for a paired endpoint and pairing via remote-pairing for one that is pairing. role, duty and cli (S12) are reserved.",
       "allOf": [
         {
           "if": { "properties": { "kind": { "const": "owner" } } },
@@ -1336,11 +1344,11 @@
         },
         {
           "if": { "properties": { "kind": { "const": "phone" } } },
-          "then": { "required": ["device_id"], "properties": { "via": { "const": "phone-session" } } }
+          "then": { "required": ["device_id"], "properties": { "via": { "enum": ["phone-session", "remote-session"] } } }
         },
         {
           "if": { "properties": { "kind": { "const": "pairing" } } },
-          "then": { "properties": { "via": { "const": "phone-pairing" }, "device_id": false } }
+          "then": { "properties": { "via": { "enum": ["phone-pairing", "remote-pairing"] }, "device_id": false } }
         },
         {
           "if": { "properties": { "kind": { "enum": ["role", "duty"] } } },

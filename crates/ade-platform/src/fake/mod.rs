@@ -233,6 +233,35 @@ pub fn trace_flushes_waiting(trace: &Trace) -> usize {
     trace.flushes_waiting()
 }
 
+/// The permission bits of the file at `path`, for tests that check a file is owner-only (4.6);
+/// None on an OS without Unix permission bits. Panics when the file cannot be inspected.
+pub fn unix_mode(path: &std::path::Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path).expect("inspect the file");
+        Some(meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Sets the permission bits of the file at `path` where the OS has them; nothing elsewhere.
+/// Panics when they cannot be set.
+pub fn set_unix_mode(path: &std::path::Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("set the file's permission bits");
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 impl FakeHandle {
     fn current(&self) -> MutexGuard<'_, u64> {
         self.current

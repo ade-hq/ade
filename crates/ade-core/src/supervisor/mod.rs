@@ -131,6 +131,7 @@ pub(crate) struct Service {
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
     pub(crate) lan: crate::lan::Lan,
+    pub(crate) remote: crate::remote::Remote,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -186,6 +187,7 @@ impl Service {
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
+        let remote = crate::remote::Remote::open(&platform.paths.dirs().state);
         Ok(Self {
             platform,
             decoder,
@@ -200,6 +202,7 @@ impl Service {
             repositories: RepositoryQueue::default(),
             pty,
             lan,
+            remote,
             unit_kind,
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -410,7 +413,18 @@ struct Config {
     stop_grace: Duration,
     ring_bytes: usize,
     snapshot_lines: usize,
+    remote: crate::remote::Settings,
 }
+
+const CONFIG_KEYS: &[&str] = &[
+    "config_version",
+    "projects_root",
+    "stop_grace_ms",
+    "ring_bytes",
+    "snapshot_lines",
+    "relay_url",
+    "app_url",
+];
 
 impl Config {
     fn read(platform: &Platform) -> Result<Self, StartError> {
@@ -436,16 +450,7 @@ impl Config {
                     .or_else(|| text.lines().last())
                     .and_then(|source| source.split_once('='))
                     .map(|(key, _)| key.trim().trim_matches(['\'', '"']))
-                    .filter(|key| {
-                        matches!(
-                            *key,
-                            "config_version"
-                                | "projects_root"
-                                | "stop_grace_ms"
-                                | "ring_bytes"
-                                | "snapshot_lines"
-                        )
-                    });
+                    .filter(|key| CONFIG_KEYS.contains(key));
                 let detail = match key {
                     Some(key) => format!("{key} at line {line}: {}", error.message()),
                     None => format!("line {line}: {}", error.message()),
@@ -475,14 +480,7 @@ impl Config {
         invalid: impl Fn(String) -> StartError,
     ) -> Result<Self, StartError> {
         for key in file.keys() {
-            if !matches!(
-                key.as_str(),
-                "config_version"
-                    | "projects_root"
-                    | "stop_grace_ms"
-                    | "ring_bytes"
-                    | "snapshot_lines"
-            ) {
+            if !CONFIG_KEYS.contains(&key.as_str()) {
                 return Err(invalid(format!("unknown config key {key:?}")));
             }
         }
@@ -508,11 +506,23 @@ impl Config {
                 .ok_or_else(|| invalid(format!("{key} must be an integer from {min} to {max}"))),
             None => Ok(default),
         };
+        let text = |key: &str, default: &'static str| match file.get(key) {
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| invalid(format!("{key} must be a string"))),
+            None => Ok(default),
+        };
+        let remote = crate::remote::Settings::parse(
+            text("relay_url", crate::remote::DEFAULT_RELAY_URL)?,
+            text("app_url", crate::remote::DEFAULT_APP_URL)?,
+        )
+        .map_err(&invalid)?;
         Ok(Self {
             projects_root,
             stop_grace: Duration::from_millis(number("stop_grace_ms", 3_000, 0, 10_000)? as u64),
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
+            remote,
         })
     }
 }
@@ -581,6 +591,7 @@ pub(crate) fn run_service(
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
+    service.remote.configure(config.remote);
     if let Some(addresses) = lan_addresses {
         service.lan.override_addresses(addresses);
     }
@@ -648,6 +659,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let mut retention = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     service.lan.boot(&service);
+    service.remote.boot(&service);
     let lan_period = crate::lan::REFRESH_PERIOD;
     let mut lan_refresh =
         tokio::time::interval_at(tokio::time::Instant::now() + lan_period, lan_period);
@@ -700,6 +712,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     drop(stop);
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();
+    let remote = service.remote.shutdown();
     service.pty.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();
@@ -731,6 +744,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         })
         .await;
         clients.shutdown().await;
+        if let Some(endpoint) = remote {
+            let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
+        }
 
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {

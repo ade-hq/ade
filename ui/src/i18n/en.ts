@@ -1389,4 +1389,43 @@ export const en = {
       names: { phone: "Phone", tablet: "Tablet", computer: "Browser" },
     },
   },
+  remote: {
+    title: "Phone access over the internet",
+    hint: "Your phone reaches adehq through our relay server from any network. The connection is encrypted between the phone and this computer; the relay cannot read it.",
+    state: (state: string, relay: string) =>
+      (
+        ({
+          off: "Off. It turns on when you show a QR code.",
+          connecting: `Connecting to the relay ${relay}…`,
+          online: `Connected through ${relay}.`,
+          failed: "The connection did not start.",
+        }) as Partial<Record<string, string>>
+      )[state] ?? state,
+    failure: (code: string) =>
+      (
+        ({
+          key_unavailable:
+            "adehq cannot read or write its key, remote.key in its state folder. Show a QR code to try again.",
+          os_error:
+            "The system did not let adehq open the connection. Show a QR code to try again.",
+        }) as Partial<Record<string, string>>
+      )[code] ?? `The connection did not start: ${code}.`,
+    showQr: "Show QR code",
+    newQr: "New QR code",
+    qrLabel: "QR code to pair a phone",
+    scan: (until: string) =>
+      `Point the phone's camera at the code. It works until ${until} and pairs one device.`,
+    link: "Pairing link",
+    copy: "Copy link",
+    copied: "Copied",
+    linkHint:
+      "You can send the link to yourself and open it on the phone. Do not share it: anyone with it can pair while it works.",
+    codeLabel: "Code to type on the phone",
+    codeHint: (until: string, attempts: number) =>
+      `Type it when the adehq page on the phone asks for a code. It works until ${until}, attempts: ${attempts}.`,
+    codeSpent:
+      "The code no longer works. The QR code and the link work until they expire.",
+    access: { lan: "home network", remote: "over the internet" },
+    clock: (iso: string) => clock.format(new Date(iso)),
+  },
 };

@@ -59,10 +59,15 @@ pub struct StatusResult {
     pub pairing: Option<Pairing>,
 }
 
+wire_enum!(DeviceAccess { Lan, Remote });
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     pub id: Uuid7,
     pub name: String,
+    /// `lan`: a browser on the home network with a token; `remote`: an endpoint key through the
+    /// relay (core IPC §4.8).
+    pub access: DeviceAccess,
     pub paired_at: Timestamp,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub last_seen_at: Option<Timestamp>,

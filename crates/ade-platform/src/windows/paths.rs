@@ -59,6 +59,10 @@ impl Paths for Stub {
         Err(PlatformError::unsupported(WHAT))
     }
 
+    fn ensure_private_file(&self, _file: &File) -> Result<(), PlatformError> {
+        Err(PlatformError::unsupported(WHAT))
+    }
+
     fn empty_dir(&self) -> Result<PathBuf, PlatformError> {
         Err(PlatformError::unsupported(WHAT))
     }

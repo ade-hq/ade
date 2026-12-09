@@ -335,14 +335,7 @@ impl Carrier for Socket {
         if self.send(&fault.bye()).await.is_err() {
             return;
         }
-        let code = match fault {
-            Fault::Unauthenticated | Fault::CapabilityRevoked => CloseCode::Policy,
-            Fault::FrameTooLarge(_) => CloseCode::Size,
-            Fault::ShuttingDown => CloseCode::Library(4001),
-            Fault::UnsupportedVersion => CloseCode::Library(4002),
-            Fault::SlowConsumer => CloseCode::Library(4004),
-            _ => CloseCode::Library(4003),
-        };
+        let code = CloseCode::from(fault.close_code());
         if self
             .write(Message::Close(Some(CloseFrame {
                 code,

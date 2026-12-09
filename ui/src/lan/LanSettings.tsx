@@ -14,6 +14,7 @@ import { ErrorMessage, useCore } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Lan_Device, Lan_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { RemotePairing } from "./RemotePairing";
 import "./lan.css";
 
 const text = strings.lan;
@@ -232,6 +233,8 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
         {(failed) => <ErrorMessage error={failed().cause} />}
       </Show>
 
+      <RemotePairing client={props.client} />
+
       <div class="lan-devices">
         <p class="lan-title">{text.devices}</p>
         <Show
@@ -245,6 +248,8 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
                   <div class="lan-device-text">
                     <span class="lan-device-name">{device.name}</span>
                     <span class="muted">
+                      {strings.remote.access[device.access]}
+                      {" · "}
                       {device.connected
                         ? text.online
                         : device.last_seen_at

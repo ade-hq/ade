@@ -1,12 +1,14 @@
 //! ADE in a browser on the home network (core IPC §4.7, S7 first cut): the owner's switch and
 //! port, the listener on the machine's home-network addresses, one-time pairing codes, paired
 //! devices and their revocation. Plain HTTP: the owner accepted it for the home network
-//! (decision 45); TLS and accounts are not in this cut.
+//! (decision 45); TLS and accounts are not in this cut. The device list, the revoke and the fence
+//! also hold the devices paired through the relay (§4.8, `crate::remote`), which are stored in
+//! `remote.json` so that `lan.json` stays as a core before §4.8 reads it.
 
 mod assets;
 mod fence;
-mod pairing;
-mod records;
+pub(crate) mod pairing;
+pub(crate) mod records;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -30,9 +32,10 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         lan::{
-            ConfigureArgs, Device, DeviceListResult, ListenerFailure, ListenerState, PairArgs,
-            PairResult, Pairing, RevokeResult, StatusResult,
+            ConfigureArgs, Device, DeviceAccess, DeviceListResult, ListenerFailure, ListenerState,
+            PairArgs, PairResult, Pairing, RevokeResult, StatusResult,
         },
+        remote,
     },
 };
 
@@ -50,6 +53,7 @@ pub(crate) struct Lan {
     /// The store and the terminal paths take it for a paired device's effects.
     pub(crate) fence: Arc<Fence>,
     file: PathBuf,
+    remote_file: PathBuf,
     /// Tests bind these in place of the machine's home-network addresses.
     addresses_override: Option<Vec<Ipv4Addr>>,
     inner: Mutex<Inner>,
@@ -57,14 +61,33 @@ pub(crate) struct Lan {
 
 struct Inner {
     stored: records::LanFile,
-    /// The file could not be read at start: the defaults are in force, and the file is left as
+    /// `lan.json` could not be read at start: the defaults are in force, and the file is left as
     /// it is until the owner changes something.
     unreadable: bool,
+    /// The devices paired through the relay, from `remote.json`.
+    remote: records::RemoteFile,
+    /// `remote.json` could not be read at start: no remote device is known, and the file is left
+    /// as it is until the owner pairs a phone through the relay.
+    remote_unreadable: bool,
     pairing: Pairings,
     listener: Listener,
-    /// Every live connection of the LAN listener: the device it belongs to, or none while it
-    /// is pairing.
-    connections: HashMap<ConnectionId, Option<String>>,
+    /// Every live connection of the LAN listener and the remote endpoint: how it came and the
+    /// device it belongs to, or none while it is pairing.
+    connections: HashMap<ConnectionId, Peer>,
+}
+
+/// How a device's connection reached the core.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// The LAN listener (§4.7).
+    Lan,
+    /// The remote endpoint (§4.8), from this endpoint id.
+    Remote(String),
+}
+
+struct Peer {
+    via: Via,
+    device: Option<String>,
 }
 
 enum Listener {
@@ -78,20 +101,29 @@ enum Listener {
 }
 
 impl Lan {
-    /// Reads `lan.json` in `state_dir`. Starts nothing: `boot` does, inside the runtime.
+    /// Reads `lan.json` and `remote.json` in `state_dir`. Starts nothing: `boot` does, inside the
+    /// runtime.
     pub(crate) fn open(state_dir: &Path) -> Self {
         let file = state_dir.join(records::FILE);
         let (stored, unreadable) = match records::load(&file) {
             Ok(stored) => (stored, false),
             Err(_) => (records::LanFile::default(), true),
         };
+        let remote_file = state_dir.join(records::REMOTE_FILE);
+        let (remote, remote_unreadable) = match records::load_remote(&remote_file) {
+            Ok(remote) => (remote, false),
+            Err(_) => (records::RemoteFile::default(), true),
+        };
         Self {
             fence: Arc::default(),
             file,
+            remote_file,
             addresses_override: None,
             inner: Mutex::new(Inner {
                 stored,
                 unreadable,
+                remote,
+                remote_unreadable,
                 pairing: Pairings::default(),
                 listener: Listener::Off,
                 connections: HashMap::new(),
@@ -113,6 +145,9 @@ impl Lan {
         let mut inner = self.lock();
         if inner.unreadable {
             service.trace("lan.file_unreadable");
+        }
+        if inner.remote_unreadable {
+            service.trace("lan.remote_file_unreadable");
         }
         self.apply(service, &mut inner);
     }
@@ -167,23 +202,107 @@ impl Lan {
 
     pub(crate) fn devices(&self) -> DeviceListResult {
         let inner = self.lock();
+        let lan = inner.stored.devices.iter().map(|device| {
+            (
+                DeviceAccess::Lan,
+                &device.id,
+                &device.name,
+                device.paired_at,
+                device.last_seen_at,
+            )
+        });
+        let remote = inner.remote.devices.iter().map(|device| {
+            (
+                DeviceAccess::Remote,
+                &device.id,
+                &device.name,
+                device.paired_at,
+                device.last_seen_at,
+            )
+        });
         DeviceListResult {
-            devices: inner
-                .stored
-                .devices
-                .iter()
-                .map(|device| Device {
-                    id: device.id.clone(),
-                    name: device.name.clone(),
-                    paired_at: timestamp(device.paired_at),
-                    last_seen_at: device.last_seen_at.map(timestamp),
+            devices: lan
+                .chain(remote)
+                .map(|(access, id, name, paired_at, last_seen_at)| Device {
+                    id: id.clone(),
+                    name: name.clone(),
+                    access,
+                    paired_at: timestamp(paired_at),
+                    last_seen_at: last_seen_at.map(timestamp),
                     connected: inner
                         .connections
                         .values()
-                        .any(|owner| owner.as_deref() == Some(device.id.as_str())),
+                        .any(|peer| peer.device.as_deref() == Some(id.as_str())),
                 })
                 .collect(),
         }
+    }
+
+    /// Whether any device is paired through the relay; the remote endpoint starts with the core
+    /// then (§4.8).
+    pub(crate) fn has_remote_devices(&self) -> bool {
+        !self.lock().remote.devices.is_empty()
+    }
+
+    /// The paired device this endpoint id belongs to.
+    pub(crate) fn remote_device(&self, endpoint_id: &str) -> Option<String> {
+        self.lock()
+            .remote
+            .for_endpoint(endpoint_id)
+            .map(|device| device.id.clone())
+    }
+
+    /// Redeems the pairing offer in force for the endpoint behind `connection` and stores it as a
+    /// remote device (§4.8). An endpoint paired before keeps its device id and takes the new name.
+    pub(crate) fn pair_remote(
+        &self,
+        service: &Service,
+        connection: ConnectionId,
+        args: &remote::PairArgs,
+    ) -> Result<remote::PairResult, Error<ErrorCode>> {
+        let name: String = args.name.trim().chars().take(64).collect();
+        let mut inner = self.lock();
+        let Some(Peer {
+            via: Via::Remote(endpoint_id),
+            ..
+        }) = inner.connections.get(&connection)
+        else {
+            // Only a remote-pairing principal is granted remote.pair, and its connection is
+            // registered before welcome.
+            return Err(internal());
+        };
+        let endpoint_id = endpoint_id.clone();
+        service
+            .remote
+            .redeem(args)
+            .map_err(crate::remote::refusal)?;
+        let mut remote = inner.remote.clone();
+        let device_id = match remote
+            .devices
+            .iter_mut()
+            .find(|device| device.endpoint_id == endpoint_id)
+        {
+            Some(device) => {
+                device.name = name;
+                device.paired_at = now();
+                device.id.clone()
+            }
+            None => {
+                let id = Uuid::now_v7().to_string();
+                remote.devices.push(records::RemoteRecord {
+                    id: id.clone(),
+                    name,
+                    endpoint_id,
+                    paired_at: now(),
+                    last_seen_at: None,
+                });
+                id
+            }
+        };
+        self.save_remote(service, &remote)?;
+        inner.remote = remote;
+        inner.remote_unreadable = false;
+        Ok(remote::PairResult { device_id })
     }
 
     /// Forgets the device and closes its connections at once (bye `capability_revoked`).
@@ -195,20 +314,26 @@ impl Lan {
         let closing: Vec<ConnectionId> = {
             let mut inner = self.lock();
             let mut stored = inner.stored.clone();
-            let before = stored.devices.len();
+            let mut remote = inner.remote.clone();
             stored.devices.retain(|device| device.id != device_id);
-            if stored.devices.len() == before {
+            remote.devices.retain(|device| device.id != device_id);
+            // The device is in one of the two files; only that one is written.
+            if stored.devices.len() < inner.stored.devices.len() {
+                self.save(service, &stored)?;
+                inner.stored = stored;
+            } else if remote.devices.len() < inner.remote.devices.len() {
+                self.save_remote(service, &remote)?;
+                inner.remote = remote;
+            } else {
                 return Err(not_found("device", device_id));
             }
-            self.save(service, &stored)?;
-            inner.stored = stored;
             // Waits for an admission or input of the device that is passing now; none passes
             // after this line.
             self.fence.revoke(device_id);
             inner
                 .connections
                 .iter()
-                .filter(|(_, owner)| owner.as_deref() == Some(device_id))
+                .filter(|(_, peer)| peer.device.as_deref() == Some(device_id))
                 .map(|(id, _)| *id)
                 .collect()
         };
@@ -255,36 +380,47 @@ impl Lan {
             .map(|device| device.id.clone())
     }
 
-    /// Registers a connection that passed `hello`. When the switch was turned off, or its device
-    /// revoked, in between, the caller closes it with the fault returned.
+    /// Registers a connection that passed `hello`. When the LAN switch was turned off (for a LAN
+    /// connection), or its device revoked, in between, the caller closes it with the fault
+    /// returned.
     pub(crate) fn connected(
         &self,
         service: &Service,
         id: ConnectionId,
+        via: Via,
         device: Option<&str>,
     ) -> Result<(), Fault> {
         let mut inner = self.lock();
-        if !inner.stored.enabled {
+        if via == Via::Lan && !inner.stored.enabled {
             return Err(Fault::ShuttingDown);
         }
         if let Some(device) = device {
-            let Some(record) = inner.stored.device_mut(device) else {
+            let Some(seen) = last_seen(&mut inner, &via, device) else {
                 return Err(Fault::CapabilityRevoked);
             };
-            record.last_seen_at = Some(now());
-            self.save_seen(service, &inner);
+            *seen = Some(now());
+            self.save_seen(service, &inner, &via);
         }
-        inner.connections.insert(id, device.map(str::to_owned));
+        inner.connections.insert(
+            id,
+            Peer {
+                via,
+                device: device.map(str::to_owned),
+            },
+        );
         Ok(())
     }
 
     pub(crate) fn disconnected(&self, service: &Service, id: ConnectionId) {
         let mut inner = self.lock();
-        if let Some(Some(device)) = inner.connections.remove(&id)
-            && let Some(record) = inner.stored.device_mut(&device)
+        if let Some(Peer {
+            via,
+            device: Some(device),
+        }) = inner.connections.remove(&id)
+            && let Some(seen) = last_seen(&mut inner, &via, &device)
         {
-            record.last_seen_at = Some(now());
-            self.save_seen(service, &inner);
+            *seen = Some(now());
+            self.save_seen(service, &inner, &via);
         }
     }
 
@@ -294,9 +430,11 @@ impl Lan {
             stop(&mut inner.listener);
             inner.pairing.clear();
             // Each closed connection leaves the map, with its device's last-seen time, when its
-            // task ends (`disconnected`).
-            for id in inner.connections.keys() {
-                service.hub.close(*id, Fault::ShuttingDown);
+            // task ends (`disconnected`). The switch is the LAN listener's only.
+            for (id, peer) in &inner.connections {
+                if peer.via == Via::Lan {
+                    service.hub.close(*id, Fault::ShuttingDown);
+                }
             }
             return;
         }
@@ -380,14 +518,52 @@ impl Lan {
         })
     }
 
-    /// Last-seen times are a convenience: a failed write is traced and changes nothing else.
-    fn save_seen(&self, service: &Service, inner: &Inner) {
-        if inner.unreadable {
-            return;
-        }
-        if records::save(service.platform.paths.as_ref(), &self.file, &inner.stored).is_err() {
+    fn save_remote(
+        &self,
+        service: &Service,
+        remote: &records::RemoteFile,
+    ) -> Result<(), Error<ErrorCode>> {
+        records::save_remote(service.platform.paths.as_ref(), &self.remote_file, remote).map_err(
+            |_| {
+                service.trace("lan.save_failed");
+                internal()
+            },
+        )
+    }
+
+    /// Last-seen times are a convenience: a failed write is traced and changes nothing else. Only
+    /// the file of the device's kind is written.
+    fn save_seen(&self, service: &Service, inner: &Inner, via: &Via) {
+        let paths = service.platform.paths.as_ref();
+        let saved = match via {
+            Via::Lan if !inner.unreadable => records::save(paths, &self.file, &inner.stored),
+            Via::Remote(_) if !inner.remote_unreadable => {
+                records::save_remote(paths, &self.remote_file, &inner.remote)
+            }
+            _ => return,
+        };
+        if saved.is_err() {
             service.trace("lan.save_failed");
         }
+    }
+}
+
+/// The last-seen time of the device a connection came from, when it is still paired the same way.
+fn last_seen<'a>(
+    inner: &'a mut Inner,
+    via: &Via,
+    device: &str,
+) -> Option<&'a mut Option<crate::store::Millis>> {
+    match via {
+        Via::Lan => inner
+            .stored
+            .device_mut(device)
+            .map(|record| &mut record.last_seen_at),
+        Via::Remote(endpoint_id) => inner
+            .remote
+            .device_mut(device)
+            .filter(|record| record.endpoint_id == *endpoint_id)
+            .map(|record| &mut record.last_seen_at),
     }
 }
 

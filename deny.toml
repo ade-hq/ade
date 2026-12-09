@@ -21,6 +21,8 @@ exceptions = [
   { crate = "cssparser-macros@0.7.1", allow = ["MPL-2.0"] },
   { crate = "dtoa-short@0.3.5", allow = ["MPL-2.0"] },
   { crate = "selectors@0.41.0", allow = ["MPL-2.0"] },
+  # Mozilla's root certificates as Rust data, required by iroh-relay for the remote endpoint (ADE-43a).
+  { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]

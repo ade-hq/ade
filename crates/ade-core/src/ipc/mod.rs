@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     events::{Output, RequestSlot},
+    lan::Via,
     supervisor::Service,
     wire::{
         JsonObject, RequestDecoder,
@@ -124,6 +125,19 @@ impl Fault {
             ),
         };
         error(code, message, retryable, details)
+    }
+
+    /// The WebSocket close code (§2.3), also the QUIC application close code of the remote
+    /// endpoint (§4.8).
+    pub(crate) fn close_code(self) -> u16 {
+        match self {
+            Self::Unauthenticated | Self::CapabilityRevoked => 1008,
+            Self::FrameTooLarge(_) => 1009,
+            Self::ShuttingDown => 4001,
+            Self::UnsupportedVersion => 4002,
+            Self::SlowConsumer => 4004,
+            _ => 4003,
+        }
     }
 
     pub(crate) fn bye(self) -> String {
@@ -236,6 +250,9 @@ pub(crate) enum Authentication {
     Peer,
     /// The LAN listener (core IPC §4.7): a paired device's token, or a browser that is pairing.
     Lan,
+    /// The remote endpoint (core IPC §4.8): the endpoint id the QUIC handshake proved, paired or
+    /// pairing.
+    Remote(String),
     #[cfg(feature = "test-loopback")]
     Loopback(Arc<str>),
 }
@@ -271,12 +288,23 @@ pub(crate) const PHONE_OPS: &[&str] = &[
 /// The one operation a browser that is pairing may call.
 pub(crate) const PAIRING_OPS: &[&str] = &["device.pair"];
 
+/// The one operation an endpoint that is pairing through the relay may call (§4.8).
+pub(crate) const REMOTE_PAIRING_OPS: &[&str] = &["remote.pair"];
+
+fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
+    if principal.via == AuthScheme::RemotePairing {
+        REMOTE_PAIRING_OPS
+    } else {
+        PAIRING_OPS
+    }
+}
+
 /// The grants `welcome` announces; `granted` enforces the same lists.
 pub(crate) fn grants(principal: &Principal) -> Vec<Grant> {
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
         PrincipalKind::Phone => PHONE_OPS,
-        PrincipalKind::Pairing => PAIRING_OPS,
+        PrincipalKind::Pairing => pairing_ops(principal),
         _ => &[],
     };
     vec![Grant {
@@ -290,15 +318,17 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
     match principal.kind {
         PrincipalKind::Owner => true,
         PrincipalKind::Phone => PHONE_OPS.contains(&op),
-        PrincipalKind::Pairing => PAIRING_OPS.contains(&op),
+        PrincipalKind::Pairing => pairing_ops(principal).contains(&op),
         _ => false,
     }
 }
 
 impl Authentication {
     fn principal(&self, service: &Service, hello: &Hello) -> Result<Principal, Fault> {
-        if let Self::Lan = self {
-            return lan_principal(service, hello);
+        match self {
+            Self::Lan => return lan_principal(service, hello),
+            Self::Remote(endpoint_id) => return remote_principal(service, endpoint_id, hello),
+            _ => {}
         }
         let via = match (self, &hello.auth) {
             (Self::Peer, None) => AuthScheme::Peer,
@@ -353,6 +383,42 @@ fn lan_principal(service: &Service, hello: &Hello) -> Result<Principal, Fault> {
     })
 }
 
+/// The endpoint id is the credential: a paired id gets the phone's grants with `remote-session`,
+/// any id may pair with `remote-pairing`; neither carries a proof (§4.8).
+fn remote_principal(
+    service: &Service,
+    endpoint_id: &str,
+    hello: &Hello,
+) -> Result<Principal, Fault> {
+    let auth = hello.auth.as_ref().ok_or(Fault::Unauthenticated)?;
+    if auth.proof.is_some() {
+        return Err(Fault::Unauthenticated);
+    }
+    let (kind, via, device_id) = match auth.scheme {
+        AuthScheme::RemoteSession => {
+            let device = service
+                .lan
+                .remote_device(endpoint_id)
+                .ok_or(Fault::Unauthenticated)?;
+            (
+                PrincipalKind::Phone,
+                AuthScheme::RemoteSession,
+                Some(device),
+            )
+        }
+        AuthScheme::RemotePairing => (PrincipalKind::Pairing, AuthScheme::RemotePairing, None),
+        _ => return Err(Fault::Unauthenticated),
+    };
+    Ok(Principal {
+        kind,
+        via,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id,
+    })
+}
+
 pub(crate) enum Receive {
     Text(String),
     Fault(Fault),
@@ -387,16 +453,22 @@ pub(crate) async fn connection(
     };
 
     let (id, wake) = service.hub.attach();
-    let lan = matches!(auth, Authentication::Lan);
-    if lan {
-        // A device revoked, or the listener turned off, since the token was checked is refused
-        // here; from now on revocation reaches this connection through the hub.
+    let via = match &auth {
+        Authentication::Lan => Some(Via::Lan),
+        Authentication::Remote(endpoint_id) => Some(Via::Remote(endpoint_id.clone())),
+        _ => None,
+    };
+    let lan = via.is_some();
+    if let Some(via) = via {
+        // A device revoked, or the listener turned off, since the token or endpoint id was
+        // checked is refused here; from now on revocation reaches this connection through the
+        // hub.
         let registering = service.clone();
         let device = principal.device_id.clone();
         let registered = tokio::task::spawn_blocking(move || {
             registering
                 .lan
-                .connected(&registering, id, device.as_deref())
+                .connected(&registering, id, via, device.as_deref())
         })
         .await
         .unwrap_or(Err(Fault::ShuttingDown));

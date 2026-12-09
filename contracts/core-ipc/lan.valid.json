@@ -20,7 +20,7 @@
     {"name": "device.list request", "ref": "lan.schema.json#/$defs/device_list_request",
      "message": { "t": "req", "id": 33, "op": "device.list", "args": {} }},
     {"name": "device.list response", "ref": "lan.schema.json#/$defs/device_list_response",
-     "message": { "t": "res", "id": 33, "ok": true, "ev": 41, "result": { "devices": [{ "id": "01a254bc-f780-700a-800a-5eed0000000a", "name": "Телефон", "paired_at": "2026-12-09T09:01:12.400Z", "last_seen_at": "2026-12-09T09:02:00.000Z", "connected": true }, { "id": "01a254bc-f780-700b-800b-5eed0000000b", "name": "Ноутбук", "paired_at": "2026-12-09T09:03:00.000Z", "last_seen_at": null, "connected": false }] } }},
+     "message": { "t": "res", "id": 33, "ok": true, "ev": 41, "result": { "devices": [{ "id": "01a254bc-f780-700a-800a-5eed0000000a", "name": "Телефон", "access": "lan", "paired_at": "2026-12-09T09:01:12.400Z", "last_seen_at": "2026-12-09T09:02:00.000Z", "connected": true }, { "id": "01a254bc-f780-700b-800b-5eed0000000b", "name": "Ноутбук", "access": "remote", "paired_at": "2026-12-09T09:03:00.000Z", "last_seen_at": null, "connected": false }] } }},
     {"name": "device.revoke request", "ref": "lan.schema.json#/$defs/device_revoke_request",
      "message": { "t": "req", "id": 34, "op": "device.revoke", "args": { "device_id": "01a254bc-f780-700a-800a-5eed0000000a" } }},
     {"name": "device.revoke response", "ref": "lan.schema.json#/$defs/device_revoke_response",

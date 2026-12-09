@@ -195,6 +195,18 @@ impl Paths for FakePaths {
         Ok(())
     }
 
+    fn ensure_private_file(&self, file: &File) -> Result<(), PlatformError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| PlatformError::io("make a file private", e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
+    }
+
     fn empty_dir(&self) -> Result<PathBuf, PlatformError> {
         let dir = self.dirs.data.join("empty");
         self.ensure_private_dir(&dir)?;

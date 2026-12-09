@@ -267,6 +267,27 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "remote.status": {
+      args: Record<string, never>;
+      result: Remote_status_result;
+      idempotent: false;
+    };
+    "remote.pairing_offer": {
+      args: Record<string, never>;
+      result: Remote_Offer;
+      idempotent: false;
+    };
+    "remote.pair": {
+      args: {
+        secret?: Remote_Secret;
+        code?: Lan_PairingCode;
+        name: Lan_DeviceName;
+      } & (unknown | unknown);
+      result: {
+        device_id: Common_Uuid7;
+      };
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -537,6 +558,7 @@ export type Lan_Pairing = {
 export type Lan_Device = {
   id: Common_Uuid7;
   name: Lan_DeviceName;
+  access: "lan" | "remote";
   paired_at: Common_Timestamp;
   last_seen_at: Common_Timestamp | null;
   connected: boolean;
@@ -545,6 +567,25 @@ export type Lan_Device = {
 export type Lan_PairingCode = string;
 
 export type Lan_DeviceName = string;
+
+export type Remote_status_result = {
+  state: "off" | "connecting" | "online" | "failed";
+  endpoint_id: Remote_EndpointId | null;
+  relay_url: string;
+  failure: ("key_unavailable" | "os_error") | null;
+  pairing: Remote_Offer | null;
+};
+
+export type Remote_Offer = {
+  link: string;
+  qr: string[];
+  expires_at: Common_Timestamp;
+  code: Lan_PairingCode | null;
+  code_expires_at: Common_Timestamp | null;
+  attempts_left: number;
+};
+
+export type Remote_Secret = string;
 
 export type Session_hello = {
   t: "hello";
@@ -870,6 +911,8 @@ export type Terminals_ShellArgs = {
 
 export type Common_SizeArgs = Common_Size;
 
+export type Remote_EndpointId = string;
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -879,7 +922,9 @@ export type Session_AuthScheme =
   | "owner-credential"
   | "cli-approval"
   | "phone-session"
-  | "phone-pairing";
+  | "phone-pairing"
+  | "remote-session"
+  | "remote-pairing";
 
 export type Common_Principal = {
   kind: "owner" | "role" | "duty" | "cli" | "phone" | "pairing";
@@ -890,7 +935,9 @@ export type Common_Principal = {
     | "owner-credential"
     | "cli-approval"
     | "phone-session"
-    | "phone-pairing";
+    | "phone-pairing"
+    | "remote-session"
+    | "remote-pairing";
   role_id?: Common_Uuid7;
   project_id?: Common_Uuid7;
   generation?: number;

@@ -181,6 +181,30 @@ impl Paths for LinuxPaths {
         Ok(())
     }
 
+    fn ensure_private_file(&self, file: &File) -> Result<(), PlatformError> {
+        let meta = file
+            .metadata()
+            .map_err(|e| PlatformError::io("inspect the private file", e))?;
+        if !meta.is_file() {
+            return Err(PlatformError::Conflict {
+                what: "private file",
+                reason: "not a regular file".into(),
+            });
+        }
+        if meta.uid() != uid() {
+            return Err(PlatformError::PermissionDenied {
+                what: "private file",
+                detail: "the file is owned by another user".into(),
+            });
+        }
+        if meta.mode() & 0o7777 != 0o600 {
+            // fchmod on the open file: the descriptor names the file even if its path changed.
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| PlatformError::io("set private file permissions", e))?;
+        }
+        Ok(())
+    }
+
     fn empty_dir(&self) -> Result<PathBuf, PlatformError> {
         self.ensure_private_dir(&self.dirs.data)?;
         let dir = self.dirs.data.join("empty");

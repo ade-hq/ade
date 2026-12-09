@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common::Uuid7, envelope::RequestTag, lan, projects, session, telemetry, terminals, worktrees,
+    common::Uuid7, envelope::RequestTag, lan, projects, remote, session, telemetry, terminals,
+    worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,4 +70,7 @@ requests! {
     DeviceList(Call<EmptyArgs>) => "device.list", "lan", "device_list_request";
     DeviceRevoke(Call<lan::RevokeArgs>) => "device.revoke", "lan", "device_revoke_request";
     DevicePair(Call<lan::PairArgs>) => "device.pair", "lan", "device_pair_request";
+    RemoteStatus(Call<EmptyArgs>) => "remote.status", "remote", "status_request";
+    RemotePairingOffer(Call<EmptyArgs>) => "remote.pairing_offer", "remote", "pairing_offer_request";
+    RemotePair(Call<remote::PairArgs>) => "remote.pair", "remote", "pair_request";
 }
