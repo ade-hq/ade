@@ -330,7 +330,8 @@ jobs:
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     strategy:
-      fail-fast: true
+      # Each platform reports in the same run, whichever fails first.
+      fail-fast: false
       matrix:
         include:
           - name: Windows

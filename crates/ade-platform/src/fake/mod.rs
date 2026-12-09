@@ -364,9 +364,19 @@ impl FakeHandle {
         self.world.lock().alive_identity(pid)
     }
 
-    /// Simulates pid reuse: a new, unrelated process takes `pid`, which must not be alive.
+    /// Simulates pid reuse: a new, unrelated process takes `pid`, which must not be alive. As on
+    /// an OS, the pid is free only once the old process has fully exited: this waits, up to a
+    /// bound, for its program thread to finish, which ends the process by pid.
     pub fn reuse_pid(&self, pid: u32) -> Option<ProcessIdentity> {
-        let mut state = self.world.lock();
+        let guard = self.world.lock();
+        let (mut state, free) = self.world.wait_until(
+            guard,
+            Some(std::time::Instant::now() + Duration::from_secs(10)),
+            |s| !s.exiting.contains(&pid),
+        );
+        if !free {
+            return None;
+        }
         let unit = state.new_unit(0, "unrelated", false);
         let identity = state.proc_with_pid(pid, unit)?;
         state.set_root(unit, identity.pid);

@@ -150,6 +150,9 @@ pub(crate) struct CoreState {
 
 pub(crate) struct State {
     pub next_pid: u32,
+    /// Pids whose program thread has not finished. As on an OS, such a pid is not free for
+    /// reuse: the thread still ends its process by pid when it returns.
+    pub exiting: BTreeSet<u32>,
     pub next_started: u64,
     pub next_id: u64,
     pub boot: BootId,
@@ -200,6 +203,7 @@ impl World {
         Arc::new(World {
             state: Mutex::new(State {
                 next_pid: 4000,
+                exiting: BTreeSet::new(),
                 next_started: 1_765_185_600_000_000,
                 next_id: 1,
                 boot: BootId::Known("6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9".into()),

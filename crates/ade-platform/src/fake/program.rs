@@ -29,6 +29,7 @@ pub(crate) fn fixture_program() -> FakeProgram {
 /// process exits 0; one that panics exits 101.
 pub(crate) fn start(world: Arc<World>, pid: u32, program: FakeProgram, args: Vec<String>) {
     let thread_world = world.clone();
+    world.lock().exiting.insert(pid);
     let spawned = std::thread::Builder::new()
         .name(format!("fake-proc-{pid}"))
         .spawn(move || {
@@ -37,17 +38,27 @@ pub(crate) fn start(world: Arc<World>, pid: u32, program: FakeProgram, args: Vec
                 pid,
             };
             let result = catch_unwind(AssertUnwindSafe(|| program(ctx, args)));
-            let code = if result.is_ok() { 0 } else { 101 };
-            let mut state = thread_world.lock();
-            let status = state.exit_status(code);
-            state.end(pid, status);
-            drop(state);
-            thread_world.notify();
+            retire(
+                &thread_world,
+                pid,
+                Some(if result.is_ok() { 0 } else { 101 }),
+            );
         });
     if spawned.is_err() {
-        world.lock().end(pid, ExitStatus::Unknown);
-        world.notify();
+        retire(&world, pid, None);
     }
+}
+
+/// The end of `pid`'s program thread: ends the process (with `code`, or an unknown status when
+/// the thread never ran), frees the pid for reuse and wakes every waiter, `reuse_pid` among
+/// them. The only place a pid leaves `exiting`.
+fn retire(world: &World, pid: u32, code: Option<u32>) {
+    let mut state = world.lock();
+    let status = code.map_or(ExitStatus::Unknown, |code| state.exit_status(code));
+    state.end(pid, status);
+    state.exiting.remove(&pid);
+    drop(state);
+    world.notify();
 }
 
 fn mark(args: &FixtureArgs, line: &str) {

@@ -31,7 +31,7 @@ toml = "=1.2.3"
 # The LAN listener (core IPC 4.7) and the test loopback carrier need the synchronous handshake and
 # plain WebSockets.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v7", "serde"] }
 vt100 = "0.18.1"
 
 [dev-dependencies]
