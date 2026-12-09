@@ -76,6 +76,22 @@
     {"name": "op_in_progress for a retried op_id", "ref": "envelope.schema.json#/$defs/error_response_v1",
      "message": { "t": "res", "id": 10, "ok": false, "ev": 44, "error": { "code": "op_in_progress", "message": "operation is running", "retryable": true, "admitted": false, "details": {} } }},
     {"name": "interrupted, admitted", "ref": "envelope.schema.json#/$defs/error_response_v1",
-     "message": { "t": "res", "id": 11, "ok": false, "ev": 44, "error": { "code": "interrupted", "message": "core restarted", "retryable": true, "admitted": true, "details": { "phase": "adding" } } }}
+     "message": { "t": "res", "id": 11, "ok": false, "ev": 44, "error": { "code": "interrupted", "message": "core restarted", "retryable": true, "admitted": true, "details": { "phase": "adding" } } }},
+    {"name":"read notification settings","ref":"session.schema.json#/$defs/notifications_status_request",
+     "message": {"t":"req","id":12,"op":"notifications.status","args":{}}},
+    {"name":"notification settings are off by default","ref":"session.schema.json#/$defs/notifications_status_response",
+     "message": {"t":"res","id":12,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":false},"telegram_connected":false,"pairing":{"state":"idle"}}}},
+    {"name":"enable Telegram notifications only","ref":"session.schema.json#/$defs/notifications_configure_request",
+     "message": {"t":"req","id":13,"op":"notifications.configure","args":{"desktop":false,"telegram":true}}},
+    {"name":"Telegram enabled without a chat","ref":"session.schema.json#/$defs/notifications_configure_response",
+     "message": {"t":"res","id":13,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":true},"telegram_connected":false,"pairing":{"state":"idle"}}}},
+    {"name":"request a Telegram Start link","ref":"session.schema.json#/$defs/notifications_connect_telegram_request",
+     "message": {"t":"req","id":14,"op":"notifications.connect_telegram","args":{}}},
+    {"name":"Telegram pairing started","ref":"session.schema.json#/$defs/notifications_connect_telegram_response",
+     "message": {"t":"res","id":14,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":true},"telegram_connected":false,"pairing":{"state":"connecting"}}}},
+    {"name":"disconnect the Telegram chat","ref":"session.schema.json#/$defs/notifications_disconnect_telegram_request",
+     "message": {"t":"req","id":15,"op":"notifications.disconnect_telegram","args":{}}},
+    {"name":"Telegram chat disconnected","ref":"session.schema.json#/$defs/notifications_disconnect_telegram_response",
+     "message": {"t":"res","id":15,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":true},"telegram_connected":false,"pairing":{"state":"idle"}}}}
   ]
 }

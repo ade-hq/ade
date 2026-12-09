@@ -19,7 +19,13 @@ use crate::{
     ipc::{error, internal},
     lan::records,
     supervisor::Service,
-    wire::common::{Error, ErrorCode},
+    wire::{
+        common::{Error, ErrorCode},
+        session::{
+            NotificationChannels as Channels, NotificationStatus as Status,
+            TelegramPairing as Pairing,
+        },
+    },
 };
 
 pub(crate) use agent::Agent;
@@ -51,13 +57,6 @@ enum Reason {
 enum Channel {
     Desktop,
     Telegram,
-}
-
-#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Channels {
-    desktop: bool,
-    telegram: bool,
 }
 
 impl Channels {
@@ -104,22 +103,6 @@ struct Binding {
 struct Settings {
     channels: Channels,
     binding: Option<Binding>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum Pairing {
-    Idle,
-    Connecting,
-    Waiting { link: String },
-    Failed { reason: telegram::Failure },
-}
-
-#[derive(Serialize)]
-pub(crate) struct Status {
-    channels: Channels,
-    telegram_connected: bool,
-    pairing: Pairing,
 }
 
 struct Inner {

@@ -178,6 +178,12 @@ fn response(example: &Example) -> Value {
         "session.schema.json#/$defs/operation_get_response" => {
             round_trip::<session::OperationGetResponse>(example)
         }
+        "session.schema.json#/$defs/notifications_status_response"
+        | "session.schema.json#/$defs/notifications_configure_response"
+        | "session.schema.json#/$defs/notifications_connect_telegram_response"
+        | "session.schema.json#/$defs/notifications_disconnect_telegram_response" => {
+            round_trip::<session::NotificationStatusResponse>(example)
+        }
         "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)

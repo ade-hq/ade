@@ -4,17 +4,11 @@
 use std::time::Duration;
 
 use ade_platform::SecretValue;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
+
+pub(super) use crate::wire::session::TelegramPairFailure as Failure;
 
 type Result<T> = std::result::Result<T, Failure>;
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Failure {
-    Unavailable,
-    Rejected,
-    Expired,
-}
 
 pub(super) struct Api {
     http: reqwest::Client,

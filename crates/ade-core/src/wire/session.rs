@@ -14,6 +14,39 @@ wire_enum!(HelloTag { Hello });
 wire_enum!(WelcomeTag { Welcome });
 wire_enum!(ByeTag { Bye });
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationChannels {
+    pub desktop: bool,
+    pub telegram: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramPairFailure {
+    Unavailable,
+    Rejected,
+    Expired,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TelegramPairing {
+    Idle,
+    Connecting,
+    Waiting { link: String },
+    Failed { reason: TelegramPairFailure },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct NotificationStatus {
+    pub channels: NotificationChannels,
+    pub telegram_connected: bool,
+    pub pairing: TelegramPairing,
+}
+
+pub type NotificationStatusResponse = Success<NotificationStatus>;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub t: HelloTag,
