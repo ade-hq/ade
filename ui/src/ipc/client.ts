@@ -7,6 +7,7 @@ import {
   type Args,
   type ClientFrame,
   type DataFrame,
+  type Hello,
   type Mutation,
   type Operation,
   type RequestOperation,
@@ -111,12 +112,12 @@ export class CoreClient {
 
   static async connect(
     carrier: Carrier,
-    auth?: Wire["hello"]["auth"],
+    auth?: Hello["auth"],
   ): Promise<CoreClient> {
     const client = new CoreClient(carrier);
     const signal = deferred<Wire["welcome"]>();
     client.handshake = signal;
-    const hello: Wire["hello"] = {
+    const hello: Hello = {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-ui", version: "0.1.0" },
@@ -271,6 +272,7 @@ export class CoreClient {
         this.fail(new CoreBye(frame));
       } else if (!this.negotiated) {
         if (frame.t !== "welcome") throw new Error("Core frame before welcome");
+        this.carrier.setFrameLimit?.(frame.limits.max_frame_bytes);
         this.negotiated = frame;
         this.handshake?.resolve(frame);
         this.handshake = undefined;

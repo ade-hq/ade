@@ -11,6 +11,7 @@
   },
   "scripts": {
     "build": "vite build --config ui/vite.config.ts",
+    "build:phone": "bash scripts/build-phone.sh",
     "build:desktop": "bun run build && cargo build --locked --release -p ade-desktop -p ade-core",
     "format:check": "prettier --check package.json scripts ui app/src-tauri/tauri.conf.json .github/workflows/gate.yml",
     "lint": "oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui scripts",
@@ -28,10 +29,11 @@
     "e2e:browser": "bash scripts/browser-e2e.sh",
     "e2e:desktop": "bash scripts/desktop-smoke.sh",
     "e2e:core": "bash scripts/desktop-e2e.sh",
+    "e2e:phone": "bash scripts/phone-e2e.sh",
     "bundle:linux": "bash scripts/bundle-linux.sh",
-    "e2e": "bun run build && bun run e2e:browser && bun run e2e:desktop && bun run e2e:core",
+    "e2e": "bun run build && bun run e2e:browser && bun run e2e:desktop && bun run e2e:core && bun run e2e:phone",
     "publish:secrets": "bash scripts/scan-history.sh",
-    "publish:rust-licenses": "bash scripts/check-rust-licenses.sh",
+    "publish:rust-licenses": "bash scripts/check-rust-licenses.sh && cargo deny --locked --manifest-path crates/ade-phone/Cargo.toml --target wasm32-unknown-unknown check licenses bans sources && cargo deny --locked --manifest-path crates/ade-phone/Cargo.toml --target x86_64-unknown-linux-gnu --features relay-fixture check licenses bans sources",
     "publish:npm-licenses": "node scripts/check-npm-licenses.mjs",
     "gate": "bun run check && bun run test && bun run e2e && bun run publish:secrets && bun run publish:rust-licenses && bun run publish:npm-licenses"
   },
@@ -41,6 +43,7 @@
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-webgl": "0.19.0",
     "@xterm/xterm": "6.0.0",
+    "jsqr": "1.4.0",
     "solid-js": "2.0.5"
   },
   "devDependencies": {

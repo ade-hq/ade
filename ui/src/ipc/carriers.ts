@@ -11,6 +11,7 @@ export type CarrierHandlers = {
 export interface Carrier {
   open(handlers: CarrierHandlers): Promise<void>;
   send(text: string): Promise<void>;
+  setFrameLimit?(maxPayloadBytes: number): void;
   close(): void;
 }
 

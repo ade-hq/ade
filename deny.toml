@@ -23,6 +23,10 @@ exceptions = [
   { crate = "selectors@0.41.0", allow = ["MPL-2.0"] },
   # Mozilla's root certificates as Rust data, required by iroh-relay for the remote endpoint (ADE-43a).
   { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+  # Browser WebSocket transport pulled in by iroh-relay's wasm build.
+  { crate = "ws_stream_wasm@0.7.5", allow = ["Unlicense"] },
+  { crate = "pharos@0.5.3", allow = ["Unlicense"] },
+  { crate = "async_io_stream@0.3.3", allow = ["Unlicense"] },
 ]
 
 [bans]

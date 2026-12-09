@@ -6,3 +6,10 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+
+[profile.phone-wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1

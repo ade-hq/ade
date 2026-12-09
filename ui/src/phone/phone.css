@@ -1,0 +1,13 @@
+.phone-pairing {
+  padding-block-start: calc(
+    env(safe-area-inset-top, 0px) + clamp(var(--space-4), 6vh, 4rem)
+  );
+}
+
+.phone-camera {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 50dvh;
+  border-radius: var(--radius);
+  background: var(--canvas);
+}

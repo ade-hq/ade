@@ -44,6 +44,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ade-phone"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "iroh-relay",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "ade-platform"
 version = "0.1.0"
 dependencies = [

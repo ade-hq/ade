@@ -1428,4 +1428,22 @@ export const en = {
     access: { lan: "home network", remote: "over the internet" },
     clock: (iso: string) => clock.format(new Date(iso)),
   },
+  phonePairing: {
+    title: "Pair this device",
+    lead: "Open remote access in adehq on your computer. Scan its QR code or paste the pairing link.",
+    scan: "Scan QR code",
+    cancelScan: "Close camera",
+    camera: "QR scanner camera",
+    cameraFailed: "Could not use the camera. Paste the pairing link instead.",
+    link: "Pairing link",
+    openLink: "Open pairing link",
+    connecting: "Connecting to adehq…",
+    invalidLink: "Open or paste a fresh pairing link from your computer.",
+    invalidSecret:
+      "This link has expired or was already used. Show a new QR code on your computer.",
+    incompatible:
+      "This phone page and your copy of adehq use different versions. Update adehq on your computer.",
+    insecure: "Open the secure adehq page to pair this device.",
+    storage: "Allow this page to store data, then pair again.",
+  },
 };

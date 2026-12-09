@@ -134,6 +134,12 @@ jobs:
       - name: Run browser e2e
         run: bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)"
 
+      - name: Build phone wasm and run phone e2e through a local relay
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci/cargo-target"
+          bun run e2e:phone "$PLAYWRIGHT_PROJECT"
+
       - name: Upload browser screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

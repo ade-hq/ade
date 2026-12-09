@@ -24,3 +24,13 @@ GPL and AGPL programs are used only as separate programs started by ADE. They sh
 | Component | Licence | Use |
 | --- | --- | --- |
 | webpki-roots 1.0.12 (Mozilla's CA root certificates, through iroh-relay) | CDLA-Permissive-2.0, text at https://cdla.dev/permissive-2-0/ | Compiled into ade-core; the remote endpoint checks the relay's TLS certificate against it |
+
+## iroh in the phone browser
+
+| Component | Licence | Use |
+| --- | --- | --- |
+| iroh 1.6.0 and iroh-relay 1.6.0 | [MIT or Apache-2.0](https://github.com/n0-computer/iroh/tree/v1.6.0) | Encrypted phone transport and local relay fixture |
+| jsQR 1.4.0 | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | Camera QR decoder on browsers without QR support in BarcodeDetector |
+| ws_stream_wasm 0.7.5 | [Unlicense](https://unlicense.org/) | WebSocket adapter in the wasm relay client |
+| pharos 0.5.3 | [Unlicense](https://unlicense.org/) | Browser WebSocket event delivery |
+| async_io_stream 0.3.3 | [Unlicense](https://unlicense.org/) | Browser WebSocket stream adapter |
