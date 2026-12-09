@@ -6,7 +6,7 @@ import { ProjectsSourceContext } from "../data/projects-source";
 import { strings } from "../strings";
 import { ChevronDown } from "./icons";
 import { useNotice } from "./notice";
-import type { RailEntry, Section } from "./sections";
+import type { RailEntry, Section } from "./section-list";
 
 const text = strings.shell;
 

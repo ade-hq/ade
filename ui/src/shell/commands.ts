@@ -1,6 +1,6 @@
 import { readRegistry, type Registry } from "../registry";
 import { strings } from "../strings";
-import { railRegistry, type Section } from "./sections";
+import { railRegistry, type Section } from "./section-list";
 
 type ActionKey = keyof typeof strings.shell.palette.actions;
 

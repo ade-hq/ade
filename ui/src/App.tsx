@@ -25,7 +25,7 @@ import { createCommands } from "./shell/commands";
 import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
-import { createSections, type Section } from "./shell/sections";
+import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
 import { language, strings } from "./strings";

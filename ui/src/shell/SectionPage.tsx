@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import { LanSettings } from "../lan/LanSettings";
 import { language, languages, setLanguage, strings } from "../strings";
 import { screenReaderMode, setScreenReaderMode } from "../terminal/preferences";
-import type { RailEntry } from "./sections";
+import type { RailEntry } from "./section-list";
 
 const text = strings.shell;
 

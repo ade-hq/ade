@@ -227,6 +227,11 @@ jobs:
       - name: Install pinned Bun and the cross toolchains
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun cross
+      # ade-core embeds the built UI (crates/ade-core/build.rs), so the
+      # targets need ui/dist as the Check job has it.
+      - *restore-bun
+      - *install
+      - *build-web
       - *restore-cargo
       - name: Check and lint the Windows GNU and both macOS targets
         run: bun run check:targets
