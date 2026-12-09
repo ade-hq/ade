@@ -74,7 +74,7 @@ function OwnerNotifications(props: { client: CoreClient }) {
   }
 
   return (
-    <section class="lan" aria-labelledby={heading}>
+    <section class="notification-settings" aria-labelledby={heading}>
       <h3 id={heading} class="lan-title">
         {text.title}
       </h3>

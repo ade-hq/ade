@@ -2,7 +2,8 @@
    window and the pairing page a browser sees first. Built from the shell's
    tokens in styles.css and the theme files. */
 
-.lan {
+.lan,
+.notification-settings {
   display: grid;
   gap: var(--space-2);
   padding-block-start: var(--space-4);

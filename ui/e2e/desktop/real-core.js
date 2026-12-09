@@ -1283,7 +1283,7 @@
       `Russian agent notification switches at ${width}px`,
       async () => {
         const group = () =>
-          all("section.lan").find(
+          all("section.notification-settings").find(
             (section) =>
               text(section.querySelector("h3")) === "Уведомления об агентах" &&
               shown(section),
