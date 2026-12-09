@@ -847,8 +847,7 @@
         );
         if (!option) throw new Error("the Claude Code terminal is missing");
         selectOption(select, option.value);
-        // Scroll before waiting for the restored output. The screenshot must
-        // use the same scroll position as the row measured in the web view.
+        // Scroll before waiting for the restored output, away from capture.
         terminalPanel().scrollIntoView({ block: "start" });
         await shellOutput("ADE18-CLAUDE-alpha-1");
         command(await shellInput(), "prove");
@@ -1091,11 +1090,11 @@
     const shell = select.value;
     await check("start Claude from the project terminal controls", async () => {
       await press("Запустить Claude", terminalPanel());
+      terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-1");
       command(await shellInput(), "remember");
       await shellOutput("ADE18-REMEMBERED");
     });
-    terminalPanel().scrollIntoView({ block: "start" });
     await check("Claude output paints after launch", () =>
       agentShot("agent-1440", "ADE18-CLAUDE-alpha-1"),
     );
@@ -1233,9 +1232,9 @@
           "Сеанс завершён",
       );
       await press("Запустить снова", terminalPanel());
+      terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-2");
     });
-    terminalPanel().scrollIntoView({ block: "start" });
     await check("Claude output paints after restart", () =>
       agentShot("agent-restarted-390", "ADE18-CLAUDE-alpha-2"),
     );
