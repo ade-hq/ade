@@ -2,15 +2,67 @@ import { render } from "@solidjs/web";
 import { App } from "../App";
 import { createCoreOverviewSource } from "../data/core-overview";
 import { createCoreSource } from "../data/core-source";
+import { refusesToken } from "../data/lan";
 import { ProjectsSourceContext } from "../data/projects-source";
-import type { CoreClient } from "../ipc/client";
+import type { HandoffCarrier } from "../ipc/carriers";
+import { CoreClient } from "../ipc/client";
+import { irohCarrier, type RemoteCore } from "../ipc/iroh";
+import type { Wire } from "../ipc/wire.generated";
 import { OverviewSourceContext } from "../overview/overview-source";
+import { buildPath, PhoneBuildError } from "./loader";
+import { remoteSession } from "./pairing";
 import "../styles.css";
+
+type PhoneSession = {
+  carrier: HandoffCarrier;
+  welcome: Wire["welcome"];
+  core: RemoteCore;
+  key: Uint8Array;
+  revoked(): void;
+};
 
 export function mountPhoneApp(
   root: HTMLElement,
-  connect: () => Promise<CoreClient>,
+  { carrier, welcome, core, key, revoked }: PhoneSession,
 ) {
+  const expected = buildPath(welcome.core.build);
+  let initial: CoreClient | undefined = CoreClient.adopt(carrier, welcome);
+  let active: CoreClient | undefined;
+  let disposed = false;
+
+  async function connect(): Promise<CoreClient> {
+    const opened = initial;
+    initial = undefined;
+    try {
+      const client = opened ?? (await remoteSession(irohCarrier(core, key)));
+      if (disposed) {
+        client.close();
+        throw new Error("ADE connection replaced");
+      }
+      if (!opened) {
+        try {
+          if (buildPath(client.welcome.core.build) !== expected)
+            throw new PhoneBuildError();
+        } catch (problem) {
+          client.close();
+          location.reload();
+          throw problem;
+        }
+      }
+      active = client;
+      client.onClose((problem) => {
+        if (refusesToken(problem))
+          queueMicrotask(() => {
+            if (active === client && !disposed) revoked();
+          });
+      });
+      return client;
+    } catch (problem) {
+      if (!disposed && refusesToken(problem)) revoked();
+      throw problem;
+    }
+  }
+
   const source = createCoreSource({
     connect,
     listRepositories: () => Promise.resolve([]),
@@ -28,9 +80,11 @@ export function mountPhoneApp(
   source.start();
   return {
     resume() {
+      active?.close();
       source.core.retry();
     },
     dispose() {
+      disposed = true;
       source.stop();
       dispose();
     },

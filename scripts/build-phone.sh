@@ -41,10 +41,6 @@ fetch_tool "https://github.com/WebAssembly/binaryen/releases/download/version_$b
   0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3babcc "binaryen-version_$binaryen/bin/wasm-opt" "$opt"
 
 target=wasm32-unknown-unknown
-if [[ -z ${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:-} ]] &&
-   ! compgen -G "$(rustc --print target-libdir --target "$target")/libstd-*.rlib" >/dev/null; then
-  rustup target add "$target"
-fi
 cargo build --locked -p ade-phone --target "$target" --profile phone-wasm
 
 node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --mode phone-loader \

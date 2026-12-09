@@ -15,6 +15,10 @@ export interface Carrier {
   close(): void;
 }
 
+export interface HandoffCarrier extends Carrier {
+  handoff(handlers: CarrierHandlers): void;
+}
+
 export function webSocketCarrier(url: string | URL): Carrier {
   const subprotocol = "ade-core.1";
   let socket: WebSocket | undefined;

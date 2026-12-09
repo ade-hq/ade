@@ -63,7 +63,11 @@ test("pairs a phone and loads the same UI after reconnect", async ({
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect.poll(() => sockets.length).toBeGreaterThan(beforeResume);
-  await expect(project).toBeVisible();
+  await expect(
+    page.getByText("Relay projects after resync", { exact: true }).first(),
+    "An expired cursor must recover with a fresh snapshot",
+  ).toBeVisible({ timeout: 8_000 });
+  expect(sockets.length).toBe(beforeResume + 1);
   expect(sockets.length).toBeGreaterThan(0);
   for (const socket of sockets) {
     expect(socket.host).toBe(new URL(fixture.relay).host);

@@ -11,7 +11,7 @@ const [binary, project] = process.argv.slice(2);
 if (!binary || (project !== "chromium" && project !== "webkit"))
   throw new Error("Usage: run.mjs <native endpoint binary> <chromium|webkit>");
 
-const site = resolve(".tmp/phone-site");
+const site = resolve(process.env.ADE_PHONE_TEST_SITE ?? ".tmp/phone-site");
 const input = ".tmp/phone-e2e.json";
 const secret = randomBytes(24).toString("base64url");
 const build = "0.1.0-43+abcdef123456";

@@ -1,12 +1,12 @@
 import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { guessDeviceName, refusesToken } from "../data/lan";
-import { CoreBye, CoreClient, CoreError } from "../ipc/client";
-import type { RemoteCore } from "../ipc/iroh";
+import { CoreBye, CoreError } from "../ipc/client";
+import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import { applyTheme } from "../shell/themes";
 import { strings } from "../strings";
 import { PhonePairingPage, type PhonePhase } from "./PairingPage";
-import { buildPath, loadPhoneApp, PhoneBuildError } from "./loader";
+import { loadPhoneApp, PhoneBuildError } from "./loader";
 import {
   pairPhone,
   parseLink,
@@ -20,12 +20,14 @@ import {
 } from "./pairing";
 import "../styles.css";
 
-const fragment = takeFragment();
-const root = document.getElementById("app");
-if (!root) throw new Error("Missing application root");
+function bootstrap() {
+  const fragment = takeFragment();
+  const root = document.getElementById("app");
+  if (!root) throw new Error("Missing application root");
 
-applyTheme();
-start(root, fragment);
+  applyTheme();
+  start(root, fragment);
+}
 
 function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   const [phase, setPhase] = createSignal<PhonePhase>("prompt");
@@ -33,17 +35,12 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   const [known, setKnown] = createSignal(readCore()?.core ?? null);
   let unmount: (() => void) | undefined;
   let resumeApp: (() => void) | undefined;
-  let active: CoreClient | undefined;
-  let generation = 0;
   let busy = false;
 
   function teardown() {
-    generation++;
     resumeApp = undefined;
     unmount?.();
     unmount = undefined;
-    active?.close();
-    active = undefined;
   }
 
   function showPairing() {
@@ -84,54 +81,25 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     setError(message);
   }
 
-  async function connect(core: RemoteCore, key: Uint8Array, expected?: string) {
-    const opening = generation;
-    try {
-      const client = await remoteSession(core, key);
-      if (opening !== generation) {
-        client.close();
-        throw new Error("ADE connection replaced");
-      }
-      if (expected) {
-        try {
-          if (buildPath(client.welcome.core.build) !== expected)
-            throw new PhoneBuildError();
-        } catch (problem) {
-          client.close();
-          location.reload();
-          throw problem;
-        }
-      }
-      active = client;
-      client.onClose((problem) => {
-        if (refusesToken(problem))
-          queueMicrotask(() => {
-            if (active === client && resumeApp) revoked(core);
-          });
-      });
-      return client;
-    } catch (problem) {
-      if (refusesToken(problem) && opening === generation && resumeApp)
-        revoked(core);
-      throw problem;
-    }
-  }
-
   async function openApp(core: RemoteCore, key: Uint8Array) {
-    const client = await connect(core, key);
+    const carrier = irohCarrier(core, key);
+    const client = await remoteSession(carrier);
+    let failure: Error | undefined;
+    const stopWatching = client.onClose((problem) => {
+      failure = problem;
+    });
     let removeStyle: (() => void) | undefined;
     try {
-      const build = client.welcome.core.build;
-      const path = buildPath(build);
-      const version = await loadPhoneApp(build);
+      const version = await loadPhoneApp(client.welcome.core.build);
       removeStyle = version.removeStyle;
+      if (failure) throw failure;
       unmount?.();
-      let initial: CoreClient | undefined = client;
-      const app = version.mount(root, async () => {
-        if (!initial) return connect(core, key, path);
-        const opened = initial;
-        initial = undefined;
-        return opened;
+      const app = version.mount(root, {
+        carrier,
+        welcome: client.welcome,
+        core,
+        key,
+        revoked: () => revoked(core),
       });
       resumeApp = app.resume;
       unmount = () => {
@@ -142,6 +110,8 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
       client.close();
       removeStyle?.();
       throw problem;
+    } finally {
+      stopWatching();
     }
   }
 
@@ -246,6 +216,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   }
   if (fragment) accept(fragment.link);
   else retry();
+  fragment = null;
 
   window.addEventListener("hashchange", () => {
     const next = takeFragment();
@@ -259,11 +230,9 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     }
     if (!hidden) return;
     hidden = false;
-    if (resumeApp) {
-      active?.close();
-      resumeApp();
-    } else if (phase() === "offline") {
-      retry();
-    }
+    if (resumeApp) resumeApp();
+    else if (phase() === "offline") retry();
   });
 }
+
+bootstrap();

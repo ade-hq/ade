@@ -1,4 +1,4 @@
-import type { Carrier, CarrierHandlers } from "./carriers";
+import type { CarrierHandlers, HandoffCarrier } from "./carriers";
 import { PREFACE_LIMIT, utf8 } from "./wire";
 
 type PhoneStream = {
@@ -37,33 +37,33 @@ function loadWasm(): Promise<PhoneWasm> {
 export type RemoteCore = { endpoint: string; relay: string };
 
 /** Local IPC framing (core-ipc 2.2) over one ordered QUIC stream. */
-export function irohCarrier(core: RemoteCore, key: Uint8Array): Carrier {
+export function irohCarrier(core: RemoteCore, key: Uint8Array): HandoffCarrier {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let endpoint: PhoneEndpoint | undefined;
   let stream: PhoneStream | undefined;
+  let handlers: CarrierHandlers | undefined;
   let closed = false;
   let frameLimit = PREFACE_LIMIT + 1;
 
-  async function receive(connection: PhoneStream, handlers: CarrierHandlers) {
+  async function receive(connection: PhoneStream) {
     try {
       while (!closed) {
         const frame = await connection.receive_frame(frameLimit);
-        if (closed) return;
+        if (!handlers) return;
         const payload = frame.subarray(1);
         if (frame[0] === 0) handlers.frame(decoder.decode(payload));
         else if (frame[0] === 1) handlers.frame(payload);
         else throw new Error("Invalid ADE frame type");
       }
     } catch (error) {
-      if (!closed)
-        handlers.closed(
-          error instanceof Error ? error : new Error("ADE stream closed"),
-        );
+      handlers?.closed(
+        error instanceof Error ? error : new Error("ADE stream closed"),
+      );
     }
   }
 
   return {
-    async open(handlers) {
+    async open(receiver) {
       const module = await loadWasm();
       if (closed) return;
       const bound = await module.PhoneEndpoint.bind(core.relay, key);
@@ -78,7 +78,12 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): Carrier {
         return;
       }
       stream = connection;
-      void receive(connection, handlers);
+      handlers = receiver;
+      void receive(connection);
+    },
+    handoff(receiver) {
+      if (!stream || closed) throw new Error("ADE stream is closed");
+      handlers = receiver;
     },
     async send(text) {
       if (!stream || closed) throw new Error("ADE stream is closed");
@@ -95,6 +100,7 @@ export function irohCarrier(core: RemoteCore, key: Uint8Array): Carrier {
     close() {
       if (closed) return;
       closed = true;
+      handlers = undefined;
       stream?.close();
       endpoint?.close();
       stream = undefined;

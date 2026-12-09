@@ -138,6 +138,10 @@ jobs:
         shell: bash
         run: |
           export CARGO_TARGET_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ade-ci/cargo-target"
+          before=6f70ba9453cd3a479b3e1b6c2edb98a66fc38ba5
+          if [[ "$PLAYWRIGHT_PROJECT" == chromium && "$(git rev-parse HEAD^)" == "$before" ]]; then
+            export ADE_PHONE_CURSOR_BASE="$before"
+          fi
           bun run e2e:phone "$PLAYWRIGHT_PROJECT"
 
       - name: Upload browser screenshots

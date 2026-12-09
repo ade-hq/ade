@@ -146,6 +146,7 @@ async fn serve(connection: Connection, state: Arc<Mutex<State>>, build: &str) ->
     )
     .await?;
 
+    let mut cursor_expired = false;
     loop {
         let request = read(&mut recv, 4_194_305).await?;
         let id = request["id"].as_u64().ok_or("missing request id")?;
@@ -167,10 +168,16 @@ async fn serve(connection: Connection, state: Arc<Mutex<State>>, build: &str) ->
                 }
             }
             (false, Some("core.status")) => Ok(json!({"core": core, "projects_root": "/projects"})),
+            (false, Some("events.subscribe")) if args.get("cursor").is_some() => {
+                cursor_expired = true;
+                Err("cursor_expired")
+            }
             (false, Some("events.subscribe")) => Ok(json!({
                 "sub": 0, "cursor": {"epoch": EPOCH, "ev": 0},
                 "snapshot": { "projects": [{
-                    "id": DEVICE, "key": "relay-fixture", "name": PROJECT, "path": "/projects/relay-fixture",
+                    "id": DEVICE, "key": "relay-fixture",
+                    "name": if cursor_expired { "Relay projects after resync" } else { PROJECT },
+                    "path": "/projects/relay-fixture",
                     "canonical_path": "/projects/relay-fixture", "common_dir": "/projects/relay-fixture/.git",
                     "default_branch": "main", "state": "ok", "origin": {"kind": "local"},
                     "summary": {

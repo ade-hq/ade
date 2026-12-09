@@ -1,4 +1,4 @@
-import type { Carrier, Incoming } from "./carriers";
+import type { Carrier, HandoffCarrier, Incoming } from "./carriers";
 import {
   decodeDataFrame,
   decodeServerFrame,
@@ -108,7 +108,19 @@ export class CoreClient {
   private readonly data = new Set<Listener<DataFrame>>();
   private readonly responses = new Set<Listener<number>>();
   private readonly closures = new Set<Listener<Error>>();
+  private readonly handlers = {
+    frame: (message: Incoming) => this.receive(message),
+    closed: (error: Error) => this.fail(error),
+  };
   private constructor(private readonly carrier: Carrier) {}
+
+  /** Take over an open carrier after a welcome and before any requests. */
+  static adopt(carrier: HandoffCarrier, welcome: Wire["welcome"]): CoreClient {
+    const client = new CoreClient(carrier);
+    client.negotiated = welcome;
+    carrier.handoff(client.handlers);
+    return client;
+  }
 
   static async connect(
     carrier: Carrier,
@@ -129,10 +141,7 @@ export class CoreClient {
       15_000,
     );
     void carrier
-      .open({
-        frame: (message) => client.receive(message),
-        closed: (error) => client.fail(error),
-      })
+      .open(client.handlers)
       .then(() => client.send(hello))
       .catch((error: unknown) => client.fail(asError(error)));
     try {
