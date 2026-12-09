@@ -62,6 +62,25 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   );
   await page.screenshot({ path: info.outputPath("terminal-phone.png") });
 
+  await test.step("A notification link opens the named terminal without pairing again", async () => {
+    const active = terminals.getByRole("combobox", { name: "Active terminal" });
+    const link = new URL(page.url());
+    const first = await active.inputValue();
+    const offer = new URLSearchParams(new URL(fixture.offer).hash.slice(1));
+    offer.delete("c");
+
+    // A reload would normally choose the first running terminal.
+    await terminals.getByRole("button", { name: "New terminal" }).click();
+    await expect(active.locator("option")).toHaveCount(2);
+    await expect(active).not.toHaveValue(first);
+    const terminal = await active.inputValue();
+
+    link.searchParams.set("terminal", terminal);
+    link.hash = offer.toString();
+    await page.goto(link.href);
+    await expect(active).toHaveValue(terminal, { timeout: 20_000 });
+  });
+
   const revoked = await request.post("/_phone-e2e/revoke");
   expect(revoked.ok()).toBe(true);
   await expect(page.getByRole("alert")).toContainText(

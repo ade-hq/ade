@@ -195,6 +195,15 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     if (link.secret !== null) {
       void attempt(link.core, { secret: link.secret });
     } else {
+      const saved = readCore();
+      if (
+        saved?.paired &&
+        saved.core.endpoint === link.core.endpoint &&
+        saved.core.relay === link.core.relay
+      ) {
+        void attempt(link.core);
+        return;
+      }
       try {
         saveCore(link.core, false);
       } catch {

@@ -277,6 +277,7 @@ impl Remote {
         let mut url = Url::parse(&self.settings.app_origin).ok()?;
         url.query_pairs_mut()
             .append_pair("project", project)
+            .append_pair("tab", "worktree")
             .append_pair("terminal", terminal);
         url.set_fragment(Some(&format!(
             "v=1&n={}&r={}",
