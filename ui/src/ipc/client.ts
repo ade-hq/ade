@@ -7,7 +7,6 @@ import {
   type Args,
   type ClientFrame,
   type DataFrame,
-  type Hello,
   type Mutation,
   type Operation,
   type RequestOperation,
@@ -124,12 +123,12 @@ export class CoreClient {
 
   static async connect(
     carrier: Carrier,
-    auth?: Hello["auth"],
+    auth?: Wire["hello"]["auth"],
   ): Promise<CoreClient> {
     const client = new CoreClient(carrier);
     const signal = deferred<Wire["welcome"]>();
     client.handshake = signal;
-    const hello: Hello = {
+    const hello: Wire["hello"] = {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-ui", version: "0.1.0" },

@@ -13,6 +13,8 @@ import { buildPath, PhoneBuildError } from "./loader";
 import { remoteSession } from "./pairing";
 import "../styles.css";
 
+export const phoneMountVersion = 1;
+
 type PhoneSession = {
   carrier: HandoffCarrier;
   welcome: Wire["welcome"];

@@ -1,26 +1,16 @@
 import type { Wire } from "./wire.generated";
 
-// ADE-43 addendum 1, until the generated contract from ADE-43a lands.
-type Operations = Wire["operations"] & {
-  "remote.pair": {
-    args: { name: string } & ({ secret: string } | { code: string });
-    result: { device_id: string };
-    idempotent: false;
-  };
-};
-export type Hello = Omit<Wire["hello"], "auth"> & {
-  auth?:
-    Wire["hello"]["auth"] | { scheme: "remote-pairing" | "remote-session" };
-};
-export type Operation = keyof Operations;
-export type Args<K extends Operation> = Operations[K]["args"];
-export type Result<K extends Operation> = Operations[K]["result"];
+export type Operation = keyof Wire["operations"];
+export type Args<K extends Operation> = Wire["operations"][K]["args"];
+export type Result<K extends Operation> = Wire["operations"][K]["result"];
 export type Mutation = {
-  [K in Operation]: Operations[K]["idempotent"] extends true ? K : never;
+  [K in Operation]: Wire["operations"][K]["idempotent"] extends true
+    ? K
+    : never;
 }[Operation];
 export type RequestOperation = Exclude<Operation, Mutation>;
 export type ClientFrame =
-  | Hello
+  | Wire["hello"]
   | { t: "req"; id: number; op: Operation; args: unknown; op_id?: string }
   | { t: "ntf"; op: "stream.ack"; args: Wire["ack"] };
 

@@ -17,7 +17,7 @@ export function PhonePairingPage(props: {
   pairCode(value: string): void;
   retry(): void;
 }) {
-  const text = () => strings.remote;
+  const text = () => strings.phonePairing;
   const [link, setLink] = createSignal("");
   const [code, setCode] = createSignal("");
   const [scanning, setScanning] = createSignal(false);

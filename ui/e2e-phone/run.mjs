@@ -6,15 +6,21 @@ import { stat, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
+import { startRealCore } from "./core.mjs";
 
-const [binary, project] = process.argv.slice(2);
-if (!binary || (project !== "chromium" && project !== "webkit"))
-  throw new Error("Usage: run.mjs <native endpoint binary> <chromium|webkit>");
+const [fixtureBinary, project, build, coreBinary] = process.argv.slice(2);
+if (
+  !fixtureBinary ||
+  !build ||
+  (project !== "chromium" && project !== "webkit")
+)
+  throw new Error(
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary]",
+  );
 
-const site = resolve(process.env.ADE_PHONE_TEST_SITE ?? ".tmp/phone-site");
+const site = resolve(".tmp/phone-site");
 const input = ".tmp/phone-e2e.json";
 const secret = randomBytes(24).toString("base64url");
-const build = "0.1.0-43+abcdef123456";
 const contentTypes = {
   ".html": "text/html",
   ".css": "text/css",
@@ -23,11 +29,21 @@ const contentTypes = {
   ".woff2": "font/woff2",
 };
 
+let core;
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(
       new URL(request.url, "http://localhost").pathname,
     );
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/revoke" &&
+      core
+    ) {
+      await core.revoke();
+      response.writeHead(204).end();
+      return;
+    }
     const path = resolve(
       site,
       "." + pathname + (pathname === "/" ? "index.html" : ""),
@@ -40,11 +56,16 @@ const server = createServer(async (request, response) => {
       "Content-Type": contentTypes[extname(path)] ?? "application/octet-stream",
     });
     createReadStream(path).pipe(response);
-  } catch {
-    response.writeHead(404).end();
+  } catch (error) {
+    if (request.method === "POST") {
+      console.error(error.message);
+      response.writeHead(500).end();
+    } else {
+      response.writeHead(404).end();
+    }
   }
 });
-const fixture = spawn(binary, {
+const fixture = spawn(fixtureBinary, coreBinary ? ["--relay-only"] : [], {
   stdio: ["ignore", "pipe", "inherit"],
   env: {
     ...process.env,
@@ -58,11 +79,11 @@ try {
   const [line] = await Promise.race([
     once(ready, "line"),
     once(fixture, "exit").then(([code]) => {
-      throw new Error(`Native endpoint exited (${code})`);
+      throw new Error(`Native fixture exited (${code})`);
     }),
     new Promise((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error("Native endpoint did not reach its relay")),
+        () => reject(new Error("Native fixture did not start")),
         20_000,
       );
     }),
@@ -71,11 +92,17 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  await writeFile(
-    input,
-    JSON.stringify({ origin, endpoint, relay, secret, build }),
-    { mode: 0o600 },
-  );
+  if (coreBinary) {
+    core = await startRealCore(coreBinary, origin, relay);
+    if (core.build !== build)
+      throw new Error("Browser build differs from the core's welcome");
+  }
+  const pairing = core
+    ? { offer: core.offer, projectName: core.projectName, realCore: true }
+    : { endpoint, secret };
+  await writeFile(input, JSON.stringify({ origin, relay, build, ...pairing }), {
+    mode: 0o600,
+  });
   const test = spawn(
     "bash",
     ["scripts/browser-e2e.sh", `--project=${project}`],
@@ -95,5 +122,6 @@ try {
   ready.close();
   fixture.kill();
   server.close();
+  await core?.close();
   await rm(input, { force: true });
 }

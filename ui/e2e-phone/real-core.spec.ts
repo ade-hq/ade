@@ -1,0 +1,98 @@
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
+  origin: string;
+  relay: string;
+  offer: string;
+  build: string;
+  projectName: string;
+};
+
+async function openOffer(page: Page) {
+  try {
+    await page.goto(fixture.offer);
+  } catch {
+    throw new Error("The test browser could not open the pairing offer");
+  }
+}
+
+test("pairs with the real core, receives terminal output, and returns to pairing after revoke", async ({
+  page,
+  browser,
+  request,
+}, info) => {
+  const sockets: URL[] = [];
+  page.on("websocket", (socket) => sockets.push(new URL(socket.url())));
+  const buildPath = `/ui/${encodeURIComponent(fixture.build)}/app.js`;
+  const built = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === buildPath && response.ok(),
+  );
+  const project = page
+    .locator("#projects .project-item")
+    .filter({ has: page.getByText(fixture.projectName, { exact: true }) });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openOffer(page);
+  await expect(page).toHaveURL(`${fixture.origin}/`);
+  await built;
+  await expect(project).toBeVisible({ timeout: 20_000 });
+  await page.screenshot({ path: info.outputPath("projects-phone.png") });
+  await page.reload();
+  await expect(project).toBeVisible({ timeout: 20_000 });
+
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("switch", { name: "Terminal screen reader" }).check();
+  await menu.click();
+  await page.getByRole("link", { name: "Projects", exact: true }).click();
+  await project.click();
+  await page.getByRole("tab", { name: "Worktree" }).click();
+  const terminals = page.locator(".project-terminals");
+  await terminals.getByRole("button", { name: "New terminal" }).click();
+  await expect(terminals.getByRole("button", { name: "Detach" })).toBeVisible();
+  await terminals.locator("textarea.xterm-helper-textarea").focus();
+  await page.keyboard.type("printf 'phone-%s\\n' ade43b");
+  await page.keyboard.press("Enter");
+  // The PTY echo contains the format string. Only the output contains phone-ade43b.
+  await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
+    "phone-ade43b",
+  );
+  await page.screenshot({ path: info.outputPath("terminal-phone.png") });
+
+  const revoked = await request.post("/_phone-e2e/revoke");
+  expect(revoked.ok()).toBe(true);
+  await expect(page.getByRole("alert")).toContainText(
+    "This device was disconnected in adehq settings.",
+  );
+  await expect(page.getByLabel("Code from the adehq window")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("revoked-phone.png") });
+  await page.reload();
+  await expect(page.getByLabel("Code from the adehq window")).toBeVisible();
+
+  const fresh = await browser.newContext({ locale: "en-US" });
+  try {
+    const clean = await fresh.newPage();
+    await clean.goto(fixture.origin);
+    await expect(
+      clean.getByRole("heading", { name: "Pair this device" }),
+    ).toBeVisible();
+    await expect(clean.getByLabel("Code from the adehq window")).toHaveCount(0);
+    await openOffer(clean);
+    await expect(clean.getByRole("alert")).toContainText(
+      "This link has expired or was already used.",
+    );
+    await expect(clean).toHaveURL(`${fixture.origin}/`);
+  } finally {
+    await fresh.close();
+  }
+
+  expect(sockets.length).toBeGreaterThan(0);
+  for (const socket of sockets) {
+    expect(socket.host).toBe(new URL(fixture.relay).host);
+    expect(socket.search).toBe("");
+    expect(socket.hash).toBe("");
+  }
+});

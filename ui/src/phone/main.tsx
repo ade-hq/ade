@@ -46,7 +46,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   function showPairing() {
     teardown();
     document.documentElement.lang = strings.locale.split("-")[0] ?? "en";
-    document.title = strings.documentTitle(strings.remote.title);
+    document.title = strings.documentTitle(strings.phonePairing.title);
     unmount = render(
       () => (
         <PhonePairingPage
@@ -74,7 +74,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
     try {
       saveCore(core, false);
     } catch {
-      message = strings.remote.storage;
+      message = strings.phonePairing.storage;
     }
     showPairing();
     setPhase("prompt");
@@ -142,7 +142,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
       setKnown(core);
       await openApp(core, key);
     } catch (problem) {
-      const remote = strings.remote;
+      const remote = strings.phonePairing;
       const lan = strings.lan.pairing;
       if (problem instanceof PhoneStorageError) {
         setPhase("prompt");
@@ -184,7 +184,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   function accept(link: PairingLink | null) {
     if (!isSecureContext || busy) return;
     if (!link) {
-      if (!resumeApp) setError(strings.remote.invalidLink);
+      if (!resumeApp) setError(strings.phonePairing.invalidLink);
       return;
     }
 
@@ -198,7 +198,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
       try {
         saveCore(link.core, false);
       } catch {
-        setError(strings.remote.storage);
+        setError(strings.phonePairing.storage);
       }
     }
   }
@@ -211,7 +211,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   showPairing();
   if (!isSecureContext) {
     setPhase("insecure");
-    setError(strings.remote.insecure);
+    setError(strings.phonePairing.insecure);
     return;
   }
   if (fragment) accept(fragment.link);

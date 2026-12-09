@@ -32,6 +32,10 @@ async fn main() -> Result<()> {
     let relay = Server::spawn(config).await?;
     let address = relay.http_addr().ok_or("Local relay has no address")?;
     let url = format!("http://{address}").parse::<iroh::RelayUrl>()?;
+    if std::env::args().nth(1).as_deref() == Some("--relay-only") {
+        println!("{}", json!({ "relay": url.to_string() }));
+        return std::future::pending().await;
+    }
     let endpoint = Endpoint::builder(Minimal)
         .relay_mode(RelayMode::Custom(url.clone().into()))
         .alpns(vec![ALPN.to_vec()])

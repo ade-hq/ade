@@ -3,11 +3,15 @@ import { defineConfig } from "@playwright/test";
 
 const config = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;
+  realCore?: boolean;
 };
 
 export default defineConfig({
   testDir: "./e2e-phone",
-  outputDir: "../artifacts/phone/browser",
+  testMatch: config.realCore ? "real-core.spec.ts" : "connection.spec.ts",
+  outputDir: config.realCore
+    ? "../artifacts/phone/real-core"
+    : "../artifacts/phone/browser",
   forbidOnly: true,
   workers: 1,
   timeout: 45_000,

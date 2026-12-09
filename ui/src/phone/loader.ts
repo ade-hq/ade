@@ -30,7 +30,11 @@ export async function loadPhoneApp(build: string | undefined) {
       ]),
       deadline,
     ]);
-    if (typeof module.mountPhoneApp !== "function") throw new PhoneBuildError();
+    if (
+      module.phoneMountVersion !== 1 ||
+      typeof module.mountPhoneApp !== "function"
+    )
+      throw new PhoneBuildError();
     return { mount: module.mountPhoneApp, removeStyle: () => css.remove() };
   } catch {
     css.remove();
