@@ -12,6 +12,15 @@ use crate::types::{Environment, ExitStatus};
 /// How long `Shells::base_environment` may block (5.1).
 pub const BASE_ENVIRONMENT_BOUND: Duration = Duration::from_secs(10);
 
+/// Quote an argument in an agent hook's shell command.
+pub fn quote_hook_argument(value: &str) -> String {
+    if cfg!(windows) {
+        format!("\"{value}\"")
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 pub trait Shells: Send + Sync {
     fn default_shell(&self) -> Result<ShellInfo, PlatformError>;
     fn available(&self) -> Result<Vec<ShellInfo>, PlatformError>;

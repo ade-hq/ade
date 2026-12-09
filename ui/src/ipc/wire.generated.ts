@@ -37,6 +37,26 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "notifications.status": {
+      args: Record<string, never>;
+      result: Session_notification_status;
+      idempotent: false;
+    };
+    "notifications.configure": {
+      args: Session_notification_channels;
+      result: Session_notification_status;
+      idempotent: false;
+    };
+    "notifications.connect_telegram": {
+      args: Record<string, never>;
+      result: Session_notification_status;
+      idempotent: false;
+    };
+    "notifications.disconnect_telegram": {
+      args: Record<string, never>;
+      result: Session_notification_status;
+      idempotent: false;
+    };
     "project.ci": {
       args: {
         project_id: Common_Uuid7;
@@ -360,6 +380,31 @@ export type Common_Operation = {
 } & unknown &
   unknown &
   unknown;
+
+export type Session_notification_status = {
+  channels: Session_notification_channels;
+  telegram_connected: boolean;
+  pairing:
+    | {
+        state: "idle";
+      }
+    | {
+        state: "connecting";
+      }
+    | {
+        state: "waiting";
+        link: string;
+      }
+    | {
+        state: "failed";
+        reason: "unavailable" | "rejected" | "expired";
+      };
+};
+
+export type Session_notification_channels = {
+  desktop: boolean;
+  telegram: boolean;
+};
 
 export type Projects_ci_run = {
   number: number;

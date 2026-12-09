@@ -270,6 +270,22 @@ impl Remote {
         }
     }
 
+    /// A paired browser can open this terminal using its existing phone key.
+    pub(crate) fn terminal_link(&self, terminal: &str, project: &str) -> Option<String> {
+        let inner = self.lock();
+        let key = inner.key.as_ref()?;
+        let mut url = Url::parse(&self.settings.app_origin).ok()?;
+        url.query_pairs_mut()
+            .append_pair("project", project)
+            .append_pair("terminal", terminal);
+        url.set_fragment(Some(&format!(
+            "v=1&n={}&r={}",
+            key.public(),
+            encode(&self.settings.relay_origin)
+        )));
+        Some(url.into())
+    }
+
     /// A new offer for the window to show; it replaces any offer in force and starts the endpoint
     /// when it is off.
     pub(crate) fn pairing_offer(&self, service: &Arc<Service>) -> Result<Offer, Error<ErrorCode>> {

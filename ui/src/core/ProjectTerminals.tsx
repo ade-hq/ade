@@ -34,7 +34,12 @@ export function createProjectTerminals(
   projectId: () => string,
 ) {
   const source = useContext(ProjectsSourceContext);
-  const [chosen, setChosen] = createSignal<string>();
+  const route = new URLSearchParams(location.search);
+  const [chosen, setChosen] = createSignal(
+    route.get("project") === projectId()
+      ? (route.get("terminal") ?? undefined)
+      : undefined,
+  );
   const [chosenWorktree, setWorktree] = createSignal("");
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing"

@@ -830,6 +830,39 @@ Either credential pairs one device and ends the whole offer. The offer lives in 
 
 **`remote.pair`** `{secret | code, name}`, called by a `remote-pairing` connection with exactly one of `secret` and `code` and a name of 1 to 64 characters (trimmed), returns `{device_id}` and stores the connection's endpoint id as a remote device. An endpoint id already paired keeps its device id and takes the new name. The secret is compared in constant time. A wrong secret spends nothing, since 128 random bits are not guessed; a wrong code spends one attempt, and the fifth ends the code but not the link. An expired offer ends at once. Errors: `pairing_code_invalid` with `reason` `none`, `expired` or `wrong` (with `attempts_left` for a code); `internal` when `remote.json` cannot be written, and then the offer is spent and nothing is stored. The phone then closes the connection and connects again with `remote-session`.
 
+### 4.9 Agent notifications (`session.schema.json`)
+
+The owner at the machine can read `notifications.status` and set the two
+switches with `notifications.configure`. Both channels start off. For each
+live agent generation, the core delivers a waiting notice once until the
+agent resumes activity, and a limit notice once when it records a limit.
+Five minutes without terminal output or input can open a waiting episode.
+A notice contains the project, agent, reason, and a terminal link when a
+remote endpoint is configured. The link uses the existing phone session
+and carries no pairing credential.
+
+On Linux the desktop channel uses the session bus. Telegram setup is an
+owner-only operation. `notifications.connect_telegram` starts a pairing
+attempt and `notifications.status` supplies its state and one-time Start
+link when ready. A matching private-chat Start spends the code, which
+expires after five minutes. `notifications.disconnect_telegram` clears
+the destination. Turning the switch off stops delivery and cancels any
+pending pairing while keeping an existing binding. The switches and
+binding are kept in the private core state directory.
+
+Provisioned installs use a dedicated bot. The core reads its token through
+the platform secret store at account `notifications:telegram`. The core
+sends only the notification text and link to Telegram.
+
+For general availability, use one adehq-managed Telegram bot behind a
+separate service on adehq.dev. Each user opens the link ADE shows and
+presses Start. The service owns the shared token and binds the chat to the
+authenticated install after validating its expiring code. In the
+per-user-bot model, Telegram would also require each user to approve bot
+creation. The shared service will need its own authorization and
+notification data handling. It is separate from the encrypted relay
+and from this provisioned-install implementation.
+
 ## 5. Terminal streams
 
 ### 5.1 Output path: sink, ring, emulator, marks

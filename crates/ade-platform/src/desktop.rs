@@ -16,3 +16,61 @@ pub fn interface_locale() -> Option<String> {
         None
     }
 }
+
+/// Show an owner notification via the running desktop session.
+#[cfg(target_os = "linux")]
+pub async fn desktop_notification(title: &str, body: &str, link: Option<&str>) -> bool {
+    use std::{collections::HashMap, time::Duration};
+
+    use zbus::Variant;
+
+    fn escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        let bus = zbus::Connection::session().await?;
+        let proxy = zbus::Proxy::new(
+            &bus,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )
+        .await?;
+        let capabilities: Vec<String> = proxy.call("GetCapabilities", &()).await?;
+        let has = |name| capabilities.iter().any(|item| item == name);
+        let mut body = if has("body-markup") {
+            escape(body)
+        } else {
+            body.into()
+        };
+        if let Some(link) = link {
+            body.push('\n');
+            if has("body-markup") && has("body-hyperlinks") {
+                body.push_str(&format!("<a href=\"{}\">Open terminal</a>", escape(link)));
+            } else if has("body-markup") {
+                body.push_str(&escape(link));
+            } else {
+                body.push_str(link);
+            }
+        }
+        let actions: Vec<&str> = Vec::new();
+        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        proxy
+            .call::<_, _, u32>(
+                "Notify",
+                &("adehq", 0_u32, "", title, body, actions, hints, -1_i32),
+            )
+            .await
+    })
+    .await;
+    result.is_ok_and(|result| result.is_ok())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn desktop_notification(_title: &str, _body: &str, _link: Option<&str>) -> bool {
+    false
+}

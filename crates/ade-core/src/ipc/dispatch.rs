@@ -62,6 +62,8 @@ impl Call {
                 | Request::ProjectRemove(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
+                | Request::NotificationsConfigure(_)
+                | Request::NotificationsDisconnectTelegram(_)
                 | Request::TerminalClose(_))
         )
     }
@@ -360,6 +362,16 @@ impl Service {
                         .map(Execution::Input);
                 }
                 Request::LanStatus(_) => object(self.lan.status()),
+                Request::NotificationsStatus(_) => object(self.notifications.status()),
+                Request::NotificationsConfigure(call) => {
+                    object(self.notifications.configure(self, call.args)?)
+                }
+                Request::NotificationsConnectTelegram(_) => {
+                    object(self.notifications.connect(self)?)
+                }
+                Request::NotificationsDisconnectTelegram(_) => {
+                    object(self.notifications.disconnect(self)?)
+                }
                 Request::LanConfigure(call) => object(self.lan.configure(self, call.args)?),
                 Request::LanPairingCode(_) => object(self.lan.pairing_code()?),
                 Request::DeviceList(_) => object(self.lan.devices()),

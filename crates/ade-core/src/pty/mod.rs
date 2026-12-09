@@ -69,6 +69,7 @@ struct Running {
     writer: Arc<Writer>,
     tree: Arc<dyn ProcessTree>,
     resize: Mutex<()>,
+    agent: Option<crate::notifications::Agent>,
 }
 
 impl Session {
@@ -322,7 +323,11 @@ impl Manager {
             .ok_or_else(|| invalid("/data"))?;
         let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
         let _pass = enter(fence, principal)?;
-        process.writer.input(data)
+        let completion = process.writer.input(data)?;
+        if let Some(agent) = &process.agent {
+            agent.input();
+        }
+        Ok(completion)
     }
 
     pub(crate) fn resize(

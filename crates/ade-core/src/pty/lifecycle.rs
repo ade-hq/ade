@@ -273,6 +273,18 @@ impl Manager {
         if let Some(id) = &row.worktree_id {
             spec.env.set("ADE_WORKTREE_ID", id);
         }
+        let project_name = row.project_id.as_ref().and_then(|id| {
+            store
+                .lock()
+                .expect("store poisoned")
+                .project(id)
+                .ok()
+                .flatten()
+                .map(|project| project.name)
+        });
+        let agent = project_name.and_then(|project| {
+            crate::notifications::Agent::launch(service, &row, project, &mut spec, seq)
+        });
 
         let child =
             match service
@@ -333,6 +345,7 @@ impl Manager {
                 service.platform.trace.clone(),
             ),
             resize: Mutex::new(()),
+            agent,
         });
         row.state = State::Running;
         row.updated_at = now();
@@ -650,6 +663,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     && let Ok(Some(status)) = process.tree.try_wait()
                 {
                     exit = Some((time + EXIT_DRAIN, status));
+                }
+                if exit.is_none()
+                    && !session.ring.is_closed()
+                    && let Some(agent) = &process.agent
+                {
+                    agent.observe(&service, session.ring.head(), time);
                 }
                 if process.writer.unsettled()
                     || exit

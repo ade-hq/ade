@@ -145,7 +145,7 @@ pub(crate) fn load_remote(path: &Path) -> Result<RemoteFile, Unreadable> {
     Ok(file)
 }
 
-fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Unreadable> {
+pub(crate) fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Unreadable> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -174,7 +174,11 @@ pub(crate) fn save_remote(
     save_json(paths, path, file)
 }
 
-fn save_json(paths: &dyn Paths, path: &Path, file: &impl Serialize) -> Result<(), SaveFailed> {
+pub(crate) fn save_json(
+    paths: &dyn Paths,
+    path: &Path,
+    file: &impl Serialize,
+) -> Result<(), SaveFailed> {
     let mut body = serde_json::to_vec_pretty(file).map_err(|_| SaveFailed)?;
     body.push(b'\n');
     write_private(paths, path, &body)

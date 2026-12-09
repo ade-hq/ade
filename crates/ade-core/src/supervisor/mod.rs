@@ -132,6 +132,7 @@ pub(crate) struct Service {
     pub(crate) pty: Manager,
     pub(crate) lan: crate::lan::Lan,
     pub(crate) remote: crate::remote::Remote,
+    pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -188,6 +189,7 @@ impl Service {
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
         let remote = crate::remote::Remote::open(&platform.paths.dirs().state);
+        let notifications = crate::notifications::Notifications::open(&platform.paths.dirs().state);
         Ok(Self {
             platform,
             decoder,
@@ -203,6 +205,7 @@ impl Service {
             pty,
             lan,
             remote,
+            notifications,
             unit_kind,
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),

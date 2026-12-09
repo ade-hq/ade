@@ -1,19 +1,44 @@
-//! Owner notifications follow recorded agent state.
+//! Owner notifications follow recorded state for a live agent generation.
 
+mod agent;
+mod telegram;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use ade_platform::{Interaction, Platform, SecretKey, SecretValue};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+use crate::{
+    ipc::{error, internal},
+    lan::records,
+    supervisor::Service,
+    wire::common::{Error, ErrorCode},
+};
+
+pub(crate) use agent::Agent;
+pub use agent::hook_main;
+
+const TOKEN_ACCOUNT: &str = "notifications:telegram";
+const PAIR_LIFETIME: Duration = Duration::from_secs(300);
+const PAIR_POLL: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy)]
 enum Signal {
     Active,
     Ready,
     Approval,
     Quiet,
+    Output,
     Limit,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
     Input,
@@ -22,21 +47,19 @@ enum Reason {
     Limit,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Channel {
     Desktop,
     Telegram,
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy)]
-struct Channels {
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Channels {
     desktop: bool,
     telegram: bool,
 }
 
-#[cfg(test)]
 impl Channels {
     fn deliver(self, reason: Reason, mut send: impl FnMut(Channel, Reason)) {
         if self.desktop {
@@ -48,22 +71,361 @@ impl Channels {
     }
 }
 
-#[cfg(test)]
 #[derive(Default)]
 struct Episode {
     state: Option<Reason>,
 }
 
-#[cfg(test)]
 impl Episode {
     fn record(&mut self, signal: Signal) -> Option<Reason> {
-        self.state = match signal {
+        let previous = self.state;
+        let next = match signal {
             Signal::Active => None,
-            Signal::Ready => Some(Reason::Input),
-            Signal::Approval => Some(Reason::Approval),
-            Signal::Quiet => Some(Reason::NoOutput),
+            Signal::Output if previous == Some(Reason::NoOutput) => None,
             Signal::Limit => Some(Reason::Limit),
+            Signal::Ready if previous.is_none() => Some(Reason::Input),
+            Signal::Approval if previous.is_none() => Some(Reason::Approval),
+            Signal::Quiet if previous.is_none() => Some(Reason::NoOutput),
+            _ => previous,
         };
-        None
+        self.state = next;
+        if next == previous { None } else { next }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Binding {
+    chat: i64,
+    bot: i64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    channels: Channels,
+    binding: Option<Binding>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Pairing {
+    Idle,
+    Connecting,
+    Waiting { link: String },
+    Failed { reason: telegram::Failure },
+}
+
+#[derive(Serialize)]
+pub(crate) struct Status {
+    channels: Channels,
+    telegram_connected: bool,
+    pairing: Pairing,
+}
+
+struct Inner {
+    settings: Settings,
+    pairing: Pairing,
+    attempt: u64,
+}
+
+pub(crate) struct Notifications {
+    path: PathBuf,
+    inner: Mutex<Inner>,
+    desktop_deliveries: Arc<Semaphore>,
+    telegram_deliveries: Arc<Semaphore>,
+}
+
+type Result<T> = std::result::Result<T, Error<ErrorCode>>;
+
+impl Notifications {
+    pub(crate) fn open(directory: &Path) -> Self {
+        let path = directory.join("notifications.json");
+        let settings = records::read(&path).ok().flatten().unwrap_or_default();
+        Self {
+            path,
+            inner: Mutex::new(Inner {
+                settings,
+                pairing: Pairing::Idle,
+                attempt: 0,
+            }),
+            desktop_deliveries: Arc::new(Semaphore::new(16)),
+            telegram_deliveries: Arc::new(Semaphore::new(16)),
+        }
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        self.inner.lock().expect("notifications poisoned").status()
+    }
+
+    pub(crate) fn configure(&self, service: &Service, channels: Channels) -> Result<Status> {
+        let mut inner = self.inner.lock().expect("notifications poisoned");
+        let mut settings = inner.settings.clone();
+        settings.channels = channels;
+        self.save(&service.platform, &settings)?;
+        inner.settings = settings;
+        if !channels.telegram {
+            inner.cancel_pairing();
+        }
+        Ok(inner.status())
+    }
+
+    pub(crate) fn disconnect(&self, service: &Service) -> Result<Status> {
+        let mut inner = self.inner.lock().expect("notifications poisoned");
+        let mut settings = inner.settings.clone();
+        settings.binding = None;
+        self.save(&service.platform, &settings)?;
+        inner.settings = settings;
+        inner.cancel_pairing();
+        Ok(inner.status())
+    }
+
+    pub(crate) fn connect(&self, service: &Arc<Service>) -> Result<Status> {
+        let mut inner = self.inner.lock().expect("notifications poisoned");
+        if !inner.settings.channels.telegram {
+            return Err(error(
+                ErrorCode::Conflict,
+                "Telegram notifications are off",
+                false,
+                serde_json::json!({}),
+            ));
+        }
+        if !matches!(inner.pairing, Pairing::Connecting | Pairing::Waiting { .. }) {
+            inner.attempt += 1;
+            let attempt = inner.attempt;
+            inner.pairing = Pairing::Connecting;
+            let service = service.clone();
+            tokio::spawn(async move {
+                if let Err(reason) = pair(&service, attempt).await {
+                    service.notifications.pair_failed(attempt, reason);
+                }
+            });
+        }
+        Ok(inner.status())
+    }
+
+    fn save(&self, platform: &Platform, settings: &Settings) -> Result<()> {
+        records::save_json(platform.paths.as_ref(), &self.path, settings).map_err(|_| internal())
+    }
+
+    fn pair_failed(&self, attempt: u64, reason: telegram::Failure) {
+        let mut inner = self.inner.lock().expect("notifications poisoned");
+        if inner.attempt == attempt {
+            inner.pairing = Pairing::Failed { reason };
+        }
+    }
+
+    fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
+        let (channels, binding) = {
+            let inner = self.inner.lock().expect("notifications poisoned");
+            (inner.settings.channels, inner.settings.binding)
+        };
+        channels.deliver(reason, |channel, reason| {
+            if channel == Channel::Telegram && binding.is_none() {
+                return;
+            }
+            let deliveries = match channel {
+                Channel::Desktop => &self.desktop_deliveries,
+                Channel::Telegram => &self.telegram_deliveries,
+            };
+            let Ok(permit) = deliveries.clone().try_acquire_owned() else {
+                service.trace("notifications.delivery_queue_full");
+                return;
+            };
+            let service = service.clone();
+            let message = message.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let (title, text) = message.render(reason);
+                match channel {
+                    Channel::Desktop => {
+                        if !ade_platform::desktop_notification(
+                            &title,
+                            &text,
+                            message.link.as_deref(),
+                        )
+                        .await
+                        {
+                            service.trace("notifications.desktop_failed");
+                        }
+                    }
+                    Channel::Telegram => {
+                        if let Some(binding) = binding
+                            && deliver_telegram(
+                                &service.platform,
+                                binding,
+                                &title,
+                                &text,
+                                message.link.as_deref(),
+                            )
+                            .await
+                            .is_err()
+                        {
+                            report_telegram_failure(&service.platform.trace);
+                        }
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn report_telegram_failure(trace: &ade_platform::Trace) {
+    trace.emit(
+        "ade-core",
+        None,
+        ade_platform::Stage::Core("notifications.telegram_failed"),
+    );
+}
+
+impl Inner {
+    fn status(&self) -> Status {
+        Status {
+            channels: self.settings.channels,
+            telegram_connected: self.settings.binding.is_some(),
+            pairing: self.pairing.clone(),
+        }
+    }
+
+    fn cancel_pairing(&mut self) {
+        self.attempt += 1;
+        self.pairing = Pairing::Idle;
+    }
+}
+
+#[derive(Clone)]
+struct Message {
+    project: String,
+    agent: String,
+    link: Option<String>,
+}
+
+impl Message {
+    fn render(&self, reason: Reason) -> (String, String) {
+        let text = match reason {
+            Reason::Input => "Waiting for your input",
+            Reason::Approval => "Waiting for your approval",
+            Reason::NoOutput => {
+                "No terminal output for 5 minutes. Check whether the agent needs input."
+            }
+            Reason::Limit => "The agent reached its usage or rate limit",
+        };
+        (format!("{} · {}", self.project, self.agent), text.into())
+    }
+}
+
+async fn token(platform: &Arc<Platform>) -> std::result::Result<SecretValue, telegram::Failure> {
+    let platform = platform.clone();
+    tokio::task::spawn_blocking(move || {
+        platform.secrets.get(
+            &SecretKey {
+                account: TOKEN_ACCOUNT.into(),
+            },
+            Interaction::NotAllowed,
+        )
+    })
+    .await
+    .ok()
+    .and_then(std::result::Result::ok)
+    .flatten()
+    .ok_or(telegram::Failure::Unavailable)
+}
+
+async fn deliver_telegram(
+    platform: &Arc<Platform>,
+    binding: Binding,
+    title: &str,
+    text: &str,
+    link: Option<&str>,
+) -> std::result::Result<(), telegram::Failure> {
+    let token = token(platform).await?;
+    let api = telegram::Api::new()?;
+    if api.identity(&token).await?.id != binding.bot {
+        return Err(telegram::Failure::Unavailable);
+    }
+    let body = match link {
+        Some(link) => format!("{title}\n{text}\n{link}"),
+        None => format!("{title}\n{text}"),
+    };
+    api.send(&token, binding.chat, &body).await
+}
+
+async fn pair(service: &Service, attempt: u64) -> std::result::Result<(), telegram::Failure> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use subtle::ConstantTimeEq;
+
+    let token = token(&service.platform).await?;
+    let api = telegram::Api::new()?;
+    let bot = api.identity(&token).await?;
+    let mut code = [0_u8; 24];
+    getrandom::fill(&mut code).map_err(|_| telegram::Failure::Unavailable)?;
+    let code = URL_SAFE_NO_PAD.encode(code);
+    let command = format!("/start {code}");
+    let deadline = Instant::now() + PAIR_LIFETIME;
+    {
+        let mut inner = service
+            .notifications
+            .inner
+            .lock()
+            .expect("notifications poisoned");
+        if inner.attempt != attempt {
+            return Ok(());
+        }
+        inner.pairing = Pairing::Waiting {
+            link: format!("https://t.me/{}?start={code}", bot.username),
+        };
+    }
+    let mut offset = None;
+    loop {
+        {
+            let inner = service
+                .notifications
+                .inner
+                .lock()
+                .expect("notifications poisoned");
+            if inner.attempt != attempt {
+                return Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(telegram::Failure::Expired);
+        }
+        for update in api.updates(&token, offset).await? {
+            offset = Some(offset.unwrap_or(0).max(update.update_id.saturating_add(1)));
+            let Some(message) = update.message else {
+                continue;
+            };
+            if message.chat.kind != "private"
+                || !message
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| bool::from(text.as_bytes().ct_eq(command.as_bytes())))
+            {
+                continue;
+            }
+            let mut inner = service
+                .notifications
+                .inner
+                .lock()
+                .expect("notifications poisoned");
+            if inner.attempt != attempt {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(telegram::Failure::Expired);
+            }
+            let mut settings = inner.settings.clone();
+            settings.binding = Some(Binding {
+                chat: message.chat.id,
+                bot: bot.id,
+            });
+            service
+                .notifications
+                .save(&service.platform, &settings)
+                .map_err(|_| telegram::Failure::Unavailable)?;
+            inner.settings = settings;
+            inner.cancel_pairing();
+            return Ok(());
+        }
+        tokio::time::sleep(PAIR_POLL).await;
     }
 }

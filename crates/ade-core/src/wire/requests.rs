@@ -73,4 +73,8 @@ requests! {
     RemoteStatus(Call<EmptyArgs>) => "remote.status", "remote", "status_request";
     RemotePairingOffer(Call<EmptyArgs>) => "remote.pairing_offer", "remote", "pairing_offer_request";
     RemotePair(Call<remote::PairArgs>) => "remote.pair", "remote", "pair_request";
+    NotificationsStatus(Call<EmptyArgs>) => "notifications.status", "session", "notifications_status_request";
+    NotificationsConfigure(Call<crate::notifications::Channels>) => "notifications.configure", "session", "notifications_configure_request";
+    NotificationsConnectTelegram(Call<EmptyArgs>) => "notifications.connect_telegram", "session", "notifications_connect_telegram_request";
+    NotificationsDisconnectTelegram(Call<EmptyArgs>) => "notifications.disconnect_telegram", "session", "notifications_disconnect_telegram_request";
 }

@@ -1136,6 +1136,7 @@
     );
 
     await open("settings");
+    await notificationSettings(1440);
     await shot("settings-terminal-1440");
     await remotePairing();
     // Last: minimize may hide the window where a compositor honours it.
@@ -1264,6 +1265,7 @@
       },
     );
     await open("settings");
+    await notificationSettings(390);
     await check("phone: browser access is off by default", async () => {
       await until("the browser access block, off", () =>
         lanSection()?.querySelector('.lan-state[data-lan="off"]') &&
@@ -1274,6 +1276,38 @@
     });
     await shot("settings-390");
     await remotePairing();
+  }
+
+  async function notificationSettings(width) {
+    await check(
+      `Russian agent notification switches at ${width}px`,
+      async () => {
+        const group = () =>
+          all("section.lan").find(
+            (section) =>
+              text(section.querySelector("h3")) === "Уведомления об агентах" &&
+              shown(section),
+          );
+        for (const label of [
+          "Уведомления на рабочем столе",
+          "Уведомления в Telegram",
+        ]) {
+          const toggle = await until(label, () =>
+            all("label", group() ?? document)
+              .find((entry) => text(entry) === label && shown(entry))
+              ?.querySelector('input[role="switch"]:not(:disabled)'),
+          );
+          if (toggle.checked) throw new Error(`${label} should start off`);
+          toggle.click();
+          await until(`${label} on`, () => toggle.checked && !toggle.disabled);
+          toggle.click();
+          await until(
+            `${label} off`,
+            () => !toggle.checked && !toggle.disabled,
+          );
+        }
+      },
+    );
   }
 
   // Names the first part of the pairing link that is not as expected. The link

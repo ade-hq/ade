@@ -45,7 +45,7 @@ pub use api::secrets::*;
 pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
-pub use desktop::{OWN_WINDOW_FRAME, interface_locale};
+pub use desktop::{OWN_WINDOW_FRAME, desktop_notification, interface_locale};
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;

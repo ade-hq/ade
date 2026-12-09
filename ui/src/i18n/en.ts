@@ -1327,6 +1327,22 @@ export const en = {
       remove: "Remove from list",
     },
   },
+  notifications: {
+    title: "Agent notifications",
+    desktop: "Desktop notifications",
+    telegram: "Telegram notifications",
+    connect: "Connect Telegram",
+    disconnect: "Disconnect chat",
+    connected: "Chat connected.",
+    connecting: "Getting your connection link…",
+    openTelegram: "Open Telegram",
+    start: "and press Start.",
+    failure: {
+      unavailable: "The bot is unavailable. Try connecting again later.",
+      rejected: "Telegram rejected the connection. Try again.",
+      expired: "The link expired. Get a new link.",
+    },
+  },
   lan: {
     title: "Browser access on the home network",
     hint: "adehq with your projects opens in the browser of a phone or another computer on the same network.",

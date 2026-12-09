@@ -21,5 +21,6 @@ impl std::fmt::Display for NotImplemented {
 
 impl std::error::Error for NotImplemented {}
 
-#[cfg(test)]
 mod notifications;
+
+pub use notifications::hook_main as notification_hook_main;
