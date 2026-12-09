@@ -57,6 +57,10 @@
   gap: var(--space-1);
 }
 
+.notification-settings bdi {
+  overflow-wrap: anywhere;
+}
+
 .lan-urls {
   display: grid;
   gap: var(--space-1);

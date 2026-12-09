@@ -124,7 +124,17 @@ function OwnerNotifications(props: { client: CoreClient }) {
               </Show>
             }
           >
-            <p role="status">{text.connected}</p>
+            <p role="status">
+              {text.connected}
+              <Show when={status()?.telegram_chat_label}>
+                {(label) => (
+                  <>
+                    {" "}
+                    (<bdi>{label()}</bdi>)
+                  </>
+                )}
+              </Show>
+            </p>
             <button
               type="button"
               disabled={busy()}

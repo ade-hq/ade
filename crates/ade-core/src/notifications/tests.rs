@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::{Value, json};
+use tokio::{io::AsyncWriteExt, net::TcpListener, sync::Notify};
 
 #[test]
 fn waiting_and_limit_notify_each_channel_once_per_episode() {
@@ -52,8 +54,6 @@ fn a_quiet_episode_rearms_on_output_but_an_explicit_wait_does_not() {
 
 #[tokio::test]
 async fn bot_api_sends_plain_text_and_redacts_rejected_requests() {
-    use tokio::{io::AsyncWriteExt, net::TcpListener};
-
     // Synthetic credential assembled here, with a fake API reachable only on
     // loopback. No Telegram API request or platform secret store is used.
     let token = format!("{}:{}", 501, "fixture-canary");
@@ -104,18 +104,150 @@ async fn bot_api_sends_plain_text_and_redacts_rejected_requests() {
     fake.trace_sinks.push(sink.clone());
     let (platform, _) = ade_platform::fake::platform(fake).unwrap();
     report_telegram_failure(&platform.trace);
-    diagnostic.push_str(&sink.0.lock().unwrap().join("\n"));
+    diagnostic.push_str(&sink.lines.lock().unwrap().join("\n"));
     assert!(diagnostic.contains("notifications.telegram_failed"));
     assert!(!diagnostic.contains(&token));
     assert!(!diagnostic.contains("fixture-canary"));
 }
 
+#[tokio::test]
+async fn pairing_confirms_the_chat_and_dispatch_redacts_a_failed_send() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sink = Arc::new(TraceCapture::default());
+    let mut fake = ade_platform::fake::FakeConfig::new(scratch.path());
+    fake.trace_sinks.push(sink.clone());
+    let (platform, _) = ade_platform::fake::platform(fake).unwrap();
+    let canary = "dispatch-fixture-canary";
+    let token = format!("{}:{canary}", 501);
+    platform
+        .secrets
+        .set(
+            &SecretKey {
+                account: TOKEN_ACCOUNT.into(),
+            },
+            "Fake bot",
+            &SecretValue::new(token.as_bytes().to_vec()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let root = platform.paths.canonicalize(scratch.path()).unwrap();
+    let mut service = Service::new(
+        platform,
+        guard,
+        root,
+        crate::ipc::default_limits(),
+        crate::pty::Manager::new(524_288, 1000, Duration::from_secs(3)),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    service.notifications.telegram_origin =
+        Some(format!("http://{}", listener.local_addr().unwrap()));
+    let service = Arc::new(service);
+    let notices = &service.notifications;
+    notices
+        .configure(
+            &service,
+            Channels {
+                desktop: false,
+                telegram: true,
+            },
+        )
+        .unwrap();
+    notices.connect(&service).unwrap();
+
+    let identity = json!({"id": 501, "username": "fixture_bot"});
+    let (stream, _) = bot_request(&listener, &token, "getMe").await;
+    bot_reply(stream, &identity).await;
+    let (stream, _) = bot_request(&listener, &token, "getUpdates").await;
+    let Pairing::Waiting { link } = notices.status().pairing else {
+        panic!("the core should publish the Start link before polling");
+    };
+    let (_, code) = link.split_once("?start=").unwrap();
+    let update = json!({
+        "update_id": 1,
+        "message": {
+            "chat": { "id": 42, "type": "private", "first_name": "Fixture", "last_name": "Chat" },
+            "text": format!("/start {code}")
+        }
+    });
+    bot_reply(stream, &json!([update.clone(), update])).await;
+    let (stream, confirmation) = bot_request(&listener, &token, "sendMessage").await;
+    assert_eq!(confirmation["chat_id"], 42);
+    assert_eq!(
+        confirmation["text"],
+        "adehq notifications are connected to this chat."
+    );
+    let status = Notifications::open(&service.platform.paths.dirs().state).status();
+    assert!(status.telegram_connected);
+    assert_eq!(status.telegram_chat_label.as_deref(), Some("Fixture Chat"));
+    bot_reply(stream, &json!({"message_id": 1})).await;
+
+    notices.dispatch(
+        &service,
+        Reason::Input,
+        Message {
+            project: "Fixture project".into(),
+            agent: "Codex".into(),
+            link: None,
+        },
+    );
+    let (stream, _) = bot_request(&listener, &token, "getMe").await;
+    bot_reply(stream, &identity).await;
+    let (stream, send) = bot_request(&listener, &token, "sendMessage").await;
+    assert_eq!(send["chat_id"], 42);
+    assert_eq!(
+        send["text"],
+        "Fixture project · Codex\nWaiting for your input"
+    );
+    drop(stream); // A transport error includes the credential URL before redaction.
+
+    tokio::time::timeout(Duration::from_secs(5), sink.failed.notified())
+        .await
+        .unwrap();
+    let diagnostic = sink.lines.lock().unwrap().join("\n");
+    assert!(diagnostic.contains("notifications.telegram_failed"));
+    assert!(!diagnostic.contains(&token));
+    assert!(!diagnostic.contains(canary));
+}
+
+async fn bot_request(
+    listener: &TcpListener,
+    token: &str,
+    method: &str,
+) -> (tokio::net::TcpStream, Value) {
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, body) = read_request(&mut stream).await;
+    assert!(
+        head.starts_with(&format!("POST /bot{token}/{method} HTTP/1.1\r\n")),
+        "expected {method}"
+    );
+    (stream, serde_json::from_slice(&body).unwrap())
+}
+
+async fn bot_reply(mut stream: tokio::net::TcpStream, result: &Value) {
+    let reply = json!({"ok": true, "result": result}).to_string();
+    stream.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        reply.len(),
+    ).as_bytes()).await.unwrap();
+}
+
 #[derive(Default)]
-struct TraceCapture(Mutex<Vec<String>>);
+struct TraceCapture {
+    lines: Mutex<Vec<String>>,
+    failed: Notify,
+}
 
 impl ade_platform::TraceSink for TraceCapture {
     fn event(&self, event: &ade_platform::TraceEvent) {
-        self.0.lock().unwrap().push(format!("{event:?}"));
+        self.lines.lock().unwrap().push(event.to_json_line());
+        if event.stage == ade_platform::Stage::Core("notifications.telegram_failed") {
+            self.failed.notify_one();
+        }
     }
 }
 

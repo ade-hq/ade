@@ -1333,7 +1333,7 @@ export const en = {
     telegram: "Telegram notifications",
     connect: "Connect Telegram",
     disconnect: "Disconnect chat",
-    connected: "Chat connected.",
+    connected: "Chat connected",
     connecting: "Getting your connection link…",
     openTelegram: "Open Telegram",
     start: "and press Start.",

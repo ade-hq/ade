@@ -46,7 +46,8 @@ impl Client {
 }
 
 pub(crate) struct Agent {
-    project: String,
+    project_id: String,
+    project_name: String,
     name: String,
     terminal: String,
     signal_file: Option<SignalFile>,
@@ -82,11 +83,12 @@ impl Agent {
     pub(crate) fn launch(
         service: &Service,
         row: &TerminalRecord,
-        project: String,
+        project_name: String,
         spec: &mut LaunchSpec,
         head: u64,
     ) -> Option<Self> {
         let client = Client::from_program(Path::new(&spec.program))?;
+        let project_id = row.project_id.clone()?;
         let name = row.title_user.as_deref().unwrap_or(client.name()).into();
         let terminal = row.id.clone();
         let signal_file = install_hook(service, spec, client);
@@ -94,7 +96,8 @@ impl Agent {
             service.trace("notifications.hook_unavailable");
         }
         Some(Self {
-            project,
+            project_id,
+            project_name,
             name,
             terminal,
             signal_file,
@@ -153,9 +156,11 @@ impl Agent {
                 service,
                 reason,
                 Message {
-                    project: self.project.clone(),
+                    project: self.project_name.clone(),
                     agent: self.name.clone(),
-                    link: service.remote.terminal_link(&self.terminal, &self.project),
+                    link: service
+                        .remote
+                        .terminal_link(&self.terminal, &self.project_id),
                 },
             );
         }

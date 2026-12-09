@@ -142,7 +142,7 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    fn new(
+    pub(crate) fn new(
         platform: Platform,
         guard: InstanceGuard,
         projects_root: CanonicalPath,
@@ -595,6 +595,12 @@ pub(crate) fn run_service(
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
     service.remote.configure(config.remote);
+    #[cfg(feature = "test-loopback")]
+    if let Some(settings) = &options.loopback {
+        service
+            .notifications
+            .capture_links(settings.port_file.with_extension("notification.json"));
+    }
     if let Some(addresses) = lan_addresses {
         service.lan.override_addresses(addresses);
     }

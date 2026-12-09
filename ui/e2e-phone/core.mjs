@@ -14,6 +14,8 @@ export async function startRealCore(binary, origin, relay) {
   const repo = resolve(projects, "relay-fixture");
   const runtime = resolve(work, "run");
   const portFile = resolve(root, "port.json");
+  const notificationFile = resolve(root, "port.notification.json");
+  const claude = resolve(work, "claude");
   let core;
   let exited;
 
@@ -37,6 +39,18 @@ export async function startRealCore(binary, origin, relay) {
     for (const dir of [resolve(root, "config"), repo, runtime]) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
     }
+    await writeFile(
+      claude,
+      `#!${process.execPath}
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const settings = process.argv[process.argv.indexOf("--settings") + 1];
+const { hooks } = JSON.parse(readFileSync(settings, "utf8"));
+execSync(hooks.Stop[0].hooks[0].command, { input: "{}" });
+process.stdin.resume();
+`,
+      { mode: 0o700 },
+    );
     const env = {
       PATH: process.env.PATH,
       HOME: home,
@@ -98,7 +112,7 @@ export async function startRealCore(binary, origin, relay) {
         throw new Error(`Test core exited (${code ?? signal})`);
       }),
     ]);
-    const { offer, build } = await withOwner(
+    const { offer, build, projectId } = await withOwner(
       owner,
       origin,
       async (request, build) => {
@@ -121,7 +135,7 @@ export async function startRealCore(binary, origin, relay) {
             `Test core did not become ready (last state: ${state})`,
           );
 
-        await request(
+        const { project } = await request(
           "project.register",
           { path: repo, name: NAME },
           "01a254c1-8b60-7100-8100-5eed00000100",
@@ -130,7 +144,8 @@ export async function startRealCore(binary, origin, relay) {
         const deadline = Date.now() + 15_000;
         while (Date.now() < deadline) {
           const status = await request("remote.status", {});
-          if (status.state === "online") return { offer, build };
+          if (status.state === "online")
+            return { offer, build, projectId: project.id };
           if (status.state === "failed") break;
           await wait(100);
         }
@@ -144,7 +159,35 @@ export async function startRealCore(binary, origin, relay) {
           throw new Error("Expected the core to have one paired remote device");
         await request("device.revoke", { device_id: devices[0].id });
       });
-    return { offer, build, projectName: NAME, revoke, close };
+    const notify = () =>
+      withOwner(owner, origin, async (request) => {
+        await request("notifications.configure", {
+          desktop: true,
+          telegram: false,
+        });
+        const { terminal } = await request(
+          "terminal.create",
+          {
+            cwd: { kind: "project", project_id: projectId },
+            shell: { program: claude, args: [] },
+          },
+          "01a254c1-8b60-7100-8100-5eed00000101",
+        );
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          try {
+            const link = JSON.parse(await readFile(notificationFile, "utf8"));
+            return { link, terminal: terminal.id };
+          } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            await wait(50);
+          }
+        }
+        throw new Error(
+          "Core dispatch did not capture an agent notification link",
+        );
+      });
+    return { offer, build, projectName: NAME, notify, revoke, close };
   } catch (error) {
     await close();
     throw error;

@@ -42,6 +42,8 @@ pub enum TelegramPairing {
 pub struct NotificationStatus {
     pub channels: NotificationChannels,
     pub telegram_connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_chat_label: Option<String>,
     pub pairing: TelegramPairing,
 }
 

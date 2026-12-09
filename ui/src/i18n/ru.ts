@@ -1331,7 +1331,7 @@ export const ru = {
     telegram: "Уведомления в Telegram",
     connect: "Подключить Telegram",
     disconnect: "Отключить чат",
-    connected: "Чат подключён.",
+    connected: "Чат подключён",
     connecting: "Получаем ссылку для подключения…",
     openTelegram: "Открыть Telegram",
     start: "и нажмите Start.",

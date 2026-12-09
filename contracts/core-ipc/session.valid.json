@@ -81,6 +81,8 @@
      "message": {"t":"req","id":12,"op":"notifications.status","args":{}}},
     {"name":"notification settings are off by default","ref":"session.schema.json#/$defs/notifications_status_response",
      "message": {"t":"res","id":12,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":false},"telegram_connected":false,"pairing":{"state":"idle"}}}},
+    {"name":"notification settings identify the bound Telegram chat","ref":"session.schema.json#/$defs/notifications_status_response",
+     "message": {"t":"res","id":12,"ok":true,"ev":0,"result":{"channels":{"desktop":false,"telegram":true},"telegram_connected":true,"telegram_chat_label":"@fixture_chat","pairing":{"state":"idle"}}}},
     {"name":"enable Telegram notifications only","ref":"session.schema.json#/$defs/notifications_configure_request",
      "message": {"t":"req","id":13,"op":"notifications.configure","args":{"desktop":false,"telegram":true}}},
     {"name":"Telegram enabled without a chat","ref":"session.schema.json#/$defs/notifications_configure_response",

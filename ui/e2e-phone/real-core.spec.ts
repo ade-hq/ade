@@ -64,20 +64,18 @@ test("pairs with the real core, receives terminal output, and returns to pairing
 
   await test.step("A notification link opens the named terminal without pairing again", async () => {
     const active = terminals.getByRole("combobox", { name: "Active terminal" });
-    const link = new URL(page.url());
     const first = await active.inputValue();
-    const offer = new URLSearchParams(new URL(fixture.offer).hash.slice(1));
-    offer.delete("c");
-
-    // A reload would normally choose the first running terminal.
-    await terminals.getByRole("button", { name: "New terminal" }).click();
+    const notice = await request.post("/_phone-e2e/notification");
+    expect(notice.ok()).toBe(true);
+    const { link, terminal } = (await notice.json()) as {
+      link: string;
+      terminal: string;
+    };
     await expect(active.locator("option")).toHaveCount(2);
-    await expect(active).not.toHaveValue(first);
-    const terminal = await active.inputValue();
+    await expect(active).toHaveValue(first);
+    expect(terminal).not.toBe(first);
 
-    link.searchParams.set("terminal", terminal);
-    link.hash = offer.toString();
-    await page.goto(link.href);
+    await page.goto(link);
     await expect(active).toHaveValue(terminal, { timeout: 20_000 });
   });
 

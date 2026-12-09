@@ -271,12 +271,12 @@ impl Remote {
     }
 
     /// A paired browser can open this terminal using its existing phone key.
-    pub(crate) fn terminal_link(&self, terminal: &str, project: &str) -> Option<String> {
+    pub(crate) fn terminal_link(&self, terminal: &str, project_id: &str) -> Option<String> {
         let inner = self.lock();
         let key = inner.key.as_ref()?;
         let mut url = Url::parse(&self.settings.app_origin).ok()?;
         url.query_pairs_mut()
-            .append_pair("project", project)
+            .append_pair("project", project_id)
             .append_pair("tab", "worktree")
             .append_pair("terminal", terminal);
         url.set_fragment(Some(&format!(

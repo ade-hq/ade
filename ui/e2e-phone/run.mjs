@@ -44,6 +44,16 @@ const server = createServer(async (request, response) => {
       response.writeHead(204).end();
       return;
     }
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/notification" &&
+      core
+    ) {
+      const notice = await core.notify();
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(notice));
+      return;
+    }
     const path = resolve(
       site,
       "." + pathname + (pathname === "/" ? "index.html" : ""),

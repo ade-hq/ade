@@ -839,13 +839,16 @@ agent resumes activity, and a limit notice once when it records a limit.
 Five minutes without terminal output or input can open a waiting episode.
 A notice contains the project, agent, reason, and a terminal link when a
 remote endpoint is configured. The link uses the existing phone session
-and carries no pairing credential.
+and carries the project and terminal IDs with no pairing credential.
 
 On Linux the desktop channel uses the session bus. Telegram setup is an
 owner-only operation. `notifications.connect_telegram` starts a pairing
 attempt and `notifications.status` supplies its state and one-time Start
 link when ready. A matching private-chat Start spends the code, which
-expires after five minutes. `notifications.disconnect_telegram` clears
+expires after five minutes. Once the binding is saved, the bot attempts one
+confirmation message to that chat. Owner Settings uses `telegram_chat_label`,
+when available, to show the bound chat's display name or `@username`.
+`notifications.disconnect_telegram` clears
 the destination. Turning the switch off stops delivery and cancels any
 pending pairing while keeping an existing binding. The switches and
 binding are kept in the private core state directory.

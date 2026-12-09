@@ -243,6 +243,7 @@
       "properties": {
         "channels": { "$ref": "#/$defs/notification_channels" },
         "telegram_connected": { "type": "boolean" },
+        "telegram_chat_label": { "type": "string", "minLength": 1, "maxLength": 128 },
         "pairing": {
           "oneOf": [
             {

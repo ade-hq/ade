@@ -38,6 +38,30 @@ pub(super) struct Chat {
     pub id: i64,
     #[serde(rename = "type")]
     pub kind: String,
+    username: Option<String>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+}
+
+impl Chat {
+    pub fn label(&self) -> Option<String> {
+        if let Some(username) = self.username.as_ref().filter(|username| {
+            !username.is_empty()
+                && username.len() <= 32
+                && username
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        }) {
+            return Some(format!("@{username}"));
+        }
+        let name = [self.first_name.as_deref(), self.last_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!name.is_empty()).then(|| name.chars().take(128).collect())
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,6 +90,7 @@ impl Api {
             .no_proxy()
             .timeout(Duration::from_secs(8))
             .build()
+            .map_err(reqwest::Error::without_url)
             .map_err(|_| Failure::Unavailable)?;
         Ok(Self { http, origin })
     }
@@ -95,11 +120,16 @@ impl Api {
             .json(&args)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .map_err(|_| Failure::Unavailable)?;
         if !response.status().is_success() {
             return Err(Failure::Rejected);
         }
-        let reply: Reply<T> = response.json().await.map_err(|_| Failure::Rejected)?;
+        let reply: Reply<T> = response
+            .json()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .map_err(|_| Failure::Rejected)?;
         if !reply.ok {
             return Err(Failure::Rejected);
         }

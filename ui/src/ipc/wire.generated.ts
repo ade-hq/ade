@@ -384,6 +384,7 @@ export type Common_Operation = {
 export type Session_notification_status = {
   channels: Session_notification_channels;
   telegram_connected: boolean;
+  telegram_chat_label?: string;
   pairing:
     | {
         state: "idle";

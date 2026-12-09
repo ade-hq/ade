@@ -39,6 +39,24 @@ const BOUND: Duration = Duration::from_secs(10);
 const T0: i64 = 1_765_270_800_000;
 const ENDPOINT: &str = "4e3ab1ffde9a1c0b6b1a3e8f9e7a0d2c5b4a39281706f5e4d3c2b1a098f7e6d5";
 
+#[test]
+fn terminal_link_carries_project_id_and_terminal_in_its_query() {
+    let scratch = tempfile::tempdir().unwrap();
+    let remote = super::Remote::open(scratch.path());
+    let key = iroh::SecretKey::from_bytes(&[7; 32]);
+    remote.lock().key = Some(key);
+    let project_id = uuid::Uuid::now_v7().to_string();
+    let terminal_id = uuid::Uuid::now_v7().to_string();
+    let link = remote.terminal_link(&terminal_id, &project_id).unwrap();
+    let url = url::Url::parse(&link).unwrap();
+    let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(query.len(), 3);
+    assert_eq!(query["project"], project_id);
+    assert_eq!(query["tab"], "worktree");
+    assert_eq!(query["terminal"], terminal_id);
+    assert!(!url.fragment().unwrap().contains("&c="));
+}
+
 fn secret(value: &str) -> PairArgs {
     PairArgs {
         secret: Some(value.into()),
