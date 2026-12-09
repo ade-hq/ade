@@ -369,15 +369,44 @@
     await log(
       `${name}: renderer=${renderer} grid=${terminal.dataset.cols}x${terminal.dataset.rows} screen=${bounds.width}x${bounds.height} rows=${rows?.offsetWidth ?? 0}x${rows?.offsetHeight ?? 0} canvases=${canvases.join(",")}`,
     );
-    return { renderer, bounds, rows, gridRows: Number(terminal.dataset.rows) };
+    return { renderer, screen, rows, gridRows: Number(terminal.dataset.rows) };
+  }
+
+  async function terminalRowInView(screen, gridRows) {
+    const deadline = performance.now() + 15_000;
+    let previous;
+    do {
+      await new Promise(requestAnimationFrame);
+      const { left, top, right, height } = screen.getBoundingClientRect();
+      const bottom = top + height / gridRows;
+      const region = {
+        left: Math.ceil(left),
+        top: Math.ceil(top),
+        right: Math.floor(right),
+        bottom: Math.floor(bottom),
+      };
+      if (
+        left >= 0 &&
+        top >= 0 &&
+        right <= window.innerWidth &&
+        bottom <= window.innerHeight &&
+        region.left < region.right &&
+        region.top < region.bottom &&
+        previous?.left === region.left &&
+        previous.top === region.top &&
+        previous.right === region.right &&
+        previous.bottom === region.bottom
+      ) {
+        return region;
+      }
+      previous = region;
+    } while (performance.now() < deadline);
+    throw new Error("timed out waiting for a stable terminal row in view");
   }
 
   async function agentShot(name, marker) {
     await document.fonts.ready;
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve)),
-    );
-    const { renderer, bounds, rows, gridRows } = await terminalLayout(name);
+    const { renderer, screen, rows, gridRows } = await terminalLayout(name);
     if (renderer === "dom") {
       await until(
         `visible terminal rows containing ${marker}`,
@@ -387,15 +416,7 @@
       return;
     }
     // The fixture starts with its marker on row one. Sample that row to exclude the cursor.
-    const paintRegion = {
-      left: Math.max(0, Math.ceil(bounds.left)),
-      top: Math.max(0, Math.ceil(bounds.top)),
-      right: Math.min(window.innerWidth, Math.floor(bounds.right)),
-      bottom: Math.min(
-        window.innerHeight,
-        Math.floor(bounds.top + bounds.height / gridRows),
-      ),
-    };
+    const paintRegion = await terminalRowInView(screen, gridRows);
     if (!(await call("e2e_shot", { name, paintRegion }))) {
       throw new Error("a WebGL terminal needs a display capture");
     }
@@ -826,12 +847,14 @@
         );
         if (!option) throw new Error("the Claude Code terminal is missing");
         selectOption(select, option.value);
+        // Scroll before waiting for the restored output. The screenshot must
+        // use the same scroll position as the row measured in the web view.
+        terminalPanel().scrollIntoView({ block: "start" });
         await shellOutput("ADE18-CLAUDE-alpha-1");
         command(await shellInput(), "prove");
         await shellOutput("ADE18-SAME-yes");
       },
     );
-    terminalPanel().scrollIntoView({ block: "start" });
   }
 
   async function wide() {
