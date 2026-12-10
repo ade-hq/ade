@@ -20,6 +20,7 @@ mod build_id;
 mod desktop;
 pub mod error;
 pub mod fake;
+pub mod fixture_fs;
 pub mod portable;
 pub mod trace;
 pub mod types;

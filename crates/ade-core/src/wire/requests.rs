@@ -42,7 +42,8 @@ macro_rules! requests {
 }
 
 requests! {
-    AccountDetect(Call<EmptyArgs>) => "account.detect", "accounts", "detect_request";
+    AccountDetect(Call<accounts::DetectArgs>) => "account.detect", "accounts", "detect_request";
+    AccountProbeHome(Call<accounts::ProbeHomeArgs>) => "account.probe_home", "accounts", "probe_home_request";
     AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";
     AccountRegister(IdempotentCall<accounts::RegisterArgs>) => "account.register", "accounts", "register_request";
     AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";

@@ -52,6 +52,22 @@ async function writeClientHomes(home) {
   );
   await mkdir(resolve(home, ".codex"), { recursive: true, mode: 0o700 });
   await writeFile(resolve(home, ".codex/AGENTS.md"), "# Rules\n");
+  // ADE-74: sign-ins in folders of another program, found by the scan
+  // (accounts.md 2.2) and nowhere a documented place points at. Each answers
+  // its client's status with who is signed in, and each is a home the client
+  // itself would call one: Claude Code's `.claude.json` and `.credentials.json`,
+  // Codex's `auth.json` with `config.toml`.
+  const profiles = resolve(home, ".config/other-tool");
+  for (const [name, files, who] of [
+    ["profiles/work", [".claude.json", ".credentials.json"], "work-claude"],
+    ["codex-work", ["auth.json", "config.toml"], "work-codex"],
+  ]) {
+    const folder = resolve(profiles, name);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    for (const file of files) await writeFile(resolve(folder, file), "");
+    await writeFile(resolve(folder, "signed-in"), "");
+    await writeFile(resolve(folder, "identity"), `${who}@example.invalid`);
+  }
   for (const program of ["claude", "codex"]) {
     const signedOut = resolve(home, `${program}-signed-out`);
     await mkdir(signedOut, { recursive: true, mode: 0o700 });
@@ -78,7 +94,9 @@ async function writeClientHomes(home) {
       'if [ "$1 $2" = "auth status" ]; then',
       '  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"',
       '  if [ -e "$home/signed-in" ]; then',
-      `    printf '{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"%s"}\\n' "$home"`,
+      '    who=""',
+      `    [ ! -e "$home/identity" ] || who=",\\"email\\":\\"$(cat "$home/identity")\\",\\"subscriptionType\\":\\"max\\""`,
+      `    printf '{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"%s"%s}\\n' "$home" "$who"`,
       "    exit 0",
       "  fi",
       '  [ -e "$home/signed-out" ] || exit 0',
@@ -104,12 +122,14 @@ async function writeClientHomes(home) {
       `[ "$1" = --version ] && { echo 'codex-cli 0.175.0'; exit 0; }`,
       'if [ "$1" = "app-server" ]; then',
       '  home="$CODEX_HOME"',
-      '  [ -e "$home/signed-out" ] || exit 0',
+      '  [ -e "$home/signed-out" ] || [ -e "$home/identity" ] || exit 0',
       "  while IFS= read -r message; do",
       '    case "$message" in',
       `      *'"method":"initialize"'*) echo '{"id":0,"result":{}}' ;;`,
       `      *'"method":"account/read"'*)`,
-      '        if [ -e "$home/signed-in" ]; then',
+      '        if [ -e "$home/identity" ]; then',
+      `          printf '{"id":1,"result":{"account":{"type":"chatgpt","email":"%s","planType":"plus"},"requiresOpenaiAuth":true}}\\n' "$(cat "$home/identity")"`,
+      '        elif [ -e "$home/signed-in" ]; then',
       `          echo '{"id":1,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'`,
       "        else",
       `          echo '{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}'`,

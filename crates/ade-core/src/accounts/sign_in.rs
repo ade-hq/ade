@@ -7,7 +7,8 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, codex, detection, get, home_state, invalid, store_error, unusable, vendor_output,
+    Result, codex, detection, get, home_state, invalid, new_account, store_error, unusable,
+    vendor_output,
 };
 use crate::{
     ipc::{error, internal},
@@ -16,7 +17,7 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountKind, AccountResult, AccountSignIn, HomeState,
-            SignInSource, SignInState,
+            ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -31,6 +32,8 @@ struct Status {
     config_directory: Option<String>,
     auth_method: Method,
     login_expires_at: Option<Expiry>,
+    email: Option<String>,
+    subscription_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,18 +142,7 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
     ) -> Result<AccountResult> {
-        let at = now();
-        let sign_in = match snapshot.account.client {
-            AccountClient::ClaudeCode => self.claude_status(&snapshot, at),
-            AccountClient::Codex => {
-                codex::sign_in(&self.platform, &snapshot, self.accounts.vendor_timeout, at)
-            }
-            _ => None,
-        }
-        .unwrap_or_else(|| AccountSignIn {
-            checked_at: Some(timestamp(at)),
-            ..AccountSignIn::default()
-        });
+        let sign_in = self.read_sign_in(&snapshot, false);
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = principal
@@ -182,7 +174,56 @@ impl Service {
         })
     }
 
-    fn claude_status(&self, row: &AccountRecord, at: i64) -> Option<AccountSignIn> {
+    /// The client's own answer for the home of `row`, run now. `show_who`
+    /// keeps Claude Code's e-mail and plan for display; a stored account
+    /// discards them (1.5), and Codex's identity is stored as before.
+    fn read_sign_in(&self, row: &AccountRecord, show_who: bool) -> AccountSignIn {
+        let at = now();
+        match row.account.client {
+            AccountClient::ClaudeCode => self.claude_status(row, at, show_who),
+            AccountClient::Codex => {
+                codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| AccountSignIn {
+            checked_at: Some(timestamp(at)),
+            ..AccountSignIn::default()
+        })
+    }
+
+    /// The sign-in a folder holds, asked of the client before any account
+    /// exists for it (accounts.md 2.2). Nothing is stored. The folder is
+    /// treated as a subscription home, so the variables that would outrank
+    /// its stored sign-in are removed (1.7).
+    pub(crate) fn probe_home(&self, args: &ProbeHomeArgs) -> Result<ProbeHomeResult> {
+        if login_args(args.client).is_none() {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "Sign-in checks are unavailable for this client",
+                false,
+                serde_json::json!({"what": "account.probe_home"}),
+            ));
+        }
+        let home = self.inspect_home(&args.path, args.client, "account.probe_home")?;
+        // Running a client in a folder can write its state files there, so
+        // only a folder the owner was offered is asked (accounts.md 2.2).
+        if !self.is_home_candidate(args.client, &home.canonical) {
+            return Err(invalid("/args/path", "not_a_candidate"));
+        }
+        let row = new_account(
+            args.client,
+            String::new(),
+            AccountKind::Subscription,
+            home,
+            now(),
+        );
+        Ok(ProbeHomeResult {
+            sign_in: self.read_sign_in(&row, true),
+        })
+    }
+
+    fn claude_status(&self, row: &AccountRecord, at: i64, show_who: bool) -> Option<AccountSignIn> {
         let home = row.canonical.as_path();
         if home_state(home) != HomeState::Ok {
             return None;
@@ -227,9 +268,12 @@ impl Service {
             state,
             source: SignInSource::VendorStatus,
             method: Some(status.auth_method.name().into()),
+            identity: status.email.filter(|value| show_who && value.len() <= 254),
+            plan: status
+                .subscription_type
+                .filter(|value| show_who && value.len() <= 64),
             expires_at: expiry.map(timestamp),
             checked_at: Some(timestamp(at)),
-            ..AccountSignIn::default()
         })
     }
 

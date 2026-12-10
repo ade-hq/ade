@@ -287,7 +287,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   const accounts: AccountActions = {
     list: () => store.accounts(),
-    detect: () => live().request("account.detect", {}),
+    detect: (rescan) =>
+      live().request("account.detect", rescan ? { rescan: true } : {}),
+    probeHome: (args) => live().request("account.probe_home", args),
     register: (args, track) => perform("account.register", args, track),
     async create(args, track) {
       return (await perform("account.create", args, track)).account;

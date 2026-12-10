@@ -24,12 +24,8 @@ import type {
 } from "../ipc/wire.generated";
 import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { strings } from "../strings";
-import {
-  AccountForm,
-  ClaudeSignInNote,
-  billingText,
-  type AccountFormMode,
-} from "./AccountForm";
+import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
+import { AddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText } from "./errors";
 import "./accounts.css";
@@ -56,19 +52,24 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   const [detecting, setDetecting] = createSignal(false);
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
   let again = false;
+  let forced = false;
 
   // One detection at a time; a request during one runs once more after it.
-  async function detect() {
+  async function detect(rescan = false) {
     if (detecting()) {
       again = true;
+      forced ||= rescan;
       return;
     }
+    forced = rescan;
     setDetecting(true);
     setFailure(null);
     try {
       do {
         again = false;
-        setDetected(await props.actions.detect());
+        const walk = forced;
+        forced = false;
+        setDetected(await props.actions.detect(walk));
       } while (again);
     } catch (cause) {
       setFailure({ cause });
@@ -89,7 +90,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
           type="button"
           class="quiet"
           disabled={detecting()}
-          onClick={() => void detect()}
+          onClick={() => void detect(true)}
         >
           {text.detect}
         </button>
@@ -98,6 +99,11 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
       <Show when={detecting()}>
         <p class="core-progress" role="status">
           {text.detecting}
+        </p>
+      </Show>
+      <Show when={detected()?.scan_partial}>
+        <p class="muted" role="status">
+          {text.found.partial}
         </p>
       </Show>
       <Show when={failure()}>
@@ -144,33 +150,11 @@ function ClientAccounts(props: {
   const accounts = createMemo(() =>
     clientAccounts(props.actions.list(), props.client),
   );
-  const [form, setForm] = createSignal<AccountFormMode | null>(null);
-  const [notice, setNotice] = createSignal<string | null>(null);
-  // Found homes no live account holds; a detection older than the list
-  // still names an account that was removed since.
-  const found = createMemo(() => {
-    const live = accounts();
-    return props.candidates.filter(
-      (candidate) =>
-        candidate.exists &&
-        !live.some(
-          (account) =>
-            account.id === candidate.account_id ||
-            account.home.path === candidate.path ||
-            account.home.canonical_path === candidate.path,
-        ),
-    );
-  });
   const firstHome = () =>
     single &&
     accounts().length === 0 &&
     props.candidates.length > 0 &&
     !props.candidates.some((candidate) => candidate.exists);
-
-  function open(mode: AccountFormMode) {
-    setNotice(null);
-    setForm(mode);
-  }
 
   return (
     <section
@@ -233,52 +217,15 @@ function ClientAccounts(props: {
         </ul>
       </Show>
 
-      <Show when={found().length > 0}>
-        <div class="accounts-found">
-          <h5>{text.found.title}</h5>
-          <ul class="candidates">
-            <For each={found()}>
-              {(candidate) => (
-                <li class="candidate">
-                  <span class="candidate-text">
-                    <span class="candidate-name" translate="no">
-                      {candidate.path}
-                    </span>
-                    <span class="muted">
-                      {candidate.found_by === "client_default"
-                        ? text.found.client_default
-                        : text.found.environment(facts.homeVariable ?? "")}
-                    </span>
-                    <Show when={candidate.generator}>
-                      {(generator) => (
-                        <span class="accounts-hint">
-                          {text.found.generator(
-                            text.generators[generator().name],
-                          )}
-                        </span>
-                      )}
-                    </Show>
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={text.found.addLabel(candidate.path)}
-                    disabled={single && accounts().length > 0}
-                    onClick={() =>
-                      open({
-                        kind: "register",
-                        path: candidate.path,
-                        generator: candidate.generator,
-                      })
-                    }
-                  >
-                    {text.found.add}
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </div>
-      </Show>
+      <AddAccount
+        core={props.core}
+        actions={props.actions}
+        client={props.client}
+        accounts={accounts()}
+        candidates={props.candidates}
+        single={single}
+        onChanged={props.onChanged}
+      />
 
       <Show when={single}>
         <Show
@@ -299,52 +246,6 @@ function ClientAccounts(props: {
             </div>
           </Show>
         </Show>
-      </Show>
-      <Show when={!single}>
-        <div class="core-form-actions">
-          <button
-            type="button"
-            disabled={form()?.kind === "create"}
-            onClick={() => open({ kind: "create" })}
-          >
-            {text.newAccount}
-          </button>
-          <button
-            type="button"
-            class="quiet"
-            disabled={form()?.kind === "register"}
-            onClick={() =>
-              open({ kind: "register", path: null, generator: null })
-            }
-          >
-            {text.addHome}
-          </button>
-        </div>
-      </Show>
-      <Show when={notice()}>
-        {(message) => (
-          <p class="muted" role="status">
-            {message()}
-          </p>
-        )}
-      </Show>
-      <Show when={form()} keyed>
-        {(mode) => (
-          <AccountForm
-            core={props.core}
-            actions={props.actions}
-            client={props.client}
-            mode={mode}
-            count={accounts().length}
-            hasDefault={accounts().some((account) => account.is_default)}
-            onDone={(message) => {
-              setForm(null);
-              setNotice(message);
-              props.onChanged();
-            }}
-            onCancel={() => setForm(null)}
-          />
-        )}
       </Show>
     </section>
   );

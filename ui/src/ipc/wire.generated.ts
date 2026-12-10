@@ -375,6 +375,11 @@ export type Wire = {
       result: Common_account_client_icons_result;
       idempotent: false;
     };
+    "account.probe_home": {
+      args: Common_account_probe_home_args;
+      result: Common_account_probe_home_result;
+      idempotent: false;
+    };
     "account.list": {
       args: Common_account_list_args;
       result: Common_account_list_result;
@@ -848,17 +853,29 @@ export type Common_adapter_role_remove_result = {
   role_id: Common_Uuid7;
 };
 
-export type Common_account_detect_args = Record<string, never>;
+export type Common_account_detect_args = {
+  rescan?: boolean;
+};
 
 export type Common_account_detect_result = {
   clients: Common_AccountClientInfo[];
   candidates: Common_AccountHomeCandidate[];
+  scan_partial: boolean;
 };
 
 export type Common_account_client_icons_args = Record<string, never>;
 
 export type Common_account_client_icons_result = {
   icons: Common_ClientIcon[];
+};
+
+export type Common_account_probe_home_args = {
+  client: Common_AccountClient;
+  path: Common_DisplayPath;
+};
+
+export type Common_account_probe_home_result = {
+  sign_in: Common_AccountSignIn;
 };
 
 export type Common_account_list_args = {
@@ -1424,7 +1441,7 @@ export type Common_AccountClientInfo = {
 export type Common_AccountHomeCandidate = {
   client: Common_AccountClient;
   path: Common_DisplayPath;
-  found_by: "client_default" | "environment";
+  found_by: "client_default" | "environment" | "scan";
   exists: boolean;
   account_id: Common_Uuid7 | null;
   generator: Common_AccountGenerator | null;
@@ -1434,6 +1451,16 @@ export type Common_ClientIcon = {
   client: Common_ClientIconId;
   media_type: "image/svg+xml" | "image/png";
   data: Common_Base64 & unknown;
+};
+
+export type Common_AccountSignIn = {
+  state: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
+  source: "vendor_status" | "credential_present" | "session" | "none";
+  method: string | null;
+  identity: string | null;
+  plan: string | null;
+  expires_at: Common_Timestamp | null;
+  checked_at: Common_Timestamp | null;
 };
 
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
@@ -1782,16 +1809,6 @@ export type Common_AccountHome = {
   location: "client_default" | "ade" | "elsewhere";
   origin: "adopted" | "created";
   state: "ok" | "missing" | "not_a_directory";
-};
-
-export type Common_AccountSignIn = {
-  state: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
-  source: "vendor_status" | "credential_present" | "session" | "none";
-  method: string | null;
-  identity: string | null;
-  plan: string | null;
-  expires_at: Common_Timestamp | null;
-  checked_at: Common_Timestamp | null;
 };
 
 export type Common_ExitStatus =

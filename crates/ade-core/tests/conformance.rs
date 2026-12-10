@@ -171,6 +171,9 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/client_icons_response" => {
             round_trip::<Success<accounts::ClientIconsResult>>(example)
         }
+        "accounts.schema.json#/$defs/probe_home_response" => {
+            round_trip::<Success<accounts::ProbeHomeResult>>(example)
+        }
         "accounts.schema.json#/$defs/list_response" => {
             round_trip::<Success<accounts::ListResult>>(example)
         }

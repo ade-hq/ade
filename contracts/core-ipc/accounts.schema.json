@@ -45,6 +45,27 @@
         }
       }
     },
+    "probe_home_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.probe_home"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_probe_home_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "probe_home_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_probe_home_result"
+        }
+      }
+    },
     "list_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

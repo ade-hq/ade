@@ -59,6 +59,7 @@ impl Call {
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
                 | Request::AccountDetect(_)
+                | Request::AccountProbeHome(_)
                 | Request::AccountResolve(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
@@ -461,7 +462,8 @@ impl Service {
             Request::RemotePair(call) => {
                 object(self.lan.pair_remote(self, connection, &call.args)?)
             }
-            Request::AccountDetect(_) => object(self.detect_accounts()?),
+            Request::AccountDetect(call) => object(self.detect_accounts(&call.args)?),
+            Request::AccountProbeHome(call) => object(self.probe_home(&call.args)?),
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),

@@ -60,7 +60,7 @@ ADE proposes `kind` from what the client reports (1.5): Claude `authMethod` `cla
 
 ### 1.5 Verifying sign-in, per client
 
-ADE learns the sign-in only from the client's own status output or from presence of the client's credential file, never by opening a credential. Each check runs the client as a piped child of the core (`ProcessSupervisor::spawn_piped`, platform 1.5) with the account's environment (3.2), bounded at `vendor_command_timeout_ms` (15,000); a timeout or an unparsable answer leaves the state `unknown`. stdin is the null device (`PipedStdio { stdin: false, .. }`) for every probe except the Codex app-server probe below. stdout is parsed in memory; only the fields named below are kept, and nothing of it is logged. A check made for a move runs in the tab's working directory (5.3); other checks run in the home.
+ADE learns the sign-in only from the client's own status output or from presence of the client's credential file, never by opening a credential. Each check runs the client as a piped child of the core (`ProcessSupervisor::spawn_piped`, platform 1.5) with the account's environment (3.2), bounded at `vendor_command_timeout_ms` (15,000); a timeout or an unparsable answer leaves the state `unknown`. stdin is the null device (`PipedStdio { stdin: false, .. }`) for every probe except the Codex app-server probe below. stdout is parsed in memory; only the fields named below are kept, and nothing of it is logged. A check made for a move runs in the tab's working directory (5.3); other checks run in the home. The check of a folder that has no account yet (`account.probe_home`, 2.2) runs the same commands and is the only one that returns a Claude Code `email` and `subscriptionType`, for display.
 
 | Client | Check | Result |
 | --- | --- | --- |
@@ -133,7 +133,48 @@ A second `account.sign_in` for the same account while its tab is starting or run
 
 ### 2.2 Existing homes
 
-Candidates, per client, in this order: the client's default home of 1.2, then the value of the client's home variable in the owner's base environment when it is set and differs. A candidate carries `exists`, the registered `account_id` if any, and `generator` evidence (2.5). ADE lists only these places. It knows no other tool's folder layout: a home kept by another program (another agent manager's per-account profiles, a hand-made `~/.claude-work`) is registered by the owner through "Add an existing home" with a folder picker, as an ordinary client home (`docs/product.md` item 13).
+Candidates, per client, from three sources in this order:
+
+1. the client's default home of 1.2;
+2. the value of the client's home variable in the owner's base environment, when it is set and differs;
+3. homes the scan below finds.
+
+A candidate carries `found_by` (`client_default`, `environment` or `scan`), `exists`, the registered `account_id` if any, and `generator` evidence (2.5). A home found by two sources is listed once, under the earlier one.
+
+The owner has sign-ins in other folders (another agent manager's per-account profiles, a hand-made `~/.claude-work`), and asking them to type a path or sign in again would be wrong when a sign-in already sits on the disk. So `account.detect` also runs a bounded, generic scan for homes that hold a sign-in. The scan knows no other tool's folder layout; it asks only what each client's own home looks like:
+
+| Client | A directory is a home when it holds, as regular files or folders by name |
+| --- | --- |
+| `claude_code` | `.claude.json` and `.credentials.json` (1.2: with the variable set, the client keeps both inside the home) |
+| `codex` | `auth.json`, and `config.toml` or a `sessions` folder |
+| `qwen_code` | `oauth_creds.json` and `settings.json` |
+| `antigravity` | none: it keeps no home elsewhere (1.2) |
+
+A directory with only one of a client's files is not a home: a `.claude.json` without a credential file is a signed-out home, which offers nothing to adopt.
+
+Bounds and rules, all fixed in the core and none read from a configuration:
+
+- Roots: the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`), then the user's home. Breadth first, so the homes nearest a root come first when a limit ends the walk. A root follows the rules of a child below: a root that is a symbolic link is not followed, and a root inside the projects folder or ADE's accounts folder, or named as a skipped folder, is not walked.
+- Depth: a directory up to 6 levels below a root is looked at; a home deeper is not found.
+- Reuse: the core keeps the last scan result for 10 minutes. `account.detect` answers from it while it is that young and the roots are the same, so opening the accounts screen and every account change walk nothing; `account.detect` with `rescan: true` (the screen's «Найти снова») walks again and replaces it.
+- Time: 2 s for the whole walk, counted from its start, and at most 64 homes. When either limit ends the walk, or a directory read stalls past the time, the result carries `scan_partial: true` and the screen says so; «Найти снова» runs it again. The depth limit is the scan's reach and does not make a result partial.
+- No symbolic link is followed and none counts as a file or a folder, so a loop cannot trap the scan and a link cannot stand in for a sign-in file.
+- Never entered: the projects folder, `.worktrees` and `worktrees`, `node_modules`, `.cache`, `.git`, `.cargo`, `.rustup`, `.npm`, `.gradle`, `.bun`, `.m2`, `.pnpm-store` (package caches and toolchains), and ADE's own accounts folder (2.4). A found home is not entered either: a client's home holds history and plug-ins, not other homes.
+- The scan lists directory entries and looks at their names and kinds. It never opens, reads, copies or hashes a file, so it never reads a credential (1.7). What a client holds in the home is asked of the client alone.
+
+A scanned home that holds sign-in files may still be signed out or expired: the files say a sign-in once existed. `account.probe_home` (6.2) asks the client's own status command (1.5) what the folder holds, for Claude Code and Codex only, with the client's environment for that folder (3.2, as for a `subscription` account). It stores nothing and creates no account. Its answer carries the state, the method and, for display only, the identity the client reports: Codex's `email` and `planType` (1.5), and for Claude Code the `email` and `subscriptionType` of `claude auth status`. A registered Claude Code account still keeps neither (1.5): the e-mail is shown to help the owner choose a folder and is not written to the store.
+
+Running a client in a folder can write there: Codex opens and migrates its state databases and logs in its home before it answers. So nothing asks on its own:
+
+- The screen asks only when the owner taps «Проверить вход» on that candidate's row. Before a Codex check the row says that Codex will write its state files in that folder.
+- The core accepts `account.probe_home` only for a path `account.detect` offers for that client: its default home, the home its home variable names, or a home of the last scan, compared by canonical path. Any other path, at any time, is refused with `invalid_argument` (`reason: "not_a_candidate"`), so a paired device cannot make ADE run a client in an arbitrary folder.
+
+What the screen does with candidates:
+
+- Each shows the folder, the client, and the identity the probe reports. «Добавить» registers it in place (2.3): `location` `elsewhere`, `origin` `adopted`; one live account per home stays.
+- Where ADE asks the owner to sign in, it first offers the found folders: «Найдено папок: N. Добавить?», with «Добавить папку» beside it. The places are the accounts screen (a new account) and the first start with no account of a client: the single-agent start form and the project's start lines show the same offer under the «аккаунта нет» line, and show nothing more when no folder was found. «Добавить папку» opens the system folder dialog in the desktop window and asks for a typed path on the phone and in a plain browser; the window's capability grants the dialog's open command only. Creating a new empty home (2.4) is the last choice, below those.
+- A folder the check showed as signed in is adopted without the sign-in instructions of 1.8: the form says a sign-in is already there.
+- A home another program also uses keeps that program's settings, hooks and rules. ADE leaves them as they are and adds its own settings per launch (3.2); the handover rule of 2.5 decides whether ADE ever writes into the folder.
 
 ### 2.3 Registering a home in place
 
@@ -381,7 +422,8 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 
 | Operation | Class | Target | Idempotency | Section |
 | --- | --- | --- | --- | --- |
-| `account.detect` | read | none | none needed | 2.1, 2.2 |
+| `account.detect` | read | none | none needed | 2.1, 2.2 (`rescan?`) |
+| `account.probe_home` | read | none | none needed | 2.2 |
 | `account.list` | read | none | none needed | 1.3 |
 | `account.register` | write | none | `op_id` | 2.3 |
 | `account.create` | write | none | `op_id` | 2.4 |
@@ -432,7 +474,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | `move_not_supported` | no | `reason`: `single_account`, `client_not_yet` (Codex and Qwen before S10-i, 5.1), `continuation_pending` (5.2), `no_session_id`, `no_resume`, `history_conflict`, `plain_home` (5.5, Qwen). |
 | `projection_needs_confirm` | no | `projection: ade` on an adopted home without `confirm_sole_writer` (2.5). `account_id` or `path`. |
 
-New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4).
+New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2).
 
 - `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4).
 - `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).

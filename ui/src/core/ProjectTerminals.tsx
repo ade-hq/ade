@@ -30,6 +30,7 @@ import {
 } from "../terminal/agents";
 import {
   StartAccounts,
+  StartOffers,
   TabAccounts,
   createStarts,
 } from "../accounts/StartAccounts";
@@ -350,6 +351,7 @@ export function ProjectTerminals(props: {
           </div>
           <Show when={props.controls.accounts()}>
             <StartAccounts starts={starts.starts()} lineId={lineId} />
+            <StartOffers starts={starts.starts()} />
           </Show>
         </div>
       </Show>

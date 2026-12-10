@@ -31,6 +31,8 @@ export type AccountFormMode =
       path: string | null;
       /** Detection's hints for the found home (2.5). */
       generator: Common_AccountGenerator | null;
+      /** The client already said a sign-in is there: nothing to sign in to. */
+      signedIn?: boolean;
     }
   | { kind: "create" }
   | {
@@ -334,8 +336,17 @@ export function AccountForm(props: {
             {text.ceiling.hint} {text.project.accountingNote}
           </p>
         </Show>
-        <Show when={props.client === "claude_code" && mode.kind !== "update"}>
+        <Show
+          when={
+            props.client === "claude_code" &&
+            mode.kind !== "update" &&
+            !(mode.kind === "register" && mode.signedIn)
+          }
+        >
           <ClaudeSignInNote />
+        </Show>
+        <Show when={mode.kind === "register" && mode.signedIn}>
+          <p class="muted">{form.alreadySignedIn}</p>
         </Show>
       </Show>
 

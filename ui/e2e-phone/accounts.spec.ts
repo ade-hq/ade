@@ -19,6 +19,10 @@ const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
 };
 const claudeHome = `${fixture.home}/.claude`;
 const codexHome = `${fixture.home}/.codex`;
+// ADE-74: folders of another program that hold a sign-in, nowhere a
+// documented place points at (ui/e2e-phone/core.mjs).
+const workClaudeHome = `${fixture.home}/.config/other-tool/profiles/work`;
+const workCodexHome = `${fixture.home}/.config/other-tool/codex-work`;
 
 test.use({ locale: "ru-RU" });
 test.describe.configure({ timeout: 90_000 });
@@ -921,3 +925,155 @@ for (const { name, program, variable, command } of signInClients) {
     ).toBeVisible();
   });
 }
+
+test("offers the sign-ins found in other folders before a new empty folder", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const claude = client(screen, "Claude Code");
+  const work = claude.getByRole("button", {
+    name: `Добавить папку ${workClaudeHome}`,
+    exact: true,
+  });
+  await expect(work).toBeVisible({ timeout: 30_000 });
+  // The documented default folder and the one only the scan found.
+  await expect(
+    claude.getByRole("heading", { name: "Найдено папок: 2. Добавить?" }),
+  ).toBeVisible();
+  const found = claude
+    .locator(".candidate")
+    .filter({ hasText: workClaudeHome });
+  await expect(
+    found.getByText("найдена поиском по вашим папкам"),
+  ).toBeVisible();
+  // Nothing asks a client before the owner taps «Проверить вход» on that row.
+  await expect(
+    found.getByText("Вход в ней не проверен", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    claude.getByText(
+      "Если папкой пользуется и другая программа, в ней останутся настройки и хуки той программы. adehq добавляет свои при каждом запуске.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  // Codex writes its state files where it runs, and the row says so first.
+  const codex = client(screen, "Codex");
+  const codexRow = codex
+    .locator(".candidate")
+    .filter({ hasText: workCodexHome });
+  await expect(
+    codexRow.getByText(
+      "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    codexRow.getByText("Вход выполнен: work-codex@example.invalid, plus"),
+  ).toHaveCount(0);
+  // The client's own status command answers after the tap.
+  await found
+    .getByRole("button", {
+      name: `Проверить вход в папке ${workClaudeHome}`,
+      exact: true,
+    })
+    .click();
+  await expect(
+    found.getByText("Вход выполнен: work-claude@example.invalid, max", {
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+  await codexRow
+    .getByRole("button", {
+      name: `Проверить вход в папке ${workCodexHome}`,
+      exact: true,
+    })
+    .click();
+  await expect(
+    codexRow.getByText("Вход выполнен: work-codex@example.invalid, plus", {
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+  // Creating a folder without a sign-in is the last choice, and says so.
+  await expect(
+    claude.getByText(
+      "Новая папка начнётся без входа: в ней придётся входить заново. Сначала добавьте найденную.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await shots(page, screen, info, "accounts-scan-found");
+
+  await work.click();
+  const form = claude.locator("form");
+  await expect(form.locator(".path")).toHaveText(workClaudeHome);
+  // The check found a sign-in, so the form does not ask to sign in again.
+  await expect(
+    form.getByText("В этой папке вход уже выполнен: входить заново не нужно."),
+  ).toBeVisible();
+  await expect(
+    form.getByText(/^Входите в этой папке аккаунтом подписки Claude/),
+  ).toHaveCount(0);
+  await form.getByLabel("Название", { exact: true }).fill("Claude рабочий");
+  await shots(page, claude, info, "accounts-scan-add");
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  const added = account(claude, "Claude рабочий");
+  // Registered in place: the folder stays where it is.
+  await expect(added.getByText("своя папка", { exact: true })).toBeVisible();
+  await expect(added.locator(".path")).toHaveText(workClaudeHome);
+  await expect(added.getByText("Вход выполнен", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(work).toHaveCount(0);
+});
+
+test("offers the found sign-ins where a start finds no account", async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post("/_phone-e2e/accounts/reset")).ok()).toBe(true);
+  const offer = await request.post("/_phone-e2e/offer");
+  const { link } = (await offer.json()) as { link: string };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(link);
+  await expect(page).toHaveURL(`${fixture.origin}/`);
+  await expect(
+    page.getByText(fixture.projectName, { exact: true }).first(),
+  ).toBeVisible({ timeout: 20_000 });
+  const terminals = await openProjectTerminals(page);
+  await expect(
+    terminals.getByText(
+      "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+    ),
+  ).toBeVisible({ timeout: 30_000 });
+  // The folders found for the client, offered before any new login.
+  const offerBlock = terminals
+    .locator(".start-offer")
+    .filter({ hasText: workClaudeHome });
+  await expect(
+    offerBlock.getByRole("heading", { name: "Найдено папок: 2. Добавить?" }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    offerBlock.getByRole("button", {
+      name: `Добавить папку ${workClaudeHome}`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    offerBlock.getByRole("button", { name: "Новый аккаунт", exact: true }),
+  ).toBeVisible();
+  await shots(page, terminals, info, "start-offer");
+
+  // Adding the found folder from here gives the start its account.
+  await offerBlock
+    .getByRole("button", {
+      name: `Добавить папку ${workClaudeHome}`,
+      exact: true,
+    })
+    .click();
+  const form = terminals.locator("form.accounts-form");
+  await form.getByLabel("Название", { exact: true }).fill("Claude рабочий");
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  await expect(
+    terminals.getByText(/^Claude Code: «Claude рабочий»/),
+  ).toBeVisible({ timeout: 30_000 });
+});

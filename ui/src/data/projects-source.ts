@@ -225,7 +225,12 @@ export interface CoreActions {
 /** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */
 export interface AccountActions {
   list(): readonly Common_Account[];
-  detect(): Promise<Result<"account.detect">>;
+  /** `rescan` walks the folders again; otherwise a scan under ten minutes old answers. */
+  detect(rescan?: boolean): Promise<Result<"account.detect">>;
+  /** What the client says a folder without an account holds (2.2). */
+  probeHome(
+    args: Args<"account.probe_home">,
+  ): Promise<Result<"account.probe_home">>;
   register(
     args: Args<"account.register">,
     track?: (opId: string) => void,

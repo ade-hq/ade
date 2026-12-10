@@ -12,6 +12,7 @@ import {
   createUniqueId,
   lazy,
 } from "solid-js";
+import { StartOffer } from "../accounts/StartOffer";
 import { createStarts } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -121,101 +122,106 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
   const busy = () => props.controls.busy();
 
   return (
-    <form
-      class="core-form single-agent-start"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const values = new FormData(event.currentTarget);
-        const account = String(values.get("account") ?? "");
-        const model = String(values.get("model") ?? "").trim();
-        const selected = client();
-        props.controls.mutateRole("agent.start", {
-          project_id: props.controls.projectId(),
-          role: {
-            key: "agent",
-            title:
-              selected === "codex"
-                ? strings.accounts.clients.codex
-                : strings.terminal.role.title,
-          },
-          client: selected,
-          cwd: { kind: "project" },
-          ...(account ? { account_id: account } : {}),
-          ...(model ? { model } : {}),
-        });
-      }}
-    >
-      <p class="muted">{text.lead}</p>
-      <label for={ids.client}>{text.client}</label>
-      <div class="client-select">
-        <ClientMark client={client()} />
-        <select
-          id={ids.client}
-          name="client"
-          value={client()}
-          disabled={busy()}
-          onChange={(event) => {
-            const selected = event.currentTarget.value;
-            if (selected === "claude_code" || selected === "codex")
-              setClient(selected);
-          }}
-        >
-          <For each={offered}>
-            {(client) => (
-              <option value={client} disabled={!supported.includes(client)}>
-                {supported.includes(client)
-                  ? strings.accounts.clients[client]
-                  : text.noAdapter(strings.accounts.clients[client])}
-              </option>
-            )}
-          </For>
-        </select>
-      </div>
-      <Show when={client()} keyed>
-        {(selected) => (
-          <>
-            <label for={ids.account}>{text.account}</label>
-            <select id={ids.account} name="account" disabled={busy()}>
-              <option value="">{launchOrder()}</option>
-              <For each={accounts(selected)}>
-                {(account) => (
-                  <option value={account.id}>{account.label}</option>
-                )}
-              </For>
-            </select>
-            <label for={ids.model}>{text.model}</label>
-            <input
-              id={ids.model}
-              name="model"
-              maxlength={200}
-              autocomplete="off"
-              placeholder={text.modelDefault}
-              disabled={busy()}
-            />
-          </>
-        )}
-      </Show>
-      <div class="core-form-actions">
-        <button
-          type="submit"
-          class="primary"
-          disabled={busy() || Boolean(blocked())}
-          aria-describedby={blocked() ? ids.reason : undefined}
-        >
+    <>
+      <form
+        class="core-form single-agent-start"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const values = new FormData(event.currentTarget);
+          const account = String(values.get("account") ?? "");
+          const model = String(values.get("model") ?? "").trim();
+          const selected = client();
+          props.controls.mutateRole("agent.start", {
+            project_id: props.controls.projectId(),
+            role: {
+              key: "agent",
+              title:
+                selected === "codex"
+                  ? strings.accounts.clients.codex
+                  : strings.terminal.role.title,
+            },
+            client: selected,
+            cwd: { kind: "project" },
+            ...(account ? { account_id: account } : {}),
+            ...(model ? { model } : {}),
+          });
+        }}
+      >
+        <p class="muted">{text.lead}</p>
+        <label for={ids.client}>{text.client}</label>
+        <div class="client-select">
           <ClientMark client={client()} />
-          {client() === "codex"
-            ? strings.shell.palette.actions.launchCodex
-            : text.start}
-        </button>
-      </div>
-      <Show when={blocked()}>
-        {(reason) => (
-          <p id={ids.reason} class="muted">
-            {reason()}
-          </p>
-        )}
+          <select
+            id={ids.client}
+            name="client"
+            value={client()}
+            disabled={busy()}
+            onChange={(event) => {
+              const selected = event.currentTarget.value;
+              if (selected === "claude_code" || selected === "codex")
+                setClient(selected);
+            }}
+          >
+            <For each={offered}>
+              {(client) => (
+                <option value={client} disabled={!supported.includes(client)}>
+                  {supported.includes(client)
+                    ? strings.accounts.clients[client]
+                    : text.noAdapter(strings.accounts.clients[client])}
+                </option>
+              )}
+            </For>
+          </select>
+        </div>
+        <Show when={client()} keyed>
+          {(selected) => (
+            <>
+              <label for={ids.account}>{text.account}</label>
+              <select id={ids.account} name="account" disabled={busy()}>
+                <option value="">{launchOrder()}</option>
+                <For each={accounts(selected)}>
+                  {(account) => (
+                    <option value={account.id}>{account.label}</option>
+                  )}
+                </For>
+              </select>
+              <label for={ids.model}>{text.model}</label>
+              <input
+                id={ids.model}
+                name="model"
+                maxlength={200}
+                autocomplete="off"
+                placeholder={text.modelDefault}
+                disabled={busy()}
+              />
+            </>
+          )}
+        </Show>
+        <div class="core-form-actions">
+          <button
+            type="submit"
+            class="primary"
+            disabled={busy() || Boolean(blocked())}
+            aria-describedby={blocked() ? ids.reason : undefined}
+          >
+            <ClientMark client={client()} />
+            {client() === "codex"
+              ? strings.shell.palette.actions.launchCodex
+              : text.start}
+          </button>
+        </div>
+        <Show when={blocked()}>
+          {(reason) => (
+            <p id={ids.reason} class="muted">
+              {reason()}
+            </p>
+          )}
+        </Show>
+      </form>
+      <Show when={blocked() === text.noAccount}>
+        <StartOffer client={client()} />
       </Show>
-    </form>
+    </>
   );
 }
 

@@ -8,6 +8,7 @@ mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
 mod probe;
+pub mod scan;
 use probe::vendor_output;
 mod sign_in;
 pub(crate) use sign_in::is_account_login;
@@ -18,7 +19,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{CanonicalPath, FileId, PlatformError};
@@ -36,10 +37,10 @@ use crate::{
         JsonObject,
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountKind, AccountOverage,
-            AccountProjectResult, AccountProjectSettings, AccountResult, CreateArgs, DetectResult,
-            HomeLocation, HomeOrigin, HomeState, ListResult, Projection, RegisterArgs,
-            RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs, ResolveResult, ResolvedBy,
-            SetDefaultResult, SignInState, UpdateArgs,
+            AccountProjectResult, AccountProjectSettings, AccountResult, CreateArgs, DetectArgs,
+            DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Projection,
+            RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
+            ResolveResult, ResolvedBy, SetDefaultResult, SignInState, UpdateArgs,
         },
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
@@ -54,6 +55,18 @@ pub(crate) struct Registry {
     pub(crate) limits: limits::Policy,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
+    // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
+    // always the list `account.probe_home` accepts paths from.
+    scan: Mutex<Option<ScanMemory>>,
+}
+
+/// How long a scan result answers `account.detect` without walking again.
+const SCAN_REUSE: Duration = Duration::from_secs(10 * 60);
+
+struct ScanMemory {
+    at: Instant,
+    roots: Vec<PathBuf>,
+    result: scan::Scan,
 }
 
 impl Default for Registry {
@@ -62,6 +75,7 @@ impl Default for Registry {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
             observed: Mutex::default(),
+            scan: Mutex::default(),
         }
     }
 }
@@ -74,7 +88,7 @@ struct Home {
 }
 
 impl Service {
-    pub(crate) fn detect_accounts(&self) -> Result<DetectResult> {
+    pub(crate) fn detect_accounts(&self, args: &DetectArgs) -> Result<DetectResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let accounts = store
             .lock()
@@ -86,12 +100,77 @@ impl Service {
             .shells
             .base_environment(false)
             .map_err(|cause| platform_error(&cause, "account.detect"))?;
+        let rescan = args.rescan == Some(true);
+        let roots = detection::scan_roots(self.platform.paths.home(), &env.env);
+        // The projects folder and ADE's own accounts folder hold no home to
+        // find (accounts.md 2.2).
+        let skip = [
+            self.projects_root().as_path().to_owned(),
+            self.accounts_dir(),
+        ];
+        let walk = || {
+            // Held for the walk, so a second detect waits and reuses it.
+            let mut memory = self.accounts.scan.lock().expect("scan memory poisoned");
+            if !rescan
+                && let Some(last) = memory.as_ref()
+                && last.roots == roots
+                && last.at.elapsed() < SCAN_REUSE
+            {
+                return last.result.clone();
+            }
+            let result = scan::scan(&roots, &skip, scan::Limits::default());
+            *memory = Some(ScanMemory {
+                at: Instant::now(),
+                roots: roots.clone(),
+                result: result.clone(),
+            });
+            result
+        };
         Ok(detection::detect(
             &self.platform,
             &env.env,
             &accounts,
             self.accounts.vendor_timeout,
+            walk,
         ))
+    }
+
+    /// Whether `canonical` is a home `account.detect` lists for `client`: its
+    /// default, the one its home variable names, or one of the last scan.
+    pub(crate) fn is_home_candidate(
+        &self,
+        client: AccountClient,
+        canonical: &CanonicalPath,
+    ) -> bool {
+        let paths = &self.platform.paths;
+        let same = |path: &Path| {
+            paths
+                .canonicalize(path)
+                .is_ok_and(|other| &other == canonical)
+        };
+        if same(&client.default_home(paths.home())) {
+            return true;
+        }
+        let from_variable = client.home_variable().and_then(|name| {
+            let env = self.platform.shells.base_environment(false).ok()?;
+            let value = env.env.get(std::ffi::OsStr::new(name))?.to_owned();
+            Some(PathBuf::from(value))
+        });
+        if from_variable.is_some_and(|path| path.is_absolute() && same(&path)) {
+            return true;
+        }
+        self.accounts
+            .scan
+            .lock()
+            .expect("scan memory poisoned")
+            .as_ref()
+            .is_some_and(|memory| {
+                memory
+                    .result
+                    .homes
+                    .iter()
+                    .any(|home| home.client == client && same(&home.path))
+            })
     }
 
     pub(crate) fn list_accounts(

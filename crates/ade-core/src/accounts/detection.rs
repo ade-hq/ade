@@ -11,6 +11,7 @@ use std::{
 
 use ade_platform::{Environment, LaunchSpec, Platform};
 
+use super::scan;
 use crate::{
     store::AccountRecord,
     supervisor::{now, timestamp},
@@ -84,13 +85,17 @@ pub(super) fn detect(
     env: &Environment,
     accounts: &[AccountRecord],
     timeout: Duration,
+    walk: impl FnOnce() -> scan::Scan + Send,
 ) -> DetectResult {
     let checked_at = timestamp(now());
     let home = platform.paths.home();
     let rulesync = global_rulesync(home, env);
     let mut candidates = Vec::new();
     let mut clients = Vec::new();
+    let mut scanned = scan::Scan::default();
     thread::scope(|scope| {
+        // The scan runs beside the version probes: both are bounded.
+        let walk = scope.spawn(walk);
         let probes = CLIENTS.map(|client| {
             let default = client.default_home(home);
             let canonical = platform.paths.canonicalize(&default).ok();
@@ -142,11 +147,52 @@ pub(super) fn detect(
             })
         });
         clients.extend(probes.map(|probe| probe.join().expect("version probe panicked")));
+        scanned = walk.join().expect("home scan panicked");
     });
+    // A scanned home the first two sources already list is not listed twice.
+    let known: Vec<(AccountClient, Option<_>)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.client,
+                platform.paths.canonicalize(Path::new(&candidate.path)).ok(),
+            )
+        })
+        .collect();
+    for found in scanned.homes {
+        let canonical = platform.paths.canonicalize(&found.path).ok();
+        if canonical.is_some()
+            && known
+                .iter()
+                .any(|(client, path)| *client == found.client && *path == canonical)
+        {
+            continue;
+        }
+        candidates.push(candidate(
+            platform,
+            accounts,
+            found.client,
+            &found.path,
+            FoundBy::Scan,
+            rulesync,
+        ));
+    }
     DetectResult {
         clients,
         candidates,
+        scan_partial: scanned.partial,
     }
+}
+
+/// The user's configuration folder first, then the whole home: breadth first,
+/// the shallow homes come before a short budget runs out.
+pub(super) fn scan_roots(home: &Path, env: &Environment) -> Vec<PathBuf> {
+    let config = env
+        .get(OsStr::new("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    vec![config, home.to_owned()]
 }
 
 fn candidate(

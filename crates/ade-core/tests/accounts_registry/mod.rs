@@ -2807,3 +2807,206 @@ fn resolution_rejects_a_role_from_another_project_even_with_an_explicit_account(
         "project_mismatch"
     );
 }
+
+fn fixture_claude_home(path: &Path) {
+    fs::create_dir_all(path).unwrap();
+    fs::write(path.join(".claude.json"), "fixture bytes").unwrap();
+    fs::write(path.join(".credentials.json"), "fixture bytes").unwrap();
+}
+
+#[test]
+fn detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouched() {
+    let mut fx = Fixture::new();
+    // The scan reads names only: a profile folder of another tool, nowhere the
+    // documented places point at, with a sign-in and with none.
+    let work = fx.home.join("fixture-config/other-tool/profiles/work");
+    fixture_claude_home(&work);
+    let bare = fx.dir("fixture-config/other-tool/profiles/bare");
+    fs::write(bare.join(".claude.json"), "fixture bytes").unwrap();
+    let before = tree_hash(&fx.home);
+
+    let result = ok(fx.read("account.detect", json!({})));
+
+    assert_eq!(tree_hash(&fx.home), before);
+    assert_eq!(result["scan_partial"], false);
+    let scanned: Vec<_> = result["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["found_by"] == "scan")
+        .collect();
+    assert_eq!(scanned.len(), 1, "{result}");
+    assert_eq!(scanned[0]["client"], "claude_code");
+    assert_eq!(scanned[0]["path"], json!(work));
+    assert_eq!(scanned[0]["exists"], true);
+    assert!(scanned[0]["account_id"].is_null());
+
+    // Registered in place, the same home shows its account on the next scan.
+    let registered = fx.register("claude_code", &work);
+    let again = ok(fx.read("account.detect", json!({})));
+    let scanned = again["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["found_by"] == "scan")
+        .unwrap();
+    assert_eq!(scanned["account_id"], registered["id"]);
+    assert_eq!(registered["home"]["location"], "elsewhere");
+    assert_eq!(registered["home"]["origin"], "adopted");
+}
+
+#[test]
+fn detect_lists_a_home_once_when_the_scan_and_a_documented_place_agree() {
+    let mut fx = Fixture::new();
+    let default = fx.dir(".codex");
+    fs::write(default.join("auth.json"), "fixture bytes").unwrap();
+    fs::write(default.join("config.toml"), "fixture bytes").unwrap();
+
+    let result = ok(fx.read("account.detect", json!({})));
+
+    let paths: Vec<_> = result["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["client"] == "codex")
+        .map(|row| (row["path"].clone(), row["found_by"].clone()))
+        .collect();
+    assert_eq!(paths, [(json!(default), json!("client_default"))]);
+}
+
+#[test]
+fn probe_home_asks_the_client_about_a_folder_and_stores_nothing() {
+    let mut fx = Fixture::start("", true);
+    let default = fx.dir(".claude");
+
+    let result = ok(fx.read(
+        "account.probe_home",
+        json!({"client": "claude_code", "path": default}),
+    ));
+
+    let sign_in = &result["sign_in"];
+    assert_eq!(sign_in["state"], "signed_in");
+    assert_eq!(sign_in["method"], "claude.ai");
+    // The identity is shown for the choice and never stored (1.5).
+    assert_eq!(sign_in["identity"], "discard-this-field@example.invalid");
+    let accounts = ok(fx.read("account.list", json!({})));
+    assert_eq!(accounts["accounts"], json!([]));
+
+    refusal(
+        fx.read(
+            "account.probe_home",
+            json!({"client": "qwen_code", "path": default}),
+        ),
+        "unsupported",
+    );
+    refusal(
+        fx.read(
+            "account.probe_home",
+            json!({"client": "claude_code", "path": "relative"}),
+        ),
+        "invalid_argument",
+    );
+    refusal(
+        fx.read(
+            "account.probe_home",
+            json!({"client": "claude_code", "path": fx.home.join("missing")}),
+        ),
+        "path_not_found",
+    );
+}
+
+#[test]
+fn detect_reuses_the_last_scan_until_a_rescan_is_asked_for() {
+    let mut fx = Fixture::new();
+    let first = fx.home.join("fixture-config/other-tool/first");
+    fixture_claude_home(&first);
+    let scanned = |result: &Value| -> Vec<Value> {
+        result["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["found_by"] == "scan")
+            .map(|row| row["path"].clone())
+            .collect()
+    };
+    assert_eq!(
+        scanned(&ok(fx.read("account.detect", json!({})))),
+        [json!(first)]
+    );
+
+    let second = fx.home.join("fixture-config/other-tool/second");
+    fixture_claude_home(&second);
+
+    // The walk is reused for ten minutes: the new home is not seen yet.
+    assert_eq!(
+        scanned(&ok(fx.read("account.detect", json!({})))),
+        [json!(first)]
+    );
+    let forced = ok(fx.read("account.detect", json!({"rescan": true})));
+    let mut paths = scanned(&forced);
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!(first), json!(second)]);
+    // And the new walk is what later requests reuse.
+    assert_eq!(scanned(&ok(fx.read("account.detect", json!({})))).len(), 2);
+}
+
+#[test]
+fn probe_home_only_asks_about_a_home_detect_offered() {
+    let mut fx = Fixture::start("", true);
+    let offered = fx.home.join("fixture-config/other-tool/work");
+    fixture_claude_home(&offered);
+    let stranger = fx.dir("not-offered");
+    fs::write(stranger.join("marker"), "x").unwrap();
+
+    // Before any scan the folder is not a candidate.
+    let details = refusal(
+        fx.read(
+            "account.probe_home",
+            json!({"client": "claude_code", "path": offered}),
+        ),
+        "invalid_argument",
+    );
+    assert_eq!(details["reason"], "not_a_candidate");
+
+    ok(fx.read("account.detect", json!({})));
+    let probed = ok(fx.read(
+        "account.probe_home",
+        json!({"client": "claude_code", "path": offered}),
+    ));
+    assert_eq!(probed["sign_in"]["state"], "signed_out");
+
+    // A folder no scan found is refused, and so is a scanned Claude home
+    // asked about as a Codex home.
+    for (client, path) in [("claude_code", &stranger), ("codex", &offered)] {
+        let details = refusal(
+            fx.read(
+                "account.probe_home",
+                json!({"client": client, "path": path}),
+            ),
+            "invalid_argument",
+        );
+        assert_eq!(details["reason"], "not_a_candidate");
+    }
+}
+
+#[test]
+fn detect_does_not_follow_a_configuration_folder_that_is_a_link() {
+    let fx = Fixture::new();
+    // A dotfiles setup: the configuration folder is a link to another place
+    // outside the home, and a home with a sign-in sits behind it.
+    let elsewhere = fx.home.parent().unwrap().join("linked-config");
+    fixture_claude_home(&elsewhere.join("other-tool/work"));
+    ade_platform::fixture_fs::link_directory(&elsewhere, &fx.home.join("fixture-config")).unwrap();
+    let mut fx = fx;
+
+    let result = ok(fx.read("account.detect", json!({})));
+
+    assert!(
+        result["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["found_by"] != "scan"),
+        "{result}"
+    );
+}

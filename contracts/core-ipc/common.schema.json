@@ -1500,7 +1500,7 @@
       "properties": {
         "client": { "$ref": "#/$defs/AccountClient" },
         "path": { "$ref": "#/$defs/DisplayPath" },
-        "found_by": { "enum": ["client_default", "environment"] },
+        "found_by": { "description": "client_default and environment are the documented places (accounts.md 2.2); scan is a bounded search for a folder that holds a sign-in.", "enum": ["client_default", "environment", "scan"] },
         "exists": { "type": "boolean" },
         "account_id": { "description": "The account already registered for this home, or null.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
         "generator": { "oneOf": [{ "$ref": "#/$defs/AccountGenerator" }, { "type": "null" }] }
@@ -1656,7 +1656,12 @@
       "required": ["block"],
       "properties": { "block": { "$ref": "#/$defs/AccountMoveBlocked" } }
     },
-    "account_detect_args": { "type": "object", "maxProperties": 0 },
+    "account_detect_args": {
+      "description": "rescan forces a new walk for homes; without it a scan up to 10 minutes old answers (accounts.md 2.2).",
+      "type": "object",
+      "properties": { "rescan": { "type": "boolean" } },
+      "additionalProperties": false
+    },
     "account_client_icons_args": { "type": "object", "maxProperties": 0 },
     "account_client_icons_result": {
       "type": "object",
@@ -1672,11 +1677,24 @@
     },
     "account_detect_result": {
       "type": "object",
-      "required": ["clients", "candidates"],
+      "required": ["clients", "candidates", "scan_partial"],
       "properties": {
         "clients": { "type": "array", "items": { "$ref": "#/$defs/AccountClientInfo" } },
-        "candidates": { "type": "array", "items": { "$ref": "#/$defs/AccountHomeCandidate" } }
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/AccountHomeCandidate" } },
+        "scan_partial": { "description": "The search for homes stopped at its time or count limit, so a home may be missing from candidates (accounts.md 2.2).", "type": "boolean" }
       }
+    },
+    "account_probe_home_args": {
+      "description": "Ask the client's own status command what a folder holds, before any account exists for it (accounts.md 2.2). Nothing is stored. Claude Code and Codex only, and only for a path account.detect offers for the client (not_a_candidate otherwise).",
+      "type": "object",
+      "required": ["client", "path"],
+      "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "path": { "$ref": "#/$defs/DisplayPath" } },
+      "additionalProperties": false
+    },
+    "account_probe_home_result": {
+      "type": "object",
+      "required": ["sign_in"],
+      "properties": { "sign_in": { "$ref": "#/$defs/AccountSignIn" } }
     },
     "account_list_args": {
       "type": "object",

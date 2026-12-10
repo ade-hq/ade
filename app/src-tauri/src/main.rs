@@ -79,6 +79,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Bridge::new(platform_config()))
         .invoke_handler(handlers())
         .setup(|app| window_frame::open(app.handle()))

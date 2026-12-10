@@ -27,6 +27,7 @@ pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const OPS: &[&str] = &[
     "account.detect",
+    "account.probe_home",
     "account.list",
     "account.register",
     "account.create",
@@ -95,7 +96,8 @@ wire_enum!(LimitVerdict {
 });
 wire_enum!(FoundBy {
     ClientDefault,
-    Environment
+    Environment,
+    Scan
 });
 wire_enum!(GeneratorName { Rulesync, Unknown });
 wire_enum!(ResolvedBy {
@@ -426,6 +428,7 @@ pub struct ClientIconsResult {
 pub struct DetectResult {
     pub clients: Vec<AccountClientInfo>,
     pub candidates: Vec<AccountHomeCandidate>,
+    pub scan_partial: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +492,13 @@ fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
 
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
 args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetectArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rescan: Option<bool>,
+}
+args!(ProbeHomeArgs { client: AccountClient, path: String } optional {});
 args!(ResolveArgs { client: AccountClient } optional {
     account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
 });
@@ -497,6 +507,11 @@ args!(ResolveArgs { client: AccountClient } optional {
 pub struct RegisterResult {
     pub account: Account,
     pub outcome: RegisterOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeHomeResult {
+    pub sign_in: AccountSignIn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

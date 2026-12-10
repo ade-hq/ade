@@ -71,6 +71,43 @@
       }
     },
     {
+      "name": "invalid account probe home request without a path",
+      "ref": "accounts.schema.json#/$defs/probe_home_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.probe_home",
+        "args": {
+          "client": "claude_code"
+        }
+      }
+    },
+    {
+      "name": "invalid account probe home response without the sign-in",
+      "ref": "accounts.schema.json#/$defs/probe_home_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "invalid account detect response without the scan flag",
+      "ref": "accounts.schema.json#/$defs/detect_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "clients": [],
+          "candidates": []
+        }
+      }
+    },
+    {
       "name": "invalid account list request",
       "ref": "accounts.schema.json#/$defs/list_request",
       "message": {

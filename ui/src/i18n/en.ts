@@ -1704,9 +1704,27 @@ export const en = {
     finishSignIn: "Finish signing in in your browser.",
     found: {
       title: "Folders found",
+      offer: (count: number) =>
+        count === 1
+          ? "1 folder found. Add it?"
+          : `${count} folders found. Add them?`,
       client_default: "the client's standard folder",
       environment: (variable: string) => `from ${variable}`,
+      scan: "found by searching your folders",
       generator: (name: string) => `${name} seems to write here`,
+      check: "Check sign-in",
+      checkLabel: (path: string) => `Check the sign-in in the folder ${path}`,
+      checking: "Asking the client who is signed in there…",
+      checkFailed: "The client did not answer: sign-in not checked",
+      notChecked: "Sign-in not checked",
+      codexWrites:
+        "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
+      shared:
+        "If another program uses a folder too, its settings and hooks stay in it. adehq adds its own at every launch.",
+      newLast:
+        "A new folder starts without a sign-in, so you would sign in again. Add a found folder first.",
+      partial:
+        "The search stopped at its time limit, so some folders may be missing. Press “Look again”.",
       add: "Add",
       addLabel: (path: string) => `Add the folder ${path}`,
     },
@@ -1732,6 +1750,9 @@ export const en = {
         "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
+      pickTitle: "Client folder",
+      alreadySignedIn:
+        "A sign-in is already there in this folder: there is no need to sign in again.",
       createNote:
         "adehq creates an empty folder for the account in its data folder. The client writes its settings there on its first start and sign-in.",
       projection: "Who writes skills and rules into this folder",

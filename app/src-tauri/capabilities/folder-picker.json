@@ -1,0 +1,6 @@
+{
+  "identifier": "folder-picker",
+  "description": "Let the account screen open the system folder dialog to choose a client home. No save, message or file permission is granted.",
+  "windows": ["main"],
+  "permissions": ["dialog:allow-open"]
+}
