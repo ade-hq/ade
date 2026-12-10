@@ -49,10 +49,7 @@ export function resolveRegistry<Entry extends RegistryEntry>(
 ): Entry[] {
   const defaults = [...registry.entries].sort((a, b) => a.order - b.order);
   if (!saved || typeof saved !== "object") return defaults;
-  const { order: listed, hidden } = translateSaved(
-    saved,
-    registry.renamed ?? {},
-  );
+  const { order: listed, hidden } = translateSaved(saved, {});
   const entries = new Map<string, Entry>(
     defaults.map((entry) => [entry.id, entry]),
   );

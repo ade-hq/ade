@@ -194,7 +194,7 @@ export function Dropdown<T extends string>(props: {
         const found = typeahead(key);
         if (found !== null) {
           event.preventDefault();
-          show(found);
+          choose(found);
         }
       }
       return;
