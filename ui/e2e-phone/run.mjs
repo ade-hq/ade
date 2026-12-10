@@ -10,8 +10,8 @@ import { startRealCore } from "./core.mjs";
 
 const [fixtureBinary, project, build, coreBinary, suite] =
   process.argv.slice(2);
-// ADE-57 accounts; ADE-65 single-agent: each on a real core of its own.
-const suites = ["accounts", "single-agent"];
+// ADE-57 accounts; ADE-65 single-agent; ADE-72 size-owner: each on a real core of its own.
+const suites = ["accounts", "single-agent", "size-owner"];
 if (
   !fixtureBinary ||
   !build ||
@@ -19,7 +19,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -95,6 +95,25 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify(result));
       return;
     }
+    // ADE-72: the core's trace of the sizes it gave a terminal's PTY.
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/size/watch" &&
+      core
+    ) {
+      await core.startSizeWatch();
+      response.writeHead(204).end();
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/size/marks" &&
+      core
+    ) {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(core.readSizeMarks()));
+      return;
+    }
     if (
       request.method === "POST" &&
       pathname === "/_phone-e2e/notification" &&
@@ -155,7 +174,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
-      accounts: suite !== undefined,
+      accounts: suite === "accounts" || suite === "single-agent",
       claudeAccount: suite === "single-agent",
     });
     if (core.build !== build)

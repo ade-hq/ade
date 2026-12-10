@@ -173,8 +173,10 @@ export async function startRealCore(
   const claude = resolve(work, "claude");
   let core;
   let exited;
+  const sizeWatchers = new Map();
 
   async function close() {
+    for (const socket of sizeWatchers.values()) socket.close();
     if (core?.pid && core.exitCode === null && core.signalCode === null) {
       core.kill("SIGTERM");
       if (
@@ -408,6 +410,95 @@ process.stdin.resume();
         },
         ["agents"],
       );
+    /**
+     * ADE-72: the sizes the core applied to a terminal's PTY, from a `view`
+     * attachment of the owner's own. A view never owns the size, so it adds no
+     * resize of its own; every `stream.resized` mark it receives is one size
+     * the core gave the PTY, which is the core's trace of resizes.
+     */
+    const watchSizes = async (terminalId) => {
+      const marks = [];
+      const socket = new WebSocket(`ws://127.0.0.1:${owner.port}/core`, {
+        protocols: ["ade-core.1"],
+        headers: { Origin: origin },
+      });
+      let stream;
+      const failed = new Promise((_, reject) => {
+        socket.addEventListener("error", () =>
+          reject(new Error("Size watcher socket failed")),
+        );
+      });
+      socket.addEventListener("message", (event) => {
+        if (typeof event.data !== "string") return;
+        const frame = JSON.parse(event.data);
+        if (frame.t === "res" && frame.id === 2 && frame.ok)
+          stream = frame.result.stream;
+        if (frame.t !== "evt" || frame.stream !== stream) return;
+        if (frame.name === "stream.snapshot")
+          socket.send(
+            JSON.stringify({
+              t: "ntf",
+              op: "stream.ack",
+              args: {
+                stream,
+                snap: frame.data.snap,
+                seq: frame.data.seq,
+              },
+            }),
+          );
+        else if (frame.name === "stream.resized")
+          marks.push({ cols: frame.data.cols, rows: frame.data.rows });
+      });
+      await Promise.race([
+        once(socket, "open", { signal: AbortSignal.timeout(15_000) }),
+        failed,
+      ]);
+      const welcomed = once(socket, "message", {
+        signal: AbortSignal.timeout(15_000),
+      });
+      socket.send(
+        JSON.stringify({
+          t: "hello",
+          protocol: { versions: [1] },
+          client: { name: "ade-phone-e2e", version: "0.1.0" },
+          features: [],
+          auth: { scheme: "loopback-token", proof: owner.token },
+        }),
+      );
+      const [welcome] = await welcomed;
+      if (JSON.parse(welcome.data).t !== "welcome")
+        throw new Error("Size watcher was not welcomed");
+      socket.send(
+        JSON.stringify({
+          t: "req",
+          id: 2,
+          op: "terminal.attach",
+          args: { terminal_id: terminalId, mode: "view", window_bytes: 65536 },
+        }),
+      );
+      const deadline = Date.now() + 15_000;
+      while (stream === undefined && Date.now() < deadline) await wait(50);
+      if (stream === undefined)
+        throw new Error("Size watcher did not attach to the terminal");
+      sizeWatchers.get(terminalId)?.close();
+      sizeWatchers.set(terminalId, socket);
+      return () => marks.slice();
+    };
+    let sizeMarks = () => [];
+    /** The run's one live terminal, as the owner lists it. */
+    const startSizeWatch = async () => {
+      const id = await withOwner(owner, origin, async (request) => {
+        const { terminals } = await request("terminal.list", {});
+        const live = terminals.filter(
+          (terminal) => terminal.state === "running",
+        );
+        if (live.length !== 1)
+          throw new Error(`Expected one live terminal, found ${live.length}`);
+        return live[0].id;
+      });
+      sizeMarks = await watchSizes(id);
+    };
+    const readSizeMarks = () => sizeMarks();
     /** A new pairing offer replaces the one in force (core-ipc 4.8). */
     const newOffer = () =>
       withOwner(
@@ -516,6 +607,8 @@ process.stdin.resume();
       notify,
       revoke,
       newOffer,
+      startSizeWatch,
+      readSizeMarks,
       resetAccounts,
       removeClient,
       changeHome,

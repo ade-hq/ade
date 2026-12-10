@@ -31,4 +31,6 @@ for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" accounts
   # ADE-65: single-agent mode, the same homes and one Claude Code account.
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" single-agent
+  # ADE-72: one size owner per terminal when a phone and a desktop show it together.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" size-owner
 done
