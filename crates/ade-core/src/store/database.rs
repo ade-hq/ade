@@ -250,7 +250,8 @@ fn enable_wal(connection: &Connection) -> Result<(), StoreError> {
 
 fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> {
     // SQLite's Unix VFS uses the database mode to create WAL and SHM.
-    paths.create_private_file(path)?;
+    let _ = paths;
+    fs::File::create_new(path)?;
     let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     configure_connection(&connection)?;
     enable_wal(&connection)?;

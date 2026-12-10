@@ -97,7 +97,7 @@ impl Cache {
             .is_none_or(|(_, last)| last != &result);
         project.pending = false;
         project.result = Some((Instant::now(), result.clone()));
-        if changed {
+        if !changed {
             publish(SubscriptionData::ProjectCiUpdated {
                 project_id,
                 ci: result,
