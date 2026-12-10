@@ -86,8 +86,13 @@ async function attached(seat: Seat) {
     name: "Detach",
     exact: true,
   });
-  await expect(attach.or(detach)).toBeVisible({ timeout: 20_000 });
-  if (await attach.isVisible()) await attach.click();
+  // A terminal attaches by itself once it is shown. Press Attach only when it
+  // has not, never while it is attaching.
+  const attachedByItself = await detach
+    .waitFor({ timeout: 8_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!attachedByItself) await attach.click({ timeout: 10_000 });
   await expect(detach).toBeVisible({ timeout: 20_000 });
   await expect(seat.screen).toHaveAttribute("data-attachment", "attached");
 }
