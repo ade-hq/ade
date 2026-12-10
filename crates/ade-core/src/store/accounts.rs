@@ -269,7 +269,7 @@ impl Store {
             "DELETE FROM project_accounts WHERE project_id = ?1",
             [project],
         )?;
-        for (position, entry) in settings.allowed.iter().enumerate() {
+        for (position, entry) in (0_i64..).zip(&settings.allowed) {
             tx.execute(
                 "INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
                  VALUES (?1, ?2, ?3, ?4)",
