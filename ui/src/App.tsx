@@ -365,9 +365,12 @@ export function App(props: {
     navigation.projectId();
     return sections.href(section);
   };
-  /** The demo data switch and the demo terminal, in «Настройки». */
+  /**
+   * The demo data switch and the demo terminal, in «Настройки». An entry
+   * with neither (the paired phone) has no developer section to offer.
+   */
   const developerTools = () =>
-    props.demo ? (
+    props.demo && (props.showDemoSwitch || props.demo !== "core") ? (
       <>
         <Show when={props.showDemoSwitch && props.demo}>
           {(dataset) => <DemoDataSwitch current={dataset()} />}

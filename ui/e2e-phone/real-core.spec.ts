@@ -53,6 +53,12 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   // ADE-73: the switch is in Settings' «General» section.
   await page.getByRole("link", { name: /^General/ }).click();
+  // ADE-73 review N2: the paired phone has neither developer tool, so
+  // Settings offers no developer section.
+  await expect(
+    page.getByRole("switch", { name: "Developer section" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /^Developer/ })).toHaveCount(0);
   await page.getByRole("switch", { name: "Terminal screen reader" }).check();
   await menu.click();
   await page.getByRole("link", { name: "Projects", exact: true }).click();
