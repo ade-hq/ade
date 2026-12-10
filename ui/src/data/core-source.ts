@@ -275,8 +275,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async update(args) {
       return (await live().request("account.update", args)).account;
     },
-    async setDefault() {
-      await live().request("account.list", {});
+    async setDefault(accountId) {
+      await live().request("account.set_default", { account_id: accountId });
     },
     async remove(accountId, track) {
       await perform("account.remove", { account_id: accountId }, track);

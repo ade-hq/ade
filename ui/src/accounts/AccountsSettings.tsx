@@ -158,7 +158,7 @@ function ClientAccounts(props: {
     single &&
     accounts().length === 0 &&
     props.candidates.length > 0 &&
-    props.candidates.every((candidate) => candidate.exists);
+    !props.candidates.some((candidate) => candidate.exists);
 
   function open(mode: AccountFormMode) {
     setNotice(null);
