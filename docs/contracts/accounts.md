@@ -443,7 +443,7 @@ CREATE TABLE accounts (
   client TEXT NOT NULL CHECK (client IN ('claude_code','codex','qwen_code','antigravity')),
   label TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('subscription','api_key','prepaid')),
-  limit_ceiling_percent INTEGER CHECK (limit_ceiling_percent BETWEEN 0 AND 100 AND kind = 'subscription'),
+  limit_ceiling_percent INTEGER CHECK (limit_ceiling_percent IS NULL OR (limit_ceiling_percent BETWEEN 0 AND 100 AND kind = 'subscription')),
   overage TEXT NOT NULL DEFAULT 'unknown' CHECK (overage IN ('none','possible','unknown')),
   home_path TEXT NOT NULL,              -- display path
   home_canonical TEXT NOT NULL,

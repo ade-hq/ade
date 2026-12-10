@@ -322,6 +322,49 @@ fn migration_installs_missing_tables_without_replacing_existing_rows() {
 }
 
 #[test]
+fn upgrading_account_settings_preserves_existing_metered_preferences() {
+    let fixture = Fixture::new();
+    fixture.seed_older_store();
+    let connection = Connection::open(fixture.db()).unwrap();
+    for schema in [
+        include_str!("../src/store/schema-v2.sql"),
+        include_str!("../src/store/schema-v3.sql"),
+        include_str!("../src/store/schema-v4.sql"),
+        include_str!("../src/store/schema-v5.sql"),
+    ] {
+        connection.execute_batch(schema).unwrap();
+    }
+    connection
+        .execute_batch(
+            "INSERT INTO installation VALUES (1, '018f5bd2-9f81-7000-8000-000000000001');
+         INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
+          home_location, home_origin, projection, sign_in, created_at, updated_at)
+         VALUES ('a', 'codex', 'Metered', 'api_key', '/account', '/account', '1:9',
+                 'ade', 'created', 'none', '{}', 1, 1);
+         INSERT INTO project_account_settings VALUES ('p', 0);
+         INSERT INTO project_accounts VALUES ('p', 'a', 0,
+           '{\"amount_minor\":1250,\"currency\":\"USD\",\"period\":\"month\"}');
+         PRAGMA user_version = 5;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let (_guard, store) = fixture.open().unwrap();
+    assert_eq!(store.status().unwrap().schema_version, Some(6));
+    let saved: (String, Option<i64>, Option<i64>, i64) = read(&fixture.db())
+        .query_row(
+            "SELECT a.kind, a.limit_ceiling_percent, s.limit_share_percent,
+                json_extract(p.spend_cap, '$.amount_minor')
+         FROM project_accounts p JOIN project_account_settings s USING (project_id)
+         JOIN accounts a ON a.id = p.account_id WHERE p.project_id = 'p'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(saved, ("api_key".to_owned(), None, None, 1250));
+}
+
+#[test]
 fn failed_publication_never_changes_the_old_database() {
     let fault_cases = [
         PathsFaults {
