@@ -51,6 +51,8 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   const menu = page.getByRole("button", { name: "Menu", exact: true });
   await menu.click();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  // ADE-73: the switch is in Settings' «General» section.
+  await page.getByRole("link", { name: /^General/ }).click();
   await page.getByRole("switch", { name: "Terminal screen reader" }).check();
   await menu.click();
   await page.getByRole("link", { name: "Projects", exact: true }).click();
