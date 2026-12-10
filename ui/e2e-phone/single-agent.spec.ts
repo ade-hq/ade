@@ -4,10 +4,12 @@
 // the project and presses one button; the agent's tab starts and shows
 // waiting for you, working, waiting again with the run's tokens. A second
 // role is refused with its reason, and the actions that stop a working agent
-// ask first (ADE-58 N2). Screens at 1440 and 390 px.
+// ask first while it works (ADE-58 N2), bound to the run they were asked
+// about (review B1). Screens at 1440 and 390 px.
 //
-// The tests run in order on one core and one agent: each pairs this browser
-// anew, and each later one needs the agent the start left running.
+// The tests run in order on one core and one agent, and each pairs this
+// browser anew. The first four follow the start; from the fifth on, each
+// brings the agent mid-turn itself, so one red check does not decide the next.
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -190,51 +192,186 @@ test("a second role is refused with its reason", async ({ page, request }) => {
   );
 });
 
-test("actions that stop the working agent ask first", async ({
+/**
+ * The agent mid-turn («Работает»), whatever an earlier test left: started if
+ * there is none, a new session after a stop, then one line typed. It reads
+ * the state the core reports, not its label, which a test of its own covers.
+ */
+async function workingAgent(
+  page: Page,
+  request: APIRequestContext,
+): Promise<Locator> {
+  const agent = await openAgent(page, request);
+  const start = agent.getByRole("button", {
+    name: "Запустить Claude Code",
+    exact: true,
+  });
+  const state = roleState(agent);
+  await expect(start.or(state)).toBeVisible({ timeout: 20_000 });
+  if (await start.isVisible()) await start.click();
+  await expect(state).toHaveAttribute(
+    "data-state",
+    /^(running|waiting_input|ended)$/,
+    { timeout: 20_000 },
+  );
+  if ((await state.getAttribute("data-state")) === "ended") {
+    await roleHeader(agent)
+      .getByRole("button", { name: "Новый сеанс" })
+      .click();
+    await expect(state).toHaveAttribute("data-state", "waiting_input", {
+      timeout: 20_000,
+    });
+  }
+  if ((await state.getAttribute("data-state")) === "waiting_input")
+    await typeLine(agent, "hello");
+  await expect(state).toHaveAttribute("data-state", "running", {
+    timeout: 20_000,
+  });
+  return agent;
+}
+
+/** The agent tab's generation and process state, as the core's owner reads them. */
+async function agentState(
+  request: APIRequestContext,
+): Promise<{ generation: number; state: string }> {
+  const response = await request.post("/_phone-e2e/agent/state");
+  expect(response.ok()).toBe(true);
+  return (await response.json()) as { generation: number; state: string };
+}
+
+const question = (agent: Locator) =>
+  roleHeader(agent).getByRole("group", { name: "Прервать работу агента?" });
+
+test("«Продолжить» is not highlighted while the agent works", async ({
+  page,
+  request,
+}) => {
+  const agent = await workingAgent(page, request);
+  await expect(
+    roleHeader(agent).getByRole("button", { name: "Продолжить" }),
+  ).toHaveClass("quiet");
+});
+
+test("«Остановить» asks first while the agent works", async ({
   page,
   request,
 }, info) => {
-  const agent = await openAgent(page, request);
+  const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
-  const question = header.getByRole("group", {
-    name: "Прервать работу агента?",
-  });
-  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
-
-  await header.getByRole("button", { name: "Остановить", exact: true }).click();
-  await expect(question).toContainText(
+  const stop = header.getByRole("button", { name: "Остановить", exact: true });
+  await stop.click();
+  await expect(question(agent)).toContainText(
     "«Остановить» остановит агента, и его текущий ответ прервётся.",
   );
   await expect(
-    question.getByRole("button", { name: "Да, остановить" }),
+    question(agent).getByRole("button", { name: "Да, остановить" }),
   ).toBeFocused();
   await shots(page, agent, info, "single-agent-confirm");
-  await question.getByRole("button", { name: "Отмена" }).click();
-  await expect(question).toHaveCount(0);
-  await expect(roleState(agent)).toHaveText("Ждёт вас");
+  await question(agent).getByRole("button", { name: "Отмена" }).click();
+  await expect(question(agent)).toHaveCount(0);
+  await expect(roleState(agent)).toHaveAttribute("data-state", "running");
 
-  await header.getByRole("button", { name: "Новый сеанс" }).click();
-  await expect(
-    question.getByRole("button", { name: "Да, новый сеанс" }),
-  ).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(question).toHaveCount(0);
-
-  await header.getByRole("button", { name: "Продолжить" }).click();
-  await expect(
-    question.getByRole("button", { name: "Да, продолжить" }),
-  ).toBeFocused();
-  await question.getByRole("button", { name: "Отмена" }).click();
-  await expect(question).toHaveCount(0);
-  await expect(roleState(agent)).toHaveText("Ждёт вас");
-
-  await header.getByRole("button", { name: "Остановить", exact: true }).click();
-  await question.getByRole("button", { name: "Да, остановить" }).click();
+  await stop.click();
+  await question(agent).getByRole("button", { name: "Да, остановить" }).click();
   await expect(roleState(agent)).toHaveText("Остановлен", { timeout: 20_000 });
-
-  // A stopped agent starts again at once, in the same tab.
+  // A stopped agent starts again at once, in the same tab, without a question.
   await header.getByRole("button", { name: "Новый сеанс" }).click();
-  await expect(question).toHaveCount(0);
+  await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
   await shots(page, agent, info, "single-agent-waiting");
+});
+
+test("«Новый сеанс» asks first while the agent works", async ({
+  page,
+  request,
+}) => {
+  const agent = await workingAgent(page, request);
+  const fresh = roleHeader(agent).getByRole("button", { name: "Новый сеанс" });
+  await fresh.click();
+  await expect(
+    question(agent).getByRole("button", { name: "Да, новый сеанс" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(question(agent)).toHaveCount(0);
+  await expect(roleState(agent)).toHaveAttribute("data-state", "running");
+
+  const { generation } = await agentState(request);
+  await fresh.click();
+  await question(agent)
+    .getByRole("button", { name: "Да, новый сеанс" })
+    .click();
+  await expect
+    .poll(async () => (await agentState(request)).generation, {
+      timeout: 20_000,
+    })
+    .toBe(generation + 1);
+  await expect(roleState(agent)).toHaveAttribute(
+    "data-state",
+    "waiting_input",
+    {
+      timeout: 20_000,
+    },
+  );
+});
+
+test("«Продолжить» asks first while the agent works", async ({
+  page,
+  request,
+}) => {
+  const agent = await workingAgent(page, request);
+  const resume = roleHeader(agent).getByRole("button", { name: "Продолжить" });
+  await expect(resume).toBeEnabled({ timeout: 20_000 });
+  await resume.click();
+  await expect(question(agent)).toContainText(
+    "«Продолжить» остановит агента, и его текущий ответ прервётся.",
+  );
+  await expect(
+    question(agent).getByRole("button", { name: "Да, продолжить" }),
+  ).toBeFocused();
+  // Confirming is not tried here: on CI the stopped run may keep its lease,
+  // and Resume is then refused (adapters.md I4, ADE-58 N1).
+  await question(agent).getByRole("button", { name: "Отмена" }).click();
+  await expect(question(agent)).toHaveCount(0);
+  await expect(roleState(agent)).toHaveAttribute("data-state", "running");
+});
+
+test("a question asked before a restart from another connection sends nothing", async ({
+  page,
+  request,
+}, info) => {
+  const agent = await workingAgent(page, request);
+  const header = roleHeader(agent);
+  await header.getByRole("button", { name: "Параметры перезапуска" }).click();
+  await header
+    .getByRole("button", { name: "Перезапустить", exact: true })
+    .click();
+  const yes = question(agent).getByRole("button", {
+    name: "Да, перезапустить",
+  });
+  await expect(yes).toBeFocused();
+
+  // The owner restarts the agent from the core's other connection.
+  const restart = await request.post("/_phone-e2e/agent/restart");
+  expect(restart.ok()).toBe(true);
+  const { generation } = (await restart.json()) as { generation: number };
+  // The page follows the newer run, which waits for you; the question stays.
+  await expect(roleState(agent)).toHaveAttribute(
+    "data-state",
+    "waiting_input",
+    {
+      timeout: 20_000,
+    },
+  );
+  await expect(yes).toBeVisible();
+
+  await yes.click();
+  await expect(question(agent)).toHaveCount(0);
+  await expect(header.getByRole("status")).toHaveText(
+    "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
+  );
+  await shots(page, agent, info, "single-agent-restarted");
+  // Nothing was sent: the newer run is still the agent's, and it answers.
+  await typeLine(agent, "hello");
+  await expect(roleState(agent)).toHaveAttribute("data-state", "running");
+  expect(await agentState(request)).toEqual({ generation, state: "running" });
 });

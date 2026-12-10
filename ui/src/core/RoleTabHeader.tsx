@@ -12,6 +12,9 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.terminal.role;
 
+/** The role and generation an action is meant for (adapters.md 8). */
+type RoleTarget = { role_id: string; expect_generation: number };
+
 /**
  * What the role tab shows (adapters.md 6.1): a lost tab, a confirmed idle
  * session as «Простаивает», otherwise the agent's display state.
@@ -53,19 +56,37 @@ export function RoleTabHeader(props: {
   const heading = createUniqueId();
   const [settings, setSettings] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
-  // ADE-58 N2: an action that stops a working agent asks first.
+  // ADE-58 N2: an action that stops a working agent asks first. The question
+  // stays bound to the role and generation it was asked about: if another
+  // connection restarted the agent meanwhile, «Да» sends nothing (B1).
   const [pending, setPending] = createSignal<{
     label: string;
-    run: () => void;
+    target: RoleTarget;
+    run: (target: RoleTarget) => void;
   }>();
+  const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
-  const guarded = (label: string, run: () => void) => () => {
+  const guarded = (label: string, run: (target: RoleTarget) => void) => () => {
+    setRestarted(false);
+    const shown = target();
     if (props.terminal.state !== "running") {
-      run();
+      run(shown);
       return;
     }
-    setPending({ label, run });
+    setPending({ label, target: shown, run });
     onSettled(() => confirmButton?.focus());
+  };
+  const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
+    setPending(undefined);
+    const now = target();
+    if (
+      now.role_id !== action.target.role_id ||
+      now.expect_generation !== action.target.expect_generation
+    ) {
+      setRestarted(true);
+      return;
+    }
+    action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
   const accounts = createMemo(async () => {
@@ -103,12 +124,12 @@ export function RoleTabHeader(props: {
   const stopReason = () =>
     busyReason() ??
     (props.terminal.state === "running" ? undefined : text.stopped);
-  const target = () => ({
+  const target = (): RoleTarget => ({
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
   });
-  const relaunch = (session: "new" | "resume") =>
-    props.controls.mutateRole("agent.relaunch", { ...target(), session });
+  const relaunch = (at: RoleTarget, session: "new" | "resume") =>
+    props.controls.mutateRole("agent.relaunch", { ...at, session });
   const total = () => {
     if (agent().notes.includes("usage_unreadable")) return text.usageIncomplete;
     return agent().usage
@@ -162,14 +183,14 @@ export function RoleTabHeader(props: {
           <RoleAction
             label={text.resume}
             reason={resumeReason()}
-            run={guarded(text.resume, () => relaunch("resume"))}
-            primary
+            run={guarded(text.resume, (at) => relaunch(at, "resume"))}
+            primary={props.terminal.state !== "running"}
           />
         </Show>
         <RoleAction
           label={text.newSession}
           reason={busyReason()}
-          run={guarded(text.newSession, () => relaunch("new"))}
+          run={guarded(text.newSession, (at) => relaunch(at, "new"))}
         />
         <Show when={!props.sandbox}>
           <RoleAction
@@ -183,8 +204,8 @@ export function RoleTabHeader(props: {
         <RoleAction
           label={text.stop}
           reason={stopReason()}
-          run={guarded(text.stop, () =>
-            props.controls.mutateRole("agent.stop", target()),
+          run={guarded(text.stop, (at) =>
+            props.controls.mutateRole("agent.stop", at),
           )}
         />
         <Show when={props.single}>
@@ -219,8 +240,8 @@ export function RoleTabHeader(props: {
               effort: effort || undefined,
             };
             setSettings(false);
-            guarded(text.applyRestart, () =>
-              props.controls.mutateRole("agent.relaunch", args),
+            guarded(text.applyRestart, (at) =>
+              props.controls.mutateRole("agent.relaunch", { ...args, ...at }),
             )();
           }}
         >
@@ -270,11 +291,7 @@ export function RoleTabHeader(props: {
               class="danger"
               ref={(element) => (confirmButton = element)}
               disabled={Boolean(busyReason())}
-              onClick={() => {
-                const { run } = action();
-                setPending(undefined);
-                run();
-              }}
+              onClick={() => confirm(action())}
             >
               {text.confirmYes(action().label)}
             </button>
@@ -287,6 +304,11 @@ export function RoleTabHeader(props: {
             </button>
           </div>
         )}
+      </Show>
+      <Show when={restarted()}>
+        <p class="role-tab-notice" role="status">
+          {text.restartedMeanwhile}
+        </p>
       </Show>
       <Show when={removing()}>
         <div class="core-confirm">

@@ -203,31 +203,90 @@
    * «Обзор» but its agent; one button starts Claude Code (the stand-in of
    * ui/e2e-phone/fake-claude.mjs) on the account the harness made, the state
    * goes working then waiting, a second role is refused with its reason, and
-   * Stop on the working agent asks first.
+   * Stop, New session and Resume ask first while the agent works. The checks
+   * run independently (review B2): a failure is counted and logged, and the
+   * next check still runs; each confirmation check brings the agent mid-turn
+   * itself.
    */
   async function singleAgent(width) {
     const agent = () => document.querySelector(".single-agent");
     const header = () => agent()?.querySelector(".role-tab-header");
-    const state = () => text(header()?.querySelector(".role-tab-state"));
+    const stateSpan = () => header()?.querySelector(".role-tab-state");
+    const state = () => text(stateSpan());
+    /** The state the core reports, not its label, which a check covers. */
+    const reported = () => stateSpan()?.getAttribute("data-state") ?? "";
+    const question = () =>
+      header()?.querySelector(
+        '.core-confirm[aria-label="Прервать работу агента?"]',
+      );
     const agentInput = () =>
       until("the attached agent terminal", () => {
         const input = agent()?.querySelector("textarea.xterm-helper-textarea");
         return button("Отключить", agent()) && shown(input) ? input : null;
       });
-    await check(
+    async function separately(name, body) {
+      try {
+        await body();
+        await log(`pass ${name}`);
+      } catch (error) {
+        failures += 1;
+        await log(`fail ${name}: ${error?.message ?? error}`);
+      }
+    }
+    /** The agent mid-turn, whatever an earlier check left. */
+    async function working() {
+      await until(
+        "the agent or its start",
+        () => header() || button("Запустить Claude Code", agent()),
+        20_000,
+      );
+      if (!header()) await press("Запустить Claude Code", agent());
+      await until(
+        "a settled agent",
+        () => ["running", "waiting_input", "ended"].includes(reported()),
+        20_000,
+      );
+      if (reported() === "ended") {
+        await press("Новый сеанс", header());
+        await until(
+          "the new session",
+          () => reported() === "waiting_input",
+          20_000,
+        );
+      }
+      if (reported() === "waiting_input") command(await agentInput(), "hello");
+      await until("the agent working", () => reported() === "running", 20_000);
+    }
+    /** Opens the question, then cancels it; the agent keeps working. */
+    async function asksFirst(action, yes) {
+      await working();
+      await press(action, header());
+      const asked = await until("the question", question);
+      if (!button(yes, asked))
+        throw new Error(`the question offers no «${yes}»`);
+      await press("Отмена", asked);
+      await until("the question to close", () => !question());
+      if (reported() !== "running")
+        throw new Error(`the agent did not keep working: ${reported()}`);
+      return asked;
+    }
+
+    await separately(`no team in single-agent mode at ${width}px`, async () => {
+      await openProject("beta");
+      (
+        await until("the Overview tab", () =>
+          all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
+        )
+      ).click();
+      const tabs = all('[role="tab"]').filter(shown).map(text);
+      if (tabs.includes("Задачи") || tabs.includes("Агенты"))
+        throw new Error(`team tabs in single-agent mode: ${tabs.join(", ")}`);
+      if (document.querySelector('.ov [data-block="pm"]'))
+        throw new Error("the PM block is shown in single-agent mode");
+    });
+    await separately(
       `one button starts the single agent at ${width}px`,
       async () => {
-        await openProject("beta");
-        (
-          await until("the Overview tab", () =>
-            all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
-          )
-        ).click();
-        const tabs = all('[role="tab"]').filter(shown).map(text);
-        if (tabs.includes("Задачи") || tabs.includes("Агенты"))
-          throw new Error(`team tabs in single-agent mode: ${tabs.join(", ")}`);
-        if (document.querySelector('.ov [data-block="pm"]'))
-          throw new Error("the PM block is shown in single-agent mode");
         await until(
           "the start with the harness's Claude Code account",
           () =>
@@ -240,12 +299,12 @@
         await press("Запустить Claude Code", agent());
         await until(
           "the agent waiting for you",
-          () => state() === "Ждёт вас",
+          () => reported() === "waiting_input",
           20_000,
         );
       },
     );
-    await check(
+    await separately(
       `the single agent works, then waits at ${width}px`,
       async () => {
         command(await agentInput(), "hello");
@@ -256,7 +315,7 @@
         await until("the agent waiting again", () => state() === "Ждёт вас");
       },
     );
-    await check(
+    await separately(
       `a second role is refused with its reason at ${width}px`,
       () => {
         const second = button("Добавить агента", header());
@@ -271,23 +330,18 @@
           throw new Error(`second role: ${text(reason) || "no reason"}`);
       },
     );
-    await check(
-      `stopping the working agent asks first at ${width}px`,
+    await separately(
+      `«Остановить» asks first while the agent works at ${width}px`,
       async () => {
+        await working();
         await press("Остановить", header());
-        const question = await until("the stop question", () =>
-          header()?.querySelector(
-            '.core-confirm[aria-label="Прервать работу агента?"]',
-          ),
-        );
+        await until("the stop question", question);
+        agent().scrollIntoView({ block: "start" });
         await shot(`single-agent-confirm-${width}`);
-        await press("Отмена", question);
-        await until(
-          "the question to close",
-          () => !header()?.querySelector(".core-confirm"),
-        );
-        if (state() !== "Ждёт вас")
-          throw new Error(`the agent did not keep working: ${state()}`);
+        await press("Отмена", question());
+        await until("the question to close", () => !question());
+        if (reported() !== "running")
+          throw new Error(`the agent did not keep working: ${reported()}`);
         await press("Остановить", header());
         await press("Да, остановить", header());
         await until(
@@ -296,6 +350,14 @@
           20_000,
         );
       },
+    );
+    await separately(
+      `«Новый сеанс» asks first while the agent works at ${width}px`,
+      () => asksFirst("Новый сеанс", "Да, новый сеанс"),
+    );
+    await separately(
+      `«Продолжить» asks first while the agent works at ${width}px`,
+      () => asksFirst("Продолжить", "Да, продолжить"),
     );
   }
 

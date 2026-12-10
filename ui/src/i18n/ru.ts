@@ -306,6 +306,8 @@ export const ru = {
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сеансов сохранится у клиента.",
       confirmRunning: "Прервать работу агента?",
+      restartedMeanwhile:
+        "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
       confirmDetail: (action: string) =>
         `«${action}» остановит агента, и его текущий ответ прервётся.`,
       confirmYes: (action: string) => `Да, ${action.toLocaleLowerCase("ru")}`,

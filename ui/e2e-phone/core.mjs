@@ -344,6 +344,50 @@ process.stdin.resume();
           "Core dispatch did not capture an agent notification link",
         );
       });
+    /** ADE-65: the project's one live agent tab, as the owner reads it. */
+    const agentTab = async (request) => {
+      const { terminals } = await request("terminal.list", {});
+      const live = terminals.filter(
+        (terminal) => terminal.agent && terminal.state !== "closed",
+      );
+      if (live.length !== 1)
+        throw new Error(`Expected one agent tab, found ${live.length}`);
+      return live[0];
+    };
+    /** ADE-65: the agent tab's generation and process state. */
+    const agentState = () =>
+      withOwner(
+        owner,
+        origin,
+        async (request) => {
+          const tab = await agentTab(request);
+          return { generation: tab.generation, state: tab.state };
+        },
+        ["agents"],
+      );
+    /**
+     * ADE-65 B1: the owner restarts the agent from another connection, as
+     * the desktop window would, with a new session.
+     */
+    const restartAgent = () =>
+      withOwner(
+        owner,
+        origin,
+        async (request) => {
+          const tab = await agentTab(request);
+          await request(
+            "agent.relaunch",
+            {
+              role_id: tab.agent.role_id,
+              expect_generation: tab.generation,
+              session: "new",
+            },
+            uuidv7(),
+          );
+          return { generation: tab.generation + 1 };
+        },
+        ["agents"],
+      );
     /** A new pairing offer replaces the one in force (core-ipc 4.8). */
     const newOffer = () =>
       withOwner(
@@ -434,6 +478,8 @@ process.stdin.resume();
       projectName: NAME,
       claudeAccount: claudeAccount ? CLAUDE_ACCOUNT : undefined,
       home,
+      agentState,
+      restartAgent,
       notify,
       revoke,
       newOffer,

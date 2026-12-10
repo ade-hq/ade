@@ -393,6 +393,14 @@
   align-items: start;
 }
 
+/* ADE-65 B1: a confirmed action that was not sent, because the agent was
+   restarted while the question was open. */
+.role-tab-notice {
+  margin: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 /* Single-agent mode (ADE-65): the project's one agent heads «Обзор», in the
    place a team project gives its team; the blocks follow below it. */
 .single-agent {

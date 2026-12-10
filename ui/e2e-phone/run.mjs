@@ -79,6 +79,22 @@ const server = createServer(async (request, response) => {
       response.writeHead(204).end();
       return;
     }
+    // ADE-65 B1: the owner restarts the agent from another connection, and
+    // reads the agent tab's generation afterwards.
+    if (
+      request.method === "POST" &&
+      (pathname === "/_phone-e2e/agent/restart" ||
+        pathname === "/_phone-e2e/agent/state") &&
+      core
+    ) {
+      const result =
+        pathname === "/_phone-e2e/agent/restart"
+          ? await core.restartAgent()
+          : await core.agentState();
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(result));
+      return;
+    }
     if (
       request.method === "POST" &&
       pathname === "/_phone-e2e/notification" &&

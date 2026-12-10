@@ -312,6 +312,8 @@ export const en = {
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
       confirmRunning: "Interrupt the working agent?",
+      restartedMeanwhile:
+        "The agent was restarted while the question was open. Nothing was sent.",
       confirmDetail: (action: string) =>
         `“${action}” stops the agent and cuts off its current reply.`,
       confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
