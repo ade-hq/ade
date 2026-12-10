@@ -50,8 +50,8 @@ impl Cache {
     fn reserve(&self, key: &Key, identity: &Identity, force: bool) -> (Option<String>, bool) {
         let mut entries = self.0.lock().expect("version cache poisoned");
         let entry = entries.entry(key.clone()).or_default();
-        let _ = force;
-        let probe = entry.observed.is_none();
+        let probe = entry.pending.as_ref() != Some(identity)
+            && (force || entry.observed.as_ref() != Some(identity));
         if probe {
             entry.pending = Some(identity.clone());
         }
