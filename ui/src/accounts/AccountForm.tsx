@@ -134,8 +134,7 @@ export function AccountForm(props: {
   const ready = () =>
     !action.running() &&
     label().trim().length > 0 &&
-    (mode.kind !== "register" || path().trim().length > 0) &&
-    (!needsConfirm() || confirmed());
+    (mode.kind !== "register" || path().trim().length > 0);
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -160,7 +159,7 @@ export function AccountForm(props: {
           },
           track,
         );
-        if (result.outcome === "restored")
+        if (result.outcome === "registered")
           notice = form.restored(result.account.label);
       } else if (mode.kind === "create") {
         await props.actions.create(
@@ -168,7 +167,6 @@ export function AccountForm(props: {
             client: props.client,
             label: name,
             kind: kind(),
-            ...(subscription ? { overage: overage() } : {}),
             ...defaults,
           },
           track,
