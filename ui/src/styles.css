@@ -848,8 +848,12 @@ select {
     grid-template-columns: var(--rail-width) minmax(0, 1fr);
   }
 
+  /* Positioned, so a text hidden for the eye (absolute) stays in its column's
+     scroll: placed by the page, one below the window would let the page scroll
+     and move the whole window when a step centres something in the pane. */
   .rail,
   .pane {
+    position: relative;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
