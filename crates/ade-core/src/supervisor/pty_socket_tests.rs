@@ -363,7 +363,13 @@ impl Seat {
         }
     }
 
-    fn call(&mut self, core: &Core, op: &str, mut args: Value) -> Value {
+    fn call(&mut self, core: &Core, op: &str, args: Value) -> Value {
+        let id = self.send(core, op, args);
+        self.reply(core, id)
+    }
+
+    /// Sends a request on this attachment without waiting for the answer.
+    fn send(&mut self, core: &Core, op: &str, mut args: Value) -> u32 {
         let id = self.next;
         self.next += 1;
         args["stream"] = json!(self.stream);
@@ -371,6 +377,10 @@ impl Seat {
             args["expect_generation"] = json!(1);
         }
         core.write(&mut *self.socket, &request(id, op, args));
+        id
+    }
+
+    fn reply(&mut self, core: &Core, id: u32) -> Value {
         for _ in 0..128 {
             match read(core, &mut *self.socket) {
                 Frame::Text(frame) if frame["t"] == "res" => {
@@ -447,6 +457,15 @@ fn size_becomes(core: &Core, probe: &mut dyn IpcStream, id: u32, project: &str, 
 
 /// A core with one running terminal and a probe connection that lists it.
 fn size_scenario(name: &str, run: impl FnOnce(&Core, &mut dyn IpcStream, &str, &Value)) {
+    size_scenario_of(name, json!(["-i"]), run);
+}
+
+/// The same with the shell's arguments chosen by the test.
+fn size_scenario_of(
+    name: &str,
+    args: Value,
+    run: impl FnOnce(&Core, &mut dyn IpcStream, &str, &Value),
+) {
     let Some(fixture) = SocketGit::new() else {
         return;
     };
@@ -454,7 +473,7 @@ fn size_scenario(name: &str, run: impl FnOnce(&Core, &mut dyn IpcStream, &str, &
     let project = fixture.seed_project(&path, name);
     let (mut core, _scratch) = fixture.start("/usr/bin/git".into());
     let mut probe = ready(&core);
-    core.write(&mut *probe, &create(2, &project, json!(["-i"])));
+    core.write(&mut *probe, &create(2, &project, args));
     let id = success(&core, &mut *probe, 2)["terminal"]["id"].clone();
     run(&core, &mut *probe, &project, &id);
     assert_eq!(core.stop(&mut *probe)["code"], "shutting_down");
@@ -595,6 +614,69 @@ fn native_terminal_size_passes_on_when_the_owner_connection_closes() {
         assert!(older.owner_event(core));
         size_becomes(core, probe, 300, project, size(70, 20));
     });
+}
+
+#[test]
+fn native_terminal_size_a_resize_waiting_behind_another_is_judged_after_it() {
+    size_scenario("owner-order", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 120, 40, false);
+        let mut phone = Seat::open(core, id, "control");
+        phone.resize(core, 44, 30, false);
+
+        // The owner's resize is held at the platform call. The phone claims
+        // while it waits: the claim is ordered after the held resize, so the
+        // phone's size is the one the PTY keeps.
+        let gate = crate::pty::tests_hook::park_resize_of(133);
+        let held = desktop.send(core, "terminal.resize", json!({"cols": 133, "rows": 41}));
+        gate.wait_parked();
+        let claimed = phone.send(
+            core,
+            "terminal.resize",
+            json!({"cols": 44, "rows": 30, "claim": true}),
+        );
+        thread::sleep(Duration::from_millis(300));
+        gate.open();
+        let held = desktop.reply(core, held);
+        assert_eq!(held["ok"], true, "{held}");
+        let claimed = phone.reply(core, claimed);
+        assert_eq!(claimed["ok"], true, "{claimed}");
+        assert_eq!(claimed["result"]["size"], size(44, 30), "{claimed}");
+        assert!(phone.owner_event(core));
+        size_becomes(core, probe, 100, project, size(44, 30));
+        // And it stays: nothing of the former owner lands afterwards.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(published_size(core, probe, 300, project), size(44, 30));
+    });
+}
+
+#[test]
+fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
+    // The child reads nothing, so the writer queue fills and refuses input.
+    size_scenario_of(
+        "owner-busy",
+        json!(["-c", "stty raw -echo; exec sleep 30"]),
+        |core, probe, project, id| {
+            let mut desktop = Seat::open(core, id, "control");
+            desktop.resize(core, 120, 40, false);
+            let mut phone = Seat::open(core, id, "control");
+            phone.resize(core, 44, 30, false);
+
+            let block = STANDARD.encode(vec![b'x'; 65_536]);
+            for _ in 0..20 {
+                desktop.send(core, "terminal.input", json!({"data": block}));
+            }
+            let refused = phone.call(
+                core,
+                "terminal.input",
+                json!({"data": STANDARD.encode("x")}),
+            );
+            assert_eq!(refused["error"]["code"], "input_busy", "{refused}");
+            // Nothing was admitted, so the size stays the owner's.
+            assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+            assert!(!phone.owner);
+        },
+    );
 }
 
 fn success_after_list(core: &Core, socket: &mut dyn IpcStream, project: &str) -> Value {

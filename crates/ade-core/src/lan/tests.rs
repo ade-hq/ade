@@ -872,3 +872,114 @@ fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() 
     );
     assert_eq!(registry().len(), 2);
 }
+
+#[test]
+fn a_fenced_or_closing_attachment_does_not_inherit_the_terminal_size() {
+    use crate::wire::{
+        common::{AuthScheme, Principal, PrincipalKind},
+        terminals::{AttachArgs, Mode, ResizeArgs},
+    };
+
+    let core = Core::start();
+    let mut owner = core.owner();
+    let (project, _) = core.seed_project("alpha");
+    core.write(
+        &mut *owner,
+        &json!({"t": "req", "id": 2, "op": "terminal.create", "op_id": uuid::Uuid::now_v7(),
+                "args": {"cwd": {"kind": "project", "project_id": project}}}),
+    );
+    let created = core.read(&mut *owner);
+    assert_eq!(created["ok"], true, "{created}");
+    let terminal = created["result"]["terminal"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let service = &core.service;
+    let store = service.store_handle().expect("the store is open");
+    let local = Principal {
+        kind: PrincipalKind::Owner,
+        via: AuthScheme::Peer,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+    };
+    let device = uuid::Uuid::now_v7().to_string();
+    let phone = Principal {
+        kind: PrincipalKind::Phone,
+        via: AuthScheme::PhoneSession,
+        device_id: Some(device.clone()),
+        ..local.clone()
+    };
+    // Each seat is a connection with one control attachment, stream 1.
+    let seat = |principal: &Principal| {
+        let (connection, _) = service.hub.attach_with_features(false, false);
+        service
+            .pty
+            .attach(
+                service,
+                &store,
+                connection,
+                1,
+                &AttachArgs {
+                    terminal_id: terminal.clone(),
+                    mode: Some(Mode::Control),
+                    resume: None,
+                    window_bytes: None,
+                },
+                principal,
+            )
+            .expect("attach");
+        connection
+    };
+    let resize = |connection, principal: &Principal, cols, rows| {
+        service
+            .pty
+            .resize(
+                service,
+                &store,
+                connection,
+                &ResizeArgs {
+                    stream: 1,
+                    expect_generation: 1,
+                    cols,
+                    rows,
+                    claim: None,
+                },
+                principal,
+            )
+            .expect("resize");
+    };
+    let published = |owner: &mut dyn IpcStream, id: u32| {
+        core.request(owner, id, "terminal.list", json!({"project_id": project}))["result"]
+            ["terminals"][0]["size"]
+            .clone()
+    };
+
+    // The first attachment owns the size; the others only say what they want,
+    // the phone and the closing one last.
+    let first = seat(&local);
+    resize(first, &local, 120, 40);
+    let legit = seat(&local);
+    resize(legit, &local, 70, 20);
+    let revoked = seat(&phone);
+    resize(revoked, &phone, 44, 30);
+    let closing = seat(&local);
+    resize(closing, &local, 33, 11);
+    assert_eq!(published(&mut *owner, 3), json!({"cols": 120, "rows": 40}));
+
+    // One device is revoked and one connection is closing, both still attached.
+    service.lan.fence.revoke(&device);
+    service.hub.close(closing, Fault::ShuttingDown);
+    service
+        .pty
+        .detach(service, &store, (first, 1))
+        .expect("detach");
+    // The size passes to the attachment that is still entitled to it.
+    assert_eq!(
+        published(&mut *owner, 4),
+        json!({"cols": 70, "rows": 20}),
+        "the handover skipped a revoked or closing attachment"
+    );
+}

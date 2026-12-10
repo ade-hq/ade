@@ -43,6 +43,12 @@ impl Fence {
         }
     }
 
+    /// Whether the principal would pass now. Nothing is held afterwards, so this only
+    /// chooses among candidates; an effect still takes a `pass`.
+    pub(crate) fn allows(&self, principal: &Principal) -> bool {
+        self.pass(principal).is_ok()
+    }
+
     /// Call after the device is gone from `lan.json`, before `device.revoke` answers.
     pub(crate) fn revoke(&self, device_id: &str) {
         self.revoked

@@ -429,7 +429,8 @@ impl Service {
             }
             Request::TerminalAttach(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                self.pty.attach(self, &store, connection, id, &call.args)?;
+                self.pty
+                    .attach(self, &store, connection, id, &call.args, principal)?;
                 return Ok(Execution::Replied);
             }
             Request::TerminalInput(call) => {

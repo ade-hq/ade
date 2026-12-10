@@ -194,6 +194,14 @@ impl Hub {
             .is_some_and(|outbox| outbox.size_owner)
     }
 
+    /// The connection exists and is not closing.
+    pub(crate) fn is_open(&self, id: ConnectionId) -> bool {
+        self.lock()
+            .connections
+            .get(&id)
+            .is_some_and(|outbox| !outbox.closing)
+    }
+
     pub(crate) fn write_abort(&self, id: ConnectionId) -> Arc<Notify> {
         self.lock().connections[&id].abort_write.clone()
     }

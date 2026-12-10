@@ -449,6 +449,7 @@ impl Manager {
         connection: ConnectionId,
         id: u32,
         args: &AttachArgs,
+        principal: &Principal,
     ) -> Result<()> {
         let store = store.lock().expect("store poisoned");
         let row = terminal(&store, &args.terminal_id)?;
@@ -474,6 +475,7 @@ impl Manager {
                 mode,
                 resume,
                 u64::from(args.window_bytes.unwrap_or(1_048_576)),
+                principal,
             );
             // No pumper can enqueue stream frames before this response.
             let seq_head = session.ring.head();
@@ -513,18 +515,18 @@ impl Manager {
         store: &Mutex<Store>,
         key: Key,
     ) -> Result<DetachResult> {
-        let (session, handover) = {
+        let (session, owner_left) = {
             let store = store.lock().expect("store poisoned");
             let (session, _) = self.find_stream(key)?;
-            let Some(handover) = session.lock_streams().detach(&service.hub, key) else {
+            let Some(owner_left) = session.lock_streams().detach(&service.hub, key) else {
                 return Err(stream_not_found(key.1));
             };
             let row = terminal(&store, &session.id)?;
             self.publish_updated(service, &store, row)?;
-            (session, handover)
+            (session, owner_left)
         };
-        if let Some(size) = handover {
-            self.apply_wanted(service, store, &session, size, None);
+        if owner_left {
+            self.pass_on(service, store, &session);
         }
         Ok(DetachResult { stream: key.1 })
     }
@@ -537,45 +539,72 @@ impl Manager {
         {
             let store = store_handle.lock().expect("store poisoned");
             for session in self.all() {
-                let detached = session.lock_streams().disconnect(&service.hub, connection);
-                let Some(handover) = detached else {
+                let detached = session.lock_streams().disconnect(connection);
+                let Some(owner_left) = detached else {
                     continue;
                 };
                 if let Ok(row) = terminal(&store, &session.id) {
                     let _ = self.publish_updated(service, &store, row);
                 }
-                if let Some(size) = handover {
-                    handovers.push((session, size));
+                if owner_left {
+                    handovers.push(session);
                 }
             }
         }
-        for (session, size) in handovers {
-            self.apply_wanted(service, &store_handle, &session, size, None);
+        for session in handovers {
+            self.pass_on(service, &store_handle, &session);
         }
     }
 
-    /// Applies the size of a view that became the size owner, outside any
-    /// request: a failure leaves the PTY as it was and is traced.
-    fn apply_wanted(
-        &self,
-        service: &Service,
-        store: &Mutex<Store>,
-        session: &Arc<Session>,
-        size: Size,
-        principal: Option<&Principal>,
-    ) {
+    /// The owner left: the most recently active `control` attachment whose
+    /// connection is open and whose device is not fenced takes the size, and
+    /// the size its view wanted is applied (core-ipc 4.5.6).
+    fn pass_on(&self, service: &Service, store: &Mutex<Store>, session: &Arc<Session>) {
         let Some(process) = session.running() else {
             return;
         };
-        if session.lock_streams().size == size {
-            return;
+        let _terminal = process.resize.lock().expect("PTY resize poisoned");
+        let successors = session.lock_streams().successors();
+        let successor = successors.into_iter().find(|(key, principal)| {
+            service.hub.is_open(key.0) && service.lan.fence.allows(principal)
+        });
+        if let Some((key, _)) = successor {
+            session.lock_streams().adopt(&service.hub, key);
         }
-        if self
-            .set_size(service, store, session, &process, size, principal)
-            .is_err()
-        {
+        if self.apply_owner(service, store, session, &process).is_err() {
             service.trace("size_owner_resize_failed");
         }
+    }
+
+    /// Applies the size the owner's view wants. The caller holds the terminal's
+    /// `resize` lock, which orders every ownership change and every resize of
+    /// one terminal (core-ipc 4.5.6). A size the PTY has changes nothing and
+    /// sends no signal. The fence is passed for the owner's device around the
+    /// platform call.
+    fn apply_owner(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+    ) -> Result<()> {
+        let Some((size, principal)) = session.lock_streams().owner_wanted() else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        tests_hook::after_owner_read(size);
+        let held = process.control.size();
+        if held.cols() == size.cols && held.rows() == size.rows {
+            return Ok(());
+        }
+        {
+            let _pass = enter(&service.lan.fence, &principal)?;
+            process
+                .control
+                .resize(pty_size(size)?)
+                .map_err(|cause| platform_io(cause, "resize"))?;
+        }
+        self.apply_size(service, store, session, process.generation, size)
     }
 
     pub(crate) fn ack(&self, service: &Service, connection: ConnectionId, ack: &AckArgs) {
@@ -602,20 +631,28 @@ impl Manager {
             .ok()
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
-        let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
-        // Typing claims the size, so the device in use wins; a failed resize
-        // does not stop the input.
-        let moved = {
-            let _pass = enter(fence, principal)?;
-            session
-                .lock_streams()
-                .touch(&service.hub, (connection, args.stream))
-        };
-        if let (Some(size), Some(store)) = (moved, service.store_handle()) {
-            self.apply_wanted(service, &store, &session, size, Some(principal));
+        let key = (connection, args.stream);
+        let (session, process) = self.control(key, args.expect_generation)?;
+        // Only input the queue admits claims the size: capacity is reserved first.
+        let reserved = process.writer.reserve_input(data.len())?;
+        {
+            // Typing claims the size, so the device in use wins; a failed resize
+            // does not stop the input.
+            let _terminal = process.resize.lock().expect("PTY resize poisoned");
+            let moved = {
+                let _pass = enter(fence, principal)?;
+                session.lock_streams().touch(&service.hub, key)
+            };
+            if let (true, Some(store)) = (moved, service.store_handle())
+                && self
+                    .apply_owner(service, &store, &session, &process)
+                    .is_err()
+            {
+                service.trace("size_owner_resize_failed");
+            }
         }
         let _pass = enter(fence, principal)?;
-        let completion = process.writer.input(data)?;
+        let completion = reserved.submit(data)?;
         if let Some(agent) = &process.agent {
             agent.input();
         }
@@ -630,52 +667,27 @@ impl Manager {
         args: &ResizeArgs,
         principal: &Principal,
     ) -> Result<ResizeResult> {
-        let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
+        let key = (connection, args.stream);
+        let (session, process) = self.control(key, args.expect_generation)?;
         let size = Size {
             cols: args.cols,
             rows: args.rows,
         };
         pty_size(size)?;
+        // One lock orders the ownership check and the platform resize, so a
+        // request that waited here for another owner's resize is judged after it.
+        let _terminal = process.resize.lock().expect("PTY resize poisoned");
         let owner = {
             let _pass = enter(&service.lan.fence, principal)?;
-            session.lock_streams().want(
-                &service.hub,
-                (connection, args.stream),
-                size,
-                args.claim == Some(true),
-            )
+            session
+                .lock_streams()
+                .want(&service.hub, key, size, args.claim == Some(true))
         };
+        if owner {
+            self.apply_owner(service, store, &session, &process)?;
+        }
         let current = session.lock_streams().size;
-        if !owner || current == size {
-            // Not the owner, or nothing to change: the PTY gets no signal.
-            return Ok(ResizeResult { size: current });
-        }
-        self.set_size(service, store, &session, &process, size, Some(principal))?;
-        Ok(ResizeResult { size })
-    }
-
-    /// Resizes the PTY and publishes the new size. With a principal the
-    /// revocation fence is passed around the platform call.
-    fn set_size(
-        &self,
-        service: &Service,
-        store: &Mutex<Store>,
-        session: &Session,
-        process: &Running,
-        size: Size,
-        principal: Option<&Principal>,
-    ) -> Result<()> {
-        let _resize = process.resize.lock().expect("PTY resize poisoned");
-        {
-            let _pass = principal
-                .map(|principal| enter(&service.lan.fence, principal))
-                .transpose()?;
-            process
-                .control
-                .resize(pty_size(size)?)
-                .map_err(|cause| platform_io(cause, "resize"))?;
-        }
-        self.apply_size(service, store, session, process.generation, size)
+        Ok(ResizeResult { size: current })
     }
 
     fn apply_size(
@@ -1006,5 +1018,62 @@ fn wire_failure(failure: Failure) -> Error {
         retryable: failure.retryable,
         admitted: failure.admitted,
         details: failure.details,
+    }
+}
+
+/// Lets a test hold a request between reading the size the owner wants and the
+/// platform call, to order it against another request.
+#[cfg(test)]
+pub(crate) mod tests_hook {
+    use std::sync::{Arc, Condvar, Mutex};
+
+    use crate::wire::common::Size;
+
+    #[derive(Default)]
+    pub(crate) struct Gate {
+        state: Mutex<(bool, bool)>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        /// Waits until a request parked at the gate.
+        pub(crate) fn wait_parked(&self) {
+            let mut state = self.state.lock().expect("gate poisoned");
+            while !state.0 {
+                state = self.changed.wait(state).expect("gate poisoned");
+            }
+        }
+
+        pub(crate) fn open(&self) {
+            self.state.lock().expect("gate poisoned").1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    static GATE: Mutex<Option<(u16, Arc<Gate>)>> = Mutex::new(None);
+
+    /// Parks the first request that is about to apply a size of exactly `cols`
+    /// columns, until `Gate::open`.
+    pub(crate) fn park_resize_of(cols: u16) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *GATE.lock().expect("gate poisoned") = Some((cols, gate.clone()));
+        gate
+    }
+
+    pub(super) fn after_owner_read(size: Size) {
+        let gate = {
+            let mut slot = GATE.lock().expect("gate poisoned");
+            match slot.as_ref() {
+                Some((cols, _)) if *cols == size.cols => slot.take().map(|(_, gate)| gate),
+                _ => None,
+            }
+        };
+        let Some(gate) = gate else { return };
+        let mut state = gate.state.lock().expect("gate poisoned");
+        state.0 = true;
+        gate.changed.notify_all();
+        while !state.1 {
+            state = gate.changed.wait(state).expect("gate poisoned");
+        }
     }
 }

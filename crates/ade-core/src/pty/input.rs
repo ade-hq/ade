@@ -42,6 +42,43 @@ struct Queue {
     unsettled: bool,
 }
 
+/// Capacity reserved in the input queue for one request.
+#[must_use]
+pub(super) struct Reservation<'a> {
+    writer: &'a Writer,
+    len: usize,
+    spent: bool,
+}
+
+impl Reservation<'_> {
+    pub fn submit(mut self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
+        debug_assert_eq!(data.len(), self.len);
+        self.spent = true;
+        let (response, receiver) = oneshot::channel();
+        {
+            let mut queue = self.writer.state.lock().expect("PTY input poisoned");
+            if let Some(error) = queue.end.clone() {
+                queue.bytes -= self.len;
+                return Err(error);
+            }
+            queue.input.push_back(Item {
+                data,
+                response: Some(response),
+            });
+        }
+        self.writer.ready.notify_one();
+        Ok(receiver)
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.spent {
+            self.writer.release(self.len);
+        }
+    }
+}
+
 struct Item {
     data: Vec<u8>,
     response: Option<oneshot::Sender<Result>>,
@@ -65,18 +102,20 @@ impl Writer {
         writer
     }
 
-    pub fn input(&self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
-        let (response, receiver) = oneshot::channel();
-        {
-            let mut queue = self.state.lock().expect("PTY input poisoned");
-            self.reserve(&mut queue, data.len())?;
-            queue.input.push_back(Item {
-                data,
-                response: Some(response),
-            });
-        }
-        self.ready.notify_one();
-        Ok(receiver)
+    /// Reserves queue capacity for `len` bytes of input. The bytes are queued with
+    /// `Reservation::submit`; a reservation dropped instead gives the capacity back.
+    pub fn reserve_input(&self, len: usize) -> std::result::Result<Reservation<'_>, Failure> {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        self.reserve(&mut queue, len)?;
+        Ok(Reservation {
+            writer: self,
+            len,
+            spent: false,
+        })
+    }
+
+    fn release(&self, len: usize) {
+        self.state.lock().expect("PTY input poisoned").bytes -= len;
     }
 
     pub fn priority(&self, data: Vec<u8>) -> std::result::Result<(), Failure> {
