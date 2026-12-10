@@ -1705,7 +1705,7 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "kind": { "$ref": "#/$defs/AccountKind" },
-        "limit_ceiling_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "limit_ceiling_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 101 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "projection": { "enum": ["ade", "external", "none"] },
         "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" }
@@ -1815,7 +1815,7 @@
       "properties": {
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "auto_move": { "description": "Refused as true until S4 enforces spend caps (5.1).", "type": "boolean" },
-        "limit_share_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "limit_share_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 101 },
         "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
       },
       "additionalProperties": false
