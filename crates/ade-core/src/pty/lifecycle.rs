@@ -258,14 +258,12 @@ impl Manager {
         };
         let signing_in = sign_in.is_some();
         let new_tab = row.generation == 1;
-        let skip_unusable = new_tab && matches!(start.accounts, Accounts::Shell(None));
         if !signing_in {
             service.refresh_shell_bindings(
                 store,
                 &spec.env,
                 &bindings,
                 &receipt.request.principal,
-                skip_unusable,
             )?;
         }
         let turn = common_dir
@@ -355,13 +353,7 @@ impl Manager {
                     }
                 }
             }
-            let bindings = service.apply_bindings(
-                &store,
-                &mut spec.env,
-                bindings,
-                signing_in,
-                skip_unusable,
-            )?;
+            let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
             }

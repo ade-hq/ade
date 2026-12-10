@@ -51,20 +51,20 @@ pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
     }
 }
 
-pub(super) fn validate_home_and_sign_in(row: &AccountRecord) -> Result<()> {
-    let reason = match (
-        home_state(row.canonical.as_path()),
-        row.account.sign_in.state,
-    ) {
-        (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
-        (_, SignInState::SignedOut) => Some("signed_out"),
-        (_, SignInState::Expired) => Some("expired"),
+fn validate_sign_in(row: &AccountRecord) -> Result<()> {
+    let reason = match row.account.sign_in.state {
+        SignInState::SignedOut => Some("signed_out"),
+        SignInState::Expired => Some("expired"),
         _ => None,
     };
     if let Some(reason) = reason {
         return Err(unusable(&row.account.id, reason));
     }
     Ok(())
+}
+
+fn skip_unusable(binding: &AccountBinding, code: ErrorCode) -> bool {
+    binding.resolved_by != ResolvedBy::Explicit && code == ErrorCode::AccountUnusable
 }
 
 impl Service {
@@ -113,7 +113,7 @@ impl Service {
                 },
             );
             let (account_id, resolved_by) = match selected {
-                Err(error) if explicit.is_none() && error.code == ErrorCode::NoAccount => continue,
+                Err(error) if error.code == ErrorCode::NoAccount => continue,
                 result => result?,
             };
             bindings.push(AccountBinding {
@@ -131,28 +131,18 @@ impl Service {
         env: &Environment,
         bindings: &[AccountBinding],
         principal: &Principal,
-        skip_unusable: bool,
     ) -> Result<()> {
         let rows = {
             let store = store.lock().expect("store poisoned");
             bindings
                 .iter()
-                .map(|binding| self.bound_account(&store, env, binding))
-                .filter(|result| {
-                    !skip_unusable
-                        || !result
-                            .as_ref()
-                            .is_err_and(|error| error.code == ErrorCode::AccountUnusable)
+                .filter_map(|binding| match self.bound_account(&store, env, binding) {
+                    Err(error) if skip_unusable(binding, error.code) => None,
+                    result => Some(result),
                 })
                 .collect::<Result<Vec<_>>>()?
         };
         for row in rows {
-            if home_state(row.canonical.as_path()) != HomeState::Ok {
-                if !skip_unusable {
-                    return Err(unusable(&row.account.id, "home_missing"));
-                }
-                continue;
-            }
             self.refresh_before_launch(row, principal)?;
         }
         Ok(())
@@ -164,7 +154,6 @@ impl Service {
         env: &mut Environment,
         bindings: Vec<AccountBinding>,
         signing_in: bool,
-        skip_unusable: bool,
     ) -> Result<Vec<AccountBinding>> {
         let mut applied = Vec::with_capacity(bindings.len());
         for binding in bindings {
@@ -172,12 +161,12 @@ impl Service {
                 self.sign_in_account(store, &binding.account_id)
             } else {
                 self.bound_account(store, env, &binding).and_then(|row| {
-                    validate_home_and_sign_in(&row)?;
+                    validate_sign_in(&row)?;
                     Ok(row)
                 })
             };
             let row = match result {
-                Err(error) if skip_unusable && error.code == ErrorCode::AccountUnusable => {
+                Err(error) if skip_unusable(&binding, error.code) => {
                     let tag = serde_json::json!({
                         "account_id": binding.account_id, "reason": error.details["reason"],
                     });
@@ -208,6 +197,9 @@ impl Service {
         }
         if detection::program(&self.platform, binding.client, env).is_none() {
             return Err(unusable(&binding.account_id, "client_not_installed"));
+        }
+        if home_state(row.canonical.as_path()) != HomeState::Ok {
+            return Err(unusable(&binding.account_id, "home_missing"));
         }
         Ok(row)
     }

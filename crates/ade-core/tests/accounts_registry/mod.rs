@@ -10,9 +10,9 @@ use std::{
 
 use ade_core::wire::accounts::Account;
 use ade_platform::{
-    BaseEnvironment, Environment, IpcStream, LaunchSpec, PlatformError, PtyChild, PtyOutput,
-    PtySize, PtySystem, ShellInfo, Shells,
-    fake::{FakeConfig, platform},
+    BaseEnvironment, Environment, IpcStream, LaunchSpec, Platform, PlatformError, PtyChild,
+    PtyOutput, PtySize, PtySystem, ShellInfo, Shells,
+    fake::{FakeConfig, FakeHandle, platform},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -65,7 +65,19 @@ struct Fixture {
     state: PathBuf,
     launches: Arc<Mutex<Vec<Launch>>>,
     claude_probes: Arc<Mutex<Vec<Environment>>>,
+    claude_status: Arc<Mutex<ClaudeStatus>>,
+    environment: Environment,
+    machine: FakeHandle,
     _root: TempDir,
+}
+
+#[derive(Default)]
+enum ClaudeStatus {
+    #[default]
+    FromHome,
+    SignedOut,
+    Expired,
+    OtherDirectory(PathBuf),
 }
 
 struct Launch {
@@ -112,7 +124,7 @@ impl Fixture {
 
     fn with_login(missing: &str, claude_sign_in: bool, hold_login: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+        let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
         let home = platform.paths.home().to_owned();
         let data = platform.paths.dirs().data.clone();
         let state = platform.paths.dirs().state.clone();
@@ -127,10 +139,6 @@ impl Fixture {
             }),
         );
         let launches = Arc::new(Mutex::new(Vec::new()));
-        platform.pty = Arc::new(CapturePty {
-            delegate: platform.pty.clone(),
-            launches: launches.clone(),
-        });
         let mut environment = Environment::new();
         environment.set("HOME", home.as_os_str());
         environment.set("XDG_CONFIG_HOME", home.join("fixture-config").as_os_str());
@@ -143,11 +151,8 @@ impl Fixture {
                 environment.set(name, "synthetic-value");
             }
         }
-        platform.shells = Arc::new(FixtureShells {
-            delegate: platform.shells.clone(),
-            environment,
-        });
         let claude_probes = Arc::new(Mutex::new(Vec::new()));
+        let claude_status = Arc::new(Mutex::new(ClaudeStatus::default()));
         for (program, version) in [
             ("claude", "2.1.340"),
             ("codex", "0.175.0"),
@@ -159,6 +164,7 @@ impl Fixture {
             }
             let default_claude = home.join(".claude");
             let probes = claude_probes.clone();
+            let status_mode = claude_status.clone();
             let logged_in = AtomicBool::new(false);
             let executable = bin.join(program);
             fs::write(&executable, b"").unwrap();
@@ -175,20 +181,28 @@ impl Fixture {
                             .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                             .map_or(default_claude.as_path(), Path::new);
                         let api_key = env.get(OsStr::new("ANTHROPIC_API_KEY")).is_some();
-                        let logged_in =
-                            config == default_claude || logged_in.load(Ordering::SeqCst);
+                        let mode = status_mode.lock().unwrap();
+                        let reported = match &*mode {
+                            ClaudeStatus::OtherDirectory(path) => path.as_path(),
+                            _ => config,
+                        };
+                        let logged_in = !matches!(*mode, ClaudeStatus::SignedOut)
+                            && (config == default_claude || logged_in.load(Ordering::SeqCst));
                         let method = match (claude_sign_in, api_key, logged_in) {
                             (false, _, _) => "none",
                             (true, true, _) => "api_key",
                             (true, false, true) => "claude.ai",
                             (true, false, false) => "none",
                         };
-                        let status = json!({
-                            "configDirectory": config,
+                        let mut status = json!({
+                            "configDirectory": reported,
                             "authMethod": method,
                             "email": "discard-this-field@example.invalid",
                             "other": "discard-this-field",
                         });
+                        if matches!(*mode, ClaudeStatus::Expired) {
+                            status["loginExpiresAt"] = json!("1970-01-01T00:00:00Z");
+                        }
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                         let code = if claude_sign_in {
                             u32::from(method == "none")
@@ -207,15 +221,7 @@ impl Fixture {
                 }),
             );
         }
-        let core = Core::start(platform, machine.another_instance());
-        let mut control = core.connect();
-        let mut greeting = hello();
-        greeting["features"] = json!(["accounts"]);
-        core.write(&mut *control, &greeting);
-        let welcome = core.read(&mut *control);
-        assert_eq!(welcome["features"], json!(["accounts"]), "{welcome}");
-        let ready = core.wait_initialized(&mut *control);
-        assert_eq!(ready["result"]["core"]["state"], "ready", "{ready}");
+        let (core, control) = Self::launch_core(platform, &machine, &environment, &launches);
         Self {
             core,
             control,
@@ -224,8 +230,52 @@ impl Fixture {
             state,
             launches,
             claude_probes,
+            claude_status,
+            environment,
+            machine,
             _root: root,
         }
+    }
+
+    fn launch_core(
+        mut platform: Platform,
+        machine: &FakeHandle,
+        environment: &Environment,
+        launches: &Arc<Mutex<Vec<Launch>>>,
+    ) -> (Core, Box<dyn IpcStream>) {
+        platform.pty = Arc::new(CapturePty {
+            delegate: platform.pty.clone(),
+            launches: launches.clone(),
+        });
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells.clone(),
+            environment: environment.clone(),
+        });
+        let core = Core::start(platform, machine.another_instance());
+        let mut control = Self::connect_accounts(&core);
+        let ready = core.wait_initialized(&mut *control);
+        assert_eq!(ready["result"]["core"]["state"], "ready", "{ready}");
+        (core, control)
+    }
+
+    fn connect_accounts(core: &Core) -> Box<dyn IpcStream> {
+        let mut control = core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(["accounts"]);
+        core.write(&mut *control, &greeting);
+        let welcome = core.read(&mut *control);
+        assert_eq!(welcome["features"], json!(["accounts"]), "{welcome}");
+        control
+    }
+
+    fn restart(&mut self) {
+        assert_eq!(self.core.stop(&mut *self.control)["code"], "shutting_down");
+        (self.core, self.control) = Self::launch_core(
+            self.machine.another_instance(),
+            &self.machine,
+            &self.environment,
+            &self.launches,
+        );
     }
 
     fn db(&self) -> Connection {
@@ -270,15 +320,15 @@ impl Fixture {
             .clone()
     }
 
+    fn check_claude_status(&mut self, account: &Value, status: ClaudeStatus) -> Value {
+        *self.claude_status.lock().unwrap() = status;
+        ok(self.read("account.check_sign_in", json!({"account_id":account["id"]})))["account"]
+            ["sign_in"]
+            .clone()
+    }
+
     fn watch(&self, topics: &[&str]) -> (Box<dyn IpcStream>, Value) {
-        let mut connection = self.core.connect();
-        let mut greeting = hello();
-        greeting["features"] = json!(["accounts"]);
-        self.core.write(&mut *connection, &greeting);
-        assert_eq!(
-            self.core.read(&mut *connection)["features"],
-            json!(["accounts"])
-        );
+        let mut connection = Self::connect_accounts(&self.core);
         let response = self.core.request(
             &mut *connection,
             1,
@@ -286,6 +336,34 @@ impl Fixture {
             json!({"topics": topics,"snapshot":true}),
         );
         (connection, ok(response))
+    }
+
+    fn finish_shell(&self, tab: &Value) {
+        let (mut exits, _) = self.watch(&["terminals"]);
+        let mut controller = self.core.connect();
+        self.core.greet(&mut *controller);
+        let attached = ok(self.core.request(
+            &mut *controller,
+            11,
+            "terminal.attach",
+            json!({
+                "terminal_id":tab["id"],"mode":"control",
+                "resume":{"epoch":tab["output_epoch"],"seq":tab["seq_head"]},
+            }),
+        ));
+        assert_eq!(attached["mode_used"], "replay");
+        ok(self.core.request(
+            &mut *controller,
+            12,
+            "terminal.signal",
+            json!({
+                "stream":attached["stream"],"expect_generation":tab["generation"],"signal":"KILL",
+            }),
+        ));
+        assert!((0..8).any(|_| {
+            let event = self.core.read(&mut *exits);
+            event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
+        }));
     }
 }
 
@@ -966,32 +1044,7 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
         "account_variable"
     );
 
-    // End the fixture process, then wait for its generation to settle.
-    let (mut exits, _) = fx.watch(&["terminals"]);
-    let mut controller = fx.core.connect();
-    fx.core.greet(&mut *controller);
-    let attached = ok(fx.core.request(
-        &mut *controller,
-        11,
-        "terminal.attach",
-        json!({
-            "terminal_id":tab["id"],"mode":"control",
-            "resume":{"epoch":tab["output_epoch"],"seq":tab["seq_head"]},
-        }),
-    ));
-    assert_eq!(attached["mode_used"], "replay");
-    ok(fx.core.request(
-        &mut *controller,
-        12,
-        "terminal.signal",
-        json!({
-            "stream":attached["stream"],"expect_generation":1,"signal":"KILL",
-        }),
-    ));
-    assert!((0..8).any(|_| {
-        let event = fx.core.read(&mut *exits);
-        event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
-    }));
+    fx.finish_shell(&tab);
     let replacement =
         json!({"client":"claude_code","account_id":other["id"],"resolved_by":"explicit"});
     let respawn = ok(fx.write(
@@ -1059,6 +1112,135 @@ fn implicit_shell_skips_its_signed_out_claude_default() {
 }
 
 #[test]
+fn respawn_skips_a_default_binding_that_became_signed_out() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir(".claude");
+    let account = fx.register("claude_code", &home);
+    assert_eq!(account["sign_in"]["state"], "signed_in");
+    let tab = ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":home}}),
+    ))["terminal"]
+        .clone();
+    assert_eq!(
+        tab["accounts"],
+        json!([{"client":"claude_code","account_id":account["id"],"resolved_by":"client_default"}])
+    );
+
+    fx.finish_shell(&tab);
+    let status = fx.check_claude_status(&account, ClaudeStatus::SignedOut);
+    assert_eq!(status["state"], "signed_out");
+    let respawn = ok(fx.write(
+        "terminal.respawn",
+        json!({"terminal_id":tab["id"],"expect_generation":1}),
+    ));
+    assert_eq!(respawn["terminal"]["generation"], 2);
+    assert!(respawn["terminal"].get("accounts").is_none(), "{respawn}");
+    let launches = fx.launches.lock().unwrap();
+    assert_eq!(
+        launches
+            .last()
+            .unwrap()
+            .env
+            .get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(fx.home.join("unrelated").as_os_str()),
+    );
+}
+
+#[test]
+fn respawn_after_core_restart_skips_an_expired_default_binding() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir(".claude");
+    let account = fx.register("claude_code", &home);
+    assert_eq!(account["sign_in"]["state"], "signed_in");
+    let tab = ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":home}}),
+    ))["terminal"]
+        .clone();
+    assert_eq!(
+        tab["accounts"],
+        json!([{"client":"claude_code","account_id":account["id"],"resolved_by":"client_default"}])
+    );
+
+    fx.restart();
+    let lost = ok(fx.read("terminal.list", json!({})))["terminals"][0].clone();
+    assert_eq!(lost["id"], tab["id"]);
+    assert_eq!(lost["state"], "lost");
+    assert_eq!(lost["accounts"], tab["accounts"]);
+    let status = fx.check_claude_status(&account, ClaudeStatus::Expired);
+    assert_eq!(status["state"], "expired");
+    let respawn = ok(fx.write(
+        "terminal.respawn",
+        json!({"terminal_id":lost["id"],"expect_generation":lost["generation"]}),
+    ));
+    assert_eq!(respawn["terminal"]["generation"], 2);
+    assert!(respawn["terminal"].get("accounts").is_none(), "{respawn}");
+    let current = ok(fx.read("terminal.list", json!({})))["terminals"][0].clone();
+    assert_eq!(current["id"], tab["id"]);
+    assert!(current.get("accounts").is_none(), "{current}");
+}
+
+#[test]
+fn partial_explicit_array_skips_a_signed_out_implicit_client() {
+    let mut fx = Fixture::start("", true);
+    let claude_home = fx.dir("selected-claude");
+    let claude = fx.register("claude_code", &claude_home);
+    assert_eq!(claude["is_default"], true);
+    assert_eq!(claude["sign_in"]["state"], "signed_out");
+    let codex_home = fx.dir("selected-codex");
+    let codex = fx.register("codex", &codex_home);
+    let binding = json!({"client":"codex","account_id":codex["id"],"resolved_by":"explicit"});
+    let opened = ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":codex_home},"accounts":[binding]}),
+    ));
+    assert_eq!(opened["terminal"]["accounts"], json!([binding]));
+    let canonical = fx.core.client.paths.canonicalize(&codex_home).unwrap();
+    let launches = fx.launches.lock().unwrap();
+    let env = &launches.last().unwrap().env;
+    assert_eq!(
+        env.get(OsStr::new("CODEX_HOME")),
+        Some(canonical.as_path().as_os_str())
+    );
+    assert_eq!(
+        env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(fx.home.join("unrelated").as_os_str()),
+    );
+}
+
+#[test]
+fn respawn_refuses_an_unusable_explicit_binding() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir(".claude");
+    let account = fx.register("claude_code", &home);
+    let binding = json!({
+        "client":"claude_code","account_id":account["id"],"resolved_by":"explicit"
+    });
+    let tab = ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":home},"accounts":[binding]}),
+    ))["terminal"]
+        .clone();
+    assert_eq!(tab["accounts"], json!([binding]));
+    fx.finish_shell(&tab);
+    let status = fx.check_claude_status(&account, ClaudeStatus::SignedOut);
+    assert_eq!(status["state"], "signed_out");
+
+    let retained = json!({"terminal_id":tab["id"],"expect_generation":1});
+    let mut replaced = retained.clone();
+    replaced["accounts"] = json!([binding]);
+    replaced["accounts"][0]["resolved_by"] = json!("client_default");
+    for args in [retained, replaced] {
+        assert_eq!(
+            refusal(fx.write("terminal.respawn", args), "account_unusable"),
+            json!({"account_id":account["id"],"reason":"signed_out"}),
+        );
+    }
+    assert_eq!(fx.launches.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn claude_status_probe_selects_the_home_and_strips_subscription_overrides() {
     let mut fx = Fixture::start("", true);
     let home = fx.dir("selected-claude");
@@ -1077,6 +1259,19 @@ fn claude_status_probe_selects_the_home_and_strips_subscription_overrides() {
     for variable in CLAUDE_OVERRIDES {
         assert!(probes[0].get(OsStr::new(variable)).is_none(), "{variable}");
     }
+}
+
+#[test]
+fn claude_status_for_another_config_directory_is_unknown() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir(".claude");
+    let other = fx.dir("other-claude");
+    *fx.claude_status.lock().unwrap() = ClaudeStatus::OtherDirectory(other);
+    let account = fx.register("claude_code", &home);
+    assert_eq!(account["sign_in"]["state"], "unknown");
+    assert!(account["sign_in"]["method"].is_null());
+    assert!(account["sign_in"]["checked_at"].is_string());
+    assert_eq!(fx.claude_probes.lock().unwrap().len(), 1);
 }
 
 #[test]
