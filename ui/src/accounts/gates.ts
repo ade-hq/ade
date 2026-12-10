@@ -1,5 +1,6 @@
 import type {
   Common_Account,
+  Common_AccountGateStop,
   Common_AccountLimitGate,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -47,4 +48,67 @@ export function shareText(
   return gate.percent == null
     ? text.unknown
     : text.used(gate.percent, limit ?? null);
+}
+
+/** A gate on a role's account as the role header reads it. */
+export type RoleGate = {
+  kind: "ceiling" | "share";
+  limit: number | null | undefined;
+  gate: Common_AccountLimitGate | null | undefined;
+};
+
+/** A reset time that has passed by `now` (ms): the window restarted. */
+function passed(resetsAt: string | null | undefined, now: number): boolean {
+  return resetsAt != null && Date.parse(resetsAt) <= now;
+}
+
+/** A reached gate whose window has not reset by `now`. */
+function holds(gate: RoleGate, now: number): boolean {
+  return gate.gate?.state === "at" && !passed(gate.gate.resets_at, now);
+}
+
+/**
+ * The reason a role header shows (accounts.md 4.4): the stop the core
+ * recorded, until its window resets; otherwise the gate that stops the role at
+ * the end of its turn, the first reached one as the core picks it; otherwise
+ * one the reading cannot tell, which holds new starts.
+ */
+export function roleGateLine(
+  stop: Common_AccountGateStop | undefined,
+  gates: RoleGate[],
+  now: number,
+): string | null {
+  if (stop && !passed(stop.resets_at, now))
+    return gateLine(
+      stop.gate === "ceiling" ? "ceiling" : "share",
+      stop.limit_percent,
+      {
+        state: "at",
+        percent: stop.percent,
+        window: stop.window,
+        resets_at: stop.resets_at,
+      },
+    );
+  const shown =
+    gates.find((gate) => holds(gate, now)) ??
+    gates.find((gate) => gate.gate?.state === "unknown");
+  return shown ? gateLine(shown.kind, shown.limit, shown.gate) : null;
+}
+
+/** When the reason the header shows lifts next, in ms; null when none will. */
+export function nextGateReset(
+  stop: Common_AccountGateStop | undefined,
+  gates: RoleGate[],
+  now: number,
+): number | null {
+  const resets = [
+    stop?.resets_at,
+    ...gates
+      .filter((gate) => gate.gate?.state === "at")
+      .map((gate) => gate.gate?.resets_at),
+  ]
+    .filter((reset): reset is string => reset != null)
+    .map((reset) => Date.parse(reset))
+    .filter((at) => at > now);
+  return resets.length ? Math.min(...resets) : null;
 }

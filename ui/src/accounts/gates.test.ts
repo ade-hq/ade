@@ -1,0 +1,56 @@
+// What the role header says about a ceiling or a project share (ADE-75 B8,
+// accounts.md 4.4). A wrong line names a limit the core did not stop the role
+// for, or keeps a stop on screen after its window reset.
+import { describe, expect, test } from "vitest";
+import { strings } from "../strings";
+import type { Common_AccountGateStop } from "../ipc/wire.generated";
+import { nextGateReset, roleGateLine, type RoleGate } from "./gates";
+
+const now = Date.parse("2026-12-10T10:00:00.000Z");
+const reset = "2026-12-10T14:00:00.000Z";
+const text = strings.accounts.gate;
+
+const shareStop: Common_AccountGateStop = {
+  gate: "project_share",
+  limit_percent: 50,
+  percent: 61,
+  window: "five_hour",
+  resets_at: reset,
+};
+const unknownCeiling: RoleGate = {
+  kind: "ceiling",
+  limit: 90,
+  gate: { state: "unknown", percent: null, window: null, resets_at: null },
+};
+const reachedShare: RoleGate = {
+  kind: "share",
+  limit: 50,
+  gate: { state: "at", percent: 61, window: "five_hour", resets_at: reset },
+};
+
+describe("the role header's gate line", () => {
+  test("shows the stop the core recorded over an unknown ceiling", () => {
+    expect(roleGateLine(shareStop, [unknownCeiling], now)).toBe(
+      text.shareReached(50, reset),
+    );
+  });
+
+  test("names the reached gate the core stops for, not the unknown one before it", () => {
+    expect(roleGateLine(undefined, [unknownCeiling, reachedShare], now)).toBe(
+      text.shareReached(50, reset),
+    );
+    expect(roleGateLine(undefined, [unknownCeiling], now)).toBe(
+      text.ceilingUnknown(90),
+    );
+  });
+
+  test("lifts the recorded stop and a reached gate at their reset time", () => {
+    const after = Date.parse(reset);
+    expect(nextGateReset(shareStop, [reachedShare], now)).toBe(after);
+    expect(roleGateLine(shareStop, [reachedShare], after)).toBeNull();
+    expect(nextGateReset(shareStop, [reachedShare], after)).toBeNull();
+    expect(roleGateLine(shareStop, [unknownCeiling], after)).toBe(
+      text.ceilingUnknown(90),
+    );
+  });
+});

@@ -1,12 +1,13 @@
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   onSettled,
 } from "solid-js";
-import { gateLine } from "../accounts/gates";
+import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -126,32 +127,48 @@ export function RoleTabHeader(props: {
       .accounts()
       ?.list()
       .find((account) => account.id === currentAccount());
+  // Moves on when a reason the header shows reaches its reset time.
+  const [clock, setClock] = createSignal(Date.now());
   // The project's share of the role's account, read again when the account's
-  // reading or the project's settings change (accounts.md 4.4).
+  // reading or the project's settings change, and at a shown reset time
+  // (accounts.md 4.4).
   const projectShare = createMemo(async () => {
     const actions = props.controls.accounts();
     const project = props.terminal.project_id;
     const id = currentAccount();
     if (props.sandbox || !actions || !project || !id) return null;
     liveAccount();
+    clock();
     actions.projectRevision(project);
     const result = await actions.getProject(project).catch(() => null);
     const gate = result?.shares?.find((share) => share.account_id === id);
     return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
   });
-  // Why the role stops or cannot start: the ceiling first, then the share.
-  const gateReason = () => {
+  const gates = (): RoleGate[] => {
     const account = liveAccount();
     const share = projectShare();
-    for (const [kind, limit, gate] of [
-      ["ceiling", account?.limit_ceiling_percent, account?.ceiling],
-      ["share", share?.limit, share?.gate],
-    ] as const) {
-      if (gate?.state === "at" || gate?.state === "unknown")
-        return gateLine(kind, limit, gate);
-    }
-    return null;
+    return [
+      {
+        kind: "ceiling",
+        limit: account?.limit_ceiling_percent,
+        gate: account?.ceiling,
+      },
+      { kind: "share", limit: share?.limit, gate: share?.gate },
+    ];
   };
+  // Why the role stopped, stops at the end of its turn or cannot start.
+  const gateReason = () => roleGateLine(agent().gate_stop, gates(), clock());
+  createEffect(
+    () => nextGateReset(agent().gate_stop, gates(), clock()),
+    (at) => {
+      if (at == null) return;
+      const timer = setTimeout(
+        () => setClock(Date.now()),
+        Math.max(0, at - Date.now()),
+      );
+      return () => clearTimeout(timer);
+    },
+  );
   const accountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
     text.unknown;
