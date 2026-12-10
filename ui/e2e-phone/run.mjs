@@ -50,7 +50,8 @@ const server = createServer(async (request, response) => {
     }
     // ADE-57: each accounts test pairs anew and starts without accounts.
     if (request.method === "POST" && pathname === "/_phone-e2e/offer" && core) {
-      const link = await core.newOffer();
+      // The size-owner suite keeps two browsers paired at once.
+      const link = await core.newOffer(suite !== "size-owner");
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ link }));
       return;

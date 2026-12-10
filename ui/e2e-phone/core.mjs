@@ -502,13 +502,22 @@ process.stdin.resume();
       sizeMarks = await watchSizes(id);
     };
     const readSizeMarks = () => sizeMarks();
-    /** A new pairing offer replaces the one in force (core-ipc 4.8). */
-    const newOffer = () =>
-      withOwner(
-        owner,
-        origin,
-        async (request) => (await request("remote.pairing_offer", {})).link,
-      );
+    /**
+     * A new pairing offer replaces the one in force (core-ipc 4.8). With
+     * `replace`, the devices paired earlier are revoked first: a test that
+     * pairs anew has closed the browser of the one before it, but the core
+     * would take that browser's relay connection for a live phone until its
+     * transport times out, and it would keep owning a terminal's size.
+     */
+    const newOffer = (replace = false) =>
+      withOwner(owner, origin, async (request) => {
+        if (replace) {
+          const { devices } = await request("device.list", {});
+          for (const device of devices)
+            await request("device.revoke", { device_id: device.id });
+        }
+        return (await request("remote.pairing_offer", {})).link;
+      });
     /**
      * Takes a fake client off PATH, as if the owner uninstalled it while its
      * account stays registered (accounts.md 1.3), or puts it back, as if the

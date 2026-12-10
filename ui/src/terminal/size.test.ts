@@ -28,10 +28,10 @@ it("shrinks the font so the PTY's columns fit a phone, down to a minimum", () =>
 
 it("fits the grid by height as well as by width", () => {
   const cell = { width: 7.8, height: 15 };
-  const grid = { cols: 40, rows: 60, cell, base: 13 };
-  // Wide enough for 40 columns, but only 450 px for 60 rows of 15 px.
+  const grid = { cols: 40, rows: 40, cell, base: 13 };
+  // Wide enough for 40 columns, but only 450 px for 40 rows of 15 px.
   expect(fontForGrid({ ...grid, width: 800, height: 450 })).toBe(
-    Math.floor((13 * 450) / (60 * 15)),
+    Math.floor((13 * 450) / (40 * 15)),
   );
   // Width limits when the box is tall.
   expect(fontForGrid({ ...grid, width: 250, height: 2000 })).toBe(
