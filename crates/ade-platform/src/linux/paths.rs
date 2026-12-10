@@ -88,6 +88,30 @@ fn open_dir(dir: &Path, flags: i32) -> io::Result<File> {
         .open(path)
 }
 
+pub(crate) fn repair_private_file(path: &Path) -> Result<(), PlatformError> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(PlatformError::io("open state file for mode repair", error)),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|error| PlatformError::io("inspect state file for mode repair", error))?;
+    if meta.is_file() && meta.uid() == uid() && meta.mode() & 0o7777 != 0o600 {
+        // O_PATH accepts mode 000; the procfs entry pins the inode across renames.
+        fs::set_permissions(
+            format!("/proc/self/fd/{}", file.as_raw_fd()),
+            fs::Permissions::from_mode(0o600),
+        )
+        .map_err(|error| PlatformError::io("repair state file permissions", error))?;
+    }
+    Ok(())
+}
+
 fn utf8(path: &Path) -> Result<&str, PlatformError> {
     path.to_str().ok_or(PlatformError::UnsupportedPath {
         reason: PathRefusal::NotUtf8,

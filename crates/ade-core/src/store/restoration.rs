@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ade_platform::{CoreLifetime, Paths, Verdict};
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::StoreError;
@@ -17,6 +17,7 @@ use super::database::{
 
 const PENDING: &str = ".restore-pending";
 const REPLACEMENT: &str = "replacement.sqlite3";
+const ARCHIVE_TIME: &str = "%Y%m%dT%H%M%S%.9fZ";
 
 #[derive(Serialize, Deserialize)]
 struct PendingRestore {
@@ -37,6 +38,7 @@ pub fn restore(
     let _guard = lifetime.stop_and_hold(budget)?;
     let state = &paths.dirs().state;
     paths.ensure_private_dir(state)?;
+    repair_state_modes(paths, state)?;
     let marker = state.join(PENDING);
     let archive = if file_exists(&marker)? {
         let journal = read_journal(&marker)?;
@@ -79,6 +81,25 @@ pub(super) fn restore_pending(state: &Path) -> Result<bool, StoreError> {
     file_exists(&state.join(PENDING))
 }
 
+pub(super) fn repair_state_modes(paths: &dyn Paths, state: &Path) -> Result<(), StoreError> {
+    for name in DATABASE_FILES.into_iter().chain([PENDING]) {
+        paths.repair_private_file(&state.join(name))?;
+    }
+    for entry in fs::read_dir(state)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let time = name.to_str().and_then(|name| name.strip_prefix("restore-"));
+        if time.is_some_and(|time| NaiveDateTime::parse_from_str(time, ARCHIVE_TIME).is_ok())
+            && entry.file_type()?.is_dir()
+        {
+            for name in DATABASE_FILES.into_iter().chain([REPLACEMENT]) {
+                paths.repair_private_file(&entry.path().join(name))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn prepare_restore(
     paths: &dyn Paths,
     state: &Path,
@@ -103,7 +124,7 @@ fn prepare_restore(
         ));
     }
 
-    let now = Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
+    let now = Utc::now().format(ARCHIVE_TIME);
     let archive = state.join(format!("restore-{now}"));
     fs::create_dir(&archive)?;
     paths.ensure_private_dir(&archive)?;
@@ -133,7 +154,7 @@ fn prepare_restore(
         version,
     };
     let temp_marker = state.join(format!(".{archive_name}.pending"));
-    let mut file = File::create_new(&temp_marker)?;
+    let mut file = paths.create_private_file(&temp_marker)?;
     serde_json::to_writer(&mut file, &journal)?;
     file.flush()?;
     paths.sync_file(&file)?;
@@ -156,7 +177,7 @@ fn read_journal(marker: &Path) -> Result<PendingRestore, StoreError> {
 
 fn copy_and_sync(paths: &dyn Paths, source: &Path, destination: &Path) -> Result<(), StoreError> {
     let mut source = File::open(source)?;
-    let mut destination = File::create_new(destination)?;
+    let mut destination = paths.create_private_file(destination)?;
     std::io::copy(&mut source, &mut destination)?;
     paths.sync_file(&destination)?;
     Ok(())

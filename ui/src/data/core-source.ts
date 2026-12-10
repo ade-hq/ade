@@ -9,6 +9,7 @@ import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
   Common_Project,
   Common_Worktree,
+  Projects_ci_status,
   Session_status_result,
 } from "../ipc/wire.generated";
 import {
@@ -105,6 +106,7 @@ export interface CoreSource extends ProjectsSource {
   readonly core: CoreActions;
   currentClient(): CoreClient | undefined;
   projectCi(projectId: string): Promise<Result<"project.ci">>;
+  projectCiUpdates(): ReadonlyMap<string, Projects_ci_status>;
   /** Connects; the window calls it after it reported ready. */
   start(): void;
   stop(): void;
@@ -287,8 +289,24 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   const accounts: AccountActions = {
     list: () => store.accounts(),
-    detect: (rescan) =>
-      live().request("account.detect", rescan ? { rescan: true } : {}),
+    async detect(rescan) {
+      const result = await live().request(
+        "account.detect",
+        rescan ? { rescan: true } : {},
+      );
+      return {
+        ...result,
+        // Keep the detection result usable by mounted views as probes finish.
+        get clients() {
+          return result.clients.map((info) => {
+            const version = info.program
+              ? store.clientVersion(info.client, info.program)
+              : undefined;
+            return version === undefined ? info : { ...info, version };
+          });
+        },
+      };
+    },
     probeHome: (args) => live().request("account.probe_home", args),
     register: (args, track) => perform("account.register", args, track),
     async create(args, track) {
@@ -512,6 +530,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     currentClient: core.terminalClient,
     projectCi: async (projectId) =>
       live().request("project.ci", { project_id: projectId }),
+    projectCiUpdates: store.projectCiUpdates,
     listProjects: () => whenLive(() => projectList(store.projects())),
     listWorktrees: (projectId) =>
       whenLive(() => projectWorktrees(store.worktrees(), projectId)),

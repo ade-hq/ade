@@ -5,6 +5,10 @@ import type { Wire } from "./wire.generated";
 
 type Snapshot = NonNullable<Result<"events.subscribe">["snapshot"]>;
 type Cursor = Wire["cursor"];
+type EventData<Name extends Wire["subscriptionEvent"]["name"]> = Extract<
+  Wire["subscriptionEvent"],
+  { name: Name }
+>["data"];
 
 function upsert<T>(
   entities: readonly T[],
@@ -58,6 +62,12 @@ export function createCoreStore(
   >([]);
   // Whether the live subscription carries the accounts topic.
   const [accountsLive, setAccountsLive] = createSignal(false);
+  const [clientVersions, setClientVersions] = createSignal<
+    ReadonlyMap<string, EventData<"account.client_version.updated">["version"]>
+  >(new Map());
+  const [projectCiUpdates, setProjectCiUpdates] = createSignal<
+    ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
+  >(new Map());
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
@@ -103,6 +113,11 @@ export function createCoreStore(
           items.filter(({ id }) => id !== event.data.project_id),
         );
         break;
+      case "project.ci.updated":
+        setProjectCiUpdates((updates) =>
+          new Map(updates).set(event.data.project_id, event.data.ci),
+        );
+        break;
       case "worktree.added":
       case "worktree.updated":
         setWorktrees((items) => upsert(items, event.data.worktree, id));
@@ -138,6 +153,13 @@ export function createCoreStore(
           items.filter(({ id }) => id !== event.data.account_id),
         );
         break;
+      case "account.client_version.updated": {
+        const { client, program, version } = event.data;
+        setClientVersions((versions) =>
+          new Map(versions).set(`${client}:${program}`, version),
+        );
+        break;
+      }
       case "account.project.updated":
         setProjectAccountChanges((changes) =>
           new Map(changes).set(event.data.settings.project_id, event.ev),
@@ -230,6 +252,10 @@ export function createCoreStore(
     const subscription: Subscription = { client, cleanup: [] };
     current = subscription;
     const epoch = client.welcome.core.instance_id;
+    if (cursor?.epoch !== epoch) {
+      setClientVersions(new Map());
+      setProjectCiUpdates(new Map());
+    }
     if (options.snapshot || cursor?.epoch !== epoch) cursor = undefined;
     subscription.cleanup.push(
       client.onEvent((event) => {
@@ -266,6 +292,9 @@ export function createCoreStore(
     operations,
     accounts,
     accountsLive,
+    clientVersion: (client: string, program: string) =>
+      clientVersions().get(`${client}:${program}`),
+    projectCiUpdates,
     projectAccountChanges,
     lastExit,
     status,

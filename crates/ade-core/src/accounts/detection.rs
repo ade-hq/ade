@@ -5,7 +5,6 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    thread,
     time::Duration,
 };
 
@@ -84,19 +83,16 @@ pub(super) fn detect(
     platform: &Platform,
     env: &Environment,
     accounts: &[AccountRecord],
-    timeout: Duration,
-    walk: impl FnOnce() -> scan::Scan + Send,
+    read_version: impl Fn(AccountClient, &Path) -> Option<String>,
+    walk: impl FnOnce() -> scan::Scan,
 ) -> DetectResult {
     let checked_at = timestamp(now());
     let home = platform.paths.home();
     let rulesync = global_rulesync(home, env);
     let mut candidates = Vec::new();
-    let mut clients = Vec::new();
-    let mut scanned = scan::Scan::default();
-    thread::scope(|scope| {
-        // The scan runs beside the version probes: both are bounded.
-        let walk = scope.spawn(walk);
-        let probes = CLIENTS.map(|client| {
+    let clients = CLIENTS
+        .into_iter()
+        .map(|client| {
             let default = client.default_home(home);
             let canonical = platform.paths.canonicalize(&default).ok();
             candidates.push(candidate(
@@ -129,26 +125,22 @@ pub(super) fn detect(
                 }
             }
             let program = program(platform, client, env);
-            let checked_at = checked_at.clone();
-            scope.spawn(move || {
-                let version = program
-                    .as_deref()
-                    .and_then(|program| version(platform, env, program, timeout));
-                AccountClientInfo {
-                    client,
-                    installed: program.is_some(),
-                    program: program.map(|path| path.to_string_lossy().into_owned()),
-                    version,
-                    home_variable: client.home_variable().map(str::to_owned),
-                    default_home: default.to_string_lossy().into_owned(),
-                    multi_account: client.home_variable().is_some(),
-                    checked_at,
-                }
-            })
-        });
-        clients.extend(probes.map(|probe| probe.join().expect("version probe panicked")));
-        scanned = walk.join().expect("home scan panicked");
-    });
+            let version = program
+                .as_deref()
+                .and_then(|program| read_version(client, program));
+            AccountClientInfo {
+                client,
+                installed: program.is_some(),
+                program: program.map(|path| path.to_string_lossy().into_owned()),
+                version,
+                home_variable: client.home_variable().map(str::to_owned),
+                default_home: default.to_string_lossy().into_owned(),
+                multi_account: client.home_variable().is_some(),
+                checked_at: checked_at.clone(),
+            }
+        })
+        .collect();
+    let scanned = walk();
     // A scanned home the first two sources already list is not listed twice.
     let known: Vec<(AccountClient, Option<_>)> = candidates
         .iter()

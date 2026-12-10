@@ -1,7 +1,7 @@
 //! File system steps that tests of other crates need and that differ by OS: symbolic links and a file
 //! that refuses to be opened. They keep those crates free of OS-specific code (`docs/contracts/platform.md`).
 
-use std::{io, path::Path};
+use std::{io, path::Path, process::Command};
 
 /// Make `link` a symbolic link to the directory `target`.
 pub fn link_directory(target: &Path, link: &Path) -> io::Result<()> {
@@ -32,5 +32,43 @@ pub fn deny_reading(path: &Path) -> io::Result<bool> {
     {
         let _ = path;
         Ok(false)
+    }
+}
+
+/// Run a Linux test child with its own umask.
+pub fn command_with_umask_022() -> Option<Command> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new("sh");
+        command.args(["-c", "umask 022 && exec \"$@\"", "ade-mode-test"]);
+        Some(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+pub fn file_mode(path: &Path) -> io::Result<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+pub fn set_file_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (path, mode);
+        Err(io::ErrorKind::Unsupported.into())
     }
 }

@@ -1,6 +1,7 @@
 //! Paths (contract section 4).
 
 use std::fmt;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,32 @@ pub trait Paths: Send + Sync {
     /// Makes an open regular file owner-only (4.6), through its handle; refuses another owner. Call
     /// it before writing a secret into a new file.
     fn ensure_private_file(&self, file: &std::fs::File) -> Result<(), PlatformError>;
+    /// Exclusively creates a new owner-only file before any data is written.
+    fn create_private_file(&self, path: &Path) -> Result<File, PlatformError> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(path)
+            .map_err(|error| PlatformError::io("create a private file", error))?;
+        self.ensure_private_file(&file)?;
+        Ok(file)
+    }
+    /// Repairs an existing Linux state file. Missing paths, links, other
+    /// non-regular files and files owned by another user are left alone.
+    fn repair_private_file(&self, path: &Path) -> Result<(), PlatformError> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::repair_private_file(path);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            Ok(())
+        }
+    }
     /// An ADE-owned, private, empty directory, for `git -c core.hooksPath=<it>` (4.7).
     fn empty_dir(&self) -> Result<PathBuf, PlatformError>;
     /// 4.3. `path` must be absolute. Resolves links in the part that exists; the rest must be plain

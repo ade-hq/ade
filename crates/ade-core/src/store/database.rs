@@ -98,6 +98,15 @@ fn open(
     unconfirmed: &mut Vec<PathBuf>,
 ) -> Result<Connection, StoreError> {
     paths.ensure_private_dir(state_dir)?;
+    restoration::repair_state_modes(paths, state_dir)?;
+    let backups = state_dir.join(BACKUPS);
+    paths.ensure_private_dir(&backups)?;
+    for entry in fs::read_dir(&backups)? {
+        let path = entry?.path();
+        if backup_version(&path).is_some() {
+            paths.repair_private_file(&path)?;
+        }
+    }
     if restoration::restore_pending(state_dir)? {
         return Err(StoreError::InvalidData(
             "an offline restore must finish before opening the store",
@@ -155,11 +164,9 @@ fn open(
     };
     status.schema_version = version;
 
-    let backups = state_dir.join(BACKUPS);
-    paths.ensure_private_dir(&backups)?;
     let mut made_this_run = Vec::new();
     let connection = match version {
-        None => initialize(path)?,
+        None => initialize(paths, path)?,
         Some(version) => {
             let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             configure_connection(&connection)?;
@@ -241,8 +248,9 @@ fn enable_wal(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn initialize(path: &Path) -> Result<Connection, StoreError> {
-    fs::File::create_new(path)?;
+fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> {
+    // SQLite's Unix VFS uses the database mode to create WAL and SHM.
+    paths.create_private_file(path)?;
     let mut connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     configure_connection(&connection)?;
     enable_wal(&connection)?;
@@ -283,6 +291,9 @@ fn migrate(
         paths,
         &final_path,
         &mut |temp| {
+            paths
+                .create_private_file(temp)
+                .map_err(|error| error.to_string())?;
             let temp = temp.to_str().ok_or("the backup path is not UTF-8")?;
             connection
                 .execute("VACUUM INTO ?1", [temp])
@@ -558,4 +569,107 @@ fn filename(path: &Path) -> Result<&str, StoreError> {
     path.file_name()
         .and_then(|name| name.to_str())
         .ok_or(StoreError::InvalidData("invalid backup filename"))
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::{
+        fake::{self, FakeConfig},
+        fixture_fs::{command_with_umask_022, file_mode, link_file, set_file_mode},
+    };
+
+    use super::*;
+
+    #[test]
+    fn creates_and_repairs_private_state_files_under_umask_022() {
+        // umask is process-wide, so apply it only to the isolated test process.
+        const CHILD: &str = "ADE_TEST_STORE_UMASK_022";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let Some(mut command) = command_with_umask_022() else {
+                return;
+            };
+            let output = command
+                .arg(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(format!(
+                    "{module}::creates_and_repairs_private_state_files_under_umask_022"
+                ))
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed; 0 failed"),
+                "{stdout}"
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let state = &paths.dirs().state;
+        let db = state.join(DATABASE);
+        let mode = |path: &Path| file_mode(path).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+
+        let store = Store::open(paths, &guard).unwrap();
+        for name in DATABASE_FILES {
+            assert_eq!(mode(&state.join(name)), 0o600, "{name}");
+        }
+
+        // Recreate the previous schema to exercise the actual migration backup.
+        store
+            .connection
+            .execute_batch(
+                "ALTER TABLE accounts DROP COLUMN limit_ceiling_percent;
+             ALTER TABLE project_account_settings DROP COLUMN limit_share_percent;
+             PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(paths, &guard).unwrap();
+        let backup = PathBuf::from(store.status().unwrap().last_backup.unwrap());
+        assert_eq!(mode(&backup), 0o600);
+        drop(store);
+        drop(guard);
+
+        let archive = restoration::restore(
+            paths,
+            platform.lifetime.as_ref(),
+            &backup,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(mode(&db), 0o600);
+        assert_eq!(mode(&archive.join(DATABASE)), 0o600);
+        assert_eq!(mode(&archive.join("replacement.sqlite3")), 0o600);
+
+        // Hold a WAL connection to model files left behind by the old core.
+        let legacy = connect(&db, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        enable_wal(&legacy).unwrap();
+        legacy
+            .execute_batch("CREATE TABLE mode_fixture (id INTEGER);")
+            .unwrap();
+        let existing: Vec<_> = DATABASE_FILES
+            .map(|name| state.join(name))
+            .into_iter()
+            .chain([backup.clone(), archive.join(DATABASE)])
+            .collect();
+        for path in &existing {
+            set_file_mode(path, 0o644).unwrap();
+        }
+        let outside = root.path().join("unrelated.sqlite3");
+        fs::write(&outside, "").unwrap();
+        assert_eq!(mode(&outside), 0o644);
+        link_file(&outside, &state.join(BACKUPS).join("ade-v5-linked.sqlite3")).unwrap();
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let _store = Store::open(paths, &guard).unwrap();
+        for path in existing {
+            assert_eq!(mode(&path), 0o600, "{}", path.display());
+        }
+        assert_eq!(mode(&outside), 0o644);
+    }
 }

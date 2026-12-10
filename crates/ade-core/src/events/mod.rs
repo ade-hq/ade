@@ -57,6 +57,10 @@ struct Subscription {
 
 impl Subscription {
     fn matches(&self, entry: &Entry) -> bool {
+        let project_scoped = matches!(
+            entry.topic,
+            Topic::Worktrees | Topic::Terminals | Topic::Roles
+        ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
         self.topics.contains(&entry.topic)
             && (self.accounts
                 || !matches!(&entry.data,
@@ -66,11 +70,7 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
                 ))
-            && (!matches!(
-                entry.topic,
-                Topic::Worktrees | Topic::Terminals | Topic::Roles
-            ) || self.project.is_none()
-                || self.project == entry.project)
+            && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
 
@@ -343,6 +343,7 @@ impl Hub {
             ProjectAdded { .. } | ProjectUpdated { .. } | ProjectRemoved { .. } => {
                 (Topic::Projects, None)
             }
+            ProjectCiUpdated { project_id, .. } => (Topic::Projects, Some(project_id.clone())),
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
             }
@@ -358,6 +359,7 @@ impl Hub {
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }
+            | AccountClientVersionUpdated { .. }
             | AccountRemoved { .. }
             | AccountProjectUpdated { .. }
             | AccountMoveUpdated { .. }

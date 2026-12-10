@@ -12,6 +12,7 @@ mod probe;
 pub mod scan;
 use probe::vendor_output;
 mod sign_in;
+mod versions;
 pub(crate) use sign_in::is_account_login;
 
 use std::{
@@ -19,7 +20,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -59,6 +60,7 @@ pub(crate) struct Registry {
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
+    versions: versions::Cache,
 }
 
 /// How long a scan result answers `account.detect` without walking again.
@@ -77,6 +79,7 @@ impl Default for Registry {
             limits: limits::Policy::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
+            versions: versions::Cache::default(),
         }
     }
 }
@@ -89,7 +92,7 @@ struct Home {
 }
 
 impl Service {
-    pub(crate) fn detect_accounts(&self, args: &DetectArgs) -> Result<DetectResult> {
+    pub(crate) fn detect_accounts(self: &Arc<Self>, args: &DetectArgs) -> Result<DetectResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let accounts = store
             .lock()
@@ -131,7 +134,7 @@ impl Service {
             &self.platform,
             &env.env,
             &accounts,
-            self.accounts.vendor_timeout,
+            |client, program| versions::read(self, client, program, &env.env, rescan),
             walk,
         ))
     }

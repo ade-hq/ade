@@ -1,6 +1,9 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { createCoreStore } from "../ipc/store";
-import type { Projects_ci_run } from "../ipc/wire.generated";
+import type {
+  Projects_ci_run,
+  Projects_ci_status,
+} from "../ipc/wire.generated";
 import type {
   CiRun,
   OverviewSource,
@@ -37,48 +40,23 @@ function toRun(run: Projects_ci_run): CiRun {
   };
 }
 
-function watchCi(core: CoreSource, projectId: Accessor<string | null>) {
-  const [ci, setCi] = createSignal<ProjectCi>({ state: "loading", runs: [] });
-  let stop: (() => void) | undefined;
-  onCleanup(() => stop?.());
-  createEffect(
-    () => ({ id: projectId(), connection: core.core.connection().state }),
-    ({ id, connection }) => {
-      stop?.();
-      if (id === null) return;
-      const projectId = id;
-      setCi({
-        state: connection === "failed" ? "unavailable" : "loading",
-        runs: [],
-      });
-      if (connection !== "live") return;
-      let active = true;
-      let timer: ReturnType<typeof setTimeout>;
-      stop = () => {
-        active = false;
-        clearTimeout(timer);
-      };
-      async function poll() {
-        const result = await core
-          .projectCi(projectId)
-          .catch(() => ({ state: "unavailable" }) as const);
-        if (!active) return;
-        setCi({
-          state: result.state,
-          runs: result.state === "ready" ? result.runs.map(toRun) : [],
-        });
-        timer = setTimeout(
-          () => void poll(),
-          result.state === "loading" ? 5_000 : 60_000,
-        );
-      }
-      void poll();
-    },
-  );
-  return ci;
-}
-
 export function createCoreOverviewSource(core: CoreSource): OverviewSource {
+  const [ci, setCi] = createSignal<ReadonlyMap<string, ProjectCi>>(new Map());
+  let applied: ReadonlyMap<string, Projects_ci_status> = new Map();
+  function remember(id: string, status: Projects_ci_status) {
+    setCi((current) =>
+      new Map(current).set(id, {
+        state: status.state,
+        runs: status.state === "ready" ? status.runs.map(toRun) : [],
+      }),
+    );
+  }
+  createEffect(core.projectCiUpdates, (updates) => {
+    for (const [id, status] of updates) {
+      if (applied.get(id) !== status) remember(id, status);
+    }
+    applied = updates;
+  });
   // Older cores can still serve the project list without the machine topic.
   const machine = createCoreStore({ topics: ["machine"] });
   const [watchers, setWatchers] = createSignal(0);
@@ -105,6 +83,53 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
       return () =>
         machine.status() === "live" ? machine.machineLoad() : undefined;
     },
-    watchCi: (projectId) => watchCi(core, projectId),
+    watchCi(projectId) {
+      const [failed, setFailed] = createSignal(false);
+      let stop: (() => void) | undefined;
+      onCleanup(() => stop?.());
+      createEffect(
+        () => ({ id: projectId(), connection: core.core.connection().state }),
+        ({ id, connection }) => {
+          stop?.();
+          setFailed(false);
+          if (id === null || connection !== "live") return;
+          let active = true;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          stop = () => {
+            active = false;
+            clearTimeout(timer);
+          };
+          async function refresh(project: string) {
+            const before = untrack(() => core.projectCiUpdates().get(project));
+            try {
+              const result = await core.projectCi(project);
+              if (
+                active &&
+                result.state !== "loading" &&
+                before === core.projectCiUpdates().get(project)
+              ) {
+                remember(project, result);
+              }
+            } catch {
+              if (active) setFailed(true);
+            }
+            if (active) timer = setTimeout(() => void refresh(project), 60_000);
+          }
+          void refresh(id);
+        },
+      );
+      return () => {
+        const id = projectId();
+        return (
+          (id === null ? undefined : ci().get(id)) ?? {
+            state:
+              failed() || core.core.connection().state === "failed"
+                ? "unavailable"
+                : "loading",
+            runs: [],
+          }
+        );
+      };
+    },
   };
 }

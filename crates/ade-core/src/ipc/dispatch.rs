@@ -70,7 +70,6 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
-                | Request::ProjectCi(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
                 | Request::SandboxCreate(_)
@@ -407,18 +406,14 @@ impl Service {
             Request::ProjectCi(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let project_id = &call.args.project_id;
-                let project = store
+                store
                     .lock()
                     .expect("store poisoned")
                     .project(project_id)
                     .map_err(|_| internal())?
                     .filter(|row| row.removed_at.is_none())
                     .ok_or_else(|| not_found("project", project_id))?;
-                object(self.ci.read(&project.id, || {
-                    self.with_git_context(&store, |context| {
-                        crate::ci::read(&self.platform, context, &project)
-                    })
-                }))
+                object(self.ci.read(self, project_id))
             }
             Request::OperationGet(call) => {
                 let op_id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;

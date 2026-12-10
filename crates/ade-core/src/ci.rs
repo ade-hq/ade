@@ -1,10 +1,10 @@
 //! GitHub Actions summaries for the registered project's main checkout.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::OsStr,
     io::Read,
     path::Path,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,11 @@ use serde::Deserialize;
 use crate::{
     git::{GitContext, GitRunner, RepositoryIdentity, run_git_read, verify_identity},
     store::ProjectRecord,
-    wire::telemetry::{CiRun, CiStatus, ProjectCi},
+    supervisor::Service,
+    wire::{
+        events::SubscriptionData,
+        telemetry::{CiRun, CiStatus, ProjectCi},
+    },
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -28,44 +32,151 @@ pub(crate) struct Cache(Mutex<CacheState>);
 
 #[derive(Default)]
 struct CacheState {
-    values: HashMap<String, (Instant, ProjectCi)>,
-    refreshing: bool,
+    projects: HashMap<String, CachedProject>,
+    queue: VecDeque<String>,
+    worker_running: bool,
     last_refresh: Option<Instant>,
 }
 
+#[derive(Default)]
+struct CachedProject {
+    result: Option<(Instant, ProjectCi)>,
+    pending: bool,
+}
+
 impl Cache {
-    pub(crate) fn read(&self, project: &str, refresh: impl FnOnce() -> ProjectCi) -> ProjectCi {
-        {
-            let mut cache = self.0.lock().expect("CI cache poisoned");
-            cache.values.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
-            if let Some((_, status)) = cache.values.get(project) {
-                return status.clone();
-            }
-            if cache.refreshing
-                || cache
-                    .last_refresh
-                    .is_some_and(|at| at.elapsed() < REFRESH_INTERVAL)
-            {
-                return ProjectCi::Loading;
-            }
-            cache.refreshing = true;
-            cache.last_refresh = Some(Instant::now());
-        }
-        let status = refresh();
+    fn request(&self, project_id: &str) -> (ProjectCi, bool) {
         let mut cache = self.0.lock().expect("CI cache poisoned");
-        cache.refreshing = false;
-        cache
-            .values
-            .insert(project.to_owned(), (Instant::now(), status.clone()));
-        status
+        let project = cache.projects.entry(project_id.to_owned()).or_default();
+        let result = project
+            .result
+            .as_ref()
+            .map_or(ProjectCi::Loading, |(_, result)| result.clone());
+        if project.pending
+            || project
+                .result
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() < CACHE_TTL)
+        {
+            return (result, false);
+        }
+        project.pending = true;
+        cache.queue.push_back(project_id.to_owned());
+        let start_worker = !cache.worker_running;
+        cache.worker_running = true;
+        (result, start_worker)
+    }
+
+    fn next(&self) -> Option<(String, Duration)> {
+        let mut cache = self.0.lock().expect("CI cache poisoned");
+        let Some(project) = cache.queue.pop_front() else {
+            cache.worker_running = false;
+            return None;
+        };
+        let wait = cache.last_refresh.map_or(Duration::ZERO, |at| {
+            REFRESH_INTERVAL.saturating_sub(at.elapsed())
+        });
+        Some((project, wait))
+    }
+
+    fn complete(
+        &self,
+        project_id: String,
+        result: Option<ProjectCi>,
+        publish: impl FnOnce(SubscriptionData),
+    ) {
+        let mut cache = self.0.lock().expect("CI cache poisoned");
+        let Some(result) = result else {
+            cache.projects.remove(&project_id);
+            return;
+        };
+        let project = cache.projects.entry(project_id.clone()).or_default();
+        let changed = project
+            .result
+            .as_ref()
+            .is_none_or(|(_, last)| last != &result);
+        project.pending = false;
+        project.result = Some((Instant::now(), result.clone()));
+        if changed {
+            publish(SubscriptionData::ProjectCiUpdated {
+                project_id,
+                ci: result,
+            });
+        }
+    }
+
+    pub(crate) fn read(&self, service: &Arc<Service>, project_id: &str) -> ProjectCi {
+        let (result, start_worker) = self.request(project_id);
+        if start_worker {
+            tokio::spawn(refresh_queue(service.clone()));
+        }
+        result
     }
 }
 
-pub(crate) fn read(
-    platform: &Platform,
-    context: &GitContext<'_>,
-    project: &ProjectRecord,
-) -> ProjectCi {
+async fn refresh_queue(service: Arc<Service>) {
+    while let Some((project_id, wait)) = service.ci.next() {
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        let worker = service.clone();
+        let id = project_id.clone();
+        if tokio::task::spawn_blocking(move || {
+            worker.ci.0.lock().expect("CI cache poisoned").last_refresh = Some(Instant::now());
+            refresh_project(&worker, id);
+        })
+        .await
+        .is_err()
+        {
+            service
+                .ci
+                .complete(project_id, Some(ProjectCi::Unavailable), |event| {
+                    service.hub.publish(event, None);
+                });
+        }
+    }
+}
+
+fn refresh_project(service: &Service, project_id: String) {
+    let publish = |event| service.hub.publish(event, None);
+    let Some((_active, store, project)) = (|| {
+        let active = service.active_requests.try_read().ok()?;
+        let store = service.store_handle()?;
+        let project = store
+            .lock()
+            .expect("store poisoned")
+            .project(&project_id)
+            .ok()??;
+        project
+            .removed_at
+            .is_none()
+            .then_some((active, store, project))
+    })() else {
+        service.ci.complete(project_id, None, publish);
+        return;
+    };
+    let status =
+        service.with_git_context(&store, |context| read(&service.platform, context, &project));
+    let store = store.lock().expect("store poisoned");
+    let result = store
+        .project(&project_id)
+        .ok()
+        .flatten()
+        .filter(|current| current.removed_at.is_none())
+        .map(|current| {
+            if current.canonical_path == project.canonical_path
+                && current.common_dir_file_id == project.common_dir_file_id
+                && current.default_branch == project.default_branch
+            {
+                status
+            } else {
+                ProjectCi::Unavailable
+            }
+        });
+    service.ci.complete(project_id, result, publish);
+}
+
+fn read(platform: &Platform, context: &GitContext<'_>, project: &ProjectRecord) -> ProjectCi {
     let Ok(turn) = context.queue.enter(&project.common_dir) else {
         return ProjectCi::Unavailable;
     };
@@ -336,6 +447,73 @@ fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<CiRun>, serde_json::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_ci_pushes_only_changed_results_to_project_subscribers() {
+        use crate::{
+            events::Hub,
+            ipc::default_limits,
+            wire::session::{SubscribeArgs, Topic},
+        };
+
+        let cache = Cache::default();
+        let project = "01a254bc-f780-7001-8001-5eed00000001";
+        let other = "01a254bc-f780-7001-8001-5eed00000002";
+        let hub = Hub::new(
+            "01a254bc-f780-7000-8000-5eed00000000".into(),
+            default_limits(),
+        );
+        let subscribe = |project_id: &str| {
+            let (connection, _) = hub.attach();
+            hub.subscribe(
+                connection,
+                1,
+                SubscribeArgs {
+                    topics: vec![Topic::Projects],
+                    project_id: Some(project_id.into()),
+                    cursor: None,
+                    snapshot: None,
+                },
+                None,
+            )
+            .unwrap();
+            hub.next(connection).expect("subscription response");
+            connection
+        };
+        let matching = subscribe(project);
+        let unrelated = subscribe(other);
+        let publish = |event| hub.publish(event, None);
+        let read_event = || {
+            let output = hub.next(matching).expect("CI update");
+            serde_json::from_str::<crate::wire::events::SubscriptionEvent>(output.text().unwrap())
+                .unwrap()
+                .event
+        };
+
+        assert_eq!(cache.request(project), (ProjectCi::Loading, true));
+        assert_eq!(cache.request(project), (ProjectCi::Loading, false));
+        assert_eq!(cache.next(), Some((project.into(), Duration::ZERO)));
+        cache.complete(project.into(), Some(ProjectCi::NotGithub), publish);
+        assert_eq!(
+            read_event(),
+            SubscriptionData::ProjectCiUpdated {
+                project_id: project.into(),
+                ci: ProjectCi::NotGithub,
+            }
+        );
+        assert_eq!(cache.request(project), (ProjectCi::NotGithub, false));
+        cache.complete(project.into(), Some(ProjectCi::NotGithub), publish);
+        assert!(hub.next(matching).is_none());
+        cache.complete(project.into(), Some(ProjectCi::Unavailable), publish);
+        assert_eq!(
+            read_event(),
+            SubscriptionData::ProjectCiUpdated {
+                project_id: project.into(),
+                ci: ProjectCi::Unavailable,
+            }
+        );
+        assert!(hub.next(unrelated).is_none());
+    }
 
     #[test]
     fn ci_queries_project_default_first_and_deduplicates_the_checkout() {

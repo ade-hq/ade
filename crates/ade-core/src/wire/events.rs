@@ -2,12 +2,12 @@ use ade_platform::CanonicalPath;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::{Account, AccountMove, AccountMoveBlocked, AccountProjectSettings},
+    accounts::{Account, AccountClient, AccountMove, AccountMoveBlocked, AccountProjectSettings},
     agents::AdapterRole,
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::Project,
-    telemetry::MachineLoad,
+    telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
     worktrees::Worktree,
 };
@@ -44,6 +44,8 @@ pub enum SubscriptionData {
     ProjectUpdated { project: Project },
     #[serde(rename = "project.removed")]
     ProjectRemoved { project_id: Uuid7 },
+    #[serde(rename = "project.ci.updated")]
+    ProjectCiUpdated { project_id: Uuid7, ci: ProjectCi },
     #[serde(rename = "worktree.added")]
     WorktreeAdded { worktree: Worktree },
     #[serde(rename = "worktree.updated")]
@@ -72,6 +74,12 @@ pub enum SubscriptionData {
     AccountAdded { account: Account },
     #[serde(rename = "account.updated")]
     AccountUpdated { account: Account },
+    #[serde(rename = "account.client_version.updated")]
+    AccountClientVersionUpdated {
+        client: AccountClient,
+        program: String,
+        version: Option<String>,
+    },
     #[serde(rename = "account.removed")]
     AccountRemoved { account_id: Uuid7 },
     #[serde(rename = "account.project.updated")]
