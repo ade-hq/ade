@@ -49,8 +49,11 @@ impl Generation {
 impl Transcript {
     pub(crate) fn session_path(path: &Path) -> Option<PathBuf> {
         let parent = path.parent()?;
-        if parent.file_name()? == "subagents" {
-            let session_dir = parent.parent()?;
+        if parent.file_name()? == "subagents"
+            && let Some(session_dir) = parent.parent()
+            && let Some(id) = session_dir.file_name().and_then(|name| name.to_str())
+            && Uuid::parse_str(id).is_ok()
+        {
             let mut name = session_dir.file_name()?.to_os_string();
             name.push(".jsonl");
             Some(session_dir.with_file_name(name))
