@@ -122,7 +122,7 @@ impl Manager {
             }
             let client = match store.role_generation_client(id, report.generation) {
                 Ok(Some(client)) => client,
-                Ok(None) => None,
+                Ok(None) => agent.and_then(crate::notifications::Agent::installed_client),
                 Err(_) => return ReportOutcome::StoreUnavailable,
             };
             match client {
