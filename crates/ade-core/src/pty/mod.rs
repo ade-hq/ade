@@ -172,7 +172,7 @@ impl Manager {
             return Ok(ClaudeReport::Rejected);
         };
         if state.binding.session.verification == AdapterVerification::Unverified {
-            return Ok(ClaudeReport::Rejected);
+            return Ok(ClaudeReport::Admitted);
         }
         let before = state.clone();
         if let Some(at) = process.writer.last_write() {
