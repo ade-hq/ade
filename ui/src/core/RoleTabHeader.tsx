@@ -23,7 +23,6 @@ export function roleStateLabel(terminal: Common_Terminal): string {
   const agent = terminal.agent;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
-  if (agent.state === "running") return text.state.waiting_input;
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
     return text.idle;
   return text.state[agent.state];
@@ -70,11 +69,7 @@ export function RoleTabHeader(props: {
   const guarded = (label: string, run: (target: RoleTarget) => void) => () => {
     setRestarted(false);
     const shown = target();
-    if (
-      props.terminal.state !== "running" ||
-      (props.single &&
-        [text.stop, text.newSession, text.resume].includes(label))
-    ) {
+    if (props.terminal.state !== "running") {
       run(shown);
       return;
     }
@@ -83,7 +78,15 @@ export function RoleTabHeader(props: {
   };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     setPending(undefined);
-    action.run(target());
+    const now = target();
+    if (
+      now.role_id !== action.target.role_id ||
+      now.expect_generation !== action.target.expect_generation
+    ) {
+      setRestarted(true);
+      return;
+    }
+    action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
   const accounts = createMemo(async () => {
@@ -115,7 +118,8 @@ export function RoleTabHeader(props: {
     if (session.verification === "pending") return text.pending;
     if (session.verification === "unverified") return text.unverified;
     // ADE-58 N4: Claude Code writes the session file with the first message.
-    if (!session.resumable) return text.missing;
+    if (!session.resumable)
+      return usageTotal(props.terminal) > 0 ? text.missing : text.notWritten;
   };
   const stopReason = () =>
     busyReason() ??
@@ -180,7 +184,7 @@ export function RoleTabHeader(props: {
             label={text.resume}
             reason={resumeReason()}
             run={guarded(text.resume, (at) => relaunch(at, "resume"))}
-            primary
+            primary={props.terminal.state !== "running"}
           />
         </Show>
         <RoleAction
@@ -205,7 +209,10 @@ export function RoleTabHeader(props: {
           )}
         />
         <Show when={props.single}>
-          <RoleAction label={text.secondRole} reason={text.unknown} />
+          <RoleAction
+            label={text.secondRole}
+            reason={strings.terminal.single.secondRole}
+          />
         </Show>
         <Show when={!props.sandbox}>
           <RoleAction
