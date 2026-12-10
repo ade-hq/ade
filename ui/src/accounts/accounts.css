@@ -124,6 +124,15 @@
   overflow-wrap: anywhere;
 }
 
+/* Paths, commands and found markers are text to copy: the mono font's
+   ligatures would draw "<!--" and "-->" as arrows. */
+.accounts .path,
+.accounts .candidate-name,
+.accounts-hints,
+.accounts-command {
+  font-variant-ligatures: none;
+}
+
 .account-actions {
   display: flex;
   flex-wrap: wrap;
