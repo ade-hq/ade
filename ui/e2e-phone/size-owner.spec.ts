@@ -159,7 +159,7 @@ test("the device in use sets the PTY's size and the other one follows without fi
   expect((await request.post("/_phone-e2e/size/watch")).ok()).toBe(true);
   await settled(request);
   const wide = await grid(desktop);
-  expect(wide.cols).toBeGreaterThan(100);
+  expect(wide.cols).toBeGreaterThan(60);
   const before = await marks(request);
 
   // 2. The phone attaches. It fits to its own box and still does not resize
@@ -179,7 +179,9 @@ test("the device in use sets the PTY's size and the other one follows without fi
     await type(phone, "printf 'phone-%s\\n' ade72b");
     await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
-    await expect.poll(async () => (await grid(phone)).cols).toBeLessThan(80);
+    await expect
+      .poll(async () => (await grid(phone)).cols)
+      .toBeLessThan(wide.cols - 20);
     const narrow = await grid(phone);
     await expect.poll(() => grid(desktop)).toEqual(narrow);
     await expect

@@ -491,7 +491,7 @@ pub(crate) async fn connection(
     };
     // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
     let local = matches!(auth, Authentication::Peer);
-    let (principal, agents, accounts, sandbox) = match hello.and_then(|hello| {
+    let (principal, agents, accounts, sandbox, size_owner) = match hello.and_then(|hello| {
         let agents = hello
             .features
             .iter()
@@ -504,8 +504,12 @@ pub(crate) async fn connection(
             && agents
             && hello.features.iter().any(|feature| feature == "sandbox")
             && crate::projects::sandbox::available(service.platform.paths.as_ref());
+        let size_owner = hello
+            .features
+            .iter()
+            .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
         auth.principal(&service, &hello)
-            .map(|principal| (principal, agents, accounts, sandbox))
+            .map(|principal| (principal, agents, accounts, sandbox, size_owner))
     }) {
         Ok(negotiated) => negotiated,
         Err(fault) => {
@@ -518,6 +522,14 @@ pub(crate) async fn connection(
     if sandbox {
         welcome.features.push("sandbox".into());
     }
+    // Any principal that can attach to a terminal may see who owns its size.
+    let size_owner =
+        size_owner && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+    if size_owner {
+        welcome
+            .features
+            .push(crate::wire::terminals::SIZE_OWNER_FEATURE.into());
+    }
     let accounts = welcome
         .features
         .iter()
@@ -527,6 +539,9 @@ pub(crate) async fn connection(
         .iter()
         .any(|feature| feature == crate::wire::agents::FEATURE);
     let (id, wake) = service.hub.attach_with_features(agents, accounts);
+    if size_owner {
+        service.hub.enable_size_owner(id);
+    }
     let via = match &auth {
         Authentication::Lan => Some(Via::Lan),
         Authentication::Remote(endpoint_id) => Some(Via::Remote(endpoint_id.clone())),

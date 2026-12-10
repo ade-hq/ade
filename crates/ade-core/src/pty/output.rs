@@ -291,7 +291,8 @@ impl Streams {
 
     fn tell_owner(&self, hub: &Hub, key: Key, owner: bool) {
         // An attachment that is not open yet learns it from its attach result.
-        if self.attachments.get(&key).is_some_and(|a| a.opened) {
+        // Only a connection that negotiated `size_owner` is told (core-ipc 2.7).
+        if self.attachments.get(&key).is_some_and(|a| a.opened) && hub.has_size_owner(key.0) {
             event(hub, key, StreamData::SizeOwner { owner });
         }
     }

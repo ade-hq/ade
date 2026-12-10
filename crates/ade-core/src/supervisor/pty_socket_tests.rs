@@ -144,7 +144,7 @@ fn attach_as(
     terminal: &Value,
     window: u64,
     mode: &str,
-) -> (u32, u64, u64, Vec<u8>, bool) {
+) -> (u32, u64, u64, Vec<u8>, Option<bool>) {
     core.write(
         socket,
         &request(
@@ -157,9 +157,7 @@ fn attach_as(
     );
     let result = success(core, socket, id);
     let stream = result["stream"].as_u64().unwrap() as u32;
-    let owner = result["size_owner"]
-        .as_bool()
-        .expect("size_owner in the attach result");
+    let owner = result["size_owner"].as_bool();
     assert_eq!(result["mode_used"], "snapshot");
     let Frame::Text(snapshot) = read(core, socket) else {
         panic!("snapshot event must follow response")
@@ -341,12 +339,25 @@ struct Seat {
 
 impl Seat {
     fn open(core: &Core, terminal: &Value, mode: &str) -> Self {
-        let mut socket = ready(core);
+        let mut socket = core.connect();
+        core.write(
+            &mut *socket,
+            &json!({
+                "t": "hello",
+                "protocol": {"versions": [1]},
+                "client": {"name": "size-owner-test", "version": "1"},
+                "features": ["size_owner"]
+            }),
+        );
+        let welcome = core.read(&mut *socket);
+        assert_eq!(welcome["features"], json!(["size_owner"]), "{welcome}");
+        core.wait_initialized(&mut *socket);
         let (stream, _, _, _, owner) = attach_as(core, &mut *socket, 2, terminal, CREDIT, mode);
         Self {
             socket,
             stream,
-            owner,
+            owner: owner
+                .expect("size_owner in the attach result of a connection that negotiated it"),
             events: Vec::new(),
             next: 3,
         }
@@ -442,6 +453,10 @@ fn native_terminal_size_first_control_attachment_owns_it() {
         assert!(desktop.owner);
         assert_eq!(desktop.resize(core, 120, 40, false), size(120, 40));
         assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+        // A connection that did not negotiate `size_owner` is told nothing of it.
+        let mut plain = ready(core);
+        let (_, _, _, _, owner) = attach_as(core, &mut *plain, 2, id, CREDIT, "control");
+        assert_eq!(owner, None);
     });
 }
 

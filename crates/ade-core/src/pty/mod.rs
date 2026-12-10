@@ -481,7 +481,10 @@ impl Manager {
         };
         self.publish_updated(service, &store, row.clone())?;
         let mut streams = session.lock_streams();
-        let size_owner = streams.is_owner(key);
+        let size_owner = service
+            .hub
+            .has_size_owner(connection)
+            .then(|| streams.is_owner(key));
         service.hub.respond(connection, id, |ev| {
             Success::new(
                 id,

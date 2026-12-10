@@ -161,6 +161,9 @@ pub struct AttachArgs {
     pub window_bytes: Option<u32>,
 }
 
+/// The feature that tells a connection who owns a terminal's size (4.5.6).
+pub const SIZE_OWNER_FEATURE: &str = "size_owner";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachResult {
     pub stream: u32,
@@ -169,7 +172,9 @@ pub struct AttachResult {
     pub generation: u64,
     pub state: State,
     pub size: Size,
-    pub size_owner: bool,
+    /// Only on a connection that negotiated `size_owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_owner: Option<bool>,
     pub output_epoch: Uuid7,
     pub seq_head: Seq,
 }
