@@ -1,6 +1,10 @@
 //! Durable Claude Code session state and transcript cursors in the S2 store.
 
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -31,10 +35,11 @@ impl Store {
 
     /// Called after generation admission, before spawn. This also fences the old reader on resume.
     pub fn put_claude_plan(&mut self, terminal: &str, plan: &LaunchPlan) -> Result<(), StoreError> {
-        let state = &plan.generation;
-        let mut recorded = plan.recorded.clone();
-        recorded["adapter"] = serde_json::to_value(state)?;
-        let boundary = if state.binding.session_mode == AdapterSessionMode::Resume {
+        let mut state = plan.generation.clone();
+        if state.previous.is_none() {
+            state.previous = self.role_session(terminal, state.generation)?;
+        }
+        let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
             let id = state
                 .binding
                 .session
@@ -43,12 +48,31 @@ impl Store {
                 .ok_or(StoreError::InvalidData("missing Claude resume id"))?;
             let transcript = Transcript::find(&state.home, id)?
                 .ok_or(StoreError::InvalidData("missing Claude resume transcript"))?;
-            self.drain_previous_claude(terminal, state.generation, &transcript.path)?;
-            let length = transcript.path.metadata()?.len();
-            Some((transcript, length))
+            let mut paths = transcript.subagents()?;
+            paths.push(transcript);
+            let mut previous = BTreeSet::new();
+            for transcript in &paths {
+                if let Some(generation) =
+                    self.previous_claude_cursor(terminal, state.generation, &transcript.path)?
+                {
+                    previous.insert(generation);
+                }
+            }
+            for generation in previous {
+                self.retry_claude_usage(terminal, generation)?;
+            }
+            paths
+                .into_iter()
+                .map(|transcript| {
+                    let length = transcript.path.metadata()?.len();
+                    Ok((transcript.path, length))
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?
         } else {
-            None
+            Vec::new()
         };
+        let mut recorded = plan.recorded.clone();
+        recorded["adapter"] = serde_json::to_value(&state)?;
         let tx = self.connection.transaction()?;
         let updated = tx.execute(
             "UPDATE generations SET launch = ?3 WHERE terminal_id = ?1 AND n = ?2",
@@ -63,10 +87,10 @@ impl Store {
                 "Claude generation has not been admitted",
             ));
         }
-        if let Some((transcript, length)) = boundary {
-            add_cursor(&tx, terminal, state.generation, &transcript.path, length)?;
+        for (path, length) in boundaries {
+            add_cursor(&tx, terminal, state.generation, &path, length)?;
         }
-        save_role(&tx, terminal, state)?;
+        save_role(&tx, terminal, &state)?;
         tx.commit()?;
         Ok(())
     }
@@ -110,61 +134,145 @@ impl Store {
         if state.binding.session.verification != AdapterVerification::Verified {
             return Ok(());
         }
-        let transcript = match state.transcript() {
-            Ok(transcript) => transcript,
+        let cursors = self.claude_cursor_paths(terminal, state.generation)?;
+        let id = state.binding.session.id.as_deref().unwrap_or_default();
+        let cached = cursors.iter().find(|path| {
+            path.file_stem().is_some_and(|stem| stem == id)
+                && Transcript::session_path(path).as_ref() == Some(path)
+        });
+        let transcript = match cached {
+            Some(path) => Ok(Some(Transcript {
+                path: path.clone(),
+                session_id: id.into(),
+            })),
+            None => state.transcript(),
+        };
+        let (discovered, mut unreadable) = match transcript {
+            Ok(Some(main)) => {
+                state.binding.session.resumable = main.path.is_file();
+                let (mut paths, failed) = match main.subagents() {
+                    Ok(paths) => (paths, false),
+                    Err(_) => (Vec::new(), true),
+                };
+                paths.push(main);
+                (paths, failed)
+            }
+            Ok(None) => {
+                state.binding.session.resumable = false;
+                (Vec::new(), false)
+            }
             Err(_) => {
-                set_unreadable(state, true);
-                return Ok(());
+                state.binding.session.resumable = false;
+                (Vec::new(), true)
             }
         };
-        state.binding.session.resumable = transcript.is_some();
-        let Some(transcript) = transcript else {
-            return Ok(());
-        };
-        add_cursor(
-            &self.connection,
-            terminal,
-            state.generation,
-            &transcript.path,
-            0,
-        )?;
-        let unreadable = self.drain_claude(terminal, state, &transcript, drain)?;
+        let before = state.usage_ends.clone();
+        for transcript in discovered {
+            if let Ok(metadata) = fs::metadata(&transcript.path) {
+                add_cursor(
+                    &self.connection,
+                    terminal,
+                    state.generation,
+                    &transcript.path,
+                    0,
+                )?;
+                state.usage_ends.insert(transcript.path, metadata.len());
+            }
+        }
+        if state.usage_ends != before {
+            // A retry may only use a byte range observed while the generation owned the session.
+            self.save_claude(terminal, state)?;
+        }
+        unreadable |= self.drain_observed_usage(terminal, state, drain)?;
         set_unreadable(state, unreadable);
         Ok(())
     }
 
-    fn drain_previous_claude(
-        &mut self,
+    fn role_session(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<AdapterSession>, StoreError> {
+        let session = self
+            .connection
+            .query_row(
+                "SELECT r.session FROM roles r JOIN terminals t ON t.role_id = r.id
+             WHERE t.id = ?1 AND t.generation = ?2",
+                params![terminal, sqlite_integer(generation)?],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        session
+            .map(|text| serde_json::from_str(&text).map_err(StoreError::from))
+            .transpose()
+    }
+
+    fn claude_cursor_paths(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Vec<PathBuf>, StoreError> {
+        let mut query = self.connection.prepare(
+            "SELECT path FROM adapter_cursors WHERE terminal_id = ?1 AND generation = ?2",
+        )?;
+        Ok(query
+            .query_map(params![terminal, sqlite_integer(generation)?], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn previous_claude_cursor(
+        &self,
         terminal: &str,
         next: u64,
         path: &Path,
-    ) -> Result<(), StoreError> {
-        let old = self.connection.query_row(
-            "SELECT MAX(generation) FROM adapter_cursors WHERE terminal_id = ?1 AND generation < ?2 AND path = ?3",
-            params![terminal, sqlite_integer(next)?, path_text(path)?],
-            |row| row.get::<_, Option<i64>>(0),
-        )?;
-        if let Some(old) = old {
-            self.retry_claude_cursor(terminal, unsigned(old)?, path)?;
-        }
-        Ok(())
+    ) -> Result<Option<u64>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT MAX(c.generation) FROM adapter_cursors c
+             JOIN generations g ON g.terminal_id = c.terminal_id AND g.n = c.generation
+             WHERE c.terminal_id = ?1 AND c.generation < ?2 AND c.path = ?3
+               AND json_type(g.launch, '$.adapter.confirmation.Confirmed') = 'object'",
+                params![terminal, sqlite_integer(next)?, path_text(path)?],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .map(unsigned)
+            .transpose()
     }
 
-    fn retry_claude_cursor(
+    fn drain_observed_usage(
         &mut self,
         terminal: &str,
-        generation: u64,
-        path: &Path,
-    ) -> Result<(), StoreError> {
-        if let Some(mut state) = self.claude_generation(terminal, generation)?
-            && matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
-            && let Some(id) = path.file_stem().and_then(|id| id.to_str())
-        {
+        state: &Generation,
+        drain: bool,
+    ) -> Result<bool, StoreError> {
+        let mut unreadable = false;
+        for (path, end) in &state.usage_ends {
+            let Some(session_path) = Transcript::session_path(path) else {
+                continue;
+            };
+            let Some(id) = session_path.file_stem().and_then(|id| id.to_str()) else {
+                continue;
+            };
             let transcript = Transcript {
-                path: path.into(),
+                path: path.clone(),
                 session_id: id.into(),
             };
-            let unreadable = self.drain_claude(terminal, &state, &transcript, true)?;
+            unreadable |= self.drain_claude(terminal, state, &transcript, drain, *end)?;
+        }
+        Ok(unreadable)
+    }
+
+    fn retry_claude_usage(&mut self, terminal: &str, generation: u64) -> Result<(), StoreError> {
+        let Some(mut state) = self.claude_generation(terminal, generation)? else {
+            return Ok(());
+        };
+        if !state.usage_ends.is_empty()
+            && matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
+        {
+            let unreadable = self.drain_observed_usage(terminal, &state, true)?;
             let before = state.binding.notes.clone();
             set_unreadable(&mut state, unreadable);
             if state.binding.notes != before {
@@ -177,7 +285,14 @@ impl Store {
     pub(crate) fn recover_claude(&mut self) -> Result<(), StoreError> {
         let ended = {
             let mut query = self.connection.prepare(
-                "SELECT terminal_id, n, ended_at FROM generations WHERE ended_at IS NOT NULL AND json_type(launch, '$.adapter') = 'object'",
+                "SELECT terminal_id, n, ended_at FROM generations g
+                 WHERE ended_at IS NOT NULL AND json_type(launch, '$.adapter') = 'object'
+                   AND (json_extract(launch, '$.adapter.binding.state') <> 'ended' OR EXISTS (
+                     SELECT 1 FROM adapter_cursors c
+                     JOIN json_each(g.launch, '$.adapter.usage_ends') observed ON observed.key = c.path
+                     WHERE c.terminal_id = g.terminal_id AND c.generation = g.n
+                       AND c.read_bytes < observed.value
+                   ))",
             )?;
             query
                 .query_map([], |row| {
@@ -191,23 +306,10 @@ impl Store {
         };
         for (terminal, generation, at) in ended {
             let generation = unsigned(generation)?;
-            let paths = {
-                let mut query = self.connection.prepare(
-                    "SELECT path FROM adapter_cursors WHERE terminal_id = ?1 AND generation = ?2",
-                )?;
-                query
-                    .query_map(params![terminal, sqlite_integer(generation)?], |row| {
-                        row.get::<_, String>(0)
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            for path in paths {
-                self.retry_claude_cursor(&terminal, generation, Path::new(&path))?;
-            }
+            self.retry_claude_usage(&terminal, generation)?;
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
-                self.sync_claude_usage(&terminal, &mut state, true)?;
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
@@ -222,6 +324,7 @@ impl Store {
         state: &Generation,
         transcript: &Transcript,
         drain: bool,
+        observed_end: u64,
     ) -> Result<bool, StoreError> {
         let path = path_text(&transcript.path)?;
         let generation = state.generation;
@@ -233,14 +336,10 @@ impl Store {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
         )?;
         let mut cursor = unsigned(cursor)?;
-        let end = match boundary
+        let end = boundary
             .map(unsigned)
             .transpose()?
-            .or_else(|| transcript.path.metadata().ok().map(|meta| meta.len()))
-        {
-            Some(end) => end,
-            None => return Ok(true),
-        };
+            .map_or(observed_end, |b| b.min(observed_end));
         while cursor < end {
             let at = now();
             let batch =
@@ -349,9 +448,13 @@ fn save_role(
         return Ok(());
     };
     let mut history: Vec<AdapterSession> = serde_json::from_str(&history)?;
+    history.retain(|session| session.id != binding.session.id);
     if let Some(previous) = previous {
         let previous: AdapterSession = serde_json::from_str(&previous)?;
-        if previous.id.is_some() && previous.id != binding.session.id {
+        if previous.id.is_some()
+            && previous.id != binding.session.id
+            && previous.verification != AdapterVerification::Pending
+        {
             history.insert(0, previous);
             history.truncate(20);
         }

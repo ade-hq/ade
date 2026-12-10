@@ -384,6 +384,8 @@ Rules for all adapters:
 
 Claude Code fields: `message.usage` with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. The vendor says the entry format "is internal to Claude Code and changes between versions" [cc-sessions "Where transcripts are stored"]; risk R1. The documented alternative is the OpenTelemetry event `claude_code.api_request` with `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `cost_usd` and `session.id` [cc-monitoring "API request event"]. It needs an OTLP receiver in the core and the `OTEL_*` variables in the child, and it would redirect telemetry the owner may have configured. O-1 compares the two after S2-2.
 
+Claude Code also counts `<home>/projects/<project>/<session-id>/subagents/*.jsonl` under the same session, with one cursor and boundary per file.
+
 Codex fields: `TokenUsage` has `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens` and `total_tokens` [cx-src `TokenUsage`]. Codex's `input_tokens` includes cached input; that is my inference from `cached_input_tokens` being a separate field of the same response usage. The adapter therefore stores `input_tokens - cached_input_tokens` as `input_tokens`. S2-5 checks this against `/status`.
 
 Fixtures (S2-2, S2-5, S2-6) cover:

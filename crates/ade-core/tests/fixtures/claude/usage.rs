@@ -1,87 +1,133 @@
-use std::{fs, io::Write};
-
-use ade_platform::{
-    Environment,
-    fake::{self, FakeConfig},
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
 };
-use serde_json::json;
 
-use ade_core::store::Store;
 use ade_core::{
-    claude::{LaunchAccount, LaunchPlan, LaunchRequest},
-    wire::agents::{AdapterReportSource, ReportArgs},
+    claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest},
+    store::Store,
+    wire::agents::{AdapterNote, AdapterReportSource, AdapterSession, ReportArgs},
+};
+use ade_platform::{
+    Environment, InstanceGuard, Platform,
+    fake::{self, FakeConfig, FakeHandle},
 };
 use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+use crate::service_helpers::Core;
 
 const ROLE: &str = "01a254bc-f780-7002-8002-5eed00000002";
 const TERMINAL: &str = "01a254bc-f780-7001-8001-5eed00000001";
 
-#[test]
-fn usage_drains_old_generations_and_deduplicates_responses_across_resumes() {
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
-    let (platform, _) = fake::platform(FakeConfig::new(&root)).unwrap();
-    let guard = platform.lifetime.acquire_instance().unwrap();
-    let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
-    let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
-    let root_text = root.to_str().unwrap();
-    db.execute("INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
-        VALUES ('p','demo','Demo',?1,?1,'1:2',?1,'1:3','ok',1,1)", [root_text]).unwrap();
-    db.execute(
-        "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
-        VALUES (?1,'p','agent','Agent','claude_code','never_started',1,1)",
-        [ROLE],
-    )
-    .unwrap();
-    db.execute("INSERT INTO terminals (id,project_id,cwd,cwd_canonical,shell_program,shell_args,env_names,cols,rows,state,generation,position,created_at,updated_at,role_id)
-        VALUES (?1,'p',?2,?2,'claude','[]','[]',80,24,'running',1,0,1,1,?3)", params![TERMINAL,root_text,ROLE]).unwrap();
-    let transcripts = root.join(".claude/projects/custom-project-name");
-    fs::create_dir_all(&transcripts).unwrap();
-    let account = LaunchAccount {
-        account_id: None,
-        resolved_by: "client_default",
-        program: root.join("claude"),
-        home: None,
-        client_version: Some("2.1.341".into()),
-    };
-    let mut previous = None;
-    for generation in 1..=4 {
+type Usage = (i64, i64, i64, i64, i64);
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    transcripts: PathBuf,
+    platform: Platform,
+    machine: FakeHandle,
+    db: Connection,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+        let root_text = root.to_str().unwrap();
+        db.execute("INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+            VALUES ('p','demo','Demo',?1,?1,'1:2',?1,'1:3','ok',1,1)", [root_text]).unwrap();
         db.execute(
-            "UPDATE terminals SET generation = ?2 WHERE id = ?1",
-            params![TERMINAL, generation],
+            "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+             VALUES (?1,'p','agent','Agent','claude_code','never_started',1,1)",
+            [ROLE],
         )
         .unwrap();
-        db.execute("INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at)
-            VALUES (?1,?2,'running','known','unknown',?3,'instance',1)", params![TERMINAL,generation,root_text]).unwrap();
-        let resume = generation % 2 == 0;
-        let mut plan = LaunchPlan::build(
+        db.execute("INSERT INTO terminals (id,project_id,cwd,cwd_canonical,shell_program,shell_args,env_names,cols,rows,state,generation,position,created_at,updated_at,role_id)
+            VALUES (?1,'p',?2,?2,'claude','[]','[]',80,24,'running',1,0,1,1,?3)", params![TERMINAL,root_text,ROLE]).unwrap();
+        let transcripts = root.join(".claude/projects/custom-project-name");
+        fs::create_dir_all(&transcripts).unwrap();
+        Self {
+            _dir: dir,
+            root,
+            transcripts,
+            platform,
+            machine,
+            db,
+        }
+    }
+
+    fn store(&self) -> (Store, InstanceGuard) {
+        let guard = self.platform.lifetime.acquire_instance().unwrap();
+        (
+            Store::open(self.platform.paths.as_ref(), &guard).unwrap(),
+            guard,
+        )
+    }
+
+    fn launch(
+        &self,
+        store: &mut Store,
+        generation: u64,
+        resume: Option<&AdapterSession>,
+    ) -> Generation {
+        let generation_sql = i64::try_from(generation).unwrap();
+        self.db
+            .execute(
+                "UPDATE terminals SET generation = ?2 WHERE id = ?1",
+                params![TERMINAL, generation_sql],
+            )
+            .unwrap();
+        self.db.execute("INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at)
+            VALUES (?1,?2,'running','known','unknown',?3,'instance',1)", params![TERMINAL,generation_sql,self.root.to_str()]).unwrap();
+        let account = LaunchAccount {
+            account_id: None,
+            resolved_by: "client_default",
+            program: self.root.join("claude"),
+            home: None,
+            client_version: Some("2.1.341".into()),
+        };
+        let plan = LaunchPlan::build(
             LaunchRequest {
                 terminal_id: TERMINAL,
                 role_id: ROLE,
-                generation: generation as u64,
-                cwd: &root,
-                owner_home: &root,
+                generation,
+                cwd: &self.root,
+                owner_home: &self.root,
                 account: &account,
-                resume: if resume { previous.as_ref() } else { None },
+                resume,
                 model: None,
                 effort: None,
                 prompt: None,
                 title: "Agent",
-                forwarder: &root.join("ade-core"),
-                generation_dir: &root.join("gen"),
+                forwarder: &self.root.join("ade-core"),
+                generation_dir: &self.root.join("gen"),
             },
             Environment::new(),
             10,
         )
         .unwrap();
         store.put_claude_plan(TERMINAL, &plan).unwrap();
-        let id = plan.generation.binding.session.id.clone().unwrap();
-        let transcript = transcripts.join(format!("{id}.jsonl"));
+        store
+            .claude_generation(TERMINAL, generation)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn verify(&self, state: &mut Generation, resume: bool) -> PathBuf {
+        let id = state.binding.session.id.as_deref().unwrap();
+        let transcript = self.transcripts.join(format!("{id}.jsonl"));
         let payload = json!({"session_id":id,"transcript_path":transcript,"source":if resume {"resume"} else {"startup"}});
-        assert!(plan.generation.report(
+        assert!(state.report(
             &ReportArgs {
                 terminal_id: TERMINAL.into(),
-                generation: generation as u64,
+                generation: state.generation,
                 source: AdapterReportSource::ClaudeHook,
                 event: Some("SessionStart".into()),
                 payload: payload.as_object().unwrap().clone(),
@@ -90,72 +136,170 @@ fn usage_drains_old_generations_and_deduplicates_responses_across_resumes() {
             },
             12
         ));
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&transcript)
-            .unwrap();
-        let row = |id, tokens| {
-            let mut record: serde_json::Value =
-                serde_json::from_str(include_str!("recorded-response.json")).unwrap();
-            record["message"]["id"] = json!(id);
-            record["message"]["usage"]["input_tokens"] = json!(tokens);
-            record
-        };
-        // Claude repeats a response id across content blocks and can replay it on resume.
-        writeln!(file, "{}", row("older-response", 10)).unwrap();
-        writeln!(
-            file,
-            "{}",
-            row(
-                if resume {
-                    "resume-response"
-                } else {
-                    "older-response"
-                },
-                if resume { 20 } else { 10 }
-            )
-        )
-        .unwrap();
-        file.flush().unwrap();
-        if resume {
-            store
-                .sync_claude_usage(TERMINAL, &mut plan.generation, true)
-                .unwrap();
-        } else {
-            // Establish the reader without advancing it, then simulate an interrupted drain.
-            db.execute(
-                "INSERT INTO adapter_cursors (terminal_id,generation,path,boundary,read_bytes) VALUES (?1,?2,?3,0,0)",
-                params![TERMINAL, generation, transcript.to_str()],
-            )
-            .unwrap();
-        }
-        previous = Some(plan.generation.binding.session.clone());
-        plan.generation.end(20);
-        db.execute("UPDATE generations SET launch=json_set(launch,'$.adapter',json(?3)) WHERE terminal_id=?1 AND n=?2", params![TERMINAL,generation,serde_json::to_string(&plan.generation).unwrap()]).unwrap();
-        db.execute("UPDATE generations SET state='ended',ended_at=20,end_reason='exited' WHERE terminal_id=?1 AND n=?2", params![TERMINAL,generation]).unwrap();
+        transcript
     }
-    let mut statement = db.prepare("SELECT generation,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens FROM usage_buckets ORDER BY generation").unwrap();
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<(i64, i64, i64, i64, i64)>>>()
+
+    fn end(&self, mut state: Generation) {
+        state.end(20);
+        self.db.execute("UPDATE generations SET launch=json_set(launch,'$.adapter',json(?3)),state='ended',ended_at=20,end_reason='exited' WHERE terminal_id=?1 AND n=?2", params![TERMINAL,i64::try_from(state.generation).unwrap(),serde_json::to_string(&state).unwrap()]).unwrap();
+    }
+
+    fn totals(&self) -> Vec<Usage> {
+        self.db.prepare("SELECT generation,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens FROM usage_buckets ORDER BY generation").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap()
+    }
+}
+
+fn row(id: &str, input: u32) -> Value {
+    let mut record: Value = serde_json::from_str(include_str!("recorded-response.json")).unwrap();
+    record["message"]["id"] = json!(id);
+    record["message"]["usage"]["input_tokens"] = json!(input);
+    record
+}
+
+fn append(path: &Path, record: Value) {
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
         .unwrap();
+    writeln!(file, "{record}").unwrap();
+}
+
+#[test]
+fn usage_drains_old_generations_and_deduplicates_responses_across_resumes() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut previous = None;
+    for generation in 1..=4 {
+        let resume = generation % 2 == 0;
+        let mut state =
+            fixture.launch(&mut store, generation, previous.as_ref().filter(|_| resume));
+        let transcript = fixture.verify(&mut state, resume);
+        let subagents = transcript.with_extension("").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        let agent = subagents.join("agent-fixture.jsonl");
+        append(&transcript, row("older-response", 10));
+        if resume {
+            append(&transcript, row("resume-response", 20));
+            append(&agent, row("subagent-resume", 11));
+        } else {
+            append(&transcript, row("older-response", 10));
+            append(&agent, row("subagent-new", 7));
+        }
+        // The main and subagent transcripts share the session's dedup identity.
+        append(&agent, row("older-response", 10));
+        if resume {
+            store.sync_claude_usage(TERMINAL, &mut state, true).unwrap();
+        } else {
+            // Preserve an observed range but make it unreadable until the next launch's drain.
+            let valid = fs::read(&agent).unwrap();
+            let mut blocked = valid.clone();
+            blocked[0] = b'!';
+            fs::write(&agent, blocked).unwrap();
+            store.sync_claude_usage(TERMINAL, &mut state, true).unwrap();
+            fs::write(&agent, valid).unwrap();
+        }
+        previous = Some(state.binding.session.clone());
+        fixture.end(state);
+    }
     assert_eq!(
-        rows,
+        fixture.totals(),
         [
-            (1, 10, 4, 3, 5),
-            (2, 20, 4, 3, 5),
-            (3, 10, 4, 3, 5),
-            (4, 20, 4, 3, 5)
+            (1, 17, 8, 6, 10),
+            (2, 31, 8, 6, 10),
+            (3, 17, 8, 6, 10),
+            (4, 31, 8, 6, 10)
         ]
     );
+}
+
+#[test]
+fn recovery_retries_only_unfinished_bytes_observed_before_end() {
+    let fixture = Fixture::new();
+    {
+        let (mut store, _guard) = fixture.store();
+        let mut interrupted = fixture.launch(&mut store, 1, None);
+        let transcript = fixture.verify(&mut interrupted, false);
+        let valid = format!("{}\n", row("interrupted", 11)).into_bytes();
+        let mut blocked = valid.clone();
+        blocked[0] = b'!';
+        fs::write(&transcript, blocked).unwrap();
+        store
+            .sync_claude_usage(TERMINAL, &mut interrupted, true)
+            .unwrap();
+        fixture.end(interrupted);
+        fs::write(&transcript, valid).unwrap();
+        append(&transcript, row("after-end", 700));
+
+        let mut finished = fixture.launch(&mut store, 2, None);
+        let removed = fixture.verify(&mut finished, false);
+        append(&removed, row("finished", 19));
+        store
+            .sync_claude_usage(TERMINAL, &mut finished, true)
+            .unwrap();
+        fixture.end(finished);
+        fs::remove_file(removed).unwrap();
+    }
+    let mut core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    let mut client = core.connect();
+    core.greet(&mut *client);
+    let status = core.wait_initialized(&mut *client);
+    assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
+    core.stop(&mut *client);
+    let (store, _guard) = fixture.store();
+    let unreadable = [1, 2].map(|generation| {
+        let state = store
+            .claude_generation(TERMINAL, generation)
+            .unwrap()
+            .unwrap();
+        state.binding.notes.contains(&AdapterNote::UsageUnreadable)
+    });
+    assert_eq!(
+        (fixture.totals(), unreadable),
+        (vec![(1, 11, 4, 3, 5), (2, 19, 4, 3, 5)], [false, false])
+    );
+}
+
+#[test]
+fn a_known_transcript_is_read_from_its_cursor_path() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut state = fixture.launch(&mut store, 1, None);
+    let transcript = fixture.verify(&mut state, false);
+    append(&transcript, row("first", 10));
+    store
+        .sync_claude_usage(TERMINAL, &mut state, false)
+        .unwrap();
+    let elsewhere = fixture.transcripts.with_file_name("another-project");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::copy(&transcript, elsewhere.join(transcript.file_name().unwrap())).unwrap();
+    append(&transcript, row("next", 20));
+    store
+        .sync_claude_usage(TERMINAL, &mut state, false)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 30, 8, 6, 10)]);
+    assert!(!state.binding.notes.contains(&AdapterNote::UsageUnreadable));
+}
+
+#[test]
+fn a_new_launch_that_exits_without_input_keeps_the_previous_binding() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut first = fixture.launch(&mut store, 1, None);
+    let transcript = fixture.verify(&mut first, false);
+    append(&transcript, row("first", 10));
+    store.sync_claude_usage(TERMINAL, &mut first, true).unwrap();
+    let expected = first.binding.session.clone();
+    fixture.end(first);
+
+    let mut failed = fixture.launch(&mut store, 2, None);
+    assert_ne!(failed.binding.session.id, expected.id);
+    failed.end(21);
+    assert_eq!(failed.binding.session, expected);
+    assert!(!failed.binding.notes.contains(&AdapterNote::ResumeFailed));
 }

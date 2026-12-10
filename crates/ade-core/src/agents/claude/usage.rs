@@ -47,6 +47,43 @@ impl Generation {
 }
 
 impl Transcript {
+    pub(crate) fn session_path(path: &Path) -> Option<PathBuf> {
+        let parent = path.parent()?;
+        if parent.file_name()? == "subagents" {
+            let session_dir = parent.parent()?;
+            let mut name = session_dir.file_name()?.to_os_string();
+            name.push(".jsonl");
+            Some(session_dir.with_file_name(name))
+        } else {
+            Some(path.into())
+        }
+    }
+
+    pub(crate) fn subagents(&self) -> io::Result<Vec<Self>> {
+        let dir = self.path.with_extension("").join("subagents");
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut transcripts = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+                && entry.file_type()?.is_file()
+            {
+                transcripts.push(Self {
+                    path,
+                    session_id: self.session_id.clone(),
+                });
+            }
+        }
+        Ok(transcripts)
+    }
+
     /// Session ids can be found in any project in this home. A duplicate is ambiguous.
     pub fn find(home: &Path, id: &str) -> io::Result<Option<Self>> {
         if Uuid::parse_str(id).is_err() {

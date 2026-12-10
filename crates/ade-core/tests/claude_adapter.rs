@@ -395,6 +395,10 @@ fn confirmed_idle_uses_activity_and_ignores_timer_refreshes() {
     let idle = recorded("idle_prompt");
     let mut status = recorded("statusline");
     report(&mut state, "Stop", recorded("Stop"), NOW);
+    assert!(
+        state.binding.idle_confirmed_at.is_none(),
+        "Stop confirmed idle before the turn continued"
+    );
     report(&mut state, "PostToolUse", recorded("PostToolUse"), NOW + 1);
     assert!(state.binding.idle_confirmed_at.is_none());
     report(&mut state, "statusline", status.clone(), NOW);
@@ -448,13 +452,16 @@ fn statusline_fallback_keeps_its_exact_stdin_without_a_core() {
 mod local_forwarder {
     use std::{
         io::Write,
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::{Duration, Instant},
     };
 
     use ade_core::store::Store;
     use ade_platform::{
-        PlatformConfig,
+        PlatformConfig, Stage, TraceEvent, TraceSink,
         fake::{self, FakeConfig},
         portable::names::PRODUCT_DIR_LOWER,
     };
@@ -464,6 +471,17 @@ mod local_forwarder {
     use super::*;
     use crate::service_helpers::{Core, hello};
 
+    #[derive(Default)]
+    struct ConsumedReports(AtomicUsize);
+
+    impl TraceSink for ConsumedReports {
+        fn event(&self, event: &TraceEvent) {
+            if matches!(event.stage, Stage::Core("notifications.report_consumed")) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[test]
     fn fake_cli_reports_reach_the_live_role_and_the_statusline_chain() {
         if std::env::consts::OS != "linux" {
@@ -471,7 +489,10 @@ mod local_forwarder {
         }
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
-        let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
+        let reports = Arc::new(ConsumedReports::default());
+        let mut config = FakeConfig::new(&root);
+        config.trace_sinks.push(reports.clone());
+        let (mut platform, machine) = fake::platform(config).unwrap();
         let mut client = machine.another_instance();
         let suffix = Uuid::now_v7().simple().to_string();
         let native = ade_platform::native(PlatformConfig {
@@ -540,7 +561,7 @@ mod local_forwarder {
         core.write(
             &mut *stream,
             &json!({"t":"req","id":3,"op":"terminal.create","op_id":Uuid::now_v7(),"args":{
-                "cwd":{"kind":"project","project_id":project},"shell":{"program":claude,"args":[]}
+                "cwd":{"kind":"project","project_id":project},"shell":{"program":claude,"args":["--settings","fixture.json"]}
             }}),
         );
         let created = core.read(&mut *stream);
@@ -568,7 +589,9 @@ mod local_forwarder {
         )
         .unwrap();
         let emit = |source: &str, event: Option<&str>, mut payload: Value| {
-            payload["session_id"] = json!(launch.generation.binding.session.id);
+            if payload["session_id"].is_null() || payload["session_id"] == "SESSION" {
+                payload["session_id"] = json!(launch.generation.binding.session.id);
+            }
             let mut command = Command::new("sh");
             command
                 .arg(&fake_script)
@@ -597,7 +620,7 @@ mod local_forwarder {
                 let reply = core.request(stream, 4, "terminal.list", json!({"project_id":project}));
                 let agent = &reply["result"]["terminals"][0]["agent"];
                 if predicate(agent) {
-                    return;
+                    return agent.clone();
                 }
                 assert!(
                     Instant::now() < deadline,
@@ -624,6 +647,31 @@ mod local_forwarder {
         snapshot(&mut *stream, &|agent| {
             agent["effort"] == recorded("statusline")["effort"]["level"]
         });
+        let mut foreign = recorded("SessionStart");
+        foreign["session_id"] = json!(OTHER);
+        emit("claude_hook", Some("SessionStart"), foreign);
+        let unverified = snapshot(&mut *stream, &|agent| {
+            agent["session"]["verification"] == "unverified"
+        });
+        let consumed = reports.0.load(Ordering::Relaxed);
+        let mut approval = recorded("PermissionRequest");
+        approval["session_id"] = json!(OTHER);
+        emit("claude_hook", Some("PermissionRequest"), approval);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reports.0.load(Ordering::Relaxed) == consumed {
+            assert!(
+                Instant::now() < deadline,
+                "unverified role report did not reach notifications"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let reply = core.request(
+            &mut *stream,
+            5,
+            "terminal.list",
+            json!({"project_id":project}),
+        );
+        assert_eq!(reply["result"]["terminals"][0]["agent"], unverified);
         drop(legacy);
         core.stop(&mut *stream);
     }

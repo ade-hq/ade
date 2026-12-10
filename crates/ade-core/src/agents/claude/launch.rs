@@ -336,6 +336,7 @@ impl LaunchPlan {
                 home,
                 confirmation: None,
                 previous: resume.cloned(),
+                usage_ends: Default::default(),
                 prompt_passed: prompt.is_some(),
                 reports_enabled: settings.is_some(),
                 clear_pending: false,

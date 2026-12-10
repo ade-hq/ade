@@ -171,6 +171,9 @@ impl Manager {
         else {
             return Ok(ClaudeReport::Rejected);
         };
+        if state.binding.session.verification == AdapterVerification::Unverified {
+            return Ok(ClaudeReport::Admitted);
+        }
         let before = state.clone();
         if let Some(at) = process.writer.last_write() {
             state.input(at);
@@ -182,6 +185,7 @@ impl Manager {
         {
             let mut previous = before.clone();
             store.sync_claude_usage(&report.terminal_id, &mut previous, true)?;
+            state.usage_ends = previous.usage_ends;
             if previous
                 .binding
                 .notes

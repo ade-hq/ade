@@ -6,7 +6,7 @@ mod usage;
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION, ResolveArgs};
 pub use usage::{Transcript, UsageRecord};
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,7 +76,9 @@ pub struct Generation {
     pub generation: u64,
     pub confirmation: Option<Confirmation>,
     pub(crate) home: PathBuf,
-    previous: Option<AdapterSession>,
+    pub(crate) previous: Option<AdapterSession>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) usage_ends: BTreeMap<PathBuf, u64>,
     prompt_passed: bool,
     reports_enabled: bool,
     clear_pending: bool,
@@ -321,8 +323,15 @@ impl Generation {
                 self.unverify(at);
             } else if let Some(previous) = self.previous.take() {
                 self.binding.session = previous;
-                self.binding.notes.clear();
-                self.binding.notes.push(AdapterNote::ResumeFailed);
+                self.binding.notes.retain(|note| {
+                    !matches!(
+                        note,
+                        AdapterNote::HooksPending | AdapterNote::SessionPending
+                    )
+                });
+                if self.binding.session_mode == AdapterSessionMode::Resume {
+                    self.binding.notes.push(AdapterNote::ResumeFailed);
+                }
             }
         }
         self.binding.idle_confirmed_at = None;
