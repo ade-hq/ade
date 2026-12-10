@@ -374,6 +374,20 @@ function AccountItem(props: {
     const tab = signInTab();
     return tab ? props.core.terminal(tab.id) : undefined;
   };
+  // Attaching publishes a terminal update. Only a different terminal or
+  // generation needs a new attachment.
+  const view = createMemo(
+    () => {
+      const current = terminal();
+      return current && { id: current.id, generation: current.generation };
+    },
+    {
+      equals: (previous, next) =>
+        previous?.id === next?.id && previous?.generation === next?.generation,
+    },
+  );
+  const terminalState = createMemo(() => terminal()?.state);
+  const tabToFocus = createMemo(() => (view() ? signInTab() : undefined));
   const remote = () =>
     props.core.terminalClient()?.welcome.principal.kind !== "owner";
   const canCheckSignIn = () =>
@@ -387,12 +401,9 @@ function AccountItem(props: {
 
   // Focus after the terminal has rendered, including when the core returns
   // the same tab on a second request.
-  createEffect(
-    () => (terminal() ? signInTab() : undefined),
-    (tab) => {
-      if (tab) heading?.focus();
-    },
-  );
+  createEffect(tabToFocus, (tab) => {
+    if (tab) heading?.focus();
+  });
 
   const generator = () =>
     props.candidates.find(
@@ -566,7 +577,7 @@ function AccountItem(props: {
       </Show>
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (
-          <Show when={terminal()}>
+          <Show when={view()}>
             {(current) => (
               <section
                 class="account-sign-in"
@@ -579,7 +590,7 @@ function AccountItem(props: {
                 >
                   {text.signInTerminal(account().label)}
                 </h5>
-                <Show when={current().state === "running"}>
+                <Show when={terminalState() === "running"}>
                   <p class="muted">{text.finishSignIn}</p>
                 </Show>
                 <TerminalView
@@ -588,7 +599,7 @@ function AccountItem(props: {
                   generation={current().generation}
                   label={strings.terminal.screen}
                   ended={
-                    current().state === "exited" || current().state === "lost"
+                    terminalState() === "exited" || terminalState() === "lost"
                   }
                 />
               </section>
