@@ -137,5 +137,5 @@ export function createAddAccount(props: {
     </>
   );
 
-  return { menu, body };
+  return { menu, body, addFolder };
 }

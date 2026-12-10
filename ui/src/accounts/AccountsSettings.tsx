@@ -27,7 +27,7 @@ import { strings } from "../strings";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
-import { accountErrorText, unusableFix } from "./errors";
+import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
@@ -246,6 +246,7 @@ function ClientAccounts(props: {
                 actions={props.actions}
                 account={account}
                 candidates={props.candidates}
+                onAddHome={() => void add.addFolder()}
                 onChanged={props.onChanged}
               />
             )}
@@ -292,6 +293,8 @@ function AccountItem(props: {
   actions: AccountActions;
   account: Accessor<Common_Account>;
   candidates: readonly Common_AccountHomeCandidate[];
+  /** Opens the client's «Добавить папку», for an account whose folder moved. */
+  onAddHome: () => void;
   onChanged: () => void;
 }) {
   const account = props.account;
@@ -555,36 +558,46 @@ function AccountItem(props: {
         {(error) => (
           <>
             <ErrorMessage error={error()} texts={accountErrorText} />
-            <Show when={unusableFix(error(), account().client)}>
+            <Show when={installFix(error(), account().client)}>
               {(fix) => (
-                <Show
-                  when={fix().href}
-                  fallback={
-                    <button
-                      type="button"
-                      class="quiet account-fix"
-                      onClick={() => {
-                        action.clear();
-                        setConfirming(false);
-                        setEditing(true);
-                      }}
-                    >
-                      {fix().label}
-                    </button>
-                  }
+                <a
+                  class="account-fix"
+                  href={fix().href}
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  {(href) => (
-                    <a
-                      class="account-fix"
-                      href={href()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {fix().label}
-                    </a>
-                  )}
-                </Show>
+                  {fix().label}
+                </a>
               )}
+            </Show>
+            <Show when={homeMissing(error())}>
+              <div class="account-fix" role="group">
+                <p translate="no">
+                  {strings.core.unusableFix.missing(account().home.path)}
+                </p>
+                <p>{strings.core.unusableFix.moved}</p>
+                <button
+                  type="button"
+                  class="quiet"
+                  onClick={() => {
+                    action.clear();
+                    props.onAddHome();
+                  }}
+                >
+                  {strings.core.unusableFix.addHome}
+                </button>
+                <button
+                  type="button"
+                  class="quiet"
+                  onClick={() => {
+                    action.clear();
+                    setEditing(false);
+                    setConfirming(true);
+                  }}
+                >
+                  {strings.core.unusableFix.removeEntry}
+                </button>
+              </div>
             </Show>
           </>
         )}

@@ -15,32 +15,30 @@ export const accountErrorText: ErrorTexts = (code, details) => {
   return text.errors[code];
 };
 
-/** What fixes an account that cannot start, when one step does. */
-export interface UnusableFix {
-  label: string;
-  /** The vendor's install page; without it the fix is in the account's form. */
-  href?: string;
-}
-
-export function unusableFix(
+/** The vendor's install page, when the account cannot start for want of its client. */
+export function installFix(
   error: unknown,
   client: Common_AccountClient,
-): UnusableFix | null {
-  if (!(error instanceof CoreError) || error.code !== "account_unusable")
+): { label: string; href: string } | null {
+  if (
+    !(error instanceof CoreError) ||
+    error.code !== "account_unusable" ||
+    error.payload.details.reason !== "client_not_installed"
+  )
     return null;
-  const fix = strings.core.unusableFix;
-  switch (error.payload.details.reason) {
-    case "client_not_installed": {
-      const program = agentPrograms.find(
-        (candidate) => agents[candidate].client === client,
-      );
-      return program
-        ? { label: fix.install, href: agents[program].install }
-        : null;
-    }
-    case "home_missing":
-      return { label: fix.home };
-    default:
-      return null;
-  }
+  const program = agentPrograms.find(
+    (candidate) => agents[candidate].client === client,
+  );
+  return program
+    ? { label: strings.core.unusableFix.install, href: agents[program].install }
+    : null;
+}
+
+/** The account's folder is gone: adding the folder or removing the entry fixes it. */
+export function homeMissing(error: unknown): boolean {
+  return (
+    error instanceof CoreError &&
+    error.code === "account_unusable" &&
+    error.payload.details.reason === "home_missing"
+  );
 }
