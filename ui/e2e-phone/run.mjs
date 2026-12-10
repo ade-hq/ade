@@ -108,6 +108,15 @@ const server = createServer(async (request, response) => {
     }
     if (
       request.method === "POST" &&
+      pathname === "/_phone-e2e/size/reset" &&
+      core
+    ) {
+      await core.closeTerminals();
+      response.writeHead(204).end();
+      return;
+    }
+    if (
+      request.method === "POST" &&
       pathname === "/_phone-e2e/size/marks" &&
       core
     ) {

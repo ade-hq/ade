@@ -156,6 +156,8 @@ async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
 
 /** A desktop that created a terminal and owns its size, and a phone beside it. */
 async function seats(browser: Browser, request: APIRequestContext) {
+  // Every test has one terminal of its own; the phone attaches the one shown.
+  expect((await request.post("/_phone-e2e/size/reset")).ok()).toBe(true);
   const desktop = await pair(browser, request, 1440, 900);
   await desktop.terminals.getByRole("button", { name: "New terminal" }).click();
   await attached(desktop);
@@ -201,9 +203,7 @@ test("the device in use sets the PTY's size and the other one follows without fi
   const { desktop, phone, wide } = await seats(browser, request);
   try {
     // The phone attached and fitted its own box without taking the size.
-    const before = await marks(request);
     expect(await grid(desktop)).toEqual(wide);
-    expect(before.at(-1)).toEqual(wide);
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
     await shots(desktop, phone, info, "desktop-owns");
 

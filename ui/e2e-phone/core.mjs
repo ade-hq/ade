@@ -502,6 +502,18 @@ process.stdin.resume();
       sizeMarks = await watchSizes(id);
     };
     const readSizeMarks = () => sizeMarks();
+    /** Closes every terminal, so a test of the size owner starts with one. */
+    const closeTerminals = () =>
+      withOwner(owner, origin, async (request) => {
+        const { terminals } = await request("terminal.list", {});
+        for (const terminal of terminals)
+          if (terminal.state === "running")
+            await request(
+              "terminal.close",
+              { terminal_id: terminal.id },
+              uuidv7(),
+            );
+      });
     /**
      * A new pairing offer replaces the one in force (core-ipc 4.8). With
      * `replace`, the devices paired earlier are revoked first: a test that
@@ -621,6 +633,7 @@ process.stdin.resume();
       newOffer,
       startSizeWatch,
       readSizeMarks,
+      closeTerminals,
       resetAccounts,
       removeClient,
       changeHome,

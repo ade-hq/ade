@@ -663,9 +663,13 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
             phone.resize(core, 44, 30, false);
 
             let block = STANDARD.encode(vec![b'x'; 65_536]);
-            for _ in 0..20 {
+            // More than the kernel holds for a child that reads nothing plus the
+            // queue's limit; the core takes the requests on its own threads, so
+            // give them time to be admitted before the phone types.
+            for _ in 0..40 {
                 desktop.send(core, "terminal.input", json!({"data": block}));
             }
+            thread::sleep(Duration::from_secs(2));
             let refused = phone.call(
                 core,
                 "terminal.input",
