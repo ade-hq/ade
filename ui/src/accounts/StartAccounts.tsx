@@ -98,10 +98,10 @@ export function StartAccounts(props: {
       case "none":
         return text.start.none(name);
       case "unusable":
-        return text.start.account(
+        return text.start.unusable(
           name,
           start.label,
-          text.start.resolvedBy.client_default,
+          text.start.reasons[start.reason] ?? start.reason,
         );
       case "failed":
         return text.start.failed(name);
@@ -126,14 +126,12 @@ export function TabAccounts(props: {
   terminal: Common_Terminal;
 }) {
   const entries = () =>
-    (props.terminal.accounts ?? [])
-      .slice(0, 1)
-      .map((binding) =>
-        text.tabEntry(
-          text.clients[binding.client],
-          labelOf(props.actions, binding.account_id),
-        ),
-      );
+    (props.terminal.accounts ?? []).map((binding) =>
+      text.tabEntry(
+        text.clients[binding.client],
+        labelOf(props.actions, binding.account_id),
+      ),
+    );
   return (
     <Show when={entries().length > 0}>
       <p class="tab-accounts">{text.tab(entries().join(", "))}</p>
