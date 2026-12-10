@@ -199,7 +199,7 @@ export function createProjectTerminals(
     createShell: () =>
       create({ cwd: { kind: "project", project_id: projectId() } }),
     launch: (program: AgentProgram) => {
-      if (program === "codex" && roleAvailable() && !roleTab()) {
+      if (program === "codex" && roleAvailable()) {
         startRole(program);
       } else {
         create(

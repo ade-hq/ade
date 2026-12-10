@@ -145,6 +145,9 @@ impl Manager {
                 Some(_) => {}
             }
             // Codex completion reports reach only the notification episode below.
+            if role_client.is_some() && report.source.client() == AccountClient::Codex {
+                return ReportOutcome::Accepted;
+            }
             if role_client.is_some()
                 && report.source.client() == AccountClient::ClaudeCode
                 && let Some(process) = &running
