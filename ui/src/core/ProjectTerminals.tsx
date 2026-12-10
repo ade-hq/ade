@@ -195,6 +195,7 @@ export function ProjectTerminals(props: {
     props.controls.accounts,
     props.controls.projectId,
     agentClients,
+    () => props.open,
   );
   const lineIds = new Map<Common_AccountClient, string>(
     agentClients.map((client) => [client, createUniqueId()]),

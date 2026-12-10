@@ -71,6 +71,8 @@ const server = createServer(async (request, response) => {
       for await (const chunk of request) chunks.push(chunk);
       const change = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (change.removeClient) await core.removeClient(change.removeClient);
+      else if (change.restoreClient)
+        await core.removeClient(change.restoreClient, true);
       else await core.breakHome(change.home, change.change);
       response.writeHead(204).end();
       return;

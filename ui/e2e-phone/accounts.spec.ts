@@ -549,6 +549,21 @@ test("shows the accounts a new tab was given", async ({ page, request }) => {
   );
 });
 
+/** Takes a fake client off PATH, or puts it back, on the core's computer. */
+async function setClient(
+  request: APIRequestContext,
+  program: "claude" | "codex",
+  installed: boolean,
+) {
+  const change = await request.post("/_phone-e2e/accounts/change", {
+    data: installed ? { restoreClient: program } : { removeClient: program },
+  });
+  expect(change.ok()).toBe(true);
+}
+
+const notInstalled =
+  "Claude Code: клиент не установлен, поэтому «Запустить Claude» не может его запустить";
+
 test("disables a start button while its client's program is missing", async ({
   page,
   request,
@@ -556,33 +571,72 @@ test("disables a start button while its client's program is missing", async ({
   const screen = await openAccounts(page, request);
   await create(client(screen, "Claude Code"), "Claude рабочий");
   // The owner removed claude from PATH; its account stays registered.
-  const change = await request.post("/_phone-e2e/accounts/change", {
-    data: { removeClient: "claude" },
-  });
-  expect(change.ok()).toBe(true);
+  await setClient(request, "claude", false);
 
-  // Review 2, B1: the core needs the program to start the tab at all.
+  // Review 2, B1: the core needs the program to start the tab at all. Review
+  // 3, B2: the line, the button's state and its reason fail on their own.
   const terminals = await openProjectTerminals(page);
-  const reason =
-    "Claude Code: клиент не установлен, поэтому «Запустить Claude» не может его запустить";
-  await expect(
-    terminals
-      .getByRole("list", { name: "Аккаунты для запуска" })
-      .getByRole("listitem")
-      .first(),
-  ).toHaveText(reason);
+  await expect
+    .soft(
+      terminals
+        .getByRole("list", { name: "Аккаунты для запуска" })
+        .getByRole("listitem")
+        .first(),
+    )
+    .toHaveText(notInstalled);
+  const start = terminals.getByRole("button", {
+    name: "Запустить Claude",
+    exact: true,
+  });
+  await expect.soft(start).toBeDisabled();
+  await expect.soft(start).toHaveAccessibleDescription(notInstalled);
+  await expect
+    .soft(
+      terminals.getByRole("button", { name: "Запустить Codex", exact: true }),
+    )
+    .toBeEnabled();
+  await terminals.screenshot({
+    path: info.outputPath("project-not-installed-390.png"),
+  });
+});
+
+test("enables the start button again once the client's program is back", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  await create(client(screen, "Claude Code"), "Claude рабочий");
+  await setClient(request, "claude", false);
+  const terminals = await openProjectTerminals(page);
+  const line = terminals
+    .getByRole("list", { name: "Аккаунты для запуска" })
+    .getByRole("listitem")
+    .first();
   const start = terminals.getByRole("button", {
     name: "Запустить Claude",
     exact: true,
   });
   await expect(start).toBeDisabled();
-  await expect(start).toHaveAccessibleDescription(reason);
-  await expect(
-    terminals.getByRole("button", { name: "Запустить Codex", exact: true }),
-  ).toBeEnabled();
-  await terminals.screenshot({
-    path: info.outputPath("project-not-installed-390.png"),
-  });
+  const ready = "Claude Code: «Claude рабочий», по умолчанию";
+
+  // Review 3, B1: the owner installs it again; the same account and
+  // connection, no reload. Showing the Worktree tab again asks the core again.
+  await setClient(request, "claude", true);
+  await page.getByRole("tab", { name: "CI", exact: true }).click();
+  await page.getByRole("tab", { name: "Worktree", exact: true }).click();
+  await expect(line).toHaveText(ready);
+  await expect(start).toBeEnabled();
+  await expect(start).not.toHaveAttribute("aria-describedby");
+
+  // So does the window getting focus back.
+  await setClient(request, "claude", false);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(line).toHaveText(notInstalled);
+  await expect(start).toBeDisabled();
+  await setClient(request, "claude", true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(line).toHaveText(ready);
+  await expect(start).toBeEnabled();
 });
 
 /** A Codex account whose folder the harness then changes behind the core. */

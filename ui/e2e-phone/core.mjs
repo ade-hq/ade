@@ -286,15 +286,15 @@ process.stdin.resume();
       );
     /**
      * Takes a fake client off PATH, as if the owner uninstalled it while its
-     * account stays registered (accounts.md 1.3). The reset puts it back.
+     * account stays registered (accounts.md 1.3), or puts it back, as if the
+     * owner installed it again. The reset puts it back too.
      */
-    async function removeClient(program) {
+    async function removeClient(program, back = false) {
       if (!accounts || !["claude", "codex"].includes(program))
         throw new Error("Unknown fake client");
-      await rename(
-        resolve(home, "bin", program),
-        resolve(work, `removed-${program}`),
-      );
+      const installed = resolve(home, "bin", program);
+      const removed = resolve(work, `removed-${program}`);
+      await (back ? rename(removed, installed) : rename(installed, removed));
     }
 
     /**

@@ -4,7 +4,7 @@
 // used). A client whose program is missing cannot be started by its button:
 // the core resolves the program before any binding. And each tab's own
 // bindings, which the core applied.
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
@@ -61,19 +61,33 @@ async function resolve(
   }
 }
 
-/** Per client, what a new tab of the project gets, kept current. */
+/**
+ * Per client, what a new tab of the project gets, asked while `shown`. The
+ * core looks for each client's program on every request, and the owner may
+ * install or remove one at any time, so the answer is asked again whenever
+ * the block is shown, the window gets focus, or an account changes.
+ */
 export function createStarts(
   actions: () => AccountActions | null,
   projectId: () => string,
   clients: readonly Common_AccountClient[],
+  shown: () => boolean,
 ) {
   const [starts, setStarts] = createSignal<readonly StartEntry[] | null>(null);
+  const [focus, setFocus] = createSignal(0);
+  const focused = () => setFocus((count) => count + 1);
+  window.addEventListener("focus", focused);
+  onCleanup(() => window.removeEventListener("focus", focused));
 
-  // Again whenever an account changes: a new default, a removal, a sign-in.
   createEffect(
     () => {
-      const current = actions();
-      return { current, accounts: current?.list(), project: projectId() };
+      const current = shown() ? actions() : null;
+      return {
+        current,
+        accounts: current?.list(),
+        project: projectId(),
+        focus: focus(),
+      };
     },
     ({ current, project }) => {
       if (!current) return;
