@@ -604,7 +604,9 @@ impl Run {
             .lifecycle
             .lock()
             .expect("PTY lifecycle poisoned");
-        let mut launch = {
+        // The planning resolves the account through the store: it runs
+        // without the store's lock held.
+        let (role, row, binding, project, location) = {
             let store = self.store.lock().expect("store poisoned");
             let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
             let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
@@ -621,22 +623,23 @@ impl Run {
             let project = role_project_record(&store, &self.project).map_err(Exit::Failed)?;
             let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))
                 .map_err(Exit::Failed)?;
-            plan_role(
-                &self.service,
-                role,
-                row,
-                location,
-                &project,
-                LaunchOptions {
-                    account_id: Some(account),
-                    registered_role: false,
-                    prompt: None,
-                    resume: Some(&binding),
-                    gated: !rollback,
-                },
-            )
-            .map_err(Exit::Failed)?
+            (role, row, binding, project, location)
         };
+        let mut launch = plan_role(
+            &self.service,
+            role,
+            row,
+            location,
+            &project,
+            LaunchOptions {
+                account_id: Some(account),
+                registered_role: false,
+                prompt: None,
+                resume: Some(&binding),
+                gated: !rollback,
+            },
+        )
+        .map_err(Exit::Failed)?;
         launch.saves_account = false;
         launch.rollback = rollback;
         let generation = launch.row.generation;

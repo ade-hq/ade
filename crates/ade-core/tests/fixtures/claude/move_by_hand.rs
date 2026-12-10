@@ -131,7 +131,8 @@ fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
                         .unwrap_or(Usage::Room);
                     let output = match usage {
                         Usage::Room => include_str!("idle-usage.jsonl").to_owned(),
-                        Usage::Full => include_str!("idle-usage.jsonl").replace("25%", "100%"),
+                        Usage::Full => include_str!("idle-usage.jsonl")
+                            .replace("\"percent\":25", "\"percent\":100"),
                         Usage::Unreadable => "not json\n".to_owned(),
                     };
                     process.write_out(output.as_bytes()).unwrap();
