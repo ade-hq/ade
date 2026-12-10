@@ -37,7 +37,7 @@ import {
   StartOffers,
   TabAccounts,
   createStarts,
-  startLine,
+  startHint,
 } from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -379,7 +379,7 @@ export function ProjectTerminals(props: {
         ? undefined
         : start.kind === "account"
           ? strings.accounts.start.resolvedBy[start.by]
-          : startLine(client, start),
+          : startHint(client, start),
       icon: () => <ClientMark client={client} />,
     };
   };

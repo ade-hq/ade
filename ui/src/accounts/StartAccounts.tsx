@@ -153,6 +153,17 @@ export function startLine(client: Common_AccountClient, start: Start): string {
   }
 }
 
+/**
+ * The start's line without the client's name, for a place that names the
+ * client already (the launch dropdown's option): the whole line stays the
+ * account list's, so a page holds it once.
+ */
+export function startHint(client: Common_AccountClient, start: Start): string {
+  const line = startLine(client, start);
+  const prefix = `${text.clients[client]}: `;
+  return line.startsWith(prefix) ? line.slice(prefix.length) : line;
+}
+
 export function StartAccounts(props: {
   starts: readonly StartEntry[] | null;
   /** The id of a client's line, which its start button refers to. */
