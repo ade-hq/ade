@@ -226,7 +226,10 @@ impl Generation {
             Some("UserPromptSubmit") => Running,
             Some("PermissionRequest") => WaitingApproval,
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
-            Some("Stop") => WaitingInput,
+            Some("Stop") => {
+                self.binding.idle_confirmed_at = Some(timestamp(at));
+                WaitingInput
+            }
             Some("StopFailure") => {
                 let error = report.payload.get("error").and_then(Value::as_str);
                 if error == Some("rate_limit") {

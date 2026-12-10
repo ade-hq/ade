@@ -36,7 +36,7 @@ impl Store {
     /// Called after generation admission, before spawn. This also fences the old reader on resume.
     pub fn put_claude_plan(&mut self, terminal: &str, plan: &LaunchPlan) -> Result<(), StoreError> {
         let mut state = plan.generation.clone();
-        if state.previous.is_none() {
+        if state.previous.is_none() && state.binding.session_mode == AdapterSessionMode::Resume {
             state.previous = self.role_session(terminal, state.generation)?;
         }
         let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
@@ -140,7 +140,7 @@ impl Store {
             path.file_stem().is_some_and(|stem| stem == id)
                 && Transcript::session_path(path).as_ref() == Some(path)
         });
-        let transcript = match cached {
+        let transcript = match cached.filter(|_| state.generation == 0) {
             Some(path) => Ok(Some(Transcript {
                 path: path.clone(),
                 session_id: id.into(),
@@ -154,6 +154,7 @@ impl Store {
                     Ok(paths) => (paths, false),
                     Err(_) => (Vec::new(), true),
                 };
+                paths.clear();
                 paths.push(main);
                 (paths, failed)
             }
@@ -287,12 +288,7 @@ impl Store {
             let mut query = self.connection.prepare(
                 "SELECT terminal_id, n, ended_at FROM generations g
                  WHERE ended_at IS NOT NULL AND json_type(launch, '$.adapter') = 'object'
-                   AND (json_extract(launch, '$.adapter.binding.state') <> 'ended' OR EXISTS (
-                     SELECT 1 FROM adapter_cursors c
-                     JOIN json_each(g.launch, '$.adapter.usage_ends') observed ON observed.key = c.path
-                     WHERE c.terminal_id = g.terminal_id AND c.generation = g.n
-                       AND c.read_bytes < observed.value
-                   ))",
+",
             )?;
             query
                 .query_map([], |row| {
@@ -336,6 +332,14 @@ impl Store {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
         )?;
         let mut cursor = unsigned(cursor)?;
+        let observed_end = if state.binding.state == crate::wire::agents::AdapterState::Ended {
+            let Ok(metadata) = transcript.path.metadata() else {
+                return Ok(true);
+            };
+            metadata.len()
+        } else {
+            observed_end
+        };
         let end = boundary
             .map(unsigned)
             .transpose()?
