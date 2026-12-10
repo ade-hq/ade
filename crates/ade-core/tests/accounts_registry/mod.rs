@@ -495,22 +495,49 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     )
     .unwrap();
     let registered = fx.register("claude_code", &claude);
+    let (mut version_events, _) = fx.watch(&["accounts"]);
     let before = tree_hash(&fx.home);
     let result = ok(fx.read("account.detect", json!({})));
     assert_eq!(tree_hash(&fx.home), before);
     let clients = result["clients"].as_array().unwrap();
     assert_eq!(clients.len(), 4);
-    for (row, (client, version)) in clients.iter().zip([
+    let expected_versions = [
         ("claude_code", "2.1.340"),
         ("codex", "0.175.0"),
         ("qwen_code", "0.29.7"),
         ("antigravity", "1.5.27"),
-    ]) {
+    ];
+    for (row, (client, version)) in clients.iter().zip(expected_versions) {
         assert_eq!(row["client"], client);
-        assert_eq!(row["version"], version);
+        assert!(row["version"].is_null() || row["version"] == version);
         assert_eq!(row["installed"], true);
         assert!(Path::new(row["program"].as_str().unwrap()).is_absolute());
         assert_eq!(row["multi_account"], client != "antigravity");
+    }
+    let mut updates = std::collections::BTreeMap::new();
+    for _ in expected_versions {
+        let event = fx.core.read(&mut *version_events);
+        assert_eq!(event["name"], "account.client_version.updated");
+        let data = &event["data"];
+        let client = data["client"].as_str().unwrap();
+        let row = clients.iter().find(|row| row["client"] == client).unwrap();
+        assert_eq!(data["program"], row["program"]);
+        assert!(
+            updates
+                .insert(client.to_owned(), data["version"].clone())
+                .is_none()
+        );
+    }
+    let cached = ok(fx.read("account.detect", json!({})));
+    for (row, (client, version)) in cached["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected_versions)
+    {
+        assert_eq!(row["client"], client);
+        assert_eq!(row["version"], version);
+        assert_eq!(updates[client], version);
     }
     assert!(clients[3]["home_variable"].is_null());
     let candidates = result["candidates"].as_array().unwrap();
