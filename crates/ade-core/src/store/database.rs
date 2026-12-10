@@ -401,7 +401,7 @@ fn install_v4(connection: &Connection) -> Result<(), StoreError> {
         })?;
     if populated {
         return Err(StoreError::InvalidData(
-            "schema v3 role_accounts cannot be migrated",
+            "schema v3 role_accounts must be empty",
         ));
     }
     connection.execute_batch(include_str!("schema-v4.sql"))?;
