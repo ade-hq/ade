@@ -20,6 +20,7 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
+    accounts: bool,
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
     let mut result = SubscriptionSnapshot {
@@ -29,6 +30,7 @@ pub(crate) fn snapshot(
         worktrees: None,
         terminals: None,
         operations: None,
+        accounts: None,
     };
     let Some(store) = store else {
         return Ok(result);
@@ -68,12 +70,19 @@ pub(crate) fn snapshot(
                 .collect::<Result<_, _>>()?,
         );
     }
+    if includes(Topic::Accounts) {
+        result.accounts = Some(service.list_accounts(store, None)?.accounts);
+    }
     if includes(Topic::Operations) {
         result.operations = Some(
             store
                 .operations_for_recovery()?
                 .into_iter()
-                .filter(|row| row.finished.is_none())
+                .filter(|row| {
+                    row.finished.is_none()
+                        && (accounts
+                            || !crate::wire::accounts::OPS.contains(&row.request.op.as_str()))
+                })
                 .filter_map(ipc::operation_view)
                 .collect(),
         );
@@ -257,6 +266,7 @@ pub(crate) fn terminal(
         .clone()
         .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
     Ok(Terminal {
+        accounts: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),
             |generation| generation.core_instance.clone(),

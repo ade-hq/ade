@@ -199,7 +199,8 @@
             "projects": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Project" } },
             "worktrees": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Worktree" } },
             "terminals": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Terminal" } },
-            "operations": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Operation" } }
+            "operations": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Operation" } },
+            "accounts": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Account" } }
           }
         }
       }

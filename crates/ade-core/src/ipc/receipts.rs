@@ -166,11 +166,18 @@ pub(super) fn request(
     })
 }
 
-pub(super) fn get(store: &dyn ReceiptStore, id: Uuid) -> Result<Operation, Error<ErrorCode>> {
+pub(super) fn get_visible(
+    store: &dyn ReceiptStore,
+    id: Uuid,
+    accounts: bool,
+) -> Result<Operation, Error<ErrorCode>> {
     match store.lookup(id).map_err(|_| internal())? {
         OperationLookup::Missing => Err(super::not_found("operation", id)),
         OperationLookup::Expired | OperationLookup::Future => Err(expired()),
         OperationLookup::Found(row) => {
+            if !accounts && crate::wire::accounts::OPS.contains(&row.request.op.as_str()) {
+                return Err(super::not_found("operation", id));
+            }
             operation(*row).ok_or_else(|| super::not_found("operation", id))
         }
     }

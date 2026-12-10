@@ -300,15 +300,24 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 }
 
 /// The grants `welcome` announces; `granted` enforces the same lists.
-pub(crate) fn grants(principal: &Principal) -> Vec<Grant> {
+pub(crate) fn grants(principal: &Principal, accounts: bool) -> Vec<Grant> {
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
         PrincipalKind::Phone => PHONE_OPS,
         PrincipalKind::Pairing => pairing_ops(principal),
         _ => &[],
     };
+    let account_ops = if accounts && principal.kind == PrincipalKind::Phone {
+        crate::wire::accounts::OPS
+    } else {
+        &[]
+    };
     vec![Grant {
-        ops: ops.iter().map(|op| (*op).to_owned()).collect(),
+        ops: ops
+            .iter()
+            .chain(account_ops)
+            .map(|op| (*op).to_owned())
+            .collect(),
         scope: Scope::All,
     }]
 }
@@ -317,7 +326,7 @@ pub(crate) fn grants(principal: &Principal) -> Vec<Grant> {
 pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
     match principal.kind {
         PrincipalKind::Owner => true,
-        PrincipalKind::Phone => PHONE_OPS.contains(&op),
+        PrincipalKind::Phone => PHONE_OPS.contains(&op) || crate::wire::accounts::OPS.contains(&op),
         PrincipalKind::Pairing => pairing_ops(principal).contains(&op),
         _ => false,
     }
@@ -444,14 +453,21 @@ pub(crate) async fn connection(
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
-    let (principal, agents) = match hello.and_then(|hello| {
+    let (principal, agents, accounts) = match hello.and_then(|hello| {
         let agents = matches!(auth, Authentication::Peer)
             && hello
                 .features
                 .iter()
                 .any(|feature| feature == crate::wire::agents::FEATURE);
-        auth.principal(&service, &hello)
-            .map(|principal| (principal, agents))
+        let accounts = hello
+            .features
+            .iter()
+            .any(|feature| feature == crate::wire::accounts::FEATURE);
+        auth.principal(&service, &hello).map(|principal| {
+            let accounts =
+                accounts && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+            (principal, agents, accounts)
+        })
     }) {
         Ok(negotiated) => negotiated,
         Err(fault) => {
@@ -460,7 +476,7 @@ pub(crate) async fn connection(
         }
     };
 
-    let (id, wake) = service.hub.attach();
+    let (id, wake) = service.hub.attach_with_accounts(accounts);
     let via = match &auth {
         Authentication::Lan => Some(Via::Lan),
         Authentication::Remote(endpoint_id) => Some(Via::Remote(endpoint_id.clone())),
@@ -494,10 +510,11 @@ pub(crate) async fn connection(
         features: agents
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
+            .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
-        grants: grants(&principal),
+        grants: grants(&principal, accounts),
         session: None,
     };
     let greeting = serde_json::to_string(&welcome).expect("welcome serializes");
@@ -598,7 +615,7 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message, agents) {
+                let call = match service.decode_call(message, agents, accounts) {
                     Ok(call) => call,
                     Err(fault) => {
                         service.hub.close(id, fault);

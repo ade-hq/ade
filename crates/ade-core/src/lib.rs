@@ -1,3 +1,4 @@
+mod accounts;
 mod agents;
 mod ci;
 pub mod events;

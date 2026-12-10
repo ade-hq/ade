@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/accounts.schema.json",
+  "title": "Accounts registry operations (optional accounts feature)",
+  "$defs": {
+    "detect_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.detect"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_detect_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "detect_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_detect_result"
+        }
+      }
+    },
+    "list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_list_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_list_result"
+        }
+      }
+    },
+    "register_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.register"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_register_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "register_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_register_result"
+        }
+      }
+    },
+    "create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.create"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_create_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_create_result"
+        }
+      }
+    },
+    "update_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.update"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_update_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "update_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_update_result"
+        }
+      }
+    },
+    "set_default_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.set_default"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_set_default_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "set_default_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_set_default_result"
+        }
+      }
+    },
+    "remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.remove"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_remove_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_remove_result"
+        }
+      }
+    },
+    "resolve_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.resolve"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_resolve_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "resolve_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_resolve_result"
+        }
+      }
+    }
+  }
+}

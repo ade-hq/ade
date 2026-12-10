@@ -6,9 +6,9 @@ use std::{
 };
 
 use ade_core::wire::{
-    DecodeError, RequestDecoder, agents,
+    DecodeError, RequestDecoder, accounts, agents,
     common::ErrorCode,
-    envelope::{Failure, Frame},
+    envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, projects, remote, session,
     telemetry::ProjectCiResponse,
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 const ROOT: &str = "https://ade.invalid/core-ipc/v1/";
 const ENVELOPE: &str = "envelope.schema.json";
 const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
+const ACCOUNTS: &str = "accounts.schema.json#/$defs/";
 const AGENTS: &str = "agents.schema.json#/$defs/";
 
 #[derive(Deserialize)]
@@ -164,6 +165,30 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "accounts.schema.json#/$defs/detect_response" => {
+            round_trip::<Success<accounts::DetectResult>>(example)
+        }
+        "accounts.schema.json#/$defs/list_response" => {
+            round_trip::<Success<accounts::ListResult>>(example)
+        }
+        "accounts.schema.json#/$defs/register_response" => {
+            round_trip::<Success<accounts::RegisterResult>>(example)
+        }
+        "accounts.schema.json#/$defs/create_response" => {
+            round_trip::<Success<accounts::AccountResult>>(example)
+        }
+        "accounts.schema.json#/$defs/update_response" => {
+            round_trip::<Success<accounts::AccountResult>>(example)
+        }
+        "accounts.schema.json#/$defs/set_default_response" => {
+            round_trip::<Success<accounts::SetDefaultResult>>(example)
+        }
+        "accounts.schema.json#/$defs/remove_response" => {
+            round_trip::<Success<accounts::RemoveResult>>(example)
+        }
+        "accounts.schema.json#/$defs/resolve_response" => {
+            round_trip::<Success<accounts::ResolveResult>>(example)
+        }
         "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
         "agents.schema.json#/$defs/relaunch_response" => {
             round_trip::<agents::RelaunchResponse>(example)
@@ -281,9 +306,10 @@ fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
     match example.message["t"].as_str().unwrap() {
         "req" if example.reference.ends_with("_request") => {
             let request = decoder
-                .decode_with_agents(
+                .decode_with_features(
                     example.message.clone(),
                     example.reference.starts_with(AGENTS),
+                    example.reference.starts_with(ACCOUNTS),
                 )
                 .unwrap_or_else(|error| {
                     panic!("{} failed strict Rust dispatch: {error:?}", example.name)
@@ -378,7 +404,11 @@ fn check_optional_args(
         }
 
         let request = decoder
-            .decode_with_agents(shortened.clone(), example.reference.starts_with(AGENTS))
+            .decode_with_features(
+                shortened.clone(),
+                example.reference.starts_with(AGENTS),
+                example.reference.starts_with(ACCOUNTS),
+            )
             .unwrap_or_else(|error| {
                 panic!(
                     "{} failed strict Rust dispatch without args.{property}: {error:?}",
@@ -415,8 +445,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 10);
-    assert_eq!(examples.len(), 16);
+    assert_eq!(schemas.len(), 11);
+    assert_eq!(examples.len(), 18);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
@@ -442,9 +472,10 @@ fn core_ipc_conformance() {
                 if example.reference.ends_with("_request") {
                     assert!(
                         decoder
-                            .decode_with_agents(
+                            .decode_with_features(
                                 example.message.clone(),
-                                example.reference.starts_with(AGENTS)
+                                example.reference.starts_with(AGENTS),
+                                example.reference.starts_with(ACCOUNTS),
                             )
                             .is_err(),
                         "Rust accepted {}",
@@ -528,7 +559,9 @@ fn core_ipc_conformance() {
                     covered.contains(reference.as_str()),
                     "no valid example for {reference}"
                 );
-                if file == "agents.schema.json" || (event && name.starts_with("role_")) {
+                if matches!(file.as_str(), "accounts.schema.json" | "agents.schema.json")
+                    || (event && (name.starts_with("account_") || name.starts_with("role_")))
+                {
                     assert!(
                         covered_invalid.contains(reference.as_str()),
                         "no invalid example for {reference}"
@@ -625,6 +658,7 @@ fn schema_valid_request_rejected_by_rust_returns_internal() {
     );
 }
 
+mod accounts_registry;
 #[path = "fixtures/agents.rs"]
 mod agents_integration;
 mod service_helpers;

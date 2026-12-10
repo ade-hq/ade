@@ -2,6 +2,7 @@ use ade_platform::CanonicalPath;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    accounts::{Account, AccountMove, AccountMoveBlocked, AccountProjectSettings},
     agents::AdapterRole,
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
@@ -67,6 +68,18 @@ pub enum SubscriptionData {
     TerminalRemoved { terminal_id: Uuid7 },
     #[serde(rename = "operation.updated")]
     OperationUpdated { operation: Operation },
+    #[serde(rename = "account.added")]
+    AccountAdded { account: Account },
+    #[serde(rename = "account.updated")]
+    AccountUpdated { account: Account },
+    #[serde(rename = "account.removed")]
+    AccountRemoved { account_id: Uuid7 },
+    #[serde(rename = "account.project.updated")]
+    AccountProjectUpdated { settings: AccountProjectSettings },
+    #[serde(rename = "account.move.updated")]
+    AccountMoveUpdated { r#move: AccountMove },
+    #[serde(rename = "account.move.blocked")]
+    AccountMoveBlocked { block: AccountMoveBlocked },
     #[serde(rename = "role.added")]
     RoleAdded { role: AdapterRole },
     #[serde(rename = "role.updated")]

@@ -35,6 +35,7 @@ pub(super) struct Call {
     pub(super) id: u32,
     trace: CallTrace,
     args: JsonObject,
+    accounts: bool,
     decoded: Result<Request, DecodeError>,
 }
 
@@ -55,6 +56,10 @@ impl Call {
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
+                | Request::AccountDetect(_)
+                | Request::AccountResolve(_)
+                | Request::AccountCreate(_)
+                | Request::AccountRegister(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
@@ -86,7 +91,12 @@ impl Service {
         })
     }
 
-    pub(super) fn decode_call(&self, message: Value, agents: bool) -> Result<Call, Fault> {
+    pub(super) fn decode_call(
+        &self,
+        message: Value,
+        agents: bool,
+        accounts: bool,
+    ) -> Result<Call, Fault> {
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
         let id = fields
@@ -110,15 +120,13 @@ impl Service {
         let decoded = self
             .decoder
             .requests
-            .decode_with_agents(message, agents)
+            .decode_with_features(message, agents, accounts)
             .and_then(|request| {
                 if let Request::EventsSubscribe(call) = &request
-                    && !agents
-                    && let Some(index) = call
-                        .args
-                        .topics
-                        .iter()
-                        .position(|topic| *topic == Topic::Roles)
+                    && let Some(index) = call.args.topics.iter().position(|topic| {
+                        (*topic == Topic::Roles && !agents)
+                            || (*topic == Topic::Accounts && !accounts)
+                    })
                 {
                     return Err(DecodeError::InvalidArgument {
                         id,
@@ -138,6 +146,7 @@ impl Service {
                 received_at,
             },
             args,
+            accounts,
             decoded,
         })
     }
@@ -230,6 +239,7 @@ impl Service {
         request: &Request,
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
+        let accounts = call.accounts;
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -315,7 +325,10 @@ impl Service {
                     return Err(not_found("project", project));
                 }
                 let mut snapshot = if call.args.snapshot == Some(true) {
-                    Some(snapshot(self, &call.args, store.as_deref()).map_err(|_| internal())?)
+                    Some(
+                        snapshot(self, &call.args, store.as_deref(), accounts)
+                            .map_err(|_| internal())?,
+                    )
                 } else {
                     None
                 };
@@ -371,7 +384,7 @@ impl Service {
                     .lock()
                     .expect("store poisoned");
                 object(OperationGetResult {
-                    operation: receipts::get(&*store, op_id)?,
+                    operation: receipts::get_visible(&*store, op_id, accounts)?,
                 })
             }
             Request::TerminalAttach(call) => {
@@ -404,6 +417,8 @@ impl Service {
             Request::RemotePair(call) => {
                 object(self.lan.pair_remote(self, connection, &call.args)?)
             }
+            Request::AccountDetect(_) => object(self.detect_accounts()?),
+            Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
@@ -519,6 +534,33 @@ fn dispatch_module(
     receipt: Option<&receipts::Receipt>,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     match request {
+        Request::AccountList(call) => service
+            .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
+            .map(object)
+            .map_err(|_| internal()),
+        Request::AccountRegister(call) => {
+            service.register_account(receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::AccountCreate(call) => {
+            service.create_account(receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::AccountUpdate(call) => service
+            .update_account(
+                &mut store.lock().expect("store poisoned"),
+                principal,
+                &call.args,
+            )
+            .map(object),
+        Request::AccountSetDefault(call) => service
+            .set_default_account(
+                &mut store.lock().expect("store poisoned"),
+                principal,
+                &call.args.account_id,
+            )
+            .map(object),
+        Request::AccountRemove(call) => {
+            service.remove_account(receipt.ok_or_else(internal)?, &call.args.account_id)
+        }
         Request::WorktreeList(call) => service.with_git_context(store, |context| {
             git_response(if matches!(principal.kind, PrincipalKind::Phone) {
                 git::read_worktrees(context, call.args.clone())

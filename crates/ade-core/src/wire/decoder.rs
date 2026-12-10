@@ -16,6 +16,7 @@ use super::{
 
 const SCHEMA_ROOT: &str = "https://ade.invalid/core-ipc/v1/";
 const SCHEMAS: &[&str] = &[
+    include_str!("../../../../contracts/core-ipc/accounts.schema.json"),
     include_str!("../../../../contracts/core-ipc/agents.schema.json"),
     include_str!("../../../../contracts/core-ipc/common.schema.json"),
     include_str!("../../../../contracts/core-ipc/envelope.schema.json"),
@@ -80,9 +81,15 @@ impl DecodeError {
 pub struct RequestDecoder {
     schemas: Schemas,
     base: SchemaIndex,
-    requests: HashMap<&'static str, (SchemaIndex, bool)>,
+    requests: HashMap<&'static str, (SchemaIndex, Option<Feature>)>,
     notification: SchemaIndex,
     report: SchemaIndex,
+}
+
+#[derive(Clone, Copy)]
+enum Feature {
+    Agents,
+    Accounts,
 }
 
 #[derive(Deserialize)]
@@ -134,7 +141,12 @@ impl RequestDecoder {
         let requests = REQUEST_SCHEMAS
             .iter()
             .map(|&(op, reference)| {
-                compile(reference).map(|index| (op, (index, reference.starts_with("agents."))))
+                let feature = match reference.split_once('.') {
+                    Some(("agents", _)) => Some(Feature::Agents),
+                    Some(("accounts", _)) => Some(Feature::Accounts),
+                    _ => None,
+                };
+                compile(reference).map(|index| (op, (index, feature)))
             })
             .collect::<Result<_, _>>()?;
         let base = compile("envelope.schema.json#/$defs/request_base")?;
@@ -154,12 +166,25 @@ impl RequestDecoder {
     }
 
     pub fn decode_with_agents(&self, message: Value, agents: bool) -> Result<Request, DecodeError> {
+        self.decode_with_features(message, agents, false)
+    }
+
+    pub fn decode_with_features(
+        &self,
+        message: Value,
+        agents: bool,
+        accounts: bool,
+    ) -> Result<Request, DecodeError> {
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
         }
         let RequestHeader { id, op } =
             RequestHeader::deserialize(&message).map_err(|_| DecodeError::BadFrame)?;
-        let Some(&(schema, _)) = self.requests.get(op).filter(|(_, gated)| agents || !gated) else {
+        let Some(&(schema, _)) = self.requests.get(op).filter(|(_, feature)| match feature {
+            Some(Feature::Agents) => agents,
+            Some(Feature::Accounts) => accounts,
+            None => true,
+        }) else {
             return Err(DecodeError::UnknownOp {
                 id,
                 op: op.to_owned(),

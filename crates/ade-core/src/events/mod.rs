@@ -47,6 +47,7 @@ struct Entry {
 }
 
 struct Subscription {
+    accounts: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -56,6 +57,10 @@ struct Subscription {
 impl Subscription {
     fn matches(&self, entry: &Entry) -> bool {
         self.topics.contains(&entry.topic)
+            && (self.accounts
+                || !matches!(&entry.data,
+                    SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::OPS.contains(&operation.op.as_str())
+                ))
             && (!matches!(entry.topic, Topic::Worktrees | Topic::Terminals)
                 || self.project.is_none()
                 || self.project == entry.project)
@@ -64,6 +69,7 @@ impl Subscription {
 
 #[derive(Default)]
 struct Outbox {
+    accounts: bool,
     notify: Arc<Notify>,
     abort_write: Arc<Notify>,
     next_stream: u32,
@@ -145,11 +151,17 @@ impl Hub {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn attach(&self) -> (ConnectionId, Arc<Notify>) {
+        self.attach_with_accounts(false)
+    }
+
+    pub(crate) fn attach_with_accounts(&self, accounts: bool) -> (ConnectionId, Arc<Notify>) {
         let mut state = self.lock();
         let id = state.next_connection;
         state.next_connection += 1;
         let outbox = state.connections.entry(id).or_default();
+        outbox.accounts = accounts;
         (id, outbox.notify.clone())
     }
 
@@ -331,6 +343,12 @@ impl Hub {
                 (Topic::Roles, Some(role.project_id.clone()))
             }
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
+            AccountAdded { .. }
+            | AccountUpdated { .. }
+            | AccountRemoved { .. }
+            | AccountProjectUpdated { .. }
+            | AccountMoveUpdated { .. }
+            | AccountMoveBlocked { .. } => (Topic::Accounts, None),
         };
         let mut state = self.lock();
         state.head += 1;
@@ -414,6 +432,7 @@ impl Hub {
         }
         outbox.next_sub = sub;
         let filter = Subscription {
+            accounts: outbox.accounts,
             topics: args.topics,
             project: args.project_id,
             written: start,

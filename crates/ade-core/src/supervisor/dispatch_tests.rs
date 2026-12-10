@@ -138,6 +138,7 @@ fn reload_and_snapshot_share_the_core_cursor() {
                     worktrees: None,
                     terminals: None,
                     operations: None,
+                    accounts: None,
                 })
             })
             .unwrap();

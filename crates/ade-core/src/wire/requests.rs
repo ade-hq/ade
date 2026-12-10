@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    agents, common::Uuid7, envelope::RequestTag, lan, projects, remote, session, telemetry,
-    terminals, worktrees,
+    accounts, agents, common::Uuid7, envelope::RequestTag, lan, projects, remote, session,
+    telemetry, terminals, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +42,14 @@ macro_rules! requests {
 }
 
 requests! {
+    AccountDetect(Call<EmptyArgs>) => "account.detect", "accounts", "detect_request";
+    AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";
+    AccountRegister(IdempotentCall<accounts::RegisterArgs>) => "account.register", "accounts", "register_request";
+    AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";
+    AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
+    AccountSetDefault(Call<accounts::AccountIdArgs>) => "account.set_default", "accounts", "set_default_request";
+    AccountRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.remove", "accounts", "remove_request";
+    AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";

@@ -134,6 +134,7 @@ pub(crate) struct Service {
     pub(crate) lan: crate::lan::Lan,
     pub(crate) remote: crate::remote::Remote,
     pub(crate) notifications: crate::notifications::Notifications,
+    pub(crate) accounts: crate::accounts::Registry,
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
@@ -211,6 +212,7 @@ impl Service {
             lan,
             remote,
             notifications,
+            accounts: crate::accounts::Registry::default(),
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
             hook_test_instance: std::sync::OnceLock::new(),
@@ -427,6 +429,7 @@ impl Service {
 struct Config {
     projects_root: CanonicalPath,
     stop_grace: Duration,
+    vendor_timeout: Duration,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -436,6 +439,7 @@ const CONFIG_KEYS: &[&str] = &[
     "config_version",
     "projects_root",
     "stop_grace_ms",
+    "vendor_command_timeout_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -547,6 +551,12 @@ impl Config {
         Ok(Self {
             projects_root,
             stop_grace: Duration::from_millis(number("stop_grace_ms", 3_000, 0, 10_000)? as u64),
+            vendor_timeout: Duration::from_millis(number(
+                "vendor_command_timeout_ms",
+                15_000,
+                1,
+                15_000,
+            )? as u64),
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
             remote,
@@ -642,6 +652,7 @@ pub(crate) fn run_service(
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
+    service.accounts.vendor_timeout = config.vendor_timeout;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {

@@ -211,6 +211,10 @@ pub(super) fn apply_changes(
 ) -> Result<(), StoreError> {
     for change in changes {
         match change {
+            Change::PutAccount(record) => super::accounts::put(connection, record)?,
+            Change::ClearAccountPreferences(id) => {
+                super::accounts::clear_preferences(connection, id)?
+            }
             Change::PutProject(record) => put_project(connection, record)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 connection.execute(

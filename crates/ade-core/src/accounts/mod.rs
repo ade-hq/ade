@@ -1,0 +1,825 @@
+//! Accounts registry and launch resolution (accounts.md sections 1–3).
+
+mod detection;
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+use ade_platform::{CanonicalPath, FileId, PlatformError};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{
+    ipc::{Fault, Receipt, error, internal, not_found, object, operation_view},
+    store::{
+        AccountRecord, Change, Completion, OperationLookup, OperationProgress, OperationTarget,
+        Store, StoreError,
+    },
+    supervisor::{Service, now, timestamp},
+    wire::{
+        JsonObject,
+        accounts::{
+            Account, AccountBinding, AccountClient, AccountHome, AccountOverage, AccountResult,
+            CreateArgs, DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Projection,
+            RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
+            ResolveResult, ResolvedBy, SetDefaultResult, SignInState, UpdateArgs,
+        },
+        common::{Error, ErrorCode, Principal},
+        events::SubscriptionData,
+        terminals::Survivors,
+    },
+};
+
+type Result<T> = std::result::Result<T, Error<ErrorCode>>;
+
+pub(crate) struct Registry {
+    pub(crate) vendor_timeout: Duration,
+    // The journal is instance-local, so remember the last observed state in the same scope.
+    observed: Mutex<HashMap<String, HomeState>>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            vendor_timeout: Duration::from_secs(15),
+            observed: Mutex::default(),
+        }
+    }
+}
+
+struct Home {
+    path: String,
+    canonical: CanonicalPath,
+    file_id: FileId,
+    location: HomeLocation,
+}
+
+impl Service {
+    pub(crate) fn detect_accounts(&self) -> Result<DetectResult> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let accounts = store
+            .lock()
+            .expect("store poisoned")
+            .accounts()
+            .map_err(store_error)?;
+        let env = self
+            .platform
+            .shells
+            .base_environment(false)
+            .map_err(|cause| platform_error(&cause, "account.detect"))?;
+        Ok(detection::detect(
+            &self.platform,
+            &env.env,
+            &accounts,
+            self.accounts.vendor_timeout,
+        ))
+    }
+
+    pub(crate) fn list_accounts(
+        &self,
+        store: &Store,
+        client: Option<AccountClient>,
+    ) -> std::result::Result<ListResult, StoreError> {
+        let accounts = store
+            .accounts()?
+            .into_iter()
+            .filter(|row| client.is_none_or(|client| row.account.client == client))
+            .map(|row| self.account_view(row))
+            .collect();
+        Ok(ListResult { accounts })
+    }
+
+    /// The selection used by both account.resolve and the agent launch path.
+    pub(crate) fn resolve_account(&self, args: &ResolveArgs) -> Result<ResolveResult> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let account = {
+            let store = store.lock().expect("store poisoned");
+            let (id, resolved_by) = select(&store, args)?;
+            let row = get(&store, &id)?;
+            if row.account.client != args.client {
+                return Err(invalid("/args/account_id", "client_mismatch"));
+            }
+            let account = self.account_view(row);
+            let reason = match (account.home.state, account.sign_in.state) {
+                (HomeState::Missing | HomeState::NotADirectory, _) => Some("home_missing"),
+                (_, SignInState::SignedOut) => Some("signed_out"),
+                (_, SignInState::Expired) => Some("expired"),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                return Err(unusable(&id, reason));
+            }
+            ResolveResult {
+                binding: AccountBinding {
+                    client: args.client,
+                    account_id: id,
+                    resolved_by,
+                },
+                account,
+            }
+        };
+        let env = self
+            .platform
+            .shells
+            .base_environment(false)
+            .map_err(|cause| platform_error(&cause, "account.resolve"))?;
+        if detection::program(&self.platform, args.client, &env.env).is_none() {
+            return Err(unusable(&account.account.id, "client_not_installed"));
+        }
+        Ok(account)
+    }
+
+    pub(crate) fn register_account(
+        &self,
+        receipt: &Receipt,
+        args: &RegisterArgs,
+    ) -> Result<JsonObject> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        if let Some(result) = receipt.check(&*store)? {
+            return Ok(result);
+        }
+
+        let home = self.inspect_home(&args.path, args.client, "account.register")?;
+        let live = store.accounts().map_err(store_error)?;
+        if let Some(row) = live.iter().find(|row| row.canonical == home.canonical) {
+            if row.account.client == args.client {
+                return Err(error(
+                    ErrorCode::AlreadyExists,
+                    "This client home is already registered",
+                    false,
+                    json!({"kind": "account", "id": row.account.id}),
+                ));
+            }
+            return Err(error(
+                ErrorCode::HomeTaken,
+                "Another client has this home",
+                false,
+                json!({"account_id": row.account.id}),
+            ));
+        }
+        if args.client == AccountClient::Antigravity {
+            if let Some(row) = client_default(&live, args.client)
+                .or_else(|| live.iter().find(|row| row.account.client == args.client))
+            {
+                return Err(error(
+                    ErrorCode::SingleAccountClient,
+                    "Antigravity supports one account",
+                    false,
+                    json!({"account_id": row.account.id}),
+                ));
+            }
+            if home.location != HomeLocation::ClientDefault {
+                return Err(invalid("/args/path", "home_fixed"));
+            }
+        }
+
+        let old = store
+            .removed_account(args.client, &home.canonical)
+            .map_err(store_error)?;
+        let origin = old
+            .as_ref()
+            .map_or(HomeOrigin::Adopted, |row| row.account.home.origin);
+        let projection = args.projection.unwrap_or(Projection::None);
+        let confirm = args.confirm_sole_writer == Some(true);
+        if origin == HomeOrigin::Adopted && projection == Projection::Ade && !confirm {
+            return Err(needs_confirm(json!({"path": args.path})));
+        }
+
+        let count = store.account_count(args.client).map_err(store_error)?;
+        let at = now();
+        let mut row = new_account(
+            args.client,
+            args.label
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", args.client.program(), count + 1)),
+            args.kind,
+            home,
+            at,
+        );
+        row.account.home.origin = origin;
+        row.account.projection = projection;
+        row.sole_writer_confirmed_at =
+            (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
+        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.account.is_default = count == 0 || args.make_default == Some(true);
+        let outcome = if let Some(old) = old {
+            row.account.id = old.account.id;
+            row.created_at = old.created_at;
+            row.account.created_at = old.account.created_at;
+            row.account.limits = old.account.limits;
+            RegisterOutcome::Restored
+        } else {
+            RegisterOutcome::Registered
+        };
+        let previous = clear_previous(&live, &row, at);
+        let progress = progress();
+        if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            return Ok(result);
+        }
+        let result = object(RegisterResult {
+            account: row.account.clone(),
+            outcome,
+        });
+        self.finish_account_write(
+            &mut store,
+            receipt,
+            &progress,
+            &result,
+            &save_changes(&row, previous.as_ref()),
+        )?;
+        self.added(&row, previous);
+        drop(store);
+        self.account_registered(row.account);
+        Ok(result)
+    }
+
+    pub(crate) fn create_account(
+        &self,
+        receipt: &Receipt,
+        args: &CreateArgs,
+    ) -> Result<JsonObject> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        if let Some(result) = receipt.check(&*store)? {
+            return Ok(result);
+        }
+        if args.client == AccountClient::Antigravity {
+            return Err(invalid("/args/client", "home_fixed"));
+        }
+        let live = store.accounts().map_err(store_error)?;
+        let count = store.account_count(args.client).map_err(store_error)?;
+        let progress = progress();
+        if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            return Ok(result);
+        }
+        let id = Uuid::now_v7().to_string();
+        let root = self.accounts_dir();
+        let parent = root.join(args.client.storage_name());
+        let path = parent.join(&id);
+        let at = now();
+        let home = (|| {
+            for directory in [&root, &parent, &path] {
+                self.platform
+                    .paths
+                    .ensure_private_dir(directory)
+                    .map_err(|cause| path_error(cause, directory, "account.create"))?;
+            }
+            self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
+        })();
+        let home = match home {
+            Ok(home) => home,
+            Err(cause) => {
+                return Err(self.fail_account_write(&mut store, receipt, &progress, cause));
+            }
+        };
+        let mut row = new_account(args.client, args.label.clone(), args.kind, home, at);
+        row.account.id = id;
+        row.account.home.origin = HomeOrigin::Created;
+        row.account.projection = Projection::Ade;
+        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.account.is_default = count == 0 || args.make_default == Some(true);
+        let previous = clear_previous(&live, &row, at);
+        let result = object(AccountResult {
+            account: row.account.clone(),
+        });
+        self.finish_account_write(
+            &mut store,
+            receipt,
+            &progress,
+            &result,
+            &save_changes(&row, previous.as_ref()),
+        )?;
+        self.added(&row, previous);
+        drop(store);
+        self.account_registered(row.account);
+        Ok(result)
+    }
+
+    pub(crate) fn update_account(
+        &self,
+        store: &mut Store,
+        principal: &Principal,
+        args: &UpdateArgs,
+    ) -> Result<AccountResult> {
+        let mut row = get(store, &args.account_id)?;
+        let at = now();
+        let mut confirmation = row.sole_writer_confirmed_at;
+        if let Some(projection) = args.projection
+            && row.account.home.origin == HomeOrigin::Adopted
+        {
+            if projection == Projection::Ade && args.confirm_sole_writer != Some(true) {
+                return Err(needs_confirm(json!({"account_id": args.account_id})));
+            }
+            confirmation = if projection == Projection::Ade {
+                confirmation.or(Some(at))
+            } else {
+                None
+            };
+        }
+        let original = row.account.clone();
+        if let Some(label) = &args.label {
+            row.account.label.clone_from(label);
+        }
+        if let Some(kind) = args.kind {
+            row.account.kind = kind;
+        }
+        if let Some(overage) = args.overage {
+            row.account.overage = overage;
+        }
+        if let Some(projection) = args.projection {
+            row.account.projection = projection;
+        }
+        if row.account != original || row.sole_writer_confirmed_at != confirmation {
+            row.sole_writer_confirmed_at = confirmation;
+            row.touch(at);
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            store
+                .change_accounts(&[Change::PutAccount(&row)])
+                .map_err(store_error)?;
+            let account = self.publish_account(row, false);
+            return Ok(AccountResult { account });
+        }
+        Ok(AccountResult {
+            account: self.account_view(row),
+        })
+    }
+
+    pub(crate) fn set_default_account(
+        &self,
+        store: &mut Store,
+        principal: &Principal,
+        id: &str,
+    ) -> Result<SetDefaultResult> {
+        let mut row = get(store, id)?;
+        if row.account.is_default {
+            return Ok(SetDefaultResult {
+                account: self.account_view(row),
+                previous_default_id: None,
+            });
+        }
+        let at = now();
+        row.account.is_default = true;
+        row.touch(at);
+        let previous = clear_previous(&store.accounts().map_err(store_error)?, &row, at);
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        store
+            .change_accounts(&save_changes(&row, previous.as_ref()))
+            .map_err(store_error)?;
+        let previous_default_id = previous.map(|row| self.publish_account(row, false).id);
+        let account = self.publish_account(row, false);
+        Ok(SetDefaultResult {
+            account,
+            previous_default_id,
+        })
+    }
+
+    pub(crate) fn remove_account(&self, receipt: &Receipt, id: &str) -> Result<JsonObject> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        if let Some(result) = receipt.check(&*store)? {
+            return Ok(result);
+        }
+        let mut row = get(&store, id)?;
+        let terminals = store.account_live_terminals(id).map_err(store_error)?;
+        if !terminals.is_empty() {
+            return Err(error(
+                ErrorCode::Conflict,
+                "A terminal still uses this account",
+                false,
+                json!({"state": "in_use", "terminal_ids": terminals}),
+            ));
+        }
+        let projects = store.account_affected_projects(id).map_err(store_error)?;
+        let at = now();
+        row.account.is_default = false;
+        row.removed_at = Some(at);
+        row.touch(at);
+        let progress = progress();
+        let mut receipt = Receipt {
+            request: receipt.request.clone(),
+        };
+        receipt.request.target = Some(OperationTarget {
+            kind: "account".into(),
+            id: id.into(),
+        });
+        if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+            return Ok(result);
+        }
+        let result = object(RemoveResult {
+            account_id: id.into(),
+        });
+        self.finish_account_write(
+            &mut store,
+            &receipt,
+            &progress,
+            &result,
+            &[
+                Change::PutAccount(&row),
+                Change::ClearAccountPreferences(id),
+            ],
+        )?;
+        self.accounts
+            .observed
+            .lock()
+            .expect("account states poisoned")
+            .remove(id);
+        self.hub.publish(
+            SubscriptionData::AccountRemoved {
+                account_id: id.into(),
+            },
+            None,
+        );
+        for settings in projects {
+            self.hub
+                .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
+        }
+        Ok(result)
+    }
+
+    fn accounts_dir(&self) -> PathBuf {
+        self.platform.paths.dirs().data.join("accounts")
+    }
+
+    fn inspect_home(&self, display: &str, client: AccountClient, op: &str) -> Result<Home> {
+        let paths = &self.platform.paths;
+        let path = Path::new(display);
+        let canonical = paths
+            .canonicalize(path)
+            .map_err(|cause| path_error(cause, path, op))?;
+        let resolved = canonical.as_path();
+        let metadata = fs::metadata(resolved).map_err(|source| {
+            path_error(
+                PlatformError::Io {
+                    op: "inspect account home",
+                    source,
+                },
+                path,
+                op,
+            )
+        })?;
+        if !metadata.is_dir() {
+            return Err(error(
+                ErrorCode::HomeNotADirectory,
+                "The account home is not a directory",
+                false,
+                json!({"path": display}),
+            ));
+        }
+        let file_id = paths
+            .file_id(resolved)
+            .map_err(|cause| path_error(cause, path, op))?;
+        let default = paths.canonicalize(&client.default_home(paths.home())).ok();
+        let root = paths.canonicalize(&self.accounts_dir()).ok();
+        let location = if default.as_ref() == Some(&canonical) {
+            HomeLocation::ClientDefault
+        } else if root.is_some_and(|root| root != canonical && paths.is_within(&root, &canonical)) {
+            HomeLocation::Ade
+        } else {
+            HomeLocation::Elsewhere
+        };
+        Ok(Home {
+            path: display.into(),
+            canonical,
+            file_id,
+            location,
+        })
+    }
+
+    fn account_view(&self, row: AccountRecord) -> Account {
+        let mut account = row.account;
+        account.home.state = home_state(row.canonical.as_path());
+        let mut observed = self
+            .accounts
+            .observed
+            .lock()
+            .expect("account states poisoned");
+        let previous = observed.insert(account.id.clone(), account.home.state);
+        if previous.unwrap_or(HomeState::Ok) != account.home.state {
+            self.hub.publish(
+                SubscriptionData::AccountUpdated {
+                    account: account.clone(),
+                },
+                None,
+            );
+        }
+        account
+    }
+
+    fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
+        let mut account = row.account;
+        account.home.state = home_state(row.canonical.as_path());
+        self.accounts
+            .observed
+            .lock()
+            .expect("account states poisoned")
+            .insert(account.id.clone(), account.home.state);
+        let event = if added {
+            SubscriptionData::AccountAdded {
+                account: account.clone(),
+            }
+        } else {
+            SubscriptionData::AccountUpdated {
+                account: account.clone(),
+            }
+        };
+        self.hub.publish(event, None);
+        account
+    }
+
+    fn added(&self, row: &AccountRecord, previous: Option<AccountRecord>) {
+        if let Some(previous) = previous {
+            self.publish_account(previous, false);
+        }
+        self.publish_account(row.clone(), true);
+    }
+
+    // S10-b and the later client cards add their status checks here, outside
+    // the store lock, and publish the committed sign-in change separately.
+    fn account_registered(&self, _account: Account) {}
+
+    fn finish_account_write(
+        &self,
+        store: &mut Store,
+        receipt: &Receipt,
+        progress: &OperationProgress,
+        result: &JsonObject,
+        changes: &[Change<'_>],
+    ) -> Result<()> {
+        let completion = Completion::Succeeded(result.clone());
+        if let Err(cause) = store.update_operation(
+            receipt.request.op_id,
+            progress,
+            Some(&completion),
+            now(),
+            changes,
+        ) {
+            return Err(self.fail_account_write(store, receipt, progress, store_error(cause)));
+        }
+        self.publish_account_receipt(store, receipt);
+        Ok(())
+    }
+
+    fn fail_account_write(
+        &self,
+        store: &mut Store,
+        receipt: &Receipt,
+        progress: &OperationProgress,
+        mut failure: Error<ErrorCode>,
+    ) -> Error<ErrorCode> {
+        failure.admitted = true;
+        let wire = Error {
+            code: serde_json::to_value(failure.code)
+                .expect("error code serializes")
+                .as_str()
+                .expect("error code is a string")
+                .into(),
+            message: failure.message.clone(),
+            retryable: failure.retryable,
+            admitted: true,
+            details: failure.details.clone(),
+        };
+        if store
+            .update_operation(
+                receipt.request.op_id,
+                progress,
+                Some(&Completion::Failed(wire)),
+                now(),
+                &[],
+            )
+            .is_ok()
+        {
+            self.publish_account_receipt(store, receipt);
+        }
+        failure
+    }
+
+    fn publish_account_receipt(&self, store: &Store, receipt: &Receipt) {
+        if let Ok(OperationLookup::Found(row)) = store.operation(receipt.request.op_id, now())
+            && let Some(operation) = operation_view(*row)
+        {
+            self.hub
+                .publish(SubscriptionData::OperationUpdated { operation }, None);
+        }
+    }
+}
+
+fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
+    if let Some(id) = &args.account_id {
+        return Ok((id.clone(), ResolvedBy::Explicit));
+    }
+    if let Some(role) = &args.role_id
+        && let Some(id) = store.role_account(role, args.client).map_err(store_error)?
+    {
+        return Ok((id, ResolvedBy::Role));
+    }
+    if let Some(project) = &args.project_id {
+        if !store
+            .project(project)
+            .map_err(store_error)?
+            .is_some_and(|row| row.removed_at.is_none())
+        {
+            return Err(not_found("project", project));
+        }
+        if let Some(id) = store
+            .preferred_project_account(project, args.client)
+            .map_err(store_error)?
+        {
+            return Ok((id, ResolvedBy::Project));
+        }
+    }
+    let live = store.accounts().map_err(store_error)?;
+    client_default(&live, args.client)
+        .map(|row| (row.account.id.clone(), ResolvedBy::ClientDefault))
+        .ok_or_else(|| {
+            error(
+                ErrorCode::NoAccount,
+                "No account was selected for this client",
+                false,
+                json!({"client": args.client}),
+            )
+        })
+}
+
+fn new_account(
+    client: AccountClient,
+    label: String,
+    kind: crate::wire::accounts::AccountKind,
+    home: Home,
+    at: i64,
+) -> AccountRecord {
+    AccountRecord {
+        account: Account {
+            id: Uuid::now_v7().to_string(),
+            client,
+            label,
+            kind,
+            overage: AccountOverage::Unknown,
+            home: AccountHome {
+                path: home.path,
+                canonical_path: Some(home.canonical.as_str().into()),
+                location: home.location,
+                origin: HomeOrigin::Adopted,
+                state: HomeState::Ok,
+            },
+            is_default: false,
+            sign_in: Default::default(),
+            limits: None,
+            projection: Projection::None,
+            created_at: timestamp(at),
+            updated_at: timestamp(at),
+        },
+        canonical: home.canonical,
+        file_id: home.file_id,
+        sole_writer_confirmed_at: None,
+        created_at: at,
+        updated_at: at,
+        removed_at: None,
+    }
+}
+
+fn client_default(rows: &[AccountRecord], client: AccountClient) -> Option<&AccountRecord> {
+    rows.iter()
+        .find(|row| row.account.client == client && row.account.is_default)
+}
+
+fn clear_previous(rows: &[AccountRecord], row: &AccountRecord, at: i64) -> Option<AccountRecord> {
+    if !row.account.is_default {
+        return None;
+    }
+    let mut previous = client_default(rows, row.account.client)?.clone();
+    previous.account.is_default = false;
+    previous.touch(at);
+    Some(previous)
+}
+
+fn save_changes<'a>(
+    row: &'a AccountRecord,
+    previous: Option<&'a AccountRecord>,
+) -> Vec<Change<'a>> {
+    previous
+        .into_iter()
+        .chain([row])
+        .map(Change::PutAccount)
+        .collect()
+}
+
+fn get(store: &Store, id: &str) -> Result<AccountRecord> {
+    store
+        .account(id)
+        .map_err(store_error)?
+        .ok_or_else(|| not_found("account", id))
+}
+
+fn home_state(path: &Path) -> HomeState {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => HomeState::Ok,
+        Ok(_) => HomeState::NotADirectory,
+        Err(_) => HomeState::Missing,
+    }
+}
+
+fn progress() -> OperationProgress {
+    OperationProgress {
+        phase: None,
+        plan: None,
+        trees: Vec::new(),
+        unit_kind: None,
+        survivors: Survivors::None,
+    }
+}
+
+fn store_error(_: StoreError) -> Error<ErrorCode> {
+    internal()
+}
+
+fn unusable(id: &str, reason: &str) -> Error<ErrorCode> {
+    error(
+        ErrorCode::AccountUnusable,
+        "The selected account cannot start",
+        false,
+        json!({"account_id": id, "reason": reason}),
+    )
+}
+
+fn needs_confirm(details: serde_json::Value) -> Error<ErrorCode> {
+    error(
+        ErrorCode::ProjectionNeedsConfirm,
+        "Confirm that ADE will be the home's sole writer",
+        false,
+        details,
+    )
+}
+
+fn invalid(pointer: &str, reason: &str) -> Error<ErrorCode> {
+    error(
+        ErrorCode::InvalidArgument,
+        "Invalid account argument",
+        false,
+        json!({"pointer": pointer, "reason": reason}),
+    )
+}
+
+fn platform_error(cause: &PlatformError, op: &str) -> Error<ErrorCode> {
+    match cause {
+        PlatformError::Unsupported { what } => error(
+            ErrorCode::Unsupported,
+            "This account operation is unsupported on this platform",
+            false,
+            json!({"what": what}),
+        ),
+        _ => error(
+            ErrorCode::OsError,
+            "The platform could not complete the account operation",
+            false,
+            json!({"op": op, "platform_code": cause.code()}),
+        ),
+    }
+}
+
+fn path_error(cause: PlatformError, path: &Path, op: &str) -> Error<ErrorCode> {
+    let missing = || {
+        error(
+            ErrorCode::PathNotFound,
+            "The account home does not exist",
+            false,
+            json!({"path": path.to_string_lossy()}),
+        )
+    };
+    match cause {
+        PlatformError::NotFound { .. } => missing(),
+        PlatformError::Io { ref source, .. } if source.kind() == ErrorKind::NotFound => missing(),
+        PlatformError::UnsupportedPath { reason } => reason.wire_reason().map_or_else(
+            || invalid("/args/path", "not_absolute"),
+            |reason| {
+                error(
+                    ErrorCode::PathUnsupported,
+                    "This path is unsupported",
+                    false,
+                    json!({"reason": reason}),
+                )
+            },
+        ),
+        PlatformError::PathTooLong { len, max } => error(
+            ErrorCode::PathTooLong,
+            "The account path is too long",
+            false,
+            json!({"len": len, "max": max}),
+        ),
+        _ => platform_error(&cause, op),
+    }
+}

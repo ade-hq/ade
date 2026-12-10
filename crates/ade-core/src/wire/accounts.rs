@@ -1,0 +1,370 @@
+//! Protocol types for the optional accounts feature.
+
+use serde::{Deserialize, Serialize};
+
+use super::common::{Error, Timestamp, Uuid7};
+
+pub use super::agents::AccountClient;
+pub const FEATURE: &str = "accounts";
+pub(crate) const OPS: &[&str] = &[
+    "account.detect",
+    "account.list",
+    "account.register",
+    "account.create",
+    "account.update",
+    "account.set_default",
+    "account.remove",
+    "account.resolve",
+];
+
+wire_enum!(AccountKind {
+    Subscription,
+    ApiKey,
+    Prepaid
+});
+wire_enum!(AccountOverage {
+    None,
+    Possible,
+    Unknown
+});
+wire_enum!(HomeLocation {
+    ClientDefault,
+    Ade,
+    Elsewhere
+});
+wire_enum!(HomeOrigin { Adopted, Created });
+wire_enum!(HomeState {
+    Ok,
+    Missing,
+    NotADirectory
+});
+wire_enum!(Projection {
+    Ade,
+    External,
+    None
+});
+wire_enum!(SignInState {
+    SignedIn,
+    SignedOut,
+    Expired,
+    Configured,
+    Unknown
+});
+wire_enum!(SignInSource {
+    VendorStatus,
+    CredentialPresent,
+    Session,
+    None
+});
+wire_enum!(LimitSource {
+    ClaudeStatusline,
+    ClaudeUsageCommand,
+    CodexAppServer,
+    AgyUsage,
+    QwenQuotaError
+});
+wire_enum!(LimitVerdict {
+    Room,
+    Full,
+    Unknown
+});
+wire_enum!(FoundBy {
+    ClientDefault,
+    Environment
+});
+wire_enum!(GeneratorName { Rulesync, Unknown });
+wire_enum!(ResolvedBy {
+    Explicit,
+    Role,
+    Project,
+    ClientDefault
+});
+wire_enum!(RegisterOutcome {
+    Registered,
+    Restored
+});
+wire_enum!(SpendPeriod { Day, Week, Month });
+wire_enum!(MoveSignal {
+    ClaudeStopFailureRateLimit,
+    ClaudeUsageLimitLine,
+    CodexUsageLimitExceeded,
+    CodexUsageLimitLine,
+    QwenQuotaExhausted
+});
+wire_enum!(MoveTrigger {
+    Manual,
+    LimitPrompt
+});
+wire_enum!(MoveState {
+    WaitingTurnEnd,
+    Stopping,
+    Preparing,
+    Starting,
+    Verifying,
+    RollingBack,
+    Done,
+    Failed
+});
+wire_enum!(MoveOutcome {
+    Moved,
+    RolledBack,
+    OldLost
+});
+wire_enum!(MoveLoss {
+    PendingContinuation,
+    PromptInput
+});
+wire_enum!(MoveSkipReason {
+    Home,
+    SignedOut,
+    LeftOnLimit,
+    ReadingFull,
+    ReadingUnknown,
+    Metered
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: Uuid7,
+    pub client: AccountClient,
+    pub label: String,
+    pub kind: AccountKind,
+    pub overage: AccountOverage,
+    pub home: AccountHome,
+    pub is_default: bool,
+    pub sign_in: AccountSignIn,
+    pub limits: Option<AccountLimitReading>,
+    pub projection: Projection,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Account {
+    pub fn is_metered(&self) -> bool {
+        self.kind != AccountKind::Subscription || self.overage != AccountOverage::None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountHome {
+    pub path: String,
+    pub canonical_path: Option<String>,
+    pub location: HomeLocation,
+    pub origin: HomeOrigin,
+    pub state: HomeState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSignIn {
+    pub state: SignInState,
+    pub source: SignInSource,
+    pub method: Option<String>,
+    pub identity: Option<String>,
+    pub plan: Option<String>,
+    pub expires_at: Option<Timestamp>,
+    pub checked_at: Option<Timestamp>,
+}
+
+impl Default for AccountSignIn {
+    fn default() -> Self {
+        Self {
+            state: SignInState::Unknown,
+            source: SignInSource::None,
+            method: None,
+            identity: None,
+            plan: None,
+            expires_at: None,
+            checked_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLimitReading {
+    pub source: LimitSource,
+    pub read_at: Timestamp,
+    pub verdict: LimitVerdict,
+    pub windows: Vec<AccountLimitWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLimitWindow {
+    pub name: String,
+    pub used_percent: Option<serde_json::Number>,
+    pub resets_at: Option<Timestamp>,
+    pub window_minutes: Option<u64>,
+    pub reached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountClientInfo {
+    pub client: AccountClient,
+    pub installed: bool,
+    pub program: Option<String>,
+    pub version: Option<String>,
+    pub home_variable: Option<String>,
+    pub default_home: String,
+    pub multi_account: bool,
+    pub checked_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountHomeCandidate {
+    pub client: AccountClient,
+    pub path: String,
+    pub found_by: FoundBy,
+    pub exists: bool,
+    pub account_id: Option<Uuid7>,
+    pub generator: Option<AccountGenerator>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountGenerator {
+    pub name: GeneratorName,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountBinding {
+    pub client: AccountClient,
+    pub account_id: Uuid7,
+    pub resolved_by: ResolvedBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSpendCap {
+    pub amount_minor: u64,
+    pub currency: String,
+    pub period: SpendPeriod,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProjectEntry {
+    pub account_id: Uuid7,
+    pub spend_cap: Option<AccountSpendCap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProjectSettings {
+    pub project_id: Uuid7,
+    pub auto_move: bool,
+    pub allowed: Vec<AccountProjectEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountMoveEvidence {
+    pub signal: MoveSignal,
+    pub detail: String,
+    pub reading: Option<AccountLimitReading>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountMove {
+    pub move_id: Uuid7,
+    pub terminal_id: Uuid7,
+    pub role_id: Option<Uuid7>,
+    pub client: AccountClient,
+    pub from_account_id: Uuid7,
+    pub to_account_id: Uuid7,
+    pub trigger: MoveTrigger,
+    pub evidence: Option<AccountMoveEvidence>,
+    pub vendor_session_id: String,
+    pub state: MoveState,
+    pub outcome: Option<MoveOutcome>,
+    pub lost: Vec<MoveLoss>,
+    pub failure: Option<Error>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountMoveSkip {
+    pub account_id: Uuid7,
+    pub reason: MoveSkipReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountMoveBlocked {
+    pub block_id: Uuid7,
+    pub terminal_id: Uuid7,
+    pub role_id: Option<Uuid7>,
+    pub client: AccountClient,
+    pub from_account_id: Uuid7,
+    pub evidence: AccountMoveEvidence,
+    pub skipped: Vec<AccountMoveSkip>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectResult {
+    pub clients: Vec<AccountClientInfo>,
+    pub candidates: Vec<AccountHomeCandidate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListResult {
+    pub accounts: Vec<Account>,
+}
+
+macro_rules! args {
+    ($name:ident { $($required:ident: $ty:ty),+ $(,)? } optional { $($optional:ident: $opt:ty),* $(,)? }) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            $(pub $required: $ty,)+
+            $(#[serde(skip_serializing_if = "Option::is_none")]
+            pub $optional: Option<$opt>,)*
+        }
+    };
+}
+
+args!(RegisterArgs { client: AccountClient, path: String, kind: AccountKind } optional {
+    label: String, overage: AccountOverage, projection: Projection, confirm_sole_writer: bool,
+    make_default: bool,
+});
+args!(CreateArgs { client: AccountClient, label: String, kind: AccountKind } optional {
+    overage: AccountOverage, make_default: bool,
+});
+args!(UpdateArgs { account_id: Uuid7 } optional {
+    label: String, kind: AccountKind, overage: AccountOverage, projection: Projection,
+    confirm_sole_writer: bool,
+});
+args!(AccountIdArgs { account_id: Uuid7 } optional {});
+args!(ResolveArgs { client: AccountClient } optional {
+    account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterResult {
+    pub account: Account,
+    pub outcome: RegisterOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountResult {
+    pub account: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetDefaultResult {
+    pub account: Account,
+    pub previous_default_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveResult {
+    pub account_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveResult {
+    pub binding: AccountBinding,
+    pub account: Account,
+}

@@ -189,6 +189,8 @@ pub struct SubscriptionSnapshot {
     pub terminals: Option<Vec<Terminal>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operations: Option<Vec<Operation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<super::accounts::Account>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

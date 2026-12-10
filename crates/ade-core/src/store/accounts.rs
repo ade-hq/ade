@@ -1,0 +1,229 @@
+use ade_platform::{CanonicalPath, FileId};
+use rusqlite::{Connection, Row, params};
+
+use super::{
+    Change, Millis, Store, StoreError,
+    entities::{
+        apply_changes, enum_text, from_json, from_text, optional_json, read_many, read_one, to_json,
+    },
+};
+use crate::{
+    supervisor::timestamp,
+    wire::accounts::{
+        Account, AccountClient, AccountHome, AccountProjectEntry, AccountProjectSettings, HomeState,
+    },
+};
+
+#[derive(Debug, Clone)]
+pub struct AccountRecord {
+    pub account: Account,
+    pub canonical: CanonicalPath,
+    pub file_id: FileId,
+    pub sole_writer_confirmed_at: Option<Millis>,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub removed_at: Option<Millis>,
+}
+
+impl AccountRecord {
+    pub(crate) fn touch(&mut self, at: Millis) {
+        self.updated_at = self.updated_at.max(at);
+        self.account.updated_at = timestamp(self.updated_at);
+    }
+}
+
+const ACCOUNTS: &str =
+    "SELECT a.*, r.reading FROM accounts a LEFT JOIN account_readings r ON a.id = r.account_id";
+
+impl Store {
+    pub(crate) fn accounts(&self) -> Result<Vec<AccountRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            &format!("{ACCOUNTS} WHERE a.removed_at IS NULL ORDER BY a.created_at, a.id"),
+            [],
+            account,
+        )
+    }
+
+    pub(crate) fn account(&self, id: &str) -> Result<Option<AccountRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!("{ACCOUNTS} WHERE a.id = ?1 AND a.removed_at IS NULL"),
+            [id],
+            account,
+        )
+    }
+
+    pub(crate) fn removed_account(
+        &self,
+        client: AccountClient,
+        home: &CanonicalPath,
+    ) -> Result<Option<AccountRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!(
+                "{ACCOUNTS} WHERE a.client = ?1 AND a.home_canonical = ?2
+                     AND a.removed_at IS NOT NULL ORDER BY a.removed_at DESC, a.id DESC LIMIT 1"
+            ),
+            params![enum_text(client)?, home.as_str()],
+            account,
+        )
+    }
+
+    pub(crate) fn account_count(&self, client: AccountClient) -> Result<i64, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM accounts WHERE client = ?1",
+            [enum_text(client)?],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn role_account(
+        &self,
+        role: &str,
+        client: AccountClient,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT b.account_id FROM role_accounts b JOIN roles r ON r.id = b.role_id
+             WHERE b.role_id = ?1 AND b.client = ?2 AND r.removed_at IS NULL",
+            params![role, enum_text(client)?],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn preferred_project_account(
+        &self,
+        project: &str,
+        client: AccountClient,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT p.account_id FROM project_accounts p JOIN accounts a ON a.id = p.account_id
+             WHERE p.project_id = ?1 AND a.client = ?2
+             ORDER BY p.position, p.account_id LIMIT 1",
+            params![project, enum_text(client)?],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn account_live_terminals(&self, id: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.id FROM terminals t JOIN terminal_accounts b ON t.id = b.terminal_id
+             WHERE b.account_id = ?1 AND t.state IN ('starting', 'running')
+             ORDER BY t.id",
+            [id],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn account_affected_projects(
+        &self,
+        id: &str,
+    ) -> Result<Vec<AccountProjectSettings>, StoreError> {
+        let projects: Vec<(String, bool)> = read_many(
+            &self.connection,
+            "SELECT p.project_id, coalesce(s.auto_move, 0)
+             FROM project_accounts p LEFT JOIN project_account_settings s USING (project_id)
+             WHERE p.account_id = ?1 ORDER BY p.project_id",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        projects
+            .into_iter()
+            .map(|(project_id, auto_move)| {
+                let allowed = read_many(
+                    &self.connection,
+                    "SELECT account_id, spend_cap FROM project_accounts
+                     WHERE project_id = ?1 AND account_id <> ?2 ORDER BY position, account_id",
+                    params![project_id, id],
+                    |row| {
+                        Ok(AccountProjectEntry {
+                            account_id: row.get("account_id")?,
+                            spend_cap: optional_json(row, "spend_cap")?,
+                        })
+                    },
+                )?;
+                Ok(AccountProjectSettings {
+                    project_id,
+                    auto_move,
+                    allowed,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn change_accounts(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        apply_changes(&tx, changes)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
+    let canonical: CanonicalPath = from_text(row, "home_canonical")?;
+    let created_at = row.get("created_at")?;
+    let updated_at = row.get("updated_at")?;
+    Ok(AccountRecord {
+        account: Account {
+            id: row.get("id")?,
+            client: from_text(row, "client")?,
+            label: row.get("label")?,
+            kind: from_text(row, "kind")?,
+            overage: from_text(row, "overage")?,
+            home: AccountHome {
+                path: row.get("home_path")?,
+                canonical_path: Some(canonical.as_str().into()),
+                location: from_text(row, "home_location")?,
+                origin: from_text(row, "home_origin")?,
+                state: HomeState::Ok,
+            },
+            is_default: row.get("is_default")?,
+            sign_in: from_json(row, "sign_in")?,
+            limits: optional_json(row, "reading")?,
+            projection: from_text(row, "projection")?,
+            created_at: timestamp(created_at),
+            updated_at: timestamp(updated_at),
+        },
+        canonical,
+        file_id: from_text(row, "home_file_id")?,
+        sole_writer_confirmed_at: row.get("sole_writer_confirmed_at")?,
+        created_at,
+        updated_at,
+        removed_at: row.get("removed_at")?,
+    })
+}
+
+pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
+    let account = &row.account;
+    connection.execute(
+        "INSERT INTO accounts
+         (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
+          home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
+          sign_in, created_at, updated_at, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         ON CONFLICT(id) DO UPDATE SET
+          label = excluded.label, kind = excluded.kind, overage = excluded.overage,
+          home_path = excluded.home_path, home_canonical = excluded.home_canonical,
+          home_file_id = excluded.home_file_id, home_location = excluded.home_location,
+          home_origin = excluded.home_origin, is_default = excluded.is_default,
+          projection = excluded.projection, sole_writer_confirmed_at = excluded.sole_writer_confirmed_at,
+          sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at",
+        params![
+            account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
+            enum_text(account.overage)?, account.home.path, row.canonical.as_str(),
+            row.file_id.as_str(), enum_text(account.home.location)?, enum_text(account.home.origin)?,
+            account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
+            to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn clear_preferences(connection: &Connection, id: &str) -> Result<(), StoreError> {
+    connection.execute("DELETE FROM project_accounts WHERE account_id = ?1", [id])?;
+    connection.execute("DELETE FROM role_accounts WHERE account_id = ?1", [id])?;
+    Ok(())
+}

@@ -68,6 +68,8 @@ pub struct Terminal {
     pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<super::agents::AdapterBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<super::accounts::AccountBinding>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,12 +10,14 @@ use ade_platform::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod accounts;
 mod arguments;
 mod database;
 mod entities;
 mod operations;
 mod restoration;
 
+pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub use restoration::restore;
 
@@ -315,6 +317,8 @@ pub enum Admission {
 /// (§2.8, §4.3, §4.4, §4.5).
 #[derive(Debug, Clone, Copy)]
 pub enum Change<'a> {
+    PutAccount(&'a AccountRecord),
+    ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
     RemoveProjectRoles { project_id: &'a str, at: Millis },
     PutWorktree(&'a WorktreeRecord),

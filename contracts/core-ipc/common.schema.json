@@ -63,7 +63,7 @@
         "device.pair"
       ]
     },
-    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }] },
+    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }, { "$ref": "#/$defs/AccountTopic" }] },
     "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
     "ErrorCode": {
       "description": "The closed v1 vocabulary (section 2.9). approval_required, approval_invalid and session_expired are reserved for S7 and S12; capability_revoked and pairing_code_invalid come with the LAN access of section 4.7.",
@@ -237,7 +237,7 @@
         {
           "if": { "properties": { "code": { "const": "conflict" } } },
           "then": {
-            "properties": { "details": { "required": ["state"], "properties": { "state": { "type": "string", "maxLength": 1000 } } } }
+            "properties": { "details": { "required": ["state"], "properties": { "state": { "type": "string", "maxLength": 1000 }, "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } } } } }
           }
         },
         {
@@ -623,14 +623,25 @@
               }
             }
           }
-        }
+        },
+        {"if":{"properties":{"code":{"const":"no_account"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
+        {"if":{"properties":{"code":{"const":"account_unusable"}}},"then":{"properties":{"details":{"required":["account_id","reason"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"reason":{"enum":["home_missing","signed_out","expired","client_not_installed"]}}}}}},
+        {"if":{"properties":{"code":{"const":"home_not_a_directory"}}},"then":{"properties":{"details":{"required":["path"],"properties":{"path":{"$ref":"#/$defs/DisplayPath"}}}}}},
+        {"if":{"properties":{"code":{"const":"home_taken"}}},"then":{"properties":{"details":{"required":["account_id"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"}}}}}},
+        {"if":{"properties":{"code":{"const":"client_not_installed"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
+        {"if":{"properties":{"code":{"const":"single_account_client"}}},"then":{"properties":{"details":{"required":["account_id"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"}}}}}},
+        {"if":{"properties":{"code":{"const":"move_in_progress"}}},"then":{"properties":{"details":{"required":["move_id"],"properties":{"move_id":{"$ref":"#/$defs/Uuid7"}}}}}},
+        {"if":{"properties":{"code":{"const":"no_move_target"}}},"then":{"properties":{"details":{"required":["skipped"],"properties":{"skipped":{"$ref":"#/$defs/AccountMoveSkip"}}}}}},
+        {"if":{"properties":{"code":{"const":"metered_target"}}},"then":{"properties":{"details":{"required":["account_id","missing"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"missing":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["enforced_cap","confirm_spend"]}}}}}}},
+        {"if":{"properties":{"code":{"const":"move_not_supported"}}},"then":{"properties":{"details":{"required":["reason"],"properties":{"reason":{"enum":["single_account","client_not_yet","continuation_pending","no_session_id","no_resume","history_conflict","plain_home"]}}}}}},
+        {"if":{"properties":{"code":{"const":"projection_needs_confirm"}}},"then":{"properties":{"details":{"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"path":{"$ref":"#/$defs/DisplayPath"}},"anyOf":[{"required":["account_id"]},{"required":["path"]}]}}}}
       ]
     },
     "ErrorV1": {
       "description": "Error as a protocol-1 core sends it: closed code list, required details per code, admitted fixed where the code decides it (section 2.9).",
       "allOf": [
         { "$ref": "#/$defs/Error" },
-        { "properties": { "code": { "$ref": "#/$defs/ErrorCode" } } },
+        { "properties": { "code": { "oneOf": [{ "$ref": "#/$defs/ErrorCode" }, { "$ref": "#/$defs/AccountErrorCode" }] } } },
         {
           "if": {
             "properties": {

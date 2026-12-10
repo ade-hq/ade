@@ -19,7 +19,8 @@ wire_enum!(Topic {
     Terminals,
     Operations,
     Machine,
-    Roles
+    Roles,
+    Accounts
 });
 
 wire_enum!(ErrorCode {
@@ -92,7 +93,18 @@ wire_enum!(ErrorCode {
     SpawnFailed,
     InputBusy,
     PtyIo,
-    PairingCodeInvalid
+    PairingCodeInvalid,
+    NoAccount,
+    AccountUnusable,
+    HomeNotADirectory,
+    HomeTaken,
+    ClientNotInstalled,
+    SingleAccountClient,
+    MoveInProgress,
+    NoMoveTarget,
+    MeteredTarget,
+    MoveNotSupported,
+    ProjectionNeedsConfirm
 });
 
 /// Clients can decode an error code from a future feature. Use `ErrorCode` as
