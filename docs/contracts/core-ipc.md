@@ -1132,6 +1132,7 @@ Subscription events carry whole entities, not deltas, so applying one twice is h
 | `machine` | `machine.load_updated` | `machine_load` | system load card on project overviews |
 | `projects` | `project.added`, `project.updated` | `{project}` | Projects list |
 | `projects` | `project.removed` | `{project_id}` | Projects list |
+| `projects` | `project.ci.updated` | `{project_id, ci}` | Overview CI status |
 | `worktrees` | `worktree.added`, `worktree.updated` | `{worktree}` | worktree row, collapsed by default: the project's `summary` gives its counts, and the list loads on expand |
 | `worktrees` | `worktree.removed` | `{worktree_id, project_id}` | worktree row |
 | `terminals` | `terminal.added`, `terminal.updated` | `{terminal}` | terminal tabs and view |
