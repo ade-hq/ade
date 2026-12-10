@@ -195,7 +195,11 @@ export function TerminalView(props: {
             base: fontSize,
           })
         : fontSize;
-      if (terminal.options.fontSize !== next) terminal.options.fontSize = next;
+      if (terminal.options.fontSize !== next) {
+        terminal.options.fontSize = next;
+        // No output may follow to draw the rows again at the new size.
+        terminal.refresh(0, terminal.rows - 1);
+      }
     }
 
     /** The size this view would ask for at the base font, or undefined. */
