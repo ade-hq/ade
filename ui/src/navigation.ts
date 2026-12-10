@@ -12,9 +12,12 @@ const openedMark = "adeOpenedProject";
 
 function readRoute() {
   const params = new URLSearchParams(location.search);
+  const tab = params.get(tabParam) || "overview";
   return {
     id: params.get(projectParam) || null,
-    tab: params.get(tabParam) || "overview",
+    // ADE-73: the terminals left «Worktree» for «Терминалы». An address that
+    // names a terminal there (the core's notification link) opens them.
+    tab: tab === "worktree" && params.has("terminal") ? "terminals" : tab,
   };
 }
 

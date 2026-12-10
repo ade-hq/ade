@@ -148,7 +148,8 @@ function Shell(props: {
               exists={projects().some((project) => project.sandbox)}
               onCreated={(id) => {
                 props.wizard?.dismiss();
-                props.navigation.open(id, "worktree");
+                // ADE-73: the sandbox's roles are on «Терминалы».
+                props.navigation.open(id, "terminals");
               }}
             />
           )
