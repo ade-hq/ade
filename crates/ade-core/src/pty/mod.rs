@@ -144,6 +144,10 @@ impl Manager {
                 }
                 Some(_) => {}
             }
+            if role_client == Some(AccountClient::Codex) {
+                // Notify reports carry a completed thread, not a launch identifier.
+                return ReportOutcome::UnverifiedSession;
+            }
             if role_client.is_some()
                 && report.source.client() == AccountClient::ClaudeCode
                 && let Some(process) = &running

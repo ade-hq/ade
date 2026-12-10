@@ -12,6 +12,7 @@ use std::{
 };
 
 pub mod claude;
+pub(crate) mod codex;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};
 use serde_json::{Value, json};
@@ -68,32 +69,34 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
         }
         return;
     }
-    let Some((terminal_id, generation)) = hook_generation() else {
-        return;
-    };
     let mut extra = args.collect::<Vec<_>>();
     if source == AdapterReportSource::CodexNotify {
         let Some(payload) = extra.pop() else { return };
-        let Some(text) = payload.to_str() else { return };
-        let bytes = text.as_bytes();
-        if send_report(
-            terminal_id,
-            generation,
-            source,
-            None,
-            &bytes[..bytes.len().min(MAX_REPORT_BYTES + 1)],
-        ) && bytes.len() <= MAX_REPORT_BYTES
-            && let Some((program, args)) = extra.split_first()
-        {
+        if let Some((program, args)) = extra.split_first() {
             let _ = Command::new(program)
                 .args(args)
-                .arg(payload)
+                .arg(&payload)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .spawn();
+        }
+        if let Some((terminal_id, generation)) = hook_generation()
+            && let Some(text) = payload.to_str()
+        {
+            let bytes = text.as_bytes();
+            send_report(
+                terminal_id,
+                generation,
+                source,
+                None,
+                &bytes[..bytes.len().min(MAX_REPORT_BYTES + 1)],
+            );
         }
     } else {
+        let Some((terminal_id, generation)) = hook_generation() else {
+            return;
+        };
         let event = match extra.as_slice() {
             [] => None,
             [event] => {
@@ -135,13 +138,13 @@ fn send_report(
     source: AdapterReportSource,
     event: Option<String>,
     bytes: &[u8],
-) -> bool {
+) {
     let truncated = bytes.len() > MAX_REPORT_BYTES;
     let payload = if truncated {
         JsonObject::new()
     } else {
         let Ok(payload) = serde_json::from_slice::<JsonObject>(bytes) else {
-            return false;
+            return;
         };
         payload
     };
@@ -166,8 +169,6 @@ fn send_report(
             let _ = tokio::time::timeout(FORWARD_BOUND, forward(&report)).await;
         });
     }
-
-    true
 }
 
 fn chain_statusline(command: OsString, mut payload: impl Read) {

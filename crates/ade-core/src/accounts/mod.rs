@@ -4,7 +4,7 @@ mod claude_usage;
 pub mod codex;
 mod detection;
 mod launch;
-pub(crate) use launch::is_account_variable;
+pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
 mod probe;
 use probe::vendor_output;

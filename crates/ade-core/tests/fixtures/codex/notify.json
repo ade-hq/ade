@@ -1,0 +1,15 @@
+{
+  "terminal": "00000000-0000-7000-8000-000000000015",
+  "generation": "7",
+  "body": {
+    "type": "agent-turn-complete",
+    "thread-id": "00000000-0000-7000-8000-000000000016",
+    "turn-id": "00000000-0000-7000-8000-000000000017",
+    "cwd": "/fixture/project",
+    "client": "codex-tui",
+    "input-messages": [
+      "Fixture first turn"
+    ],
+    "last-assistant-message": "Fixture response"
+  }
+}

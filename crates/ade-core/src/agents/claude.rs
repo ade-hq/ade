@@ -105,6 +105,33 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    pub(crate) fn new_unbound(binding: AdapterBinding, generation: u64, home: PathBuf) -> Self {
+        Self {
+            binding,
+            generation,
+            confirmation: None,
+            clear_transcript_path: None,
+            home,
+            previous: None,
+            usage_ends: BTreeMap::new(),
+            usage_incomplete: false,
+            leased_sessions: BTreeSet::new(),
+            prompt_passed: false,
+            reports_enabled: false,
+            clear_pending: false,
+            last_input: None,
+            last_status: None,
+        }
+    }
+
+    pub(crate) fn observe_spawn(&mut self, at: i64) {
+        if self.binding.client == AccountClient::Codex
+            && self.binding.state == AdapterState::Starting
+        {
+            self.state(AdapterState::Unknown, at);
+        }
+    }
+
     pub(crate) fn saw_new_api_response(&self, previous: &Self) -> bool {
         self.last_status != previous.last_status
             && self
@@ -340,7 +367,7 @@ impl Generation {
         if self.binding.state == AdapterState::Ended {
             return;
         }
-        if self.confirmation.is_none() {
+        if self.binding.client == AccountClient::ClaudeCode && self.confirmation.is_none() {
             let input_seen = self.last_input.is_some();
             self.confirmation = Some(Confirmation::Ended {
                 generation: self.generation,

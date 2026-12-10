@@ -1103,6 +1103,7 @@ fn update_adapter(
         return Ok(());
     };
     let before = adapter.clone();
+    adapter.observe_spawn(now());
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }

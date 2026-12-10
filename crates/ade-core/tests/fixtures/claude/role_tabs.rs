@@ -19,6 +19,9 @@ use uuid::Uuid;
 
 use crate::service_helpers::{Core, hello};
 
+#[path = "../codex/role_tabs.rs"]
+mod codex;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 struct FixtureShells {
@@ -30,6 +33,8 @@ impl Shells for FixtureShells {
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         let mut base = self.delegate.base_environment(refresh)?;
         base.env.set("PATH", &self.bin);
+        base.env.set("CODEX_API_KEY", "fixture-env");
+        base.env.set("CODEX_ACCESS_TOKEN", "fixture-env");
         Ok(base)
     }
 
@@ -67,10 +72,19 @@ impl Fixture {
     }
 
     fn with_stop_record(containment: FakeContainment, stop_record: Option<Value>) -> Self {
+        Self::with_config(containment, stop_record, |_| {})
+    }
+
+    fn with_config(
+        containment: FakeContainment,
+        stop_record: Option<Value>,
+        configure: impl FnOnce(&mut FakeConfig),
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let mut config = FakeConfig::new(root_path);
         config.containment = containment;
+        configure(&mut config);
         let (platform, machine) = platform(config).unwrap();
         let state = platform.paths.dirs().state.clone();
         let account_home = platform.paths.home().join(".claude");

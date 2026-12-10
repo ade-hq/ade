@@ -718,7 +718,11 @@ fn plan_role(
     project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
-    if role.client != AccountClient::ClaudeCode {
+    if !matches!(
+        role.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) || (project.origin == ProjectOrigin::Sandbox && role.client != AccountClient::ClaudeCode)
+    {
         return Err(error(
             ErrorCode::Unsupported,
             "This agent adapter is not implemented",
@@ -798,6 +802,9 @@ fn plan_role(
     };
     let plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
+        None if role.client == AccountClient::Codex => {
+            crate::agents::codex::launch(request, env, row.updated_at)
+        }
         None => LaunchPlan::build(request, env, row.updated_at),
     }
     .map_err(|cause| match cause.kind() {

@@ -57,20 +57,17 @@ impl LaunchAccount {
         cwd: &Path,
         env: &Environment,
     ) -> Result<Self, Error<ErrorCode>> {
-        if args.client != AccountClient::ClaudeCode {
-            return Err(error(
-                ErrorCode::InvalidArgument,
-                "A Claude launch requires a Claude Code account",
-                false,
-                json!({"path": "/args/client"}),
-            ));
-        }
+        let executable = match args.client {
+            AccountClient::ClaudeCode => "claude",
+            AccountClient::Codex => "codex",
+            _ => unreachable!("only implemented adapters resolve launch accounts"),
+        };
         let resolution = service.resolve_account(args).map_err(|failure| {
             if failure.code == ErrorCode::AccountUnusable
                 && failure.details.get("reason").and_then(Value::as_str)
                     == Some("client_not_installed")
             {
-                return client_not_installed();
+                return client_not_installed(args.client);
             }
             failure
         })?;
@@ -85,9 +82,11 @@ impl LaunchAccount {
         let platform = &service.platform;
         let program = platform
             .shells
-            .resolve_program(OsStr::new("claude"), env)
-            .map_err(|_| client_not_installed())?;
-        let client_version = detect_version(platform, &program, cwd, env);
+            .resolve_program(OsStr::new(executable), env)
+            .map_err(|_| client_not_installed(args.client))?;
+        let client_version = (args.client == AccountClient::ClaudeCode)
+            .then(|| detect_version(platform, &program, cwd, env))
+            .flatten();
         Ok(Self {
             account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
@@ -99,12 +98,15 @@ impl LaunchAccount {
     }
 }
 
-fn client_not_installed() -> Error<ErrorCode> {
+fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
     error(
         ErrorCode::ClientNotInstalled,
-        "Claude Code was not found",
+        match client {
+            AccountClient::ClaudeCode => "Claude Code was not found",
+            _ => "Codex was not found",
+        },
         false,
-        json!({"client": AccountClient::ClaudeCode}),
+        json!({"client": client}),
     )
 }
 
@@ -404,7 +406,7 @@ impl LaunchPlan {
                 settings,
             )
             .map_err(|_| io::Error::other("could not write the private Claude settings file"))?;
-        } else {
+        } else if self.generation.binding.client == AccountClient::ClaudeCode {
             let reason = if self
                 .generation
                 .binding

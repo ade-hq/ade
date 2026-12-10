@@ -1,7 +1,6 @@
 //! ADE-44 notification episodes consume reports admitted for the live generation.
 
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -234,36 +233,12 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
             }) {
                 return None;
             }
-            let mut command: Vec<_> = [executable, "--ade-hook", "codex_notify"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            if let Some(original) = codex_notify(spec, service.platform.paths.home()) {
-                command.extend(original);
-            }
-            let quoted_array =
-                toml::Value::Array(command.into_iter().map(toml::Value::String).collect());
-            spec.args
-                .splice(0..0, ["-c".into(), format!("notify={quoted_array}").into()]);
+            crate::agents::codex::install_notify(spec, service.platform.paths.home(), executable);
         }
     }
     #[cfg(feature = "test-loopback")]
     crate::agents::set_test_hook_endpoint(service, &mut spec.env);
     Some(hook)
-}
-
-fn codex_notify(spec: &LaunchSpec, home: &Path) -> Option<Vec<String>> {
-    #[derive(serde::Deserialize)]
-    struct Config {
-        notify: Option<Vec<String>>,
-    }
-    let config_dir = spec
-        .env
-        .get(OsStr::new("CODEX_HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
-    let source = std::fs::read_to_string(spec.cwd.join(config_dir).join("config.toml")).ok()?;
-    toml::from_str::<Config>(&source).ok()?.notify
 }
 
 fn classify(report: &ReportArgs) -> Option<Signal> {

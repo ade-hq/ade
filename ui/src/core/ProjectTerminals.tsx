@@ -116,6 +116,20 @@ export function createProjectTerminals(
     });
   }
 
+  function startRole(program: AgentProgram = "claude") {
+    mutateRole("agent.start", {
+      project_id: projectId(),
+      role: {
+        key: "agent",
+        title: program === "codex" ? agents.codex.title : text.role.title,
+      },
+      client: agents[program].client,
+      cwd: worktreeId()
+        ? { kind: "worktree", worktree_id: worktreeId() }
+        : { kind: "project" },
+    });
+  }
+
   function close() {
     const current = terminal();
     if (!current || busy()) return;
@@ -147,15 +161,7 @@ export function createProjectTerminals(
     roleAvailable,
     roleTab,
     mutateRole,
-    startRole: () =>
-      mutateRole("agent.start", {
-        project_id: projectId(),
-        role: { key: "agent", title: text.role.title },
-        client: "claude_code",
-        cwd: worktreeId()
-          ? { kind: "worktree", worktree_id: worktreeId() }
-          : { kind: "project" },
-      }),
+    startRole,
     worktrees,
     worktreeId,
     setWorktree,
@@ -164,11 +170,16 @@ export function createProjectTerminals(
     respawn,
     createShell: () =>
       create({ cwd: { kind: "project", project_id: projectId() } }),
-    launch: (program: AgentProgram) =>
-      create(
-        agentLaunchRequest(program, projectId(), worktreeId() || null),
-        program,
-      ),
+    launch: (program: AgentProgram) => {
+      if (program === "codex" && roleAvailable()) {
+        startRole(program);
+      } else {
+        create(
+          agentLaunchRequest(program, projectId(), worktreeId() || null),
+          program,
+        );
+      }
+    },
   };
 }
 
@@ -301,7 +312,7 @@ export function ProjectTerminals(props: {
                 type="button"
                 class="quiet"
                 disabled={busy()}
-                onClick={props.controls.startRole}
+                onClick={() => props.controls.startRole()}
               >
                 {text.role.start}
               </button>

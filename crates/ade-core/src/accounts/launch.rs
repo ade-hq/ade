@@ -25,7 +25,7 @@ const CLAUDE_OVERRIDES: &[&str] = &[
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
-const CODEX_OVERRIDES: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+pub(crate) const CODEX_OVERRIDES: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 
 pub(crate) fn is_account_variable(name: &str) -> bool {
     detection::CLIENTS
