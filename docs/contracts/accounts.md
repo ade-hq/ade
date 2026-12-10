@@ -235,7 +235,7 @@ For a client, a launch uses the first rule that names an account:
 
 Before applying this order, the core validates any supplied project and role. An unknown or removed role gives `not_found` with `details.kind: "role"`. A live role from another project gives `invalid_argument` with `details.pointer: "/args/role_id"` and `details.reason: "project_mismatch"` when both IDs are supplied.
 
-If no rule names one: `no_account` (`details.client`). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. Limits are not part of resolution; a session that hits its limit can be moved (section 5). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start.
+If no rule names one: `no_account` (`details.client`). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. The vendor's limits are not part of resolution; a session that hits its limit can be moved (section 5). The owner's subscription ceiling and project share are checked after resolution, with the same no-fall-through rule (4.4). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start.
 
 ### 3.2 The environment per client
 
@@ -269,11 +269,11 @@ On both create and respawn, the core checks each binding separately. An unusable
   - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
   - An empty list means no project preference or automatic move target. A launch continues to rule 4 when rules 1 and 2 name no account.
   - Each entry refers to a live account and can include its `client`. If supplied, `client` must match the registry. An account may appear only once. `account.project.set` replaces the settings as one write. `account.project.get` returns the saved settings or the defaults if the project has never saved them. The core includes each entry's registered `client` in its results and omits percentage fields when they have their default meaning.
-  - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share once accounting is available.
+  - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share (4.4).
   - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
   - `auto_move` stays `false`, and a core before S4's enforcement refuses `true` with `invalid_argument` (`reason: "auto_move_unavailable"`).
 
-ADE stores and displays the subscription ceiling and project share. The settings screens state that neither is enforced yet. The accounting card will enforce both alongside team shares using the limit readings in section 4.
+ADE stores, shows and enforces the subscription ceiling and the project share (4.4): it refuses starts and stops running sessions at the end of their turn. Team shares will join them as another gate of 4.4.
 
 ## 4. Limit readings
 
@@ -308,6 +308,66 @@ Unknown counts as full: an empty or partial reading never qualifies a move targe
 - For a move: the source account's reading when the limit prompt is seen (5.2) and every candidate target's reading right before choosing it (5.3), each fresh within `limit_fresh_ms`.
 
 Each reading is stored (section 7) and published with `account.updated`. Readings are per account, never per project; S4's «Лимиты» shows them per project's accounts.
+
+### 4.4 Ceilings and project shares (ADE-75)
+
+The owner sets how far ADE may use each subscription (`limit_ceiling_percent`, 3.4) and how much of a subscription each project may take (`limit_share_percent`, 3.4). The core enforces both in code: it refuses starts and stops running sessions. No agent decides it. Each limit is a gate, and a gate has one of four states:
+
+- `none`: no limit set (ceiling `null`, share `null` for all limits).
+- `under`: the reading shows use below the limit.
+- `at`: use reached the limit.
+- `unknown`: the reading cannot show which.
+
+`AccountLimitGate` carries the state, `percent` (the use the gate compares, rounded down to a whole percent, or null), `window` (the window that decides, or null) and `resets_at` (when an `at` gate lifts, or null when no reset time is known).
+
+Windows of a reading. The gate reads the account's stored reading (4.1). A window's length is its `window_minutes`. Without one, `five_hour` has 300 minutes and `seven_day` and `seven_day_scoped.<n>` have 10,080. Other windows have no known length. A window ends at its `resets_at`. Without one, it ends at the reading's `read_at` plus its length when that length is known. Otherwise it has no known end. A window whose end has passed has reset: the vendor restarts that window's use at its reset time, so the gate counts it as 0% used until a later reading says more. This differs from 4.2 on purpose. A move needs proof of room on a target now, while a gate holds a cap, and a vendor's own reset time lifts a cap. A window that has not ended is current.
+
+The subscription ceiling C of account X:
+
+1. `none` without a ceiling. A ceiling of 0 is `at` with no window and no reset: ADE does not use the account.
+2. `at` when a current window is `reached` or its `used_percent` is at or above C. The gate names the window that lifts last. Its `resets_at` is the latest end of those windows, or null when one of them has no known end, in which case only a later reading or a higher ceiling lifts it.
+3. `unknown` when nothing is `at` and any of these holds: X has no reading or a reading without windows; a current window has no `used_percent`; or the reading's stored verdict is `unknown`. A reading that left out a window the vendor reported is stored with verdict `unknown` (4.2).
+4. `under` otherwise, with the most used current window.
+
+The share S of project P on subscription X. One formula, stateless, computed when it is needed from ADE's own usage records (adapters.md 7) and X's reading:
+
+1. `none` when S is null («все лимиты»): P is never refused or stopped for its share. The core still computes P's share for display. A share of 0 is `at` with no window.
+2. For each current window w with used percent U (100 when the window is `reached` without a percent), take the window's start: its `resets_at` minus its length when both are known, otherwise `read_at` minus its length. A window without a known length has no start.
+3. Sum the weighted tokens of `usage_buckets` on account X from the start of the UTC hour that contains the window's start onwards: Pw for project P and Aw for every project. The first bucket counts whole, so the sums can take in up to an hour before the window started. Weighted tokens are `input_tokens + 1.25 × cache_write_tokens + 0.1 × cache_read_tokens + k × output_tokens`, where k is 5 for Claude Code and 8 for Codex and other clients. These ratios follow the vendors' list prices per token kind and are the same for every model. Only the ratio of weighted tokens within one account matters, because one account has one client.
+4. P's share of w is U × Pw / Aw, or 0 when Aw is 0. The comparison is exact: the share is `at` when U × Pw ≥ S × Aw with Aw above 0. `percent` shows the largest share over the windows, rounded down.
+5. `at` when any window is `at`, with the same rule for `window` and `resets_at` as the ceiling. Otherwise `unknown` under the ceiling's `unknown` conditions, or when a current window has no start. Otherwise `under`.
+
+Use that ADE did not see counts against ADE's projects. U includes everything the vendor counted on the account: ADE's sessions in every project, a `claude` or `codex` typed outside ADE, the vendor's own chat apps and other machines. The formula charges that use to ADE's projects in proportion to their own records. A project alone on an account therefore carries the whole reading once it has used the account in that window. The formula may stop a project early, never late. The Settings text says that a share includes use of that account outside ADE. Records the adapter has not committed yet (adapters.md 7 rule 3) shift only the ratio between projects. A share can fall when another project uses more of the same account, and it lifts when the window resets.
+
+New starts. After 3.1 picks account X for a role start or restart in project P (`agent.start`, `agent.relaunch`, and `account.resolve`, which shows what a start would do), the core checks the ceiling of X and then the share of P on X. Neither check applies to accounts other than `subscription` or to sandbox projects. When either gate is `unknown`, the core first reads X's limits once by 4.3's `account.read_limits` path (its minimum interval applies) and checks again. Then the start is refused with `account_unusable` and no fall-through to a later rule (3.1):
+
+| Gate state | `reason` | Extra `details` |
+| --- | --- | --- |
+| ceiling `at` | `ceiling_reached` | `limit_percent` (C), `window`, `resets_at` |
+| ceiling `unknown` | `ceiling_unknown` | `limit_percent` |
+| share `at` | `share_reached` | `limit_percent` (S), `percent`, `window`, `resets_at` |
+| share `unknown` | `share_unknown` | `limit_percent` |
+
+Unknown is not free: an unknown gate never admits a new start. ADE's shell tabs (3.3) start no agent and are not gated.
+
+Running sessions. A role generation bound to X in project P whose ceiling or share gate is `at` is stopped at the end of its current turn. Neither Claude Code nor Codex documents a pause, so ADE stops the session. An `unknown` gate never stops a running session. The end of a turn is:
+
+- Claude Code: confirmed idle (adapters.md 6.1).
+- Codex: an `agent-turn-complete` notification from the generation with no input written to the tab since. Codex has no confirmed idle (adapters.md 6.1), so this narrower rule serves only the gate.
+
+The core checks the gates of a running generation when a new reading of X is stored (4.3), when the owner changes a ceiling (`account.update`) or the project's settings (`account.project.set`), and when the generation's turn ends. A generation already at the end of its turn stops at once. The core checks again just before the stop, under the tab's lifecycle lock and with input to the tab held (the same fence as `agent.relaunch` with `wait_ms`, adapters.md 8). A window that reset, or a limit the owner raised in the meantime, cancels the stop. The stop is the orderly exit of adapters.md 5.3: hangup, the grace, then a kill of what is left. The generation ends, the tab shows `exited`, and the role keeps its vendor session for a resume. ADE does not restart the session after the window resets: the owner restarts it, and the start passes the gates again.
+
+Each stop sends the owner a notification on the channels they chose (desktop, Telegram). It names the project, the role and the gate, for example "Stopped at the end of its turn: Work account reached its 90% ceiling". The role header shows the reason from the gate states, «Потолок 90% достигнут, сброс в 14:00» or «Доля проекта 50% достигнута, сброс в 14:00», both before the turn ends and after the stop. The reason goes away when the gate lifts. The core traces `account.gate_stop` with the account, the terminal and the reason only.
+
+The owner lifts a ceiling or a share by editing it: raising it or setting it to null. The next check uses the new value, so a pending stop is cancelled and new starts are admitted.
+
+Where the gates are shown:
+
+- `Account.ceiling` (`AccountLimitGate`, omitted without a ceiling) on every account the core returns.
+- `account.project.get` returns `shares`: one `AccountProjectShare` (`account_id` and the `AccountLimitGate` fields) for each live subscription account. `account.project.set` returns no shares.
+- Gates are computed when read, so a view refreshes them on `account.updated` and when the project settings open.
+
+Team shares (vision 35) use the same mechanism. A team share is a third gate in the list each start and each running generation checks, after the ceiling and the project share. It uses the share formula with the usage of the shared project's members on the member's account. Team shares are not in ADE-75.
 
 ## 5. Moving a session to another account
 
@@ -463,7 +523,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 | Code | Retryable | Meaning; `details` |
 | --- | --- | --- |
 | `no_account` | no | No rule of 3.1 names an account. `client`. |
-| `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `signed_out`, `expired`, `client_not_installed`. |
+| `account_unusable` | no | The account a rule named cannot start. `account_id`, `reason`: `home_missing`, `signed_out`, `expired`, `client_not_installed`, and the gate reasons of 4.4: `ceiling_reached`, `ceiling_unknown`, `share_reached`, `share_unknown`, with `limit_percent` and, when known, `percent`, `window` and `resets_at`. |
 | `home_not_a_directory` | no | `path`. |
 | `home_taken` | no | A live account of another client has this home (2.3). `account_id`. |
 | `client_not_installed` | no | `client`. |
@@ -619,6 +679,7 @@ Automatic moves (S10-h) wait for S4's spend-cap enforcement, because a move onto
 | A6 | platform 6.2 plans ADE-held API keys for some accounts (`${VAR}` references filled at launch). | Settled by the lead: ADE holds no API key for any client; that platform 6.2 case is unused by S10 (1.7). platform.md is not changed in this card. |
 | A7 | Two rules stated on purpose: moves never fall through the launch order (3.1); the default home launches with the variable removed rather than exported (3.2), since setting `CLAUDE_CONFIG_DIR` to `~/.claude` is a different account for Claude Code. | The lead confirms. |
 | A8 | The Codex probe needs a writable stdin (1.5). | Uses `PipedStdio { stdin: true }`, which platform 1.5 already offers (platform.md line 519); the exception is to this contract's own probe rule, so platform.md needs no amendment. |
+| A9 | A project share needs the project's part of a reading that also counts use outside ADE (4.4). | Settled by the lead: the stateless formula of 4.4. Use ADE did not see is charged to ADE's projects pro rata, so a share may stop a project early, never late. The token weights hold only within one account. Comparisons are exact, and the display rounds down. |
 
 ## 10. Sources read on 2026-12-09
 
