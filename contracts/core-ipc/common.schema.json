@@ -1063,7 +1063,11 @@
           "description": "This generation's totals so far; null before the first reading.",
           "oneOf": [{ "$ref": "#/$defs/AdapterTokens" }, { "type": "null" }]
         },
-        "notes": { "type": "array", "maxItems": 9, "uniqueItems": true, "items": { "$ref": "#/$defs/AdapterNote" } }
+        "notes": { "type": "array", "maxItems": 9, "uniqueItems": true, "items": { "$ref": "#/$defs/AdapterNote" } },
+        "gate_stop": {
+          "description": "The gate that stopped this generation at the end of its turn, as the core recorded it (accounts.md 4.4); omitted when no ceiling or project share stopped it.",
+          "$ref": "#/$defs/AccountGateStop"
+        }
       }
     },
     "AdapterAgentMode": { "description": "Project.agent_mode (adapters.md 9). single: one agent and no team.", "enum": ["single", "team"] },
@@ -1486,6 +1490,18 @@
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "state": { "enum": ["none", "under", "at", "unknown"] },
+        "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "window": { "type": ["string", "null"], "maxLength": 64 },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AccountGateStop": {
+      "description": "Why the core stopped a role's generation (accounts.md 4.4): the gate that was at (ceiling or project_share), the owner's limit, the use it compared rounded down, the window that decided, and when that window resets (null when no reset time is known). The role header shows it until resets_at passes.",
+      "type": "object",
+      "required": ["gate", "limit_percent", "percent", "window", "resets_at"],
+      "properties": {
+        "gate": { "enum": ["ceiling", "project_share"] },
+        "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
         "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "window": { "type": ["string", "null"], "maxLength": 64 },
         "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
