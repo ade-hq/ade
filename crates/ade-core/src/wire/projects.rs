@@ -122,6 +122,12 @@ pub struct SandboxRemoveArgs {
     pub confirm_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxCreateResult {
+    pub project: Project,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type RegisterResponse = Success<RegisterResult>;
 pub type RemoveResponse = Success<RemoveResult>;
+pub type SandboxCreateResponse = Success<SandboxCreateResult>;

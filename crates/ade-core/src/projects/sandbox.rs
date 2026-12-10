@@ -22,7 +22,10 @@ use crate::{
         agents::{AccountClient, AdapterCwd, RoleName, StartArgs},
         common::{Error, ErrorCode},
         events::SubscriptionData,
-        projects::{Project, ProjectOrigin, RegisterArgs, RemoveArgs, SandboxRemoveArgs},
+        projects::{
+            Project, ProjectOrigin, RegisterArgs, RemoveArgs, SandboxCreateResult,
+            SandboxRemoveArgs,
+        },
     },
 };
 
@@ -203,12 +206,12 @@ pub(crate) fn create(
 
     service
         .with_git_context(store, |context| {
-            let project = super::current(context, &project.id)?;
+            let current = super::current(context, &project.id)?;
             let committed = receipt::commit(
                 &mut *lock(store)?,
                 &receipt.request,
                 &project.id,
-                json!({"project": project}),
+                SandboxCreateResult { project: current },
                 &[],
             )?;
             if let Some(operation) = committed.updated {

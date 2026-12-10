@@ -238,7 +238,11 @@ fn response(example: &Example) -> Value {
         "projects.schema.json#/$defs/register_response" => {
             round_trip::<projects::RegisterResponse>(example)
         }
-        "projects.schema.json#/$defs/remove_response" => {
+        "projects.schema.json#/$defs/sandbox_create_response" => {
+            round_trip::<projects::SandboxCreateResponse>(example)
+        }
+        "projects.schema.json#/$defs/remove_response"
+        | "projects.schema.json#/$defs/sandbox_remove_response" => {
             round_trip::<projects::RemoveResponse>(example)
         }
         "worktrees.schema.json#/$defs/list_response" => {
