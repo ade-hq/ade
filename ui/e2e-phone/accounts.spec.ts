@@ -82,9 +82,14 @@ async function openProjectTerminals(page: Page): Promise<Locator> {
 
 /** Terminal text is read from xterm's accessibility tree. */
 async function readTerminals(page: Page) {
+  // ADE-73: the switch is in Настройки's «Общие» section; the test goes on
+  // in «Аккаунты».
+  const sections = page.getByRole("navigation", { name: "Разделы настроек" });
+  await sections.getByRole("link", { name: /^Общие/ }).click();
   await page
     .getByRole("switch", { name: "Экранный диктор в терминале" })
     .check();
+  await sections.getByRole("link", { name: /^Аккаунты/ }).click();
 }
 
 async function create(section: Locator, label: string) {
