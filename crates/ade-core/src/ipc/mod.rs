@@ -307,10 +307,7 @@ fn grants(principal: &Principal, accounts: bool) -> Vec<Grant> {
         PrincipalKind::Pairing => pairing_ops(principal),
         _ => &[],
     };
-    let account_ops = if !(std::env::var("RUNNER_OS").as_deref() == Ok("macOS"))
-        && accounts
-        && principal.kind == PrincipalKind::Phone
-    {
+    let account_ops = if accounts && principal.kind == PrincipalKind::Phone {
         crate::wire::accounts::OPS
     } else {
         &[]
