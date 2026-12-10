@@ -24,6 +24,8 @@ required-features = ["sandbox", "test-loopback"]
 [features]
 test-loopback = []
 sandbox = []
+# Measurement only: appends one line per store commit to the file named by ADE_WRITE_CENSUS.
+write-census = ["rusqlite/hooks"]
 
 [dependencies]
 ade-platform = { path = "../ade-platform" }

@@ -1223,13 +1223,11 @@ fn refresh_record(store: &Mutex<Store>, session: &Session, process: &Running) {
     let Ok(tree) = process.tree.record() else {
         return;
     };
-    let mut store = store.lock().expect("store poisoned");
-    if let Ok(Some(mut generation)) = store.generation(&session.id, process.generation)
-        && generation.ended_at.is_none()
-    {
-        generation.tree = Some(tree);
-        let _ = store.apply(&[Change::PutGeneration(&generation)]);
-    }
+    let _ =
+        store
+            .lock()
+            .expect("store poisoned")
+            .record_tree(&session.id, process.generation, tree);
 }
 
 struct End {

@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 mod accounts;
 mod arguments;
+#[cfg(feature = "write-census")]
+mod census;
 mod claude;
 mod database;
 mod entities;
@@ -362,4 +364,6 @@ pub struct Store {
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
     fence: Option<Arc<Fence>>,
+    /// Cursors that moved over bytes without usage records, not yet stored.
+    pending_cursors: std::collections::HashMap<claude::CursorKey, (u64, std::time::Instant)>,
 }

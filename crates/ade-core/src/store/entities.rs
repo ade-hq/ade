@@ -216,6 +216,26 @@ impl Store {
         )
     }
 
+    /// Store the process tree last recorded for an open generation. Returns
+    /// whether it wrote: a tree equal to the stored one, or an ended or unknown
+    /// generation, writes nothing.
+    pub(crate) fn record_tree(
+        &mut self,
+        terminal_id: &str,
+        n: u64,
+        tree: ade_platform::RecordedTree,
+    ) -> Result<bool, StoreError> {
+        let Some(mut record) = self.generation(terminal_id, n)? else {
+            return Ok(false);
+        };
+        if record.ended_at.is_some() || record.tree.as_ref() == Some(&tree) {
+            return Ok(false);
+        }
+        record.tree = Some(tree);
+        self.apply(&[Change::PutGeneration(&record)])?;
+        Ok(true)
+    }
+
     /// Commit entity changes without an operation receipt, for example
     /// reconciliation, terminal exit or title/size metadata (§4.4.6, §4.5).
     pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StoreError> {

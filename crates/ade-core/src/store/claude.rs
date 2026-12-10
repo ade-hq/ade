@@ -4,6 +4,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -20,6 +21,12 @@ use crate::{
         agents::{AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification},
     },
 };
+
+/// How long a cursor that moved without a counted record may stay unsaved.
+const CURSOR_FLUSH: Duration = Duration::from_secs(30);
+
+/// Terminal, generation and transcript path of one cursor row.
+pub(super) type CursorKey = (String, u64, String);
 
 #[derive(Debug)]
 pub struct PreparedLaunch {
@@ -57,7 +64,10 @@ impl PreparedLaunch {
                 *length,
             )?;
         }
-        save_role(connection, &self.terminal, &self.state)
+        if let Some((role, _)) = role_values(connection, &self.terminal, &self.state)? {
+            role.write(connection)?;
+        }
+        Ok(())
     }
 }
 
@@ -184,17 +194,40 @@ impl Store {
             .transpose()
     }
 
+    /// Persist the adapter state and the role row it drives. A state that is
+    /// already stored writes nothing, and the role row is rewritten only when
+    /// one of its own columns changes.
     pub(crate) fn save_claude(
         &mut self,
         terminal: &str,
         state: &Generation,
     ) -> Result<(), StoreError> {
+        let adapter = serde_json::to_string(state)?;
+        let generation = sqlite_integer(state.generation)?;
+        let stored: Option<bool> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter') IS json(?3) FROM generations
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, generation, adapter],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let role = role_values(&self.connection, terminal, state)?
+            .and_then(|(role, unchanged)| (!unchanged).then_some(role));
+        if stored != Some(false) && role.is_none() {
+            return Ok(());
+        }
         let tx = self.connection.transaction()?;
-        tx.execute(
-            "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
-            params![terminal, sqlite_integer(state.generation)?, serde_json::to_string(state)?],
-        )?;
-        save_role(&tx, terminal, state)?;
+        if stored != Some(true) {
+            tx.execute(
+                "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, generation, adapter],
+            )?;
+        }
+        if let Some(role) = role {
+            role.write(&tx)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -388,6 +421,12 @@ impl Store {
     }
 
     /// Each committed batch advances only past complete, readable records.
+    ///
+    /// A batch without usage records moves the cursor in memory only. It is
+    /// stored with the next batch that counts usage, at a final drain, or after
+    /// `CURSOR_FLUSH`. A crash in between rereads bytes that held no records,
+    /// and records already counted are skipped by `usage_records`
+    /// (adapters.md section 7, rules 4 and 5).
     fn drain_claude(
         &mut self,
         terminal: &str,
@@ -396,8 +435,27 @@ impl Store {
         drain: bool,
         observed_end: u64,
     ) -> Result<bool, StoreError> {
-        let path = path_text(&transcript.path)?;
-        let generation = state.generation;
+        let key = (
+            terminal.to_owned(),
+            state.generation,
+            path_text(&transcript.path)?.to_owned(),
+        );
+        let result = self.read_claude_batches(&key, state, transcript, drain, observed_end);
+        let flushed = self.flush_cursor(&key, drain);
+        let unreadable = result?;
+        flushed?;
+        Ok(unreadable)
+    }
+
+    fn read_claude_batches(
+        &mut self,
+        key: &CursorKey,
+        state: &Generation,
+        transcript: &Transcript,
+        drain: bool,
+        observed_end: u64,
+    ) -> Result<bool, StoreError> {
+        let (terminal, generation, path) = (key.0.as_str(), key.1, key.2.as_str());
         let (cursor, boundary) = self.connection.query_row(
             "SELECT c.read_bytes, (SELECT MIN(boundary) FROM adapter_cursors
              WHERE terminal_id = c.terminal_id AND path = c.path AND generation > c.generation)
@@ -406,6 +464,9 @@ impl Store {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
         )?;
         let mut cursor = unsigned(cursor)?;
+        if let Some((pending, _)) = self.pending_cursors.get(key) {
+            cursor = cursor.max(*pending);
+        }
         let end = boundary
             .map(unsigned)
             .transpose()?
@@ -417,7 +478,13 @@ impl Store {
                     Ok(batch) => batch,
                     Err(_) => return Ok(true),
                 };
-            if batch.read_bytes != cursor {
+            if batch.read_bytes != cursor && batch.records.is_empty() {
+                self.pending_cursors
+                    .entry(key.clone())
+                    .and_modify(|(read, _)| *read = batch.read_bytes)
+                    .or_insert_with(|| (batch.read_bytes, Instant::now()));
+                cursor = batch.read_bytes;
+            } else if batch.read_bytes != cursor {
                 let tx = self.connection.transaction()?;
                 for record in batch.records {
                     let client = "claude_code";
@@ -446,6 +513,7 @@ impl Store {
                 tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
                     params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
                 tx.commit()?;
+                self.pending_cursors.remove(key);
                 cursor = batch.read_bytes;
             }
             if batch.unreadable || !drain || !batch.more {
@@ -453,6 +521,24 @@ impl Store {
             }
         }
         Ok(cursor > end)
+    }
+
+    /// Store a cursor that moved without a counted record, when it is final or
+    /// has waited `CURSOR_FLUSH`.
+    fn flush_cursor(&mut self, key: &CursorKey, drain: bool) -> Result<(), StoreError> {
+        let Some((read, since)) = self.pending_cursors.get(key).copied() else {
+            return Ok(());
+        };
+        if !drain && since.elapsed() < CURSOR_FLUSH {
+            return Ok(());
+        }
+        self.connection.execute(
+            "UPDATE adapter_cursors SET read_bytes = ?4
+             WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3 AND read_bytes < ?4",
+            params![key.0, sqlite_integer(key.1)?, key.2, sqlite_integer(read)?],
+        )?;
+        self.pending_cursors.remove(key);
+        Ok(())
     }
 
     pub(crate) fn clean_claude_directory(&self, root: &Path, terminal: &str, generation: u64) {
@@ -497,6 +583,8 @@ fn path_text(path: &Path) -> Result<&str, StoreError> {
     ))
 }
 
+/// Register a transcript's cursor once. A cursor that exists is left alone and
+/// costs a read, not a write.
 fn add_cursor(
     connection: &Connection,
     terminal: &str,
@@ -504,37 +592,79 @@ fn add_cursor(
     path: &Path,
     boundary: u64,
 ) -> Result<(), StoreError> {
+    let generation = sqlite_integer(generation)?;
+    let path = path_text(path)?;
+    let known = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM adapter_cursors WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3)",
+        params![terminal, generation, path],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if known {
+        return Ok(());
+    }
     connection.execute(
         "INSERT INTO adapter_cursors (terminal_id, generation, path, boundary, read_bytes)
          VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT DO NOTHING",
-        params![
-            terminal,
-            sqlite_integer(generation)?,
-            path_text(path)?,
-            sqlite_integer(boundary)?
-        ],
+        params![terminal, generation, path, sqlite_integer(boundary)?],
     )?;
     Ok(())
 }
 
-fn save_role(
+/// A change to the role row that follows an adapter save.
+struct RoleUpdate {
+    id: String,
+    session: String,
+    state: String,
+    history: String,
+    state_since: Option<i64>,
+}
+
+impl RoleUpdate {
+    fn write(&self, connection: &Connection) -> Result<(), StoreError> {
+        connection.execute(
+            "UPDATE roles SET session = ?2, state = ?3, updated_at = ?4, history = ?5, state_since = ?6
+             WHERE id = ?1 AND removed_at IS NULL",
+            params![
+                self.id,
+                self.session,
+                self.state,
+                now(),
+                self.history,
+                self.state_since
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// The values an adapter save gives the terminal's live role, and whether the
+/// row already holds them. `None` when the terminal has no live role.
+fn role_values(
     connection: &Connection,
     terminal: &str,
     state: &Generation,
-) -> Result<(), StoreError> {
+) -> Result<Option<(RoleUpdate, bool)>, StoreError> {
     let binding = &state.binding;
     let prior = connection.query_row(
-        "SELECT r.session, r.history FROM roles r JOIN terminals t ON t.role_id = r.id WHERE t.id = ?1 AND t.generation = ?2",
+        "SELECT r.session, r.history, r.state, r.state_since FROM roles r JOIN terminals t ON t.role_id = r.id
+         WHERE t.id = ?1 AND t.generation = ?2 AND r.removed_at IS NULL",
         params![terminal, sqlite_integer(state.generation)?],
-        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+        |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        },
     ).optional()?;
-    let Some((previous, history)) = prior else {
-        return Ok(());
+    let Some((previous, stored_history, stored_state, stored_since)) = prior else {
+        return Ok(None);
     };
-    let mut history: Vec<AdapterSession> = serde_json::from_str(&history)?;
+    let mut history: Vec<AdapterSession> = serde_json::from_str(&stored_history)?;
     history.retain(|session| session.id != binding.session.id);
-    if let Some(previous) = previous {
-        let previous: AdapterSession = serde_json::from_str(&previous)?;
+    if let Some(previous) = &previous {
+        let previous: AdapterSession = serde_json::from_str(previous)?;
         if previous.id.is_some()
             && previous.id != binding.session.id
             && previous.verification != AdapterVerification::Pending
@@ -544,19 +674,311 @@ fn save_role(
         }
     }
     let state_name = serde_json::to_value(binding.state)?;
-    connection.execute(
-        "UPDATE roles SET session = ?2, state = ?3, updated_at = ?4, history = ?5, state_since = ?6
-         WHERE id = ?1 AND removed_at IS NULL",
-        params![
-            binding.role_id,
-            serde_json::to_string(&binding.session)?,
-            state_name.as_str(),
-            now(),
-            serde_json::to_string(&history)?,
-            chrono::DateTime::parse_from_rfc3339(&binding.state_since)
-                .ok()
-                .map(|at| at.timestamp_millis())
-        ],
-    )?;
-    Ok(())
+    let update = RoleUpdate {
+        id: binding.role_id.clone(),
+        session: serde_json::to_string(&binding.session)?,
+        state: state_name.as_str().unwrap_or_default().to_owned(),
+        history: serde_json::to_string(&history)?,
+        state_since: chrono::DateTime::parse_from_rfc3339(&binding.state_since)
+            .ok()
+            .map(|at| at.timestamp_millis()),
+    };
+    let unchanged = previous.as_deref() == Some(update.session.as_str())
+        && stored_history == update.history
+        && stored_state == update.state
+        && stored_since == update.state_since;
+    Ok(Some((update, unchanged)))
+}
+
+/// Write trimming (ADE-81): a state that is already stored writes nothing and a
+/// changed one writes once.
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use ade_platform::{
+        Containment, InstanceGuard, Platform, ProcessIdentity, RecordedTree,
+        fake::{self, FakeConfig},
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        supervisor::timestamp,
+        wire::agents::{AccountClient, AdapterBinding, AdapterState},
+    };
+
+    const TERMINAL: &str = "terminal-1";
+    const ROLE: &str = "role-1";
+    const SESSION: &str = "7f3c1f6e-8c1d-4f0e-9a52-2f2f4f0b8f11";
+
+    struct Fixture {
+        root: TempDir,
+        _platform: Platform,
+        _guard: InstanceGuard,
+        store: Store,
+    }
+
+    fn fixture() -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        // Rows the real flow reaches through projects, worktrees and launches.
+        store
+            .connection
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+                   VALUES ('{ROLE}', 'project-1', 'worker', 'Worker', 'claude_code', 'never_started', 0, 0);
+                 INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args, env_names,
+                   cols, rows, state, generation, position, created_at, updated_at, role_id)
+                   VALUES ('{TERMINAL}', 'project-1', '/', '/', 'sh', '[]', '[]', 80, 24, 'running', 1, 0, 0, 0, '{ROLE}');
+                 INSERT INTO generations (terminal_id, n, state, boot, unit_kind, cwd_canonical,
+                   core_instance, started_at, launch)
+                   VALUES ('{TERMINAL}', 1, 'running', 'boot', 'session', '/', 'core', 0, '{{}}');"
+            ))
+            .unwrap();
+        Fixture {
+            root,
+            _platform: platform,
+            _guard: guard,
+            store,
+        }
+    }
+
+    fn generation() -> Generation {
+        let binding = AdapterBinding {
+            role_id: ROLE.into(),
+            client: AccountClient::ClaudeCode,
+            session_mode: AdapterSessionMode::New,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client: AccountClient::ClaudeCode,
+                id: Some(SESSION.into()),
+                bound_by: None,
+                verification: AdapterVerification::Pending,
+                resumable: false,
+                bound_at: None,
+            },
+            state: AdapterState::Starting,
+            state_since: timestamp(1_000),
+            idle_confirmed_at: None,
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: Vec::new(),
+            gate_stop: None,
+        };
+        Generation::new_unbound(binding, 1, PathBuf::from("/home"))
+    }
+
+    impl Store {
+        /// Rows changed by every statement so far.
+        fn changes(&self) -> u64 {
+            self.connection.total_changes()
+        }
+    }
+
+    fn cursor(store: &Store, path: &Path) -> i64 {
+        store
+            .connection
+            .query_row(
+                "SELECT read_bytes FROM adapter_cursors WHERE terminal_id = ?1 AND path = ?2",
+                params![TERMINAL, path.to_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn count(store: &Store, table: &str) -> i64 {
+        store
+            .connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_known_cursor_is_not_written_again() {
+        let fixture = fixture();
+        let path = fixture.root.path().join("session.jsonl");
+        let connection = &fixture.store.connection;
+        let before = fixture.store.changes();
+        add_cursor(connection, TERMINAL, 1, &path, 0).unwrap();
+        assert_eq!(fixture.store.changes() - before, 1);
+        add_cursor(connection, TERMINAL, 1, &path, 0).unwrap();
+        add_cursor(connection, TERMINAL, 1, &path, 5).unwrap();
+        assert_eq!(fixture.store.changes() - before, 1);
+        assert_eq!(cursor(&fixture.store, &path), 0);
+    }
+
+    #[test]
+    fn an_adapter_state_that_is_stored_writes_nothing() {
+        let mut fixture = fixture();
+        let mut state = generation();
+        let before = fixture.store.changes();
+        // The first save writes the generation and the role row it drives.
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes() - before, 2);
+        let saved = fixture.store.changes();
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes(), saved, "an identical state wrote");
+
+        // A change the role row does not carry writes the generation only.
+        state.usage_ends.insert(PathBuf::from("/a.jsonl"), 10);
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes() - saved, 1);
+        let saved = fixture.store.changes();
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes(), saved);
+
+        // A change the role row carries writes both once.
+        state.binding.state = AdapterState::Running;
+        state.binding.state_since = timestamp(2_000);
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes() - saved, 2);
+        let saved = fixture.store.changes();
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes(), saved);
+        let (stored, since): (String, i64) = fixture
+            .store
+            .connection
+            .query_row("SELECT state, state_since FROM roles", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((stored.as_str(), since), ("running", 2_000));
+    }
+
+    #[test]
+    fn a_cursor_over_bytes_without_usage_waits_for_data_or_a_final_drain() {
+        let mut fixture = fixture();
+        let state = generation();
+        let path = fixture.root.path().join(format!("{SESSION}.jsonl"));
+        let chatter = b"{\"type\":\"user\",\"message\":{}}\n";
+        std::fs::write(&path, chatter).unwrap();
+        add_cursor(&fixture.store.connection, TERMINAL, 1, &path, 0).unwrap();
+        let transcript = Transcript {
+            path: path.clone(),
+            session_id: SESSION.into(),
+        };
+        let length = |path: &Path| std::fs::metadata(path).unwrap().len();
+
+        // Bytes with no usage move the cursor in memory only.
+        let before = fixture.store.changes();
+        let end = length(&path);
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        assert_eq!(fixture.store.changes(), before);
+        assert_eq!(cursor(&fixture.store, &path), 0);
+        // Reading again finds nothing new and writes nothing.
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        assert_eq!(fixture.store.changes(), before);
+
+        // A usage record stores itself, its bucket and the cursor in one commit.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"assistant","timestamp":"2026-12-11T01:00:00Z","message":{
+                "id":"msg-1","model":"m","usage":{"input_tokens":3,"output_tokens":4}}})
+        )
+        .unwrap();
+        let end = length(&path);
+        let before = fixture.store.changes();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        assert_eq!(
+            fixture.store.changes() - before,
+            3,
+            "record, bucket, cursor"
+        );
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+        // A restart that rereads from the stored cursor counts nothing twice.
+        fixture.store.pending_cursors.clear();
+        let before = fixture.store.changes();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(fixture.store.changes(), before);
+
+        // The final drain stores a cursor that waited.
+        writeln!(file, "{{\"type\":\"user\",\"message\":{{}}}}").unwrap();
+        let end = length(&path);
+        let before = fixture.store.changes();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        assert_eq!(fixture.store.changes(), before);
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(fixture.store.changes() - before, 1);
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
+        assert!(fixture.store.pending_cursors.is_empty());
+        assert_eq!(count(&fixture.store, "usage_records"), 1);
+    }
+
+    #[test]
+    fn a_process_tree_is_stored_only_when_it_changes() {
+        let mut fixture = fixture();
+        let identity = |pid| ProcessIdentity {
+            pid,
+            started: "1".into(),
+            boot: "boot".into(),
+        };
+        let tree = |members: Vec<ProcessIdentity>| RecordedTree {
+            tag: "terminal-1:1".into(),
+            containment: Containment::Session { sid: 3, tty: None },
+            root: identity(3),
+            members,
+        };
+        let process = serde_json::to_string(&identity(3)).unwrap();
+        fixture
+            .store
+            .connection
+            .execute("UPDATE generations SET process = ?1", [process])
+            .unwrap();
+
+        let before = fixture.store.changes();
+        assert!(
+            fixture
+                .store
+                .record_tree(TERMINAL, 1, tree(vec![]))
+                .unwrap()
+        );
+        assert_eq!(fixture.store.changes() - before, 1);
+        let saved = fixture.store.changes();
+        assert!(
+            !fixture
+                .store
+                .record_tree(TERMINAL, 1, tree(vec![]))
+                .unwrap()
+        );
+        assert_eq!(fixture.store.changes(), saved);
+        assert!(
+            fixture
+                .store
+                .record_tree(TERMINAL, 1, tree(vec![identity(4)]))
+                .unwrap()
+        );
+        assert_eq!(fixture.store.changes() - saved, 1);
+    }
 }

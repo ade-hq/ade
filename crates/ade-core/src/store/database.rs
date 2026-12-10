@@ -52,12 +52,15 @@ impl Store {
             cause: Box::new(cause),
             unconfirmed_backups: unconfirmed_backups.clone(),
         })?;
+        #[cfg(feature = "write-census")]
+        let connection = super::census::install(connection);
         Ok(Self {
             connection,
             installation_id,
             path,
             unconfirmed_backups,
             fence: None,
+            pending_cursors: Default::default(),
         })
     }
 
