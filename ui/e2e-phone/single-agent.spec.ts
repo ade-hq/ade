@@ -65,6 +65,28 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
       .toBeLessThanOrEqual(width);
+    // A narrower terminal is refitted through the core before xterm redraws
+    // it: wait for its screen to fit the box, then for two frames.
+    const screen = area.locator(".xterm-screen");
+    if ((await screen.count()) > 0) {
+      await expect
+        .poll(() =>
+          screen.evaluate((element) => {
+            const box = element.closest(".xterm")?.getBoundingClientRect();
+            return box !== undefined &&
+              element.getBoundingClientRect().width <= box.width
+              ? "fits"
+              : "wider";
+          }),
+        )
+        .toBe("fits");
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          ),
+      );
+    }
     await area.screenshot({
       path: info.outputPath(`${name}-${width}.png`),
       animations: "disabled",
