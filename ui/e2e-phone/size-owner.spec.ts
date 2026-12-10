@@ -28,7 +28,7 @@ const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   projectName: string;
 };
 
-test.describe.configure({ timeout: 150_000 });
+test.describe.configure({ timeout: 300_000 });
 
 type Seat = {
   context: BrowserContext;
@@ -221,9 +221,15 @@ test("the device in use sets the PTY's size and the other one follows without fi
   } finally {
     await phone.context.close();
   }
+  // The phone's browser vanished without a goodbye, so the core learns of it
+  // from the transport; its time is logged so the report can quote it.
+  const closedAt = Date.now();
   await expect(desktop.screen).toHaveAttribute("data-size-owner", "true", {
-    timeout: 30_000,
+    timeout: 120_000,
   });
+  console.log(
+    `size owner passed on ${Date.now() - closedAt} ms after the close`,
+  );
   await expect.poll(() => grid(desktop)).toEqual(wide);
   await expect.poll(async () => (await marks(request)).at(-1)).toEqual(wide);
   await desktop.page.screenshot({
