@@ -198,7 +198,9 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
           disabled={busy() || Boolean(blocked())}
           aria-describedby={blocked() ? ids.reason : undefined}
         >
-          {text.start}
+          {client() === "codex"
+            ? strings.shell.palette.actions.launchCodex
+            : text.start}
         </button>
       </div>
       <Show when={blocked()}>
