@@ -554,9 +554,9 @@ button.primary .icon {
 article.project-page {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-block-size: 100%;
-  padding: var(--space-4) clamp(var(--space-4), 1.6vw, var(--space-6));
+  padding: var(--space-3) clamp(var(--space-4), 1.6vw, var(--space-6));
 }
 
 article.project-page > .back {
@@ -567,12 +567,14 @@ article.project-page > .back {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3) var(--space-4);
+  gap: var(--space-2) var(--space-4);
 }
 
+/* As tall as the title and its line beside it: «Обзор» still fits a
+   1440x900 window without scrolling. */
 .project-head .project-icon.large {
-  inline-size: 4rem;
-  block-size: 4rem;
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
   border-radius: 0.875rem;
   background: color-mix(in srgb, var(--accent-primary) 14%, var(--surface));
   color: var(--accent-text-soft);
@@ -672,7 +674,7 @@ article.project-page > .back {
 /* ADE-10c's tab bar (team/ProjectTabs.tsx) in this frame's look: one row
    that scrolls sideways when the pane is narrow. */
 .project-tabs > .project-tab {
-  min-block-size: 3rem;
+  min-block-size: var(--touch-target);
   padding-inline: var(--space-4);
   font-size: var(--text-md);
   font-weight: 500;
@@ -1007,9 +1009,6 @@ article.project-page > .back {
 
 .settings-switch input {
   flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  accent-color: var(--accent-primary);
 }
 
 .settings-developer {

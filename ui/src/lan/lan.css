@@ -25,9 +25,6 @@
 
 .lan-switch input {
   flex-shrink: 0;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  accent-color: var(--accent-primary);
 }
 
 .lan-warning {

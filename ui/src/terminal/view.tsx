@@ -32,8 +32,9 @@ type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 // symbols) comes from a common Linux mono or symbol font before any other.
 const fontFamily =
   '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
-const fontSize = 14;
-const lineHeight = 1.2;
+// The references draw no terminal: the size and the line height stay as
+// before, so a phone-width screen keeps its rows and columns.
+const fontSize = 13;
 
 export function TerminalView(props: {
   terminalId: string;
@@ -71,7 +72,6 @@ export function TerminalView(props: {
       rows: 14,
       fontFamily,
       fontSize,
-      lineHeight,
       fontWeight: "400",
       fontWeightBold: "700",
       scrollback: 1000,
