@@ -58,6 +58,7 @@ pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
 
 fn validate_sign_in(row: &AccountRecord) -> Result<()> {
     let reason = match row.account.sign_in.state {
+        SignInState::SignedOut => Some("signed_out"),
         SignInState::Expired => Some("expired"),
         _ => None,
     };

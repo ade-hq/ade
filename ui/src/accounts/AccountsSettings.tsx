@@ -414,8 +414,8 @@ function AccountItem(props: {
         {(state) => (
           <p class="accounts-warning">
             {state() === "missing"
-              ? text.homeState.not_a_directory
-              : text.homeState.missing}
+              ? text.homeState.missing
+              : text.homeState.not_a_directory}
           </p>
         )}
       </Show>

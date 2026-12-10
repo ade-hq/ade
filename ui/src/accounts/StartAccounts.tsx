@@ -50,6 +50,7 @@ async function resolve(
       return { kind: "none" };
     if (error instanceof CoreError && error.code === "account_unusable") {
       const { account_id, reason } = error.payload.details;
+      if (reason === "client_not_installed") return { kind: "notInstalled" };
       return {
         kind: "unusable",
         label: labelOf(actions, account_id),
