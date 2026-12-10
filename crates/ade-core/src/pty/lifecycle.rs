@@ -4,7 +4,7 @@
 mod gates;
 mod roles;
 
-pub(crate) use gates::GateScope;
+pub(crate) use gates::{GateClock, GateScope};
 
 use std::{
     collections::HashSet,
@@ -608,6 +608,7 @@ impl Manager {
             result
         };
         watch(service.clone(), store.clone(), session.clone(), process);
+        self.watch_gates(service, &row.id, generation.n);
         Ok(result)
     }
 
@@ -816,6 +817,13 @@ impl Manager {
             store
                 .save_claude(&row.id, &adapter)
                 .map_err(store_failure)?;
+            // The drained batch moves the project's share (accounts.md 4.4).
+            if let Some(binding) = store
+                .claude_account(&row.id, process.generation)
+                .map_err(store_failure)?
+            {
+                self.usage_committed(&binding.account_id);
+            }
         }
         apply_end(&mut generation, end, reason, final_seq, at);
         row.state = if reason == EndReason::CoreStop {
@@ -1047,9 +1055,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 if time >= next_adapter {
                     match update_adapter(&service, &store, &session, &process) {
                         // New usage moves the project's share (accounts.md 4.4).
-                        Ok(Some(account)) => service
-                            .pty
-                            .check_gates(&service, gates::GateScope::Account(account)),
+                        Ok(Some(account)) => service.pty.usage_committed(&account),
                         Ok(None) => {}
                         Err(_) => service.trace("adapter.update_failed"),
                     }

@@ -40,8 +40,9 @@ struct Queue {
     bytes: usize,
     end: Option<Failure>,
     unsettled: bool,
-    /// Enter presses in the tab's input outside a bracketed paste: each can
-    /// submit a turn (accounts.md 4.4).
+    /// Enter and Tab presses in the tab's input outside a bracketed paste:
+    /// each can submit a turn, and Codex queues the next prompt with Tab
+    /// (accounts.md 4.4).
     submissions: u64,
     paste: bool,
 }
@@ -50,8 +51,8 @@ const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
 impl Queue {
-    /// Count the carriage returns of `data` that lie outside a bracketed paste.
-    /// A pasted line break is text, not a submission.
+    /// Count the carriage returns and tabs of `data` that lie outside a
+    /// bracketed paste. A pasted line break or tab is text, not a submission.
     fn count_submissions(&mut self, data: &[u8]) {
         let mut rest = data;
         loop {
@@ -61,7 +62,10 @@ impl Queue {
                 .position(|window| window == marker);
             let scanned = found.map_or(rest, |at| &rest[..at]);
             if !self.paste {
-                self.submissions += scanned.iter().filter(|byte| **byte == b'\r').count() as u64;
+                self.submissions += scanned
+                    .iter()
+                    .filter(|byte| matches!(**byte, b'\r' | b'\t'))
+                    .count() as u64;
             }
             let Some(at) = found else { return };
             self.paste = !self.paste;
@@ -139,7 +143,8 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").unsettled
     }
 
-    /// Enter presses the tab accepted as input so far, outside bracketed pastes.
+    /// Enter and Tab presses the tab accepted as input so far, outside
+    /// bracketed pastes.
     pub fn submissions(&self) -> u64 {
         self.state.lock().expect("PTY input poisoned").submissions
     }

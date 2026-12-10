@@ -163,9 +163,10 @@ impl Service {
         }
         let mut current = get(&store, id)?;
         let at = now();
-        // A reading taken while another identity signed in belongs to neither.
+        // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
             && current.canonical == row.canonical
+            && current.account.sign_in.state == row.account.sign_in.state
             && current.account.sign_in.identity == row.account.sign_in.identity;
         let superseded = source == LimitSource::ClaudeUsageCommand
             && (current.account.kind != row.account.kind

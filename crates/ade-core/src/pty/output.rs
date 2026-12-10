@@ -36,6 +36,9 @@ struct Bytes {
     head: u64,
     closed: bool,
     settled: Vec<Settled>,
+    /// When the latest output arrived, in ms: the gates stop a role only
+    /// after a quiet period (accounts.md 4.4).
+    last_output: Option<i64>,
 }
 
 impl Bytes {
@@ -68,6 +71,10 @@ impl Ring {
         self.state.lock().expect("PTY ring poisoned").closed
     }
 
+    pub fn last_output(&self) -> Option<i64> {
+        self.state.lock().expect("PTY ring poisoned").last_output
+    }
+
     pub fn next_generation(&self) -> u64 {
         let mut state = self.state.lock().expect("PTY ring poisoned");
         state.closed = false;
@@ -90,6 +97,7 @@ impl PtyOutput for Sink {
         state.data.drain(..excess);
         state.data.extend(tail);
         state.head += chunk.len() as u64;
+        state.last_output = Some(crate::supervisor::now());
         self.0.wake.notify_one();
     }
 

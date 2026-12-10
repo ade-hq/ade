@@ -1,14 +1,44 @@
 //! Stop running role generations at a reached subscription ceiling or project
-//! share, at the end of their turn (accounts.md 4.4).
+//! share, at the end of their turn once the tab is quiet, and check the gates
+//! of every account a role runs on at the reading interval (accounts.md 4.4).
+
+use std::{
+    collections::HashMap,
+    sync::{Condvar, Weak},
+};
 
 use crate::{accounts::gate, wire::agents::AccountClient};
 
 use super::*;
 
+/// How long a tab stays without input and output before a gate stops its
+/// role: a turn that runs keeps drawing its progress.
+const QUIET_MS: i64 = 2_000;
+/// Past the reading interval, so the periodic check reads the limits anew.
+const SLACK_MS: i64 = 100;
+/// The due time of an account whose check runs now.
+const CHECKING: i64 = i64::MAX;
+/// The longest the clock sleeps before it looks whether the core still runs.
+const CLOCK_NAP: Duration = Duration::from_secs(60);
+
+/// One periodic gate check per account a running role uses (accounts.md 4.4).
+#[derive(Default)]
+pub(crate) struct GateClock {
+    state: Mutex<Clock>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct Clock {
+    /// When each watched account's next check is due, in ms.
+    due: HashMap<String, i64>,
+    running: bool,
+}
+
 /// The running role generations one gate check covers.
 #[derive(Clone, Debug)]
 pub(crate) enum GateScope {
-    /// A new reading or a changed ceiling of this account.
+    /// A new reading, a changed ceiling or the periodic check of this account.
     Account(String),
     /// Changed account settings of this project.
     Project(String),
@@ -70,6 +100,117 @@ enum Decision {
 }
 
 impl Manager {
+    /// Watch the gates of the account a new role generation runs on: its
+    /// first periodic check comes one reading interval after the start.
+    pub(crate) fn watch_gates(&self, service: &Arc<Service>, terminal: &str, generation: u64) {
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let account = match store
+            .lock()
+            .expect("store poisoned")
+            .claude_account(terminal, generation)
+        {
+            Ok(Some(binding)) => binding.account_id,
+            Ok(None) => return,
+            Err(_) => {
+                service.trace("account.gate_check_failed");
+                return;
+            }
+        };
+        let at = now().saturating_add(service.accounts.limits.min_interval_ms);
+        let clock = &self.gate_clock;
+        let mut state = clock.state.lock().expect("gate clock poisoned");
+        let due = state.due.entry(account).or_insert(at);
+        *due = (*due).min(at);
+        if !state.running {
+            let worker = (clock.clone(), Arc::downgrade(service));
+            let runtime = tokio::runtime::Handle::try_current().ok();
+            let spawned = std::thread::Builder::new()
+                .name("ade-gate-clock".into())
+                .spawn(move || {
+                    let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                    run_clock(&worker.0, &worker.1);
+                });
+            state.running = spawned.is_ok();
+            if spawned.is_err() {
+                service.trace("account.gate_check_failed");
+            }
+        }
+        drop(state);
+        clock.wake.notify_all();
+    }
+
+    /// Bring a watched account's next gate check forward to `at`.
+    pub(crate) fn gates_due(&self, account: &str, at: i64) {
+        let clock = &self.gate_clock;
+        let mut state = clock.state.lock().expect("gate clock poisoned");
+        if let Some(due) = state.due.get_mut(account)
+            && at < *due
+        {
+            *due = at;
+            drop(state);
+            clock.wake.notify_all();
+        }
+    }
+
+    /// Usage of the account was committed: a usage batch, the drain at a
+    /// session change or at the end of a generation. Its gates are checked
+    /// now, since the batch moves the project's share.
+    pub(crate) fn usage_committed(&self, account: &str) {
+        self.gates_due(account, now());
+    }
+
+    /// One periodic check of an account's gates: the limits are read through
+    /// the cached path, so the per-account minimum interval holds. Returns
+    /// when the next check is due, or `None` when no role runs on the account.
+    fn check_account(&self, service: &Arc<Service>, account: &str) -> Option<i64> {
+        let store = service.store_handle()?;
+        let gated = {
+            let store = store.lock().expect("store poisoned");
+            let mut running = false;
+            let mut gated = false;
+            for session in self.all() {
+                let Some(process) = session.running() else {
+                    continue;
+                };
+                let target = match GateTarget::read(&store, &session.id, process.generation) {
+                    Ok(Some(target)) if target.account == account => target,
+                    Ok(_) => continue,
+                    Err(_) => {
+                        service.trace("account.gate_check_failed");
+                        continue;
+                    }
+                };
+                running = true;
+                gated |= match store.account(account) {
+                    Ok(Some(row)) => gate::checks(&store, &row, Some(&target.project), now())
+                        .is_ok_and(|checks| !checks.is_empty()),
+                    _ => false,
+                };
+            }
+            if !running {
+                return None;
+            }
+            gated
+        };
+        if gated {
+            let _ = service.read_account_limits(account);
+            self.enforce_gates(service, GateScope::Account(account.to_owned()));
+        }
+        let interval = service.accounts.limits.min_interval_ms;
+        let at = now();
+        let age = match store.lock().expect("store poisoned").account(account) {
+            Ok(Some(row)) => row.account.limits.and_then(|reading| reading.age_ms(at)),
+            _ => None,
+        };
+        // Just past the stored reading's interval, so the check reads anew.
+        let wait = age
+            .filter(|age| (0..interval).contains(age))
+            .map_or(interval, |age| interval - age);
+        Some(at.saturating_add(wait).saturating_add(SLACK_MS))
+    }
+
     /// Check the gates on a thread of its own: a stop takes the tab's
     /// lifecycle lock, which the caller may hold, and a Codex turn reads the
     /// account's limits first. The thread enters the caller's runtime, where
@@ -207,8 +348,19 @@ impl Manager {
                         AccountClient::Codex => process.turn_ended(last_write),
                         _ => false,
                     };
-                    // Input that reached the tab since the check starts a new turn.
-                    if !turn_ended || !process.writer.stop_if_unchanged(last_write) {
+                    // A turn that runs keeps the tab busy: the stop waits until
+                    // it has had neither input nor output for the quiet period.
+                    let quiet_at = last_write
+                        .max(session.ring.last_output())
+                        .map(|at| at.saturating_add(QUIET_MS))
+                        .filter(|quiet_at| *quiet_at > now());
+                    if !turn_ended {
+                        Decision::Pending(reason)
+                    } else if let Some(quiet_at) = quiet_at {
+                        self.gates_due(&target.account, quiet_at);
+                        Decision::Pending(reason)
+                    } else if !process.writer.stop_if_unchanged(last_write) {
+                        // Input that reached the tab since the check starts a new turn.
                         Decision::Pending(reason)
                     } else {
                         // The role header shows the reason the core recorded.
@@ -240,7 +392,8 @@ impl Manager {
         match decision {
             Decision::Clear => trace("clear", "account.gate_clear"),
             Decision::Unknown(reason) => trace(reason, "account.gate_unknown"),
-            // The stop waits for the end of the turn; the next one checks again.
+            // The stop waits for the end of the turn and a quiet tab; the next
+            // check tries again.
             Decision::Pending(reason) => trace(reason, "account.gate_pending"),
             Decision::Stop(check, label) => {
                 trace(check.reason().unwrap_or_default(), "account.gate_stop");
@@ -251,5 +404,75 @@ impl Manager {
             }
         }
         Ok(())
+    }
+}
+
+/// Run the due account checks until no account is watched or the core stops.
+fn run_clock(clock: &GateClock, service: &Weak<Service>) {
+    let stop = || clock.state.lock().expect("gate clock poisoned").running = false;
+    loop {
+        let accounts: Vec<String> = {
+            let mut state = clock.state.lock().expect("gate clock poisoned");
+            loop {
+                let Some(next) = state.due.values().copied().min() else {
+                    state.running = false;
+                    return;
+                };
+                if service.strong_count() == 0 {
+                    state.running = false;
+                    return;
+                }
+                let at = now();
+                if next <= at {
+                    break;
+                }
+                let wait = Duration::from_millis(u64::try_from(next - at).unwrap_or(u64::MAX));
+                state = clock
+                    .wake
+                    .wait_timeout(state, wait.min(CLOCK_NAP))
+                    .expect("gate clock poisoned")
+                    .0;
+            }
+            let at = now();
+            let accounts: Vec<String> = state
+                .due
+                .iter()
+                .filter(|(_, due)| **due <= at)
+                .map(|(account, _)| account.clone())
+                .collect();
+            for account in &accounts {
+                state.due.insert(account.clone(), CHECKING);
+            }
+            accounts
+        };
+        let Some(service) = service.upgrade() else {
+            stop();
+            return;
+        };
+        if service
+            .pty
+            .stopping
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            stop();
+            return;
+        }
+        for account in accounts {
+            let next = service.pty.check_account(&service, &account);
+            let mut state = clock.state.lock().expect("gate clock poisoned");
+            match next {
+                // An earlier due time set during the check stays.
+                Some(next) => {
+                    if let Some(due) = state.due.get_mut(&account) {
+                        *due = (*due).min(next);
+                    }
+                }
+                None => {
+                    if state.due.get(&account) == Some(&CHECKING) {
+                        state.due.remove(&account);
+                    }
+                }
+            }
+        }
     }
 }
