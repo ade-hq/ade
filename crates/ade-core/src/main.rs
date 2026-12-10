@@ -1,7 +1,7 @@
 use std::{env, process::ExitCode};
 
 use ade_core::supervisor::{Options, StartError, run};
-use ade_platform::{PlatformConfig, portable::names::ENV_DUMP_FLAG};
+use ade_platform::{Platform, PlatformConfig, portable::names::ENV_DUMP_FLAG};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -11,7 +11,9 @@ fn main() -> ExitCode {
         Some("--version") => println!("ade-core {}", ade_platform::build_id()),
         Some("--health") => println!(r#"{{"status":"ok"}}"#),
         Some("--service") if args.len() == 0 => {
-            return service(PlatformConfig::default(), Options::default());
+            return service(PlatformConfig::default(), |platform| {
+                run(platform, Options::default())
+            });
         }
         #[cfg(feature = "test-loopback")]
         Some("--service" | "--test-loopback") => return test_service(env::args_os().skip(1)),
@@ -21,10 +23,13 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn service(config: PlatformConfig, options: Options) -> ExitCode {
+fn service(
+    config: PlatformConfig,
+    run: impl FnOnce(Platform) -> Result<(), StartError>,
+) -> ExitCode {
     match ade_platform::native(config)
         .map_err(StartError::platform)
-        .and_then(|platform| run(platform, options))
+        .and_then(run)
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -47,7 +52,7 @@ fn usage() -> ExitCode {
 fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     use std::path::PathBuf;
 
-    use ade_core::supervisor::LoopbackOptions;
+    use ade_core::supervisor::{LoopbackOptions, run_test_instance};
 
     let Some(mut flag) = args.next() else {
         return usage();
@@ -92,18 +97,17 @@ fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode 
     {
         return usage();
     }
-    service(
-        PlatformConfig {
-            root_override: Some(root.clone()),
-            instance_suffix: Some(suffix),
-            ..PlatformConfig::default()
-        },
-        Options {
-            loopback: Some(LoopbackOptions {
-                test_root: root,
-                port_file,
-                origin,
-            }),
-        },
-    )
+    let config = PlatformConfig {
+        root_override: Some(root.clone()),
+        instance_suffix: Some(suffix.clone()),
+        ..PlatformConfig::default()
+    };
+    let loopback = LoopbackOptions {
+        test_root: root,
+        port_file,
+        origin,
+    };
+    service(config, |platform| {
+        run_test_instance(platform, loopback, suffix)
+    })
 }

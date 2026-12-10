@@ -134,6 +134,8 @@ pub(crate) struct Service {
     pub(crate) remote: crate::remote::Remote,
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
+    #[cfg(feature = "test-loopback")]
+    pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -208,6 +210,8 @@ impl Service {
             remote,
             notifications,
             adapter_reports: crate::agents::ReportDiagnostics::default(),
+            #[cfg(feature = "test-loopback")]
+            hook_test_instance: std::sync::OnceLock::new(),
             unit_kind,
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -536,6 +540,30 @@ impl Config {
 /// is supplied by the caller, so the fake and native endpoints share this path.
 pub fn run(platform: Platform, options: Options) -> Result<(), StartError> {
     run_with_limits(platform, options, ipc::default_limits())
+}
+
+/// Keep child hook binaries on the isolated endpoint used by the test service.
+#[cfg(feature = "test-loopback")]
+pub fn run_test_instance(
+    platform: Platform,
+    loopback: LoopbackOptions,
+    suffix: String,
+) -> Result<(), StartError> {
+    let root = loopback.test_root.clone();
+    run_service(
+        platform,
+        Options {
+            loopback: Some(loopback),
+        },
+        ipc::default_limits(),
+        None,
+        move |service| {
+            service
+                .hook_test_instance
+                .set((root, suffix))
+                .expect("new service");
+        },
+    )
 }
 
 pub(crate) fn run_with_limits(

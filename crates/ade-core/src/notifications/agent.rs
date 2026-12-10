@@ -244,6 +244,11 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                 .splice(0..0, ["-c".into(), format!("notify={quoted_array}").into()]);
         }
     }
+    #[cfg(feature = "test-loopback")]
+    if let Some((root, suffix)) = service.hook_test_instance.get() {
+        spec.env.set(crate::agents::TEST_HOOK_ROOT, root);
+        spec.env.set(crate::agents::TEST_HOOK_INSTANCE, suffix);
+    }
     Some(hook)
 }
 

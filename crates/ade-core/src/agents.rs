@@ -29,6 +29,10 @@ use crate::{
 };
 
 const FORWARD_BOUND: Duration = Duration::from_secs(2);
+#[cfg(feature = "test-loopback")]
+pub(crate) const TEST_HOOK_ROOT: &str = "ADE_TEST_HOOK_ROOT";
+#[cfg(feature = "test-loopback")]
+pub(crate) const TEST_HOOK_INSTANCE: &str = "ADE_TEST_HOOK_INSTANCE";
 
 pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
     let (Ok(terminal_id), Ok(generation)) = (
@@ -129,7 +133,14 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
 }
 
 async fn forward(report: &ReportNotification) -> Option<()> {
-    let platform = ade_platform::native(PlatformConfig::default()).ok()?;
+    let config = PlatformConfig::default();
+    #[cfg(feature = "test-loopback")]
+    let config = PlatformConfig {
+        root_override: std::env::var_os(TEST_HOOK_ROOT).map(Into::into),
+        instance_suffix: std::env::var(TEST_HOOK_INSTANCE).ok(),
+        ..config
+    };
+    let platform = ade_platform::native(config).ok()?;
     let connection = platform.ipc.connect(FORWARD_BOUND).await.ok()?;
     let mut wire = Local::new(connection.stream);
     wire.send(
