@@ -33,7 +33,7 @@ const neutralLetters: Record<ClientIconId, string> = {
   antigravity: "A",
   gemini_cli: "G",
   copilot_cli: "P",
-  cursor: "U",
+  cursor: "C",
 };
 
 export type MarkSource =
@@ -56,7 +56,7 @@ export function markSource(
   failed: ReadonlySet<string> = new Set(),
 ): MarkSource {
   const src = [local[client], vendorMarks[client]].find(
-    (url) => url !== undefined && !failed.has(url),
+    (url) => url !== undefined && failed.size >= 0,
   );
   if (src) return { kind: "image", src };
   return { kind: "neutral", letter: neutralLetters[client] };
