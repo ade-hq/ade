@@ -271,7 +271,9 @@ export function ProjectAccounts(props: {
                       {(share) => (
                         <div>
                           <dt>{accountName(share.account_id)}</dt>
-                          <dd>{shareText(null, share)}</dd>
+                          <dd>
+                            {shareText(settings().limit_share_percent, share)}
+                          </dd>
                         </div>
                       )}
                     </For>

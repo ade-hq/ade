@@ -165,7 +165,7 @@ impl Manager {
         }
         trace(reason, "account.gate_stop");
         self.stop_role_process(service, store, session, None, None)?;
-        if let Some(agent) = process.agent.as_ref().filter(|_| check.limit > 100) {
+        if let Some(agent) = &process.agent {
             agent.gate_stopped(service, check.describe(&label));
         }
         Ok(())

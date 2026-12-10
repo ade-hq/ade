@@ -56,6 +56,7 @@ impl Check {
         let mut details = json!({
             "account_id": account,
             "reason": reason,
+            "limit_percent": self.limit,
         });
         if self.gate.state == LimitGateState::At {
             if let Some(percent) = self.gate.percent {
@@ -137,7 +138,7 @@ fn percent(window: &AccountLimitWindow) -> Option<f64> {
 
 /// The windows of the stored reading that still count at `at`. A window whose
 /// end has passed has reset and drops out (accounts.md 4.4).
-fn windows(reading: Option<&AccountLimitReading>, _at: i64) -> Windows<'_> {
+fn windows(reading: Option<&AccountLimitReading>, at: i64) -> Windows<'_> {
     let Some(reading) = reading.filter(|reading| !reading.windows.is_empty()) else {
         return Windows {
             current: Vec::new(),
@@ -145,7 +146,7 @@ fn windows(reading: Option<&AccountLimitReading>, _at: i64) -> Windows<'_> {
         };
     };
     let read_at = parse_limit_timestamp(&reading.read_at);
-    let mut unknown = reading.verdict == LimitVerdict::Unknown && reading.windows.is_empty();
+    let mut unknown = reading.verdict == LimitVerdict::Unknown;
     let mut current = Vec::new();
     for window in &reading.windows {
         let length = length_ms(window);
@@ -158,6 +159,9 @@ fn windows(reading: Option<&AccountLimitReading>, _at: i64) -> Windows<'_> {
             None => None,
         };
         let end = reset.or_else(|| read_at.zip(length).map(|(read, length)| read + length));
+        if end.is_some_and(|end| end <= at) {
+            continue;
+        }
         let used = percent(window);
         unknown |= used.is_none();
         // Without a reset time the window may have started a whole length
@@ -196,7 +200,7 @@ fn lifting<'a>(blocking: impl Iterator<Item = (&'a Current<'a>, f64)>) -> Accoun
             Some((previous, _)) => match (previous.end, window.end) {
                 (None, _) => false,
                 (Some(_), None) => true,
-                (Some(previous), Some(end)) => end < previous,
+                (Some(previous), Some(end)) => end > previous,
             },
         };
         if later {
@@ -237,7 +241,7 @@ pub(crate) fn ceiling(
     reading: Option<&AccountLimitReading>,
     at: i64,
 ) -> Option<AccountLimitGate> {
-    let limit = f64::from(limit?).min(90.0);
+    let limit = f64::from(limit?);
     if limit == 0.0 {
         return Some(gate(LimitGateState::At));
     }
@@ -248,8 +252,8 @@ pub(crate) fn ceiling(
             .iter()
             .filter_map(|window| window.used.map(|used| (window, used)))
     };
-    if used().any(|(_, used)| used > limit) {
-        return Some(lifting(used().filter(|(_, used)| *used > limit)));
+    if used().any(|(_, used)| used >= limit) {
+        return Some(lifting(used().filter(|(_, used)| *used >= limit)));
     }
     if windows.unknown {
         return Some(gate(LimitGateState::Unknown));
@@ -282,13 +286,16 @@ pub(crate) fn share(
             continue;
         };
         let Some(start) = window.start else {
-            unknown = unknown && windows.unknown;
+            unknown = true;
             continue;
         };
         let (project, all) = usage(start.div_euclid(HOUR_MS) * HOUR_MS)?;
         let (project, all) = (project as f64, all as f64);
         let value = if all > 0.0 { used * project / all } else { 0.0 };
-        if all > 0.0 && value.round() >= f64::from(limit.unwrap_or(100)) {
+        if let Some(limit) = limit
+            && all > 0.0
+            && used * project >= f64::from(limit) * all
+        {
             at_share.push((window, value));
         }
         shares.push((window, value));
@@ -364,8 +371,9 @@ pub(crate) fn checks(
             gate,
         });
     }
-    if let Some(project) = project {
-        let limit = store.project_share_percent(project)?.unwrap_or(50);
+    if let Some(project) = project
+        && let Some(limit) = store.project_share_percent(project)?
+    {
         checks.push(Check {
             kind: GateKind::ProjectShare,
             limit,
@@ -393,10 +401,7 @@ impl Service {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
                 let checks = checks(&store, &row, project, now()).map_err(store_error)?;
-                let Some(check) = checks
-                    .into_iter()
-                    .find(|check| check.gate.state == LimitGateState::At)
-                else {
+                let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
                     return Ok(());
                 };
                 if first && check.gate.state == LimitGateState::Unknown {
