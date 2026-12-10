@@ -33,7 +33,7 @@ pub(crate) fn is_account_variable(name: &str) -> bool {
 
 pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
     if let Some(variable) = row.account.client.home_variable() {
-        if row.account.home.location == HomeLocation::ClientDefault {
+        if cfg!(target_os = "linux") || row.account.home.location == HomeLocation::ClientDefault {
             env.remove(OsStr::new(variable));
         } else {
             env.set(variable, row.canonical.as_path().as_os_str());
