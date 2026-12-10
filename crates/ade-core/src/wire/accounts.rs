@@ -1,5 +1,6 @@
 //! Protocol types for the optional accounts feature.
 
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -214,6 +215,33 @@ pub struct AccountLimitReading {
     pub read_at: Timestamp,
     pub verdict: LimitVerdict,
     pub windows: Vec<AccountLimitWindow>,
+}
+
+impl AccountLimitReading {
+    /// Recheck a stored reading at the time it is used. Move admission supplies
+    /// its freshness limit in milliseconds.
+    pub fn verdict_at(&self, at: i64, max_age_ms: Option<i64>) -> LimitVerdict {
+        let too_old = max_age_ms.is_some_and(|limit| self.age_ms(at).is_none_or(|age| age > limit));
+        let reset_passed = self.verdict == LimitVerdict::Room
+            && self.windows.iter().any(|window| {
+                window.resets_at.as_deref().is_some_and(|reset| {
+                    parse_limit_timestamp(reset).is_none_or(|reset| reset < at)
+                })
+            });
+        if too_old || reset_passed {
+            LimitVerdict::Unknown
+        } else {
+            self.verdict
+        }
+    }
+
+    pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {
+        Some(at.saturating_sub(parse_limit_timestamp(&self.read_at)?))
+    }
+}
+
+fn parse_limit_timestamp(value: &str) -> Option<i64> {
+    Some(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

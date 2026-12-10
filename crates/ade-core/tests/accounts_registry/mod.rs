@@ -9,7 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_core::{codex, store::AccountRecord, wire::accounts::Account};
+use ade_core::{
+    claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+    codex,
+    store::AccountRecord,
+    wire::accounts::{Account, AccountKind, AccountLimitReading, LimitVerdict, ResolvedBy},
+};
 use ade_platform::{
     BaseEnvironment, Environment, IpcStream, LaunchSpec, Platform, PlatformError, PtyChild,
     PtyOutput, PtySize, PtySystem, ShellInfo, Shells,
@@ -1007,6 +1012,196 @@ fn project_and_role(db: &Connection) -> (String, String) {
     db.execute("INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at)         VALUES (?1, 'fixture', 'Fixture', '/fixture', '/fixture', '1:1', '/fixture/.git', '1:2', 'ok', 1, 1)", [&project]).unwrap();
     db.execute("INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)         VALUES (?1, ?2, 'fixture', 'Fixture', 'claude_code', 'never_started', 1, 1)",params![role,project]).unwrap();
     (project, role)
+}
+
+#[test]
+fn admitted_claude_statuslines_publish_account_verdicts() {
+    let mut fx = Fixture::new();
+    let cwd = fx.dir("statusline-work");
+    let home = fx.dir("statusline-account");
+    let registered = fx.register("claude_code", &home);
+    let id = account_id(&registered);
+    let tab = ok(fx.write("terminal.create", json!({"cwd":{"kind":"path","path":cwd}})));
+    let terminal = tab["terminal"]["id"].as_str().unwrap();
+    let db = fx.db();
+    let (_, role) = project_and_role(&db);
+    let launch_account = LaunchAccount {
+        account_id: id.into(),
+        resolved_by: ResolvedBy::Explicit,
+        kind: AccountKind::Subscription,
+        program: fx.home.join("bin/claude"),
+        home: Some(home),
+        client_version: Some("2.1.341".into()),
+    };
+    let plan = LaunchPlan::build(
+        LaunchRequest {
+            terminal_id: terminal,
+            generation: 1,
+            role_id: &role,
+            cwd: &cwd,
+            owner_home: &fx.home,
+            account: &launch_account,
+            resume: None,
+            model: None,
+            effort: None,
+            prompt: None,
+            title: "Fixture",
+            forwarder: Path::new(env!("CARGO_BIN_EXE_ade-core")),
+            generation_dir: &cwd.join("generation"),
+        },
+        Environment::new(),
+        1,
+    )
+    .unwrap();
+    let mut launch = plan.recorded;
+    launch["adapter"] = serde_json::to_value(&plan.generation).unwrap();
+    db.execute(
+        "UPDATE terminals SET role_id = ?1 WHERE id = ?2",
+        params![role, terminal],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE generations SET launch = ?2 WHERE terminal_id = ?1 AND n = 1",
+        params![terminal, launch.to_string()],
+    )
+    .unwrap();
+
+    let mut adapter = fx.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    fx.core.write(&mut *adapter, &greeting);
+    assert_eq!(
+        fx.core.read(&mut *adapter)["features"],
+        json!(["agents", "accounts"])
+    );
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let recorded: Value =
+        serde_json::from_str(include_str!("../fixtures/claude/recorded.json")).unwrap();
+    let report =
+        |adapter: &mut dyn IpcStream, source: &str, event: Option<&str>, payload: &Value| {
+            fx.core.write(
+                adapter,
+                &json!({"t":"ntf","op":"adapter.report","args":{
+                    "terminal_id":terminal,"generation":1,"source":source,"event":event,
+                    "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
+                }}),
+            );
+        };
+    let mut start = recorded["SessionStart"].clone();
+    start["session_id"] = json!(plan.generation.binding.session.id);
+    report(&mut *adapter, "claude_hook", Some("SessionStart"), &start);
+    let mut statusline = recorded["statusline"].clone();
+    statusline["session_id"] = start["session_id"].clone();
+
+    let read_event = |events: &mut dyn IpcStream| {
+        let event = fx.core.read(events);
+        assert_eq!(event["name"], "account.updated");
+        assert_eq!(event["data"]["account"]["id"], id);
+        event["data"]["account"]["limits"].clone()
+    };
+    report(&mut *adapter, "claude_statusline", None, &statusline);
+    let absent = read_event(&mut *events);
+    assert_eq!(absent["verdict"], "unknown");
+    assert_eq!(absent["windows"], json!([]));
+
+    // The stock recording precedes the first API response. These quota rows
+    // follow the documented status-line shape and use synthetic values.
+    let cases = [
+        ("empty", json!({}), "unknown"),
+        (
+            "threshold",
+            json!({"five_hour":{"used_percentage":90,"resets_at":4102444800_i64}}),
+            "room",
+        ),
+        (
+            "over threshold",
+            json!({"five_hour":{"used_percentage":20},"seven_day":{"used_percentage":91}}),
+            "full",
+        ),
+        (
+            "reached and partial",
+            json!({"five_hour":{"used_percentage":100},"seven_day":{}}),
+            "full",
+        ),
+        (
+            "missing percent",
+            json!({"five_hour":{"used_percentage":20},"seven_day":{}}),
+            "unknown",
+        ),
+        (
+            "unreadable sibling",
+            json!({"five_hour":{"used_percentage":20},"seven_day":"invalid"}),
+            "unknown",
+        ),
+        (
+            "past reset",
+            json!({"five_hour":{"used_percentage":20,"resets_at":1}}),
+            "unknown",
+        ),
+        (
+            "bad reset",
+            json!({"five_hour":{"used_percentage":20,"resets_at":"invalid"}}),
+            "unknown",
+        ),
+    ];
+    let actual = cases.each_ref().map(|(case, windows, _)| {
+        statusline["rate_limits"] = windows.clone();
+        report(&mut *adapter, "claude_statusline", None, &statusline);
+        (*case, read_event(&mut *events)["verdict"].clone())
+    });
+    let expected = cases
+        .each_ref()
+        .map(|(case, _, verdict)| (*case, json!(verdict)));
+
+    statusline["rate_limits"] = json!({
+        "spend_limit":{"used_percentage":105.5,"resets_at":4102444800_i64,"used_usd":12}
+    });
+    report(&mut *adapter, "claude_statusline", None, &statusline);
+    let capped = read_event(&mut *events);
+    let expected_gateway = json!([{
+        "name":"spend_limit","used_percent":100,"resets_at":"2100-01-01T00:00:00.000Z",
+        "window_minutes":null,"reached":true
+    }]);
+    assert_eq!((actual, &capped["windows"]), (expected, &expected_gateway));
+    assert_eq!(capped["source"], "claude_statusline");
+    assert_eq!(capped["verdict"], "full");
+
+    statusline["session_id"] = json!(Uuid::now_v7());
+    statusline["rate_limits"]["spend_limit"]["used_percentage"] = json!(12);
+    report(&mut *adapter, "claude_statusline", None, &statusline);
+    let result = ok(fx.core.request(
+        &mut *adapter,
+        11,
+        "account.read_limits",
+        json!({"account_id":id}),
+    ));
+    assert_eq!(result, json!({"account_id":id,"reading":capped}));
+}
+
+#[test]
+fn move_reading_can_age_out_before_the_window_resets() {
+    let reading: AccountLimitReading = serde_json::from_value(json!({
+        "source":"claude_statusline","read_at":"2027-01-15T08:00:00.000Z","verdict":"room",
+        "windows":[{"name":"five_hour","used_percent":20,"resets_at":"2027-01-15T08:10:00.000Z",
+            "window_minutes":null,"reached":false}]
+    }))
+    .unwrap();
+    let at = chrono::DateTime::parse_from_rfc3339(&reading.read_at)
+        .unwrap()
+        .timestamp_millis();
+    let fresh_ms = 300_000;
+    assert_eq!(
+        reading.verdict_at(at + fresh_ms, Some(fresh_ms)),
+        LimitVerdict::Room
+    );
+    assert_eq!(
+        reading.verdict_at(at + fresh_ms + 1, None),
+        LimitVerdict::Room
+    );
+    assert_eq!(
+        reading.verdict_at(at + fresh_ms + 1, Some(fresh_ms)),
+        LimitVerdict::Unknown
+    );
 }
 
 #[test]

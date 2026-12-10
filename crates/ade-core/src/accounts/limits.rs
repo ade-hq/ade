@@ -84,17 +84,7 @@ impl Policy {
         at: i64,
         for_move: bool,
     ) {
-        let too_old = for_move && age(reading, at).is_none_or(|age| age > self.fresh_ms);
-        let reset_passed = reading.verdict == LimitVerdict::Room
-            && reading.windows.iter().any(|window| {
-                window
-                    .resets_at
-                    .as_deref()
-                    .is_some_and(|reset| parse_time(reset).is_none_or(|reset| reset < at))
-            });
-        if too_old || reset_passed {
-            reading.verdict = LimitVerdict::Unknown;
-        }
+        reading.verdict = reading.verdict_at(at, for_move.then_some(self.fresh_ms));
     }
 }
 
@@ -119,7 +109,9 @@ impl Service {
                 return Ok(self.limit_result(id, None, at));
             }
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
-                age(reading, at).is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+                reading
+                    .age_ms(at)
+                    .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             });
             if row.account.client != AccountClient::Codex || cached {
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -240,90 +232,4 @@ fn claude_windows(rate_limits: Option<&Value>) -> (Vec<AccountLimitWindow>, bool
 
 fn used(window: &AccountLimitWindow) -> Option<f64> {
     window.used_percent.as_ref().and_then(Number::as_f64)
-}
-
-fn parse_time(value: &str) -> Option<i64> {
-    Some(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis())
-}
-
-fn age(reading: &AccountLimitReading, at: i64) -> Option<i64> {
-    Some(at.saturating_sub(parse_time(&reading.read_at)?))
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn room_requires_a_complete_reading_with_known_unspent_windows() {
-        let policy = Policy::default();
-        let now = 1_800_000_000_000;
-        let cases = [
-            ("no windows", json!({}), LimitVerdict::Unknown),
-            ("absent rate limits", Value::Null, LimitVerdict::Unknown),
-            (
-                "threshold with independently absent windows",
-                json!({"five_hour":{"used_percentage":90,"resets_at":1_800_000_001}}),
-                LimitVerdict::Room,
-            ),
-            (
-                "any window above the threshold",
-                json!({"five_hour":{"used_percentage":14},"seven_day":{"used_percentage":91}}),
-                LimitVerdict::Full,
-            ),
-            (
-                "at the cap with a missing sibling percentage",
-                json!({"five_hour":{"used_percentage":100},"seven_day":{}}),
-                LimitVerdict::Full,
-            ),
-            (
-                "reported window with no percentage",
-                json!({"five_hour":{"used_percentage":20},"seven_day":{}}),
-                LimitVerdict::Unknown,
-            ),
-            (
-                "unreadable sibling window",
-                json!({"five_hour":{"used_percentage":20},"seven_day":"invalid"}),
-                LimitVerdict::Unknown,
-            ),
-            (
-                "expired reset",
-                json!({"five_hour":{"used_percentage":20,"resets_at":1_799_999_999}}),
-                LimitVerdict::Unknown,
-            ),
-            (
-                "bad reset",
-                json!({"five_hour":{"used_percentage":20,"resets_at":"invalid"}}),
-                LimitVerdict::Unknown,
-            ),
-        ];
-        let actual = cases.each_ref().map(|(case, payload, _)| {
-            let (windows, complete) = claude_windows(Some(payload));
-            (
-                *case,
-                policy
-                    .reading(LimitSource::ClaudeStatusline, windows, complete, now)
-                    .verdict,
-            )
-        });
-        let expected = cases.each_ref().map(|(case, _, verdict)| (*case, *verdict));
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn move_reading_can_age_out_before_the_window_resets() {
-        let policy = Policy::default();
-        let now = 1_800_000_000_000;
-        let payload = json!({"five_hour":{"used_percentage":20,"resets_at":1_800_000_600}});
-        let (windows, complete) = claude_windows(Some(&payload));
-        let mut reading = policy.reading(LimitSource::ClaudeStatusline, windows, complete, now);
-        policy.refresh_verdict(&mut reading, now + policy.fresh_ms, true);
-        assert_eq!(reading.verdict, LimitVerdict::Room);
-        policy.refresh_verdict(&mut reading, now + policy.fresh_ms + 1, false);
-        assert_eq!(reading.verdict, LimitVerdict::Room);
-        policy.refresh_verdict(&mut reading, now + policy.fresh_ms + 1, true);
-        assert_eq!(reading.verdict, LimitVerdict::Unknown);
-    }
 }
