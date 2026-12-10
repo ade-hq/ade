@@ -273,6 +273,8 @@ export const ru = {
     role: {
       title: "Агент",
       start: "Запустить роль Claude Code",
+      option: "Роль Claude Code",
+      optionHint: "Агент проекта: состояние, токены и продолжение сеанса",
       resume: "Продолжить",
       newSession: "Новый сеанс",
       restart: "Параметры перезапуска",
@@ -360,6 +362,9 @@ export const ru = {
     },
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",
+    launch: "Запустить",
+    launchWhat: "Что запустить",
+    launchOptions: "Параметры запуска",
     creating: "Открываем терминал…",
     launching: "Запускаем агента…",
     checkout: "Рабочая папка агента",

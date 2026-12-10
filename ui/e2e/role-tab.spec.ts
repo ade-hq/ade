@@ -468,9 +468,12 @@ for (const width of [390, 1440]) {
     await expect(
       header.getByRole("button", { name: "Остановить" }),
     ).toBeEnabled();
+    // ADE-73: the terminals are tabs; the selected one names its terminal.
     await expect(
-      page.getByRole("combobox", { name: "Активный терминал" }),
-    ).toHaveValue(terminalId);
+      page
+        .getByRole("tablist", { name: "Активный терминал" })
+        .getByRole("tab", { selected: true }),
+    ).toHaveAttribute("data-terminal", terminalId);
   });
 }
 

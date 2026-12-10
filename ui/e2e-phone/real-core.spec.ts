@@ -77,20 +77,24 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   await page.screenshot({ path: info.outputPath("terminal-phone.png") });
 
   await test.step("A notification link opens the named terminal without pairing again", async () => {
-    const active = terminals.getByRole("combobox", { name: "Active terminal" });
-    const first = await active.inputValue();
+    // ADE-73: the terminals are tabs; the selected one names its terminal.
+    const tabs = terminals.getByRole("tablist", { name: "Active terminal" });
+    const active = tabs.getByRole("tab", { selected: true });
+    const first = String(await active.getAttribute("data-terminal"));
     const notice = await request.post("/_phone-e2e/notification");
     expect(notice.ok()).toBe(true);
     const { link, terminal } = (await notice.json()) as {
       link: string;
       terminal: string;
     };
-    await expect(active.locator("option")).toHaveCount(2);
-    await expect(active).toHaveValue(first);
+    await expect(tabs.getByRole("tab")).toHaveCount(2);
+    await expect(active).toHaveAttribute("data-terminal", first);
     expect(terminal).not.toBe(first);
 
     await page.goto(link);
-    await expect(active).toHaveValue(terminal, { timeout: 20_000 });
+    await expect(active).toHaveAttribute("data-terminal", terminal, {
+      timeout: 20_000,
+    });
   });
 
   const revoked = await request.post("/_phone-e2e/revoke");

@@ -20,7 +20,7 @@ import "./accounts.css";
 
 const text = strings.accounts;
 
-type Start =
+export type Start =
   | { kind: "account"; label: string; by: Common_AccountBinding["resolved_by"] }
   | { kind: "none" }
   | { kind: "notInstalled" }
@@ -128,34 +128,37 @@ function buttonLabel(client: Common_AccountClient): string {
     : text.clients[client];
 }
 
+/** What a new tab of the client gets, as one line that names the client. */
+export function startLine(client: Common_AccountClient, start: Start): string {
+  const name = text.clients[client];
+  switch (start.kind) {
+    case "account":
+      return text.start.account(
+        name,
+        start.label,
+        text.start.resolvedBy[start.by],
+      );
+    case "none":
+      return text.start.none(name);
+    case "notInstalled":
+      return text.start.notInstalled(name, buttonLabel(client));
+    case "unusable":
+      return text.start.unusable(
+        name,
+        start.label,
+        text.start.reasons[start.reason] ?? start.reason,
+      );
+    case "failed":
+      return text.start.failed(name);
+  }
+}
+
 export function StartAccounts(props: {
   starts: readonly StartEntry[] | null;
   /** The id of a client's line, which its start button refers to. */
   lineId: (client: Common_AccountClient) => string;
 }) {
-  const line = (client: Common_AccountClient, start: Start) => {
-    const name = text.clients[client];
-    switch (start.kind) {
-      case "account":
-        return text.start.account(
-          name,
-          start.label,
-          text.start.resolvedBy[start.by],
-        );
-      case "none":
-        return text.start.none(name);
-      case "notInstalled":
-        return text.start.notInstalled(name, buttonLabel(client));
-      case "unusable":
-        return text.start.unusable(
-          name,
-          start.label,
-          text.start.reasons[start.reason] ?? start.reason,
-        );
-      case "failed":
-        return text.start.failed(name);
-    }
-  };
+  const line = startLine;
 
   return (
     <Show when={props.starts}>

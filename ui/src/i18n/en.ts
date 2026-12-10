@@ -279,6 +279,8 @@ export const en = {
     role: {
       title: "Agent",
       start: "Start Claude Code role",
+      option: "Claude Code role",
+      optionHint: "The project's agent: its state, tokens and session resume",
       resume: "Resume",
       newSession: "New session",
       restart: "Restart options",
@@ -366,6 +368,9 @@ export const en = {
     },
     projectTitle: "Project terminals",
     create: "New terminal",
+    launch: "Start",
+    launchWhat: "What to start",
+    launchOptions: "Launch options",
     creating: "Opening terminal…",
     launching: "Starting agent…",
     checkout: "Agent working directory",

@@ -231,12 +231,6 @@
   font-size: var(--text-md);
 }
 
-.project-agent-launch {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-}
-
 .project-terminal-actions {
   display: flex;
   flex-wrap: wrap;
@@ -244,19 +238,159 @@
   gap: var(--space-2);
 }
 
-.project-terminal-actions select {
-  min-block-size: var(--touch-target);
+.core-worktree-list {
+  border-block-end: 1px solid var(--border);
+}
+
+/* ADE-73: the new worktree form opens from
+   one button; the terminals have one launch control, their tabs, and the
+   terminal under them as tall as the window allows. */
+.wt-create-bar {
+  display: flex;
+  margin-block-start: var(--space-3);
+}
+
+.wt-create-bar > button,
+.terminals-bar .terminal-new,
+.terminal-launch > button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.core-form.wt-create[hidden] {
+  display: none;
+}
+
+.terminals-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.terminal-launch {
+  display: flex;
+  flex: 1 1 18rem;
+  gap: var(--space-2);
   min-inline-size: 0;
-  max-inline-size: 100%;
-  padding-inline: var(--space-2);
+}
+
+.terminal-launch > .dropdown {
+  flex: 0 1 24rem;
+  min-inline-size: 0;
+}
+
+.terminal-launch > button {
+  flex: none;
+}
+
+.terminal-more {
+  position: relative;
+}
+
+.terminal-more > .icon-button.terminal-more-button {
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--canvas);
+  background: var(--surface);
   color: var(--text);
 }
 
-.core-worktree-list {
+.terminal-more > .terminal-more-button[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.terminal-more-panel {
+  position: absolute;
+  z-index: 30;
+  inset-block-start: calc(100% + var(--space-1));
+  inset-inline-end: 0;
+  display: grid;
+  gap: var(--space-1);
+  inline-size: min(24rem, calc(100vw - 2rem));
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-menu);
+}
+
+.terminal-more-panel[hidden] {
+  display: none;
+}
+
+.terminal-more-panel > label {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.terminal-more-panel > .dropdown {
+  display: flex;
+}
+
+.terminal-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-1) var(--space-2);
   border-block-end: 1px solid var(--border);
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 16rem;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.terminal-tab[aria-selected="true"] {
+  border-block-end-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.terminal-tab:is([data-state="exited"], [data-state="lost"])
+  .terminal-tab-name {
+  opacity: 0.7;
+}
+
+.terminal-tab-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-tab-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+  padding-block-end: var(--space-1);
+}
+
+.terminal-panel {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.project-terminals .terminal-screen {
+  block-size: clamp(18rem, calc(100dvh - 13rem), 64rem);
 }
 
 /* Removal, its confirmation, progress and error take a whole row of the

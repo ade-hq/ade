@@ -409,7 +409,14 @@
   }
 
   async function createWorktree(task) {
-    const form = await until("the new worktree form", () => createForm());
+    // ADE-73: the form opens from «Новый worktree».
+    const open = await until("the new worktree button", () =>
+      button("Новый worktree", worktreePanel()),
+    );
+    if (open.getAttribute("aria-expanded") !== "true") open.click();
+    const form = await until("the new worktree form", () =>
+      shown(createForm()) ? createForm() : null,
+    );
     fill(form.querySelector('input[name="task"]'), task);
     await press("Создать", form);
   }
@@ -448,6 +455,27 @@
 
   const terminalPanel = () =>
     worktreePanel()?.querySelector(".project-terminals");
+  /** ADE-73: the terminals are tabs of «Активный терминал». */
+  const terminalTabs = () =>
+    terminalPanel()?.querySelector(
+      '[role="tablist"][aria-label="Активный терминал"]',
+    );
+  const activeTerminal = () =>
+    terminalTabs()?.querySelector('[role="tab"][aria-selected="true"]')?.dataset
+      .terminal ?? "";
+  function chooseTerminal(id) {
+    terminalTabs()
+      ?.querySelector(`[role="tab"][data-terminal="${id}"]`)
+      ?.click();
+  }
+  /** ADE-73: an option of the app's dropdown, by the start of its label. */
+  function chooseOption(dropdown, match) {
+    const option = all('[role="option"]', dropdown).find((item) =>
+      match(text(item.querySelector(".dropdown-option-label"))),
+    );
+    if (!option) throw new Error("the option is missing");
+    option.click();
+  }
 
   async function shellInput() {
     const panel = await until("the project terminal controls", terminalPanel);
@@ -546,13 +574,10 @@
 
   async function typeDuringSwitch() {
     const panel = terminalPanel();
-    const select = panel.querySelector(
-      'select[aria-label="Активный терминал"]',
-    );
-    const first = select.value;
+    const first = activeTerminal();
     await press("Новый терминал", panel);
     const second = await until("a second terminal selected", () =>
-      select.value !== first ? select.value : null,
+      activeTerminal() !== first ? activeTerminal() : null,
     );
     const input = await shellInput();
     const screen = input.closest(".terminal-screen");
@@ -565,7 +590,7 @@
     });
     observe.observe(screen, { attributeFilter: ["data-attachment"] });
     try {
-      selectOption(select, first);
+      chooseTerminal(first);
       await until("the switch accepted input while attaching", () => captured);
       if ((await shellInput()) !== input || document.activeElement !== input)
         throw new Error("changing terminals lost terminal focus");
@@ -574,12 +599,12 @@
     } finally {
       observe.disconnect();
     }
-    selectOption(select, second);
+    chooseTerminal(second);
     await shellInput();
     await press("Завершить терминал", panel);
     await until(
       "the first terminal after closing the second",
-      () => select.value === first,
+      () => activeTerminal() === first,
     );
   }
 
@@ -1081,23 +1106,17 @@
     );
   }
 
-  function selectOption(select, value) {
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-
   async function reopenAgent() {
     await check(
       "reopen the window and reattach to the same Claude process",
       async () => {
-        const select = terminalPanel().querySelector(
-          'select[aria-label="Активный терминал"]',
+        const tab = all('[role="tab"]', terminalTabs()).find((item) =>
+          text(item.querySelector(".terminal-tab-name")).startsWith(
+            "Claude Code ·",
+          ),
         );
-        const option = [...select.options].find((item) =>
-          text(item).startsWith("Claude Code ·"),
-        );
-        if (!option) throw new Error("the Claude Code terminal is missing");
-        selectOption(select, option.value);
+        if (!tab) throw new Error("the Claude Code terminal is missing");
+        chooseTerminal(tab.dataset.terminal);
         // Scroll before waiting for the restored output, away from capture.
         terminalPanel().scrollIntoView({ block: "start" });
         await shellOutput("ADE18-CLAUDE-alpha-1");
@@ -1303,10 +1322,7 @@
     await check(
       "returning to a project keeps the selected terminal detached",
       async () => {
-        const selected = () =>
-          terminalPanel()?.querySelector(
-            'select[aria-label="Активный терминал"]',
-          )?.value;
+        const selected = () => activeTerminal();
         const attachment = () =>
           terminalPanel()?.querySelector(".terminal-screen")?.dataset
             .attachment;
@@ -1344,10 +1360,7 @@
       },
     );
 
-    const select = terminalPanel().querySelector(
-      'select[aria-label="Активный терминал"]',
-    );
-    const shell = select.value;
+    const shell = activeTerminal();
     await check("start Claude from the project terminal controls", async () => {
       await press("Запустить Claude", terminalPanel());
       terminalPanel().scrollIntoView({ block: "start" });
@@ -1361,10 +1374,10 @@
     await check(
       "Shift+Enter differs by launch kind and the alternate screen receives mouse and shell Ctrl+K",
       async () => {
-        const agent = select.value;
-        selectOption(select, shell);
+        const agent = activeTerminal();
+        chooseTerminal(shell);
         await alternateScreenInput();
-        selectOption(select, agent);
+        chooseTerminal(agent);
         const input = await shellInput();
         command(input, "capture-enter");
         await shellOutput("ADE36-claude-enter-ready");
@@ -1381,6 +1394,10 @@
     await check(
       "a failed Codex launch offers the vendor installation link",
       async () => {
+        chooseOption(
+          terminalPanel().querySelector(".terminal-launch-choice"),
+          (label) => label.startsWith("Codex"),
+        );
         await press("Запустить Codex", terminalPanel());
         const link = await until("the Codex installation link", () => {
           const alert = terminalPanel().querySelector(
@@ -1473,7 +1490,7 @@
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
       const controls = all(
-        ".project-terminal-actions button, .project-terminal-actions select",
+        ".terminals-bar > .terminal-launch button, .terminals-bar > button, .terminals-bar > .terminal-more > button, .terminal-tabs-row button",
         panel,
       );
       for (const control of controls) {
@@ -1506,12 +1523,10 @@
     await check(
       "launch Claude in the selected worktree from Ctrl+K",
       async () => {
-        const select = terminalPanel().querySelector("select[id]");
-        const option = [...select.options].find((item) =>
-          text(item).endsWith("/phone-task"),
+        chooseOption(
+          terminalPanel().querySelector(".terminal-checkout"),
+          (label) => label.endsWith("/phone-task"),
         );
-        if (!option) throw new Error("the phone-task checkout is missing");
-        selectOption(select, option.value);
         await press("Обзор");
         window.dispatchEvent(
           new KeyboardEvent("keydown", {

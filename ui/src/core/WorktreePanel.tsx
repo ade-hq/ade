@@ -21,7 +21,7 @@ import { CoreError } from "../ipc/client";
 import { integer } from "../ipc/wire";
 import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
-import { BranchIcon, FolderIcon } from "../shell/icons";
+import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import {
   ProjectTerminals,
@@ -269,7 +269,12 @@ function WorktreeList(props: { core: CoreActions; projectId: string }) {
   );
 }
 
-function CreateWorktree(props: { core: CoreActions; project: Project }) {
+function CreateWorktree(props: {
+  core: CoreActions;
+  project: Project;
+  id: string;
+  open: boolean;
+}) {
   const action = createAction(props.core);
   const [task, setTask] = createSignal("");
   const [branch, setBranch] = createSignal("");
@@ -310,11 +315,15 @@ function CreateWorktree(props: { core: CoreActions; project: Project }) {
 
   return (
     <form
-      class="core-form"
+      id={props.id}
+      class="core-form wt-create"
       aria-labelledby={titleId}
+      hidden={!props.open}
       onSubmit={(event) => void submit(event)}
     >
-      <h4 id={titleId}>{text.createTitle}</h4>
+      <h4 id={titleId} class="visually-hidden">
+        {text.createTitle}
+      </h4>
       <label for={ids.task}>{text.task}</label>
       <input
         id={ids.task}
@@ -327,10 +336,12 @@ function CreateWorktree(props: { core: CoreActions; project: Project }) {
         spellcheck={false}
         translate="no"
         aria-describedby={ids.taskHint}
+        title={text.taskHint}
         value={task()}
         onInput={(event) => setTask(event.currentTarget.value)}
       />
-      <p id={ids.taskHint} class="muted">
+      {/* ADE-73: the hints are the fields' tooltips and descriptions. */}
+      <p id={ids.taskHint} class="visually-hidden">
         {text.taskHint}
       </p>
       <label for={ids.branch}>{text.branch}</label>
@@ -342,11 +353,12 @@ function CreateWorktree(props: { core: CoreActions; project: Project }) {
         spellcheck={false}
         translate="no"
         aria-describedby={ids.branchHint}
+        title={text.branchHint(task().trim())}
         placeholder={task().trim()}
         value={branch()}
         onInput={(event) => setBranch(event.currentTarget.value)}
       />
-      <p id={ids.branchHint} class="muted">
+      <p id={ids.branchHint} class="visually-hidden">
         {text.branchHint(task().trim())}
       </p>
       <label for={ids.base}>{text.base}</label>
@@ -394,6 +406,10 @@ export function CoreWorktreeTab(props: {
   terminals: ProjectTerminalActions;
 }) {
   const reconcile = createAction(props.core);
+  // ADE-73: the new worktree form opens from one button, out of the way of
+  // the terminals.
+  const [creating, setCreating] = createSignal(false);
+  const createId = createUniqueId();
   createEffect(
     () => (props.open ? props.project.id : null),
     (projectId) => {
@@ -417,7 +433,24 @@ export function CoreWorktreeTab(props: {
         <WorktreeList core={props.core} projectId={props.project.id} />
       </Loading>
       <Show when={!props.project.sandbox}>
-        <CreateWorktree core={props.core} project={props.project} />
+        <div class="wt-create-bar">
+          <button
+            type="button"
+            class="quiet"
+            aria-expanded={creating() ? "true" : "false"}
+            aria-controls={createId}
+            onClick={() => setCreating(!creating())}
+          >
+            <PlusIcon />
+            {text.createTitle}
+          </button>
+        </div>
+        <CreateWorktree
+          core={props.core}
+          project={props.project}
+          id={createId}
+          open={creating()}
+        />
       </Show>
       <ProjectTerminals
         controls={props.terminals}

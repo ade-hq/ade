@@ -427,9 +427,15 @@ export function TerminalView(props: {
 
   return (
     <>
-      <div class="terminal-toolbar">
+      {/* ADE-73: the connection as one chip, «Отключить» beside it, and the
+          keys as the bar's tooltip and the input's description. */}
+      <div
+        class="terminal-toolbar"
+        title={`${strings.terminal.keyboardExit} ${strings.terminal.keyboardShell}`}
+      >
         <p
           class="terminal-status"
+          data-state={ended() ? "ended" : status()}
           role="status"
           tabindex="-1"
           ref={(element) => (statusText = element)}
@@ -450,7 +456,7 @@ export function TerminalView(props: {
             : strings.terminal.attach}
         </button>
       </div>
-      <p id={keyboardHelp} class="terminal-shortcuts">
+      <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
         {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}
       </p>
       <div
