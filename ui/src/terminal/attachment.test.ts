@@ -188,7 +188,9 @@ it.each(["before", "after"] as const)(
     const size = { cols: 40, rows: 18 };
 
     const attaching = view.attach(client);
-    const earlyInput = view.input(utf8.encode("a"));
+    const earlyInput = expect(view.input(utf8.encode("a"))).rejects.toThrow(
+      "Terminal did not attach for input",
+    );
     await attaching;
     await vi.waitFor(() => expect(display.write).toHaveBeenCalledOnce());
     await view.resize(size);
@@ -198,7 +200,11 @@ it.each(["before", "after"] as const)(
     await earlyInput;
     expect(core.requests.map(({ op }) => op)).toEqual(["terminal.attach"]);
 
-    if (when === "after") runningUpdate(core);
+    if (when === "after") {
+      await view.input(utf8.encode("a"));
+      await view.resize(size);
+      runningUpdate(core);
+    }
     await view.input(utf8.encode("x"));
     await view.resize(size);
     expect(core.requests.slice(1)).toMatchObject([
