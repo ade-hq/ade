@@ -206,7 +206,8 @@ pub(crate) fn create(
 
     service
         .with_git_context(store, |context| {
-            let current = super::current(context, &project.id)?;
+            let mut current = super::current(context, &project.id)?;
+            current.sandbox = None;
             let committed = receipt::commit(
                 &mut *lock(store)?,
                 &receipt.request,
@@ -676,7 +677,7 @@ fn program(paths: &dyn Paths) -> Result<PathBuf, Error> {
 
 pub(super) fn identity_changed() -> Error {
     super::error(
-        "repository_identity_mismatch",
+        "conflict",
         "The sandbox folders do not match the ones ADE created",
         json!({"reason": "sandbox_identity"}),
     )
