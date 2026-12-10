@@ -163,7 +163,10 @@ impl Service {
         }
         let mut current = get(&store, id)?;
         let at = now();
-        let same_home = current.file_id == row.file_id && current.canonical == row.canonical;
+        // A reading taken while another identity signed in belongs to neither.
+        let same_home = current.file_id == row.file_id
+            && current.canonical == row.canonical
+            && current.account.sign_in.identity == row.account.sign_in.identity;
         let superseded = source == LimitSource::ClaudeUsageCommand
             && (current.account.kind != row.account.kind
                 || current.account.sign_in != row.account.sign_in

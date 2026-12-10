@@ -12,8 +12,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitGate, AccountLimitReading, AccountLimitWindow,
-            AccountProjectShare, LimitGateState, LimitVerdict, parse_limit_timestamp,
+            AccountClient, AccountGateStop, AccountKind, AccountLimitGate, AccountLimitReading,
+            AccountLimitWindow, AccountProjectShare, LimitGateKind, LimitGateState, LimitVerdict,
+            parse_limit_timestamp,
         },
         common::{Error, ErrorCode},
         projects::ProjectOrigin,
@@ -82,6 +83,20 @@ impl Check {
             false,
             details,
         ))
+    }
+
+    /// The stop as the generation's binding records it for the role header.
+    pub(crate) fn stop_record(&self) -> AccountGateStop {
+        AccountGateStop {
+            gate: match self.kind {
+                GateKind::Ceiling => LimitGateKind::Ceiling,
+                GateKind::ProjectShare => LimitGateKind::ProjectShare,
+            },
+            limit_percent: self.limit,
+            percent: self.gate.percent,
+            window: self.gate.window.clone(),
+            resets_at: self.gate.resets_at.clone(),
+        }
     }
 
     /// A one-line reason for the owner's notification.
@@ -261,13 +276,14 @@ pub(crate) fn ceiling(
     Some(largest(used(), LimitGateState::Under))
 }
 
-/// Weighted tokens of the project and of every project on the account from a
-/// bucket hour onwards (accounts.md 4.4).
-pub(crate) type Usage<'a> = dyn FnMut(i64) -> std::result::Result<(i64, i64), StoreError> + 'a;
+/// Weighted tokens on the account: the project's own from the first bucket
+/// hour onwards and the other projects' from the second (accounts.md 4.4).
+pub(crate) type Usage<'a> = dyn FnMut(i64, i64) -> std::result::Result<(i64, i64), StoreError> + 'a;
 
 /// A project's share of a subscription (accounts.md 4.4). The share of a window
 /// is U × P / A; the comparison U × P ≥ S × A is exact up to `f64` rounding of
-/// whole token counts below 2^53.
+/// whole token counts below 2^53. Without ADE use on the account in the window,
+/// all of U was used outside ADE and each project carries the whole of it.
 pub(crate) fn share(
     limit: Option<u8>,
     reading: Option<&AccountLimitReading>,
@@ -289,11 +305,18 @@ pub(crate) fn share(
             unknown = true;
             continue;
         };
-        let (project, all) = usage(start.div_euclid(HOUR_MS) * HOUR_MS)?;
-        let (project, all) = (project as f64, all as f64);
-        let value = if all > 0.0 { used * project / all } else { 0.0 };
+        // The bucket hour that holds the start counts whole for this project
+        // and not at all for the others, so the share errs high: a project
+        // may stop early, never late.
+        let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
+        let others_from = if hour == start { hour } else { hour + HOUR_MS };
+        let (project, others) = usage(hour, others_from)?;
+        let (project, all) = match project.saturating_add(others) {
+            0 => (1.0, 1.0),
+            all => (project as f64, all as f64),
+        };
+        let value = used * project / all;
         if let Some(limit) = limit
-            && all > 0.0
             && used * project >= f64::from(limit) * all
         {
             at_share.push((window, value));
@@ -337,9 +360,14 @@ fn project_share(
     at: i64,
 ) -> std::result::Result<AccountLimitGate, StoreError> {
     let weight = output_weight(row.account.client);
-    share(limit, row.account.limits.as_ref(), at, &mut |from| {
-        store.account_usage_weights(&row.account.id, project, from, weight)
-    })
+    share(
+        limit,
+        row.account.limits.as_ref(),
+        at,
+        &mut |from, others_from| {
+            store.account_usage_weights(&row.account.id, project, (from, others_from), weight)
+        },
+    )
 }
 
 /// The gates a start or a running generation of `project` on `row` passes,
@@ -388,6 +416,19 @@ pub(crate) fn stopping(checks: Vec<Check>) -> Option<Check> {
     checks
         .into_iter()
         .find(|check| check.gate.state == LimitGateState::At)
+}
+
+/// The refusal of a start of `project` on `row` with the gates as they stand
+/// now, without a fresh read: the check right before a spawn (accounts.md 4.4).
+pub(crate) fn start_refusal(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    Ok(checks(store, row, project, at)?
+        .into_iter()
+        .find_map(|check| check.refusal(&row.account.id)))
 }
 
 impl Service {

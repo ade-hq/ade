@@ -186,15 +186,22 @@ fn raising_the_ceiling_lifts_it_and_zero_blocks_the_account() {
 struct Ledger(HashMap<&'static str, Vec<(i64, i64)>>);
 
 impl Ledger {
-    fn weights(&self, project: &str, from: i64) -> (i64, i64) {
-        let sum = |name: &str| -> i64 {
+    /// The store's sums: the project's own from `from`, the others' from `others_from`.
+    fn weights(&self, project: &str, from: i64, others_from: i64) -> (i64, i64) {
+        let sum = |name: &str, from: i64| -> i64 {
             self.0[name]
                 .iter()
                 .filter(|(hour, _)| *hour >= from)
                 .map(|(_, weight)| weight)
                 .sum()
         };
-        (sum(project), self.0.keys().map(|name| sum(name)).sum())
+        let others = self
+            .0
+            .keys()
+            .filter(|name| **name != project)
+            .map(|name| sum(name, others_from))
+            .sum();
+        (sum(project, from), others)
     }
 
     fn share(
@@ -204,8 +211,8 @@ impl Ledger {
         reading: &AccountLimitReading,
         at: i64,
     ) -> AccountLimitGate {
-        share(limit, Some(reading), at, &mut |from| {
-            Ok(self.weights(project, from))
+        share(limit, Some(reading), at, &mut |from, others_from| {
+            Ok(self.weights(project, from, others_from))
         })
         .unwrap()
     }
@@ -283,8 +290,8 @@ fn all_limits_never_stops_and_zero_always_stops() {
 #[test]
 fn use_outside_ade_is_charged_pro_rata_and_unknown_shares_never_pass() {
     let start = RESET - 300 * MINUTE_MS;
-    // A alone on the account carries the whole reading; with no ADE use at all
-    // there is nothing to charge.
+    // A alone on the account carries the whole reading; B, with no use of its
+    // own beside A's, carries none of it.
     let alone = Ledger(HashMap::from([("a", vec![(start, 5)]), ("b", vec![])]));
     let a = alone.share("a", Some(50), &five_hour(60.0), READ_AT);
     assert_eq!((a.state, a.percent), (LimitGateState::At, Some(60)));
@@ -309,6 +316,34 @@ fn use_outside_ade_is_charged_pro_rata_and_unknown_shares_never_pass() {
             )
             .state,
         LimitGateState::Unknown
+    );
+}
+
+#[test]
+fn without_ade_use_in_the_window_each_project_carries_the_whole_reading() {
+    let start = RESET - 300 * MINUTE_MS;
+    // A's use before the window started is outside it: ADE recorded nothing
+    // in the window, so all of the reading was used outside ADE.
+    let ledger = Ledger(HashMap::from([
+        ("a", vec![(start - HOUR_MS, 400)]),
+        ("b", vec![]),
+    ]));
+    let a = ledger.share("a", Some(50), &five_hour(80.0), READ_AT);
+    assert_eq!(
+        a,
+        AccountLimitGate {
+            state: LimitGateState::At,
+            percent: Some(80),
+            window: Some("five_hour".into()),
+            resets_at: Some(timestamp(RESET)),
+        }
+    );
+    let b = ledger.share("b", Some(90), &five_hour(80.0), READ_AT);
+    assert_eq!((b.state, b.percent), (LimitGateState::Under, Some(80)));
+    let unused = ledger.share("b", Some(50), &five_hour(0.0), READ_AT);
+    assert_eq!(
+        (unused.state, unused.percent),
+        (LimitGateState::Under, Some(0))
     );
 }
 

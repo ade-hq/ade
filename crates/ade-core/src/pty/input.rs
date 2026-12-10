@@ -40,6 +40,34 @@ struct Queue {
     bytes: usize,
     end: Option<Failure>,
     unsettled: bool,
+    /// Enter presses in the tab's input outside a bracketed paste: each can
+    /// submit a turn (accounts.md 4.4).
+    submissions: u64,
+    paste: bool,
+}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+impl Queue {
+    /// Count the carriage returns of `data` that lie outside a bracketed paste.
+    /// A pasted line break is text, not a submission.
+    fn count_submissions(&mut self, data: &[u8]) {
+        let mut rest = data;
+        loop {
+            let marker = if self.paste { PASTE_END } else { PASTE_START };
+            let found = rest
+                .windows(marker.len())
+                .position(|window| window == marker);
+            let scanned = found.map_or(rest, |at| &rest[..at]);
+            if !self.paste {
+                self.submissions += scanned.iter().filter(|byte| **byte == b'\r').count() as u64;
+            }
+            let Some(at) = found else { return };
+            self.paste = !self.paste;
+            rest = &rest[at + marker.len()..];
+        }
+    }
 }
 
 struct Item {
@@ -70,6 +98,7 @@ impl Writer {
         {
             let mut queue = self.state.lock().expect("PTY input poisoned");
             self.reserve(&mut queue, data.len())?;
+            queue.count_submissions(&data);
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
@@ -108,6 +137,11 @@ impl Writer {
 
     pub fn unsettled(&self) -> bool {
         self.state.lock().expect("PTY input poisoned").unsettled
+    }
+
+    /// Enter presses the tab accepted as input so far, outside bracketed pastes.
+    pub fn submissions(&self) -> u64 {
+        self.state.lock().expect("PTY input poisoned").submissions
     }
 
     pub fn last_write(&self) -> Option<i64> {

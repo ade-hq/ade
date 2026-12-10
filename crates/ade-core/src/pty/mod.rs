@@ -85,19 +85,47 @@ struct Running {
     resize: Mutex<()>,
     agent: Option<crate::notifications::Agent>,
     adapter_dirty: AtomicBool,
-    /// Codex: the tab's last input when the generation reported
-    /// `agent-turn-complete`; the outer `None` is no turn end yet (accounts.md 4.4).
-    turn_end: Mutex<Option<Option<i64>>>,
+    /// Codex: completions matched to the tab's input (accounts.md 4.4).
+    turn: Mutex<Turn>,
+}
+
+/// Codex turn ends as the gates of accounts.md 4.4 read them.
+struct Turn {
+    /// The tab's submissions at the previous completion: -1 before the first
+    /// turn of a launch that passed its prompt, which counts as one.
+    counted: i64,
+    /// The tab's last input when the latest completion matched its turn;
+    /// `None` before any, or when it may belong to an earlier turn.
+    ended: Option<Option<i64>>,
+}
+
+impl Turn {
+    fn new(prompted: bool) -> Self {
+        Self {
+            counted: if prompted { -1 } else { 0 },
+            ended: None,
+        }
+    }
 }
 
 impl Running {
+    /// A Codex `agent-turn-complete`. It ends the turn only when exactly one
+    /// submission reached the tab since the previous completion. With more,
+    /// it may belong to an earlier turn while the next one runs; with none,
+    /// a turn queued earlier may follow it.
     fn end_turn(&self) {
-        *self.turn_end.lock().expect("PTY turn end poisoned") = Some(self.writer.last_write());
+        // The last input first: input written between the two reads is then
+        // newer than the recorded end, and the gate sees it as a new turn.
+        let last_write = self.writer.last_write();
+        let submissions = i64::try_from(self.writer.submissions()).unwrap_or(i64::MAX);
+        let mut turn = self.turn.lock().expect("PTY turn poisoned");
+        turn.ended = (submissions - turn.counted == 1).then_some(last_write);
+        turn.counted = submissions;
     }
 
     /// The turn ended and no input reached the tab since.
     fn turn_ended(&self, last_write: Option<i64>) -> bool {
-        *self.turn_end.lock().expect("PTY turn end poisoned") == Some(last_write)
+        self.turn.lock().expect("PTY turn poisoned").ended == Some(last_write)
     }
 }
 
@@ -174,7 +202,7 @@ impl Manager {
                 && let Some(process) = &running
             {
                 process.end_turn();
-                gates = Some(GateScope::Terminal(id.clone()));
+                gates = Some(GateScope::Turn(id.clone()));
             }
             if role_client.is_some()
                 && report.source.client() == AccountClient::ClaudeCode

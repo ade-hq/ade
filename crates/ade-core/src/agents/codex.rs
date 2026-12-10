@@ -110,12 +110,14 @@ pub(crate) fn launch(
         last_error: None,
         usage: None,
         notes: vec![AdapterNote::SessionPending],
+        gate_stop: None,
     };
-    let generation = Generation::new_unbound(
+    let mut generation = Generation::new_unbound(
         binding,
         request.generation,
         codex_home(&spec, request.owner_home),
     );
+    generation.pass_prompt(request.prompt.is_some());
     let env_names: Vec<_> = spec
         .env
         .names()

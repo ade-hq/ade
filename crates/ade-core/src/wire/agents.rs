@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     JsonObject,
+    accounts::AccountGateStop,
     common::{Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
     present_nullable,
@@ -162,6 +163,9 @@ pub struct AdapterBinding {
     pub last_error: Option<String>,
     pub usage: Option<AdapterTokens>,
     pub notes: Vec<AdapterNote>,
+    /// Omitted unless a ceiling or a project share stopped this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_stop: Option<AccountGateStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

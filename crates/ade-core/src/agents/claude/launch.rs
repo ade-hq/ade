@@ -377,6 +377,7 @@ impl LaunchPlan {
                     last_error: None,
                     usage: None,
                     notes,
+                    gate_stop: None,
                 },
                 generation,
                 home,

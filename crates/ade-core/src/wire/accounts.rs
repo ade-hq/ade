@@ -187,6 +187,22 @@ pub struct AccountLimitGate {
     pub resets_at: Option<Timestamp>,
 }
 
+wire_enum!(LimitGateKind {
+    Ceiling,
+    ProjectShare
+});
+
+/// The gate that stopped a role's generation at the end of its turn, as the
+/// core recorded it (accounts.md 4.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountGateStop {
+    pub gate: LimitGateKind,
+    pub limit_percent: u8,
+    pub percent: Option<u8>,
+    pub window: Option<String>,
+    pub resets_at: Option<Timestamp>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProjectShare {
     pub account_id: Uuid7,

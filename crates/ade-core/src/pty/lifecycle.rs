@@ -418,6 +418,9 @@ impl Manager {
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
+        let prompted = role
+            .as_ref()
+            .is_some_and(|plan| plan.generation.prompt_passed());
         let progress = progress("spawning");
         let size = pty_size(row.size)?;
 
@@ -556,7 +559,7 @@ impl Manager {
             resize: Mutex::new(()),
             agent,
             adapter_dirty: false.into(),
-            turn_end: Mutex::new(None),
+            turn: Mutex::new(super::Turn::new(prompted)),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1042,8 +1045,13 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     next_record = time + RECORD_INTERVAL;
                 }
                 if time >= next_adapter {
-                    if update_adapter(&service, &store, &session, &process).is_err() {
-                        service.trace("adapter.update_failed");
+                    match update_adapter(&service, &store, &session, &process) {
+                        // New usage moves the project's share (accounts.md 4.4).
+                        Ok(Some(account)) => service
+                            .pty
+                            .check_gates(&service, gates::GateScope::Account(account)),
+                        Ok(None) => {}
+                        Err(_) => service.trace("adapter.update_failed"),
                     }
                     next_adapter = time + Duration::from_millis(250);
                 }
@@ -1093,18 +1101,20 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
     });
 }
 
+/// Refresh the generation's adapter state. Returns the account to check the
+/// gates of when the generation's usage grew.
 fn update_adapter(
     service: &Service,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
@@ -1136,7 +1146,13 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
-    Ok(())
+    if adapter.binding.usage == before.binding.usage {
+        return Ok(None);
+    }
+    Ok(store
+        .claude_account(&session.id, process.generation)
+        .map_err(store_failure)?
+        .map(|binding| binding.account_id))
 }
 
 fn apply_settlements(

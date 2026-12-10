@@ -209,23 +209,24 @@ impl Store {
         )
     }
 
-    /// Weighted tokens on an account from the bucket hour `from` onwards
-    /// (accounts.md 4.4): the project's own and every project's together.
-    /// The weights are scaled by 20 to stay whole: input 20, cache write 25,
-    /// cache read 2, and `output_weight` for output.
+    /// Weighted tokens on an account (accounts.md 4.4): the project's own from
+    /// the bucket hour `from.0` onwards and the other projects' from `from.1`
+    /// onwards. The weights are scaled by 20 to stay whole: input 20, cache
+    /// write 25, cache read 2, and `output_weight` for output.
     pub(crate) fn account_usage_weights(
         &self,
         account: &str,
         project: &str,
-        from: Millis,
+        (from, others_from): (Millis, Millis),
         output_weight: i64,
     ) -> Result<(i64, i64), StoreError> {
         Ok(self.connection.query_row(
-            "SELECT coalesce(sum(CASE WHEN project_id = ?2 THEN w END), 0), coalesce(sum(w), 0)
-             FROM (SELECT project_id, 20 * input_tokens + 25 * cache_write_tokens
-                          + 2 * cache_read_tokens + ?4 * output_tokens AS w
-                   FROM usage_buckets WHERE account_id = ?1 AND hour >= ?3)",
-            params![account, project, from, output_weight],
+            "SELECT coalesce(sum(CASE WHEN project_id = ?2 AND hour >= ?3 THEN w END), 0),
+                    coalesce(sum(CASE WHEN project_id != ?2 AND hour >= ?4 THEN w END), 0)
+             FROM (SELECT project_id, hour, 20 * input_tokens + 25 * cache_write_tokens
+                          + 2 * cache_read_tokens + ?5 * output_tokens AS w
+                   FROM usage_buckets WHERE account_id = ?1 AND hour >= min(?3, ?4))",
+            params![account, project, from, others_from, output_weight],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }

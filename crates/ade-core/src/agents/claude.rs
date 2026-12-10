@@ -132,6 +132,15 @@ impl Generation {
         }
     }
 
+    /// The launch passed the role's first prompt on the command line.
+    pub(crate) fn prompt_passed(&self) -> bool {
+        self.prompt_passed
+    }
+
+    pub(crate) fn pass_prompt(&mut self, passed: bool) {
+        self.prompt_passed = passed;
+    }
+
     pub(crate) fn saw_new_api_response(&self, previous: &Self) -> bool {
         self.last_status != previous.last_status
             && self
