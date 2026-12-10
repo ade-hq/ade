@@ -262,6 +262,9 @@ export const ru = {
       capability_revoked: "Это устройство отключили в настройках adehq",
       unauthenticated: "Ядро adehq не узнало это устройство",
       permission_denied: "Это действие доступно только на компьютере с adehq",
+      no_account: "Для этого клиента не выбран аккаунт",
+      account_unusable: "Выбранный аккаунт не может запуститься",
+      client_not_installed: "Клиент агента не установлен",
     } as Partial<Record<string, string>>,
     unknownError: (code: string) => `Ядро ответило ошибкой ${code}`,
     unexpected: "Неожиданная ошибка",
@@ -1522,6 +1525,202 @@ export const ru = {
       "Код больше не действует. QR-код и ссылка работают, пока не истекли.",
     access: { lan: "домашняя сеть", remote: "через интернет" },
     clock: (iso: string) => clock.format(new Date(iso)),
+  },
+  /** S10-c: the accounts screen in «Настройках» (accounts.md). */
+  accounts: {
+    title: "Аккаунты агентов",
+    lead: "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Если для запуска аккаунт не выбран, агент работает на аккаунте по умолчанию.",
+    detect: "Найти снова",
+    detecting: "Ищем клиентов и их папки…",
+    detectFailed: "Не удалось проверить клиентов и их папки.",
+    clients: {
+      claude_code: "Claude Code",
+      codex: "Codex",
+      qwen_code: "Qwen Code",
+      antigravity: "Antigravity",
+    },
+    installed: (version: string | null) =>
+      version ? `Установлен, версия ${version}` : "Установлен",
+    notInstalled: "Не установлен",
+    install: "Как установить",
+    none: "Аккаунтов пока нет.",
+    noDefault:
+      "Аккаунта по умолчанию нет: агент без выбранного аккаунта не запустится. Сделайте один из аккаунтов аккаунтом по умолчанию.",
+    isDefault: "По умолчанию",
+    facts: {
+      home: "Папка",
+      signIn: "Вход",
+      billing: "Оплата",
+      projection: "Навыки и правила",
+    },
+    location: {
+      client_default: "стандартная папка клиента",
+      ade: "папка, созданная adehq",
+      elsewhere: "своя папка",
+    },
+    homeState: {
+      missing: "Папки нет на диске. Агент на этом аккаунте не запустится.",
+      not_a_directory:
+        "По этому пути теперь файл, а не папка. Агент на этом аккаунте не запустится.",
+    },
+    signIn: {
+      signed_in: "Вход выполнен",
+      signed_out: "Вход не выполнен",
+      expired: "Вход истёк",
+      configured: "Вход настроен",
+      unknown: "Вход не проверен",
+    },
+    kind: {
+      subscription: "Подписка",
+      api_key: "Ключ API, оплата по использованию",
+      prepaid: "Предоплата, кредиты куплены заранее",
+    },
+    overage: {
+      none: "сверх плана не тратит",
+      possible: "может тратить сверх плана",
+      unknown: "траты сверх плана не проверены",
+    },
+    projection: {
+      ade: "пишет adehq",
+      external: "пишет другая программа",
+      none: "ведёте вы сами, adehq туда не пишет",
+    },
+    makeDefault: "Сделать по умолчанию",
+    makeDefaultLabel: (label: string) => `Сделать по умолчанию: ${label}`,
+    edit: "Изменить",
+    editLabel: (label: string) => `Изменить: ${label}`,
+    remove: "Убрать из adehq",
+    removeLabel: (label: string) => `Убрать из adehq: ${label}`,
+    confirmRemove: (label: string, path: string) =>
+      `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Добавить её можно снова.`,
+    confirmRemoveButton: "Да, убрать",
+    cancel: "Отмена",
+    removing: "Убираем аккаунт",
+    settingDefault: "Меняем аккаунт по умолчанию",
+    found: {
+      title: "Найденные папки",
+      client_default: "стандартная папка клиента",
+      environment: (variable: string) => `из переменной ${variable}`,
+      generator: (name: string) => `Похоже, сюда пишет ${name}`,
+      add: "Добавить",
+      addLabel: (path: string) => `Добавить папку ${path}`,
+    },
+    generators: { rulesync: "Rulesync", unknown: "другая программа" },
+    addHome: "Добавить папку",
+    newAccount: "Новый аккаунт",
+    form: {
+      registerTitle: (client: string) => `Добавить папку ${client}`,
+      createTitle: (client: string) => `Новый аккаунт ${client}`,
+      editTitle: (label: string) => `Изменить «${label}»`,
+      path: "Абсолютный путь к папке клиента",
+      label: "Название",
+      labelHint: "Как аккаунт называется в adehq, до 80 символов.",
+      labelOptional: (example: string) => `Пусто: «${example}».`,
+      kind: "Как оплачивается",
+      overage: "Может ли аккаунт тратить деньги сверх подписки",
+      overageChoice: {
+        unknown: "Не проверено",
+        none: "Проверено: нет кредитов и баланса для оплаты сверх плана, автопополнение и оплата сверх лимита выключены",
+        possible: "Может тратить сверх плана",
+      },
+      overageNote:
+        "Проверьте это в настройках аккаунта у поставщика. adehq переносит сессии только на аккаунты с ответом «Проверено». Пока adehq не умеет ограничивать расходы проекта, на другие аккаунты сессии не переносятся.",
+      keyNote:
+        "adehq не хранит ключи. После добавления настройте ключ в папке аккаунта по шагам поставщика, они будут в карточке аккаунта.",
+      createNote:
+        "adehq создаст для аккаунта пустую папку в своей папке данных. Клиент запишет туда настройки при первом запуске и входе.",
+      projection: "Кто пишет навыки и правила в эту папку",
+      projectionChoice: {
+        none: "Вы сами, adehq туда не пишет",
+        external: "Другая программа, например Rulesync; adehq туда не пишет",
+        ade: "adehq",
+      },
+      soleWriter:
+        "adehq будет единственной программой, которая пишет навыки и правила в эту папку. Если туда пишет и другая программа, они будут затирать изменения друг друга.",
+      hints: "Что adehq нашёл в папке:",
+      noHints: "Следов другой программы adehq не нашёл.",
+      notChecked: "Эту папку adehq не проверял на следы других программ.",
+      hintsNote:
+        "Это только подсказки: они не доказывают ни что другая программа там есть, ни что её нет.",
+      confirmSoleWriter:
+        "Ни Rulesync, ни другие программы больше не пишут в эту папку",
+      makeDefault: "Сделать аккаунтом по умолчанию",
+      register: "Добавить",
+      create: "Создать",
+      save: "Сохранить",
+      registering: "Добавляем аккаунт",
+      creating: "Создаём аккаунт",
+      saving: "Сохраняем аккаунт",
+      restored: (label: string) =>
+        `Аккаунт «${label}» вернулся в список с прежними настройками.`,
+    },
+    claude: {
+      subscription:
+        "Входите в этой папке аккаунтом подписки Claude (claude.ai).",
+      console:
+        "Не выбирайте вход через Console. Рекомендованный там вход без ключа хранит профиль Anthropic вне папки аккаунта, и adehq не сможет держать два таких аккаунта раздельно. Ещё этот вход выходит из всех аккаунтов claude.ai на компьютере, так что другой аккаунт может остаться без входа.",
+      ownConsole:
+        "Аккаунт Console, который вы сами настроили вне adehq, добавьте с оплатой «Ключ API».",
+    },
+    steps: {
+      signIn: "Как войти",
+      key: "Как настроить ключ",
+      run: "Выполните в терминале:",
+      qwenAuth: "В Qwen Code выполните /auth и выберите способ входа.",
+      qwenKey: "В Qwen Code выполните /auth и выберите ключ API.",
+      claudeKey:
+        "Ключ Claude Console настраивается по инструкции Anthropic: в вашем окружении или в настройках этой папки.",
+      antigravityKey:
+        'В settings.json этой папки укажите "modelProvider": "gemini", а ключ задайте переменной GEMINI_API_KEY в своём окружении.',
+      antigravitySwitch:
+        "Чтобы сменить аккаунт, выполните /logout в agy и войдите снова.",
+      vendor: "Инструкция поставщика",
+    },
+    antigravity: {
+      fixed:
+        "У Antigravity одна папка на пользователя системы, ~/.gemini/antigravity-cli, и adehq не может создать для него другую.",
+      install: "Установите Antigravity CLI по инструкции Google.",
+      signIn: "Запустите agy в терминале и войдите в браузере.",
+      add: "Нажмите «Найти снова» и добавьте найденную папку.",
+      single:
+        "У Antigravity может быть только один аккаунт. Чтобы сменить его, выполните /logout в agy и войдите снова.",
+    },
+    errors: {
+      already_exists: "Эта папка уже добавлена как аккаунт",
+      home_taken: "Эту папку уже использует аккаунт другого клиента",
+      home_not_a_directory: "По этому пути файл, а не папка",
+      single_account_client: "У Antigravity может быть только один аккаунт",
+      projection_needs_confirm:
+        "Подтвердите, что другие программы не пишут в эту папку",
+      home_fixed:
+        "Antigravity работает только со своей стандартной папкой ~/.gemini/antigravity-cli",
+      in_use:
+        "Аккаунт используют работающие терминалы. Завершите их и повторите.",
+    } as Partial<Record<string, string>>,
+    start: {
+      title: "Аккаунты для запуска",
+      account: (client: string, label: string, by: string) =>
+        `${client}: «${label}», ${by}`,
+      none: (client: string) => `${client}: аккаунт не выбран`,
+      unusable: (client: string, label: string, reason: string) =>
+        `${client}: «${label}» не запустится, ${reason}`,
+      resolvedBy: {
+        explicit: "выбран для запуска",
+        role: "аккаунт роли",
+        project: "аккаунт проекта",
+        client_default: "по умолчанию",
+      },
+      reasons: {
+        home_missing: "папки аккаунта нет",
+        signed_out: "вход не выполнен",
+        expired: "вход истёк",
+        client_not_installed: "клиент не установлен",
+      } as Partial<Record<string, string>>,
+      unknownAccount: "аккаунт удалён",
+      failed: (client: string) => `${client}: не удалось узнать аккаунт`,
+    },
+    tab: (entries: string) => `Аккаунты вкладки: ${entries}`,
+    tabEntry: (client: string, label: string) => `${client} «${label}»`,
   },
   phonePairing: {
     title: "Подключить устройство",

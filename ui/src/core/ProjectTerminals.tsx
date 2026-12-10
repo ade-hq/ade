@@ -16,6 +16,7 @@ import { prepareOperation } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
+  agentClients,
   agentLaunchError,
   agentLaunchRequest,
   agentPrograms,
@@ -23,6 +24,7 @@ import {
   terminalAgent,
   type AgentProgram,
 } from "../terminal/agents";
+import { StartAccounts, TabAccounts } from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { RoleTabHeader } from "./RoleTabHeader";
 
@@ -123,6 +125,9 @@ export function createProjectTerminals(
   }
 
   return {
+    projectId,
+    /** The core's accounts, when it negotiated them (accounts.md 6.1). */
+    accounts: () => core.accounts(),
     action,
     activity,
     attemptedAgent,
@@ -274,6 +279,15 @@ export function ProjectTerminals(props: {
               </button>
             </Show>
           </div>
+          <Show when={props.controls.accounts()} keyed>
+            {(accounts) => (
+              <StartAccounts
+                actions={accounts}
+                projectId={props.controls.projectId()}
+                clients={agentClients}
+              />
+            )}
+          </Show>
         </div>
       </Show>
       <Show
@@ -353,6 +367,15 @@ export function ProjectTerminals(props: {
             controls={props.controls}
             sandbox={props.sandbox}
           />
+        )}
+      </Show>
+      <Show when={props.controls.accounts()} keyed>
+        {(accounts) => (
+          <Show when={terminal()}>
+            {(current) => (
+              <TabAccounts actions={accounts} terminal={current()} />
+            )}
+          </Show>
         )}
       </Show>
       <Progress action={action} what={text[props.controls.activity()]} />

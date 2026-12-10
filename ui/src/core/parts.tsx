@@ -6,7 +6,7 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import { strings } from "../strings";
-import { describeError } from "./errors";
+import { describeError, type ErrorTexts } from "./errors";
 import "./core.css";
 
 /** The core's actions; undefined on the demo source. */
@@ -55,8 +55,12 @@ export function createAction(core: CoreActions): Action {
   };
 }
 
-export function ErrorMessage(props: { error: unknown; plain?: boolean }) {
-  const described = () => describeError(props.error, props.plain);
+export function ErrorMessage(props: {
+  error: unknown;
+  plain?: boolean;
+  texts?: ErrorTexts;
+}) {
+  const described = () => describeError(props.error, props.plain, props.texts);
   return (
     <div class="core-error" role="alert">
       <p>{described().text}</p>

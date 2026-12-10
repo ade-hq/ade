@@ -12,6 +12,7 @@ import type {
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
+  type AccountActions,
   type CoreActions,
   type CoreConnection,
   type DesktopBuild,
@@ -151,9 +152,10 @@ export class CoreNotReady extends Error {
 }
 
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
-  const store = createCoreStore({
-    topics: ["core", "projects", "worktrees", "terminals", "operations"],
-  });
+  const store = createCoreStore(
+    { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
+    { accounts: true },
+  );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
     state: "connecting",
@@ -262,6 +264,25 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     if (everLive) return Promise.resolve(value);
     return firstLive.promise.then(() => untrack(read));
   }
+
+  const accounts: AccountActions = {
+    list: () => store.accounts(),
+    detect: () => live().request("account.detect", {}),
+    register: (args, track) => perform("account.register", args, track),
+    async create(args, track) {
+      return (await perform("account.create", args, track)).account;
+    },
+    async update(args) {
+      return (await live().request("account.update", args)).account;
+    },
+    async setDefault(accountId) {
+      await live().request("account.set_default", { account_id: accountId });
+    },
+    async remove(accountId, track) {
+      await perform("account.remove", { account_id: accountId }, track);
+    },
+    resolve: (args) => live().request("account.resolve", args),
+  };
 
   const core: CoreActions = {
     connection,
@@ -441,6 +462,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           ?.phase ?? null
       );
     },
+    accounts: () =>
+      connection().state === "live" && store.accountsLive() ? accounts : null,
   };
 
   return {

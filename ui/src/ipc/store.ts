@@ -26,8 +26,17 @@ type Subscription = {
   cleanup: (() => void)[];
 };
 
+/** The protocol feature that adds the account operations and topic (accounts.md 6.1). */
+export const ACCOUNTS_FEATURE = "accounts";
+
+export function offersAccounts(client: CoreClient): boolean {
+  return client.welcome.features.includes(ACCOUNTS_FEATURE);
+}
+
 export function createCoreStore(
   scope: Pick<Args<"events.subscribe">, "topics" | "project_id">,
+  /** Add the `accounts` topic on a connection whose core negotiated it. */
+  options: { accounts?: boolean } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -44,6 +53,11 @@ export function createCoreStore(
   const [operations, setOperations] = createSignal<
     Readonly<NonNullable<Snapshot["operations"]>>
   >([]);
+  const [accounts, setAccounts] = createSignal<
+    Readonly<NonNullable<Snapshot["accounts"]>>
+  >([]);
+  // Whether the live subscription carries the accounts topic.
+  const [accountsLive, setAccountsLive] = createSignal(false);
   const [lastExit, setLastExit] =
     createSignal<
       Extract<Wire["subscriptionEvent"], { name: "terminal.exited" }>["data"]
@@ -64,6 +78,7 @@ export function createCoreStore(
     setWorktrees(snapshot.worktrees ?? []);
     setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
+    setAccounts(snapshot.accounts ?? []);
     setLastExit(undefined);
   }
 
@@ -110,6 +125,15 @@ export function createCoreStore(
           upsert(items, event.data.operation, (operation) => operation.op_id),
         );
         break;
+      case "account.added":
+      case "account.updated":
+        setAccounts((items) => upsert(items, event.data.account, id));
+        break;
+      case "account.removed":
+        setAccounts((items) =>
+          items.filter(({ id }) => id !== event.data.account_id),
+        );
+        break;
     }
   }
 
@@ -126,6 +150,7 @@ export function createCoreStore(
         unsubscribe(subscription.client, subscription.sub);
     }
     setStatus("offline");
+    setAccountsLive(false);
   }
 
   async function subscribe(
@@ -134,8 +159,9 @@ export function createCoreStore(
   ): Promise<void> {
     const { client } = subscription;
     setStatus("syncing");
+    const withAccounts = Boolean(options.accounts) && offersAccounts(client);
     const filter = {
-      topics,
+      topics: withAccounts ? [...topics, "accounts" as const] : topics,
       ...(projectId === undefined ? {} : { project_id: projectId }),
     };
     try {
@@ -166,6 +192,7 @@ export function createCoreStore(
           cursor = resume ?? result.cursor;
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
+          setAccountsLive(withAccounts);
           setError(undefined);
           setStatus("live");
         },
@@ -228,6 +255,8 @@ export function createCoreStore(
     worktrees,
     terminals,
     operations,
+    accounts,
+    accountsLive,
     lastExit,
     status,
     error,

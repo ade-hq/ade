@@ -1,0 +1,278 @@
+// ADE-57 (S10-c): the accounts screen against a real core with synthetic
+// client homes (ui/e2e-phone/core.mjs): ~/.claude with a Rulesync marker,
+// ~/.codex, and none for Qwen Code and Antigravity. Each test pairs this
+// browser anew and starts with no live account, so each stands alone.
+import { readFileSync } from "node:fs";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
+  origin: string;
+  home: string;
+  projectName: string;
+};
+const claudeHome = `${fixture.home}/.claude`;
+const codexHome = `${fixture.home}/.codex`;
+
+test.use({ locale: "ru-RU" });
+test.describe.configure({ timeout: 90_000 });
+
+async function openAccounts(
+  page: Page,
+  request: APIRequestContext,
+): Promise<Locator> {
+  expect((await request.post("/_phone-e2e/accounts/reset")).ok()).toBe(true);
+  const offer = await request.post("/_phone-e2e/offer");
+  expect(offer.ok()).toBe(true);
+  const { link } = (await offer.json()) as { link: string };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(link);
+  await expect(page).toHaveURL(`${fixture.origin}/`);
+  await expect(
+    page.getByText(fixture.projectName, { exact: true }).first(),
+  ).toBeVisible({ timeout: 20_000 });
+  await page.goto("/?section=settings");
+  const screen = page.getByRole("region", { name: "Аккаунты агентов" });
+  await expect(screen).toBeVisible({ timeout: 20_000 });
+  return screen;
+}
+
+const client = (screen: Locator, name: string) =>
+  screen.getByRole("region", { name, exact: true });
+
+const account = (section: Locator, label: string) =>
+  section.locator(".account").filter({
+    has: section.page().getByText(label, { exact: true }),
+  });
+
+const defaultBadge = (item: Locator) =>
+  item.getByText("По умолчанию", { exact: true });
+
+/** The screen at desktop and phone widths, in Russian. */
+async function shots(
+  page: Page,
+  screen: Locator,
+  info: TestInfo,
+  name: string,
+) {
+  await screen.screenshot({ path: info.outputPath(`${name}-1440.png`) });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await screen.screenshot({ path: info.outputPath(`${name}-390.png`) });
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+async function create(section: Locator, label: string) {
+  await section
+    .getByRole("button", { name: "Новый аккаунт", exact: true })
+    .click();
+  const form = section.locator("form");
+  await form.getByLabel("Название", { exact: true }).fill(label);
+  await form.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  return account(section, label);
+}
+
+test("lists each client with the folders found and the first Antigravity steps", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  for (const name of ["Claude Code", "Codex", "Qwen Code", "Antigravity"])
+    await expect(
+      client(screen, name).getByText("Аккаунтов пока нет.", { exact: true }),
+    ).toBeVisible();
+
+  const claude = client(screen, "Claude Code");
+  await expect(
+    claude.getByRole("button", {
+      name: `Добавить папку ${claudeHome}`,
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(claude.getByText("Похоже, сюда пишет Rulesync")).toBeVisible();
+  await expect(claude.getByText("Установлен, версия 2.1.340")).toBeVisible();
+  await expect(
+    client(screen, "Codex").getByRole("button", {
+      name: `Добавить папку ${codexHome}`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    client(screen, "Qwen Code").getByRole("button", {
+      name: /^Добавить папку \//,
+    }),
+  ).toHaveCount(0);
+
+  const antigravity = client(screen, "Antigravity");
+  await expect(
+    antigravity.getByText("Запустите agy в терминале и войдите в браузере."),
+  ).toBeVisible();
+  await expect(
+    antigravity.getByRole("button", { name: "Новый аккаунт" }),
+  ).toHaveCount(0);
+  await shots(page, screen, info, "accounts-found");
+});
+
+test("adds a found folder for adehq to write only after the other-writer confirmation", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const claude = client(screen, "Claude Code");
+  await claude
+    .getByRole("button", { name: `Добавить папку ${claudeHome}`, exact: true })
+    .click({ timeout: 30_000 });
+  const form = claude.locator("form");
+  // accounts.md 1.8: the Console sign-in warning before any sign-in.
+  await expect(
+    form.getByText(/^Не выбирайте вход через Console\./),
+  ).toBeVisible();
+  // A Rulesync hint makes another program the writer until the owner says otherwise.
+  await expect(
+    form.getByRole("radio", { name: /^Другая программа/ }),
+  ).toBeChecked();
+  await form.getByRole("radio", { name: "adehq", exact: true }).check();
+  await expect(
+    form.getByText("CLAUDE.md: <!-- Generated by Rulesync -->", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const add = form.getByRole("button", { name: "Добавить", exact: true });
+  const confirm = form.getByRole("checkbox", {
+    name: "Ни Rulesync, ни другие программы больше не пишут в эту папку",
+  });
+  await expect(confirm).not.toBeChecked();
+  await expect(add).toBeDisabled();
+  await shots(page, claude, info, "accounts-sole-writer");
+
+  await confirm.check();
+  await expect(add).toBeEnabled();
+  await add.click();
+  const added = account(claude, "Claude Code");
+  await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
+  await expect(defaultBadge(added)).toBeVisible();
+  await expect(
+    claude.getByRole("button", {
+      name: `Добавить папку ${claudeHome}`,
+      exact: true,
+    }),
+  ).toHaveCount(0);
+});
+
+test("creates an account in a folder adehq makes for it", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  await codex
+    .getByRole("button", { name: "Новый аккаунт", exact: true })
+    .click();
+  const form = codex.locator("form");
+  await form.getByLabel("Название", { exact: true }).fill("Codex рабочий");
+  await form.getByRole("radio", { name: /^Проверено:/ }).check();
+  await form.getByRole("button", { name: "Создать", exact: true }).click();
+
+  const created = account(codex, "Codex рабочий");
+  await expect(created.getByText("папка, созданная adehq")).toBeVisible();
+  await expect(
+    created.getByText("Подписка, сверх плана не тратит", { exact: true }),
+  ).toBeVisible();
+  await expect(created.locator(".path")).toContainText("/accounts/codex/");
+  await expect(defaultBadge(created)).toBeVisible();
+});
+
+test("moves the default to another account and starts the project on it", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  await codex
+    .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
+    .click({ timeout: 30_000 });
+  const form = codex.locator("form");
+  await form.getByLabel("Название", { exact: true }).fill("Codex личный");
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  const personal = account(codex, "Codex личный");
+  await expect(defaultBadge(personal)).toBeVisible();
+
+  // The client has a default, so a new account does not take it by itself.
+  await codex
+    .getByRole("button", { name: "Новый аккаунт", exact: true })
+    .click();
+  await expect(
+    codex.getByRole("checkbox", { name: "Сделать аккаунтом по умолчанию" }),
+  ).not.toBeChecked();
+  await codex.getByRole("button", { name: "Отмена", exact: true }).click();
+  const work = await create(codex, "Codex рабочий");
+  await expect(work).toBeVisible();
+  await expect(defaultBadge(work)).toHaveCount(0);
+  await work
+    .getByRole("button", { name: "Сделать по умолчанию: Codex рабочий" })
+    .click();
+  await expect(defaultBadge(work)).toBeVisible();
+  await expect(defaultBadge(personal)).toHaveCount(0);
+  await shots(page, screen, info, "accounts-default");
+
+  // accounts.md 3.1: the project page shows the account a start would use.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page
+    .locator("#projects .project-item")
+    .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
+    .click({ timeout: 20_000 });
+  await page.getByRole("tab", { name: "Worktree" }).click();
+  const starts = page.getByRole("list", { name: "Аккаунты для запуска" });
+  await expect(starts.getByRole("listitem")).toHaveText([
+    "Claude Code: аккаунт не выбран",
+    "Codex: «Codex рабочий», по умолчанию",
+  ]);
+  await starts.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("project-start-390.png") });
+});
+
+test("removes an account from the list and keeps its folder", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  const temporary = await create(codex, "Codex временный");
+  const home = (await temporary.locator(".path").textContent())?.trim() ?? "";
+  expect(home).toContain("/accounts/codex/");
+
+  await temporary
+    .getByRole("button", { name: "Убрать из adehq: Codex временный" })
+    .click();
+  const question = temporary.getByRole("group", {
+    name: "Убрать из adehq: Codex временный",
+  });
+  await expect(question).toContainText(
+    `Папка ${home}, история и вход в ней останутся.`,
+  );
+  await shots(page, codex, info, "accounts-remove");
+  await question.getByRole("button", { name: "Да, убрать" }).click();
+  await expect(temporary).toHaveCount(0);
+
+  // The folder is still there: adding it again brings the account back.
+  await codex
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  const form = codex.locator("form");
+  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel("Название", { exact: true }).fill("Codex временный");
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  await expect(
+    codex.getByRole("status").filter({ hasText: "вернулся в список" }),
+  ).toBeVisible();
+  await expect(account(codex, "Codex временный").locator(".path")).toHaveText(
+    home,
+  );
+});

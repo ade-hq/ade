@@ -27,4 +27,6 @@ fi
 for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build"
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core"
+  # ADE-57: the accounts screen on a core of its own with synthetic client homes.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" accounts
 done

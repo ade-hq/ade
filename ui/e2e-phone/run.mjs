@@ -8,14 +8,16 @@ import { extname, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { startRealCore } from "./core.mjs";
 
-const [fixtureBinary, project, build, coreBinary] = process.argv.slice(2);
+const [fixtureBinary, project, build, coreBinary, suite] =
+  process.argv.slice(2);
 if (
   !fixtureBinary ||
   !build ||
-  (project !== "chromium" && project !== "webkit")
+  (project !== "chromium" && project !== "webkit") ||
+  (suite !== undefined && (suite !== "accounts" || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -41,6 +43,22 @@ const server = createServer(async (request, response) => {
       core
     ) {
       await core.revoke();
+      response.writeHead(204).end();
+      return;
+    }
+    // ADE-57: each accounts test pairs anew and starts without accounts.
+    if (request.method === "POST" && pathname === "/_phone-e2e/offer" && core) {
+      const link = await core.newOffer();
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ link }));
+      return;
+    }
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/accounts/reset" &&
+      core
+    ) {
+      await core.resetAccounts();
       response.writeHead(204).end();
       return;
     }
@@ -103,12 +121,20 @@ try {
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
   if (coreBinary) {
-    core = await startRealCore(coreBinary, origin, relay);
+    core = await startRealCore(coreBinary, origin, relay, {
+      accounts: suite === "accounts",
+    });
     if (core.build !== build)
       throw new Error("Browser build differs from the core's welcome");
   }
   const pairing = core
-    ? { offer: core.offer, projectName: core.projectName, realCore: true }
+    ? {
+        offer: core.offer,
+        projectName: core.projectName,
+        home: core.home,
+        realCore: true,
+        ...(suite ? { suite } : {}),
+      }
     : { endpoint, secret };
   await writeFile(input, JSON.stringify({ origin, relay, build, ...pairing }), {
     mode: 0o600,

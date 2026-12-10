@@ -6,11 +6,13 @@ import { strings } from "../strings";
 export const agents = {
   claude: {
     title: "Claude Code",
+    client: "claude_code",
     command: "launchClaude",
     install: "https://code.claude.com/docs/en/setup",
   },
   codex: {
     title: "Codex",
+    client: "codex",
     command: "launchCodex",
     install: "https://learn.chatgpt.com/docs/codex/cli",
   },
@@ -18,6 +20,10 @@ export const agents = {
 
 export type AgentProgram = keyof typeof agents;
 export const agentPrograms = ["claude", "codex"] as const;
+/** The account clients of the programs a project starts (accounts.md 1.2). */
+export const agentClients = agentPrograms.map(
+  (program) => agents[program].client,
+);
 
 export function agentLaunchRequest(
   program: AgentProgram,

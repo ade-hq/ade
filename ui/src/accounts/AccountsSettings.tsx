@@ -1,0 +1,557 @@
+// The accounts screen (S10-c, accounts.md): per client its accounts with the
+// default and the sign-in the core reports, the homes it found to add, a new
+// account in ADE's folder, the default and removal. Sign-in itself is S10-b's
+// (`account.sign_in`); until a core offers it, the vendor's own steps show.
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onSettled,
+  type Accessor,
+} from "solid-js";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import type { Result } from "../ipc/wire";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AccountClientInfo,
+  Common_AccountHomeCandidate,
+} from "../ipc/wire.generated";
+import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
+import { strings } from "../strings";
+import {
+  AccountForm,
+  ClaudeSignInNote,
+  type AccountFormMode,
+} from "./AccountForm";
+import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
+import { accountErrorText } from "./errors";
+import "./accounts.css";
+
+const text = strings.accounts;
+type Detected = Result<"account.detect">;
+
+export function AccountsSettings() {
+  const core = useCore();
+  if (!core) return null;
+  return (
+    <Show when={core.accounts()} keyed>
+      {(actions) => <Accounts core={core} actions={actions} />}
+    </Show>
+  );
+}
+
+function Accounts(props: { core: CoreActions; actions: AccountActions }) {
+  const heading = createUniqueId();
+  const [detected, setDetected] = createSignal<Detected | null>(null);
+  const [detecting, setDetecting] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
+  let again = false;
+
+  // One detection at a time; a request during one runs once more after it.
+  async function detect() {
+    if (detecting()) {
+      again = true;
+      return;
+    }
+    setDetecting(true);
+    setFailure(null);
+    try {
+      do {
+        again = false;
+        setDetected(await props.actions.detect());
+      } while (again);
+    } catch (cause) {
+      setFailure({ cause });
+    } finally {
+      setDetecting(false);
+    }
+  }
+
+  onSettled(() => {
+    void detect();
+  });
+
+  return (
+    <section class="accounts" aria-labelledby={heading}>
+      <div class="accounts-heading">
+        <h3 id={heading}>{text.title}</h3>
+        <button
+          type="button"
+          class="quiet"
+          disabled={detecting()}
+          onClick={() => void detect()}
+        >
+          {text.detect}
+        </button>
+      </div>
+      <p class="muted">{text.lead}</p>
+      <Show when={detecting()}>
+        <p class="core-progress" role="status">
+          {text.detecting}
+        </p>
+      </Show>
+      <Show when={failure()}>
+        {(problem) => (
+          <>
+            <p class="accounts-warning">{text.detectFailed}</p>
+            <ErrorMessage error={problem().cause} />
+          </>
+        )}
+      </Show>
+      <For each={accountClients}>
+        {(client) => (
+          <ClientAccounts
+            core={props.core}
+            actions={props.actions}
+            client={client}
+            info={
+              detected()?.clients.find((info) => info.client === client) ?? null
+            }
+            candidates={
+              detected()?.candidates.filter(
+                (candidate) => candidate.client === client,
+              ) ?? []
+            }
+            onChanged={() => void detect()}
+          />
+        )}
+      </For>
+    </section>
+  );
+}
+
+function ClientAccounts(props: {
+  core: CoreActions;
+  actions: AccountActions;
+  client: Common_AccountClient;
+  info: Common_AccountClientInfo | null;
+  candidates: readonly Common_AccountHomeCandidate[];
+  onChanged: () => void;
+}) {
+  const heading = createUniqueId();
+  const facts = clientFacts[props.client];
+  const single = props.client === "antigravity";
+  const accounts = createMemo(() =>
+    clientAccounts(props.actions.list(), props.client),
+  );
+  const [form, setForm] = createSignal<AccountFormMode | null>(null);
+  const [notice, setNotice] = createSignal<string | null>(null);
+  // Found homes no live account holds; a detection older than the list
+  // still names an account that was removed since.
+  const found = createMemo(() => {
+    const live = accounts();
+    return props.candidates.filter(
+      (candidate) =>
+        candidate.exists &&
+        !live.some(
+          (account) =>
+            account.id === candidate.account_id ||
+            account.home.path === candidate.path ||
+            account.home.canonical_path === candidate.path,
+        ),
+    );
+  });
+  const firstHome = () =>
+    single &&
+    accounts().length === 0 &&
+    props.candidates.length > 0 &&
+    !props.candidates.some((candidate) => candidate.exists);
+
+  function open(mode: AccountFormMode) {
+    setNotice(null);
+    setForm(mode);
+  }
+
+  return (
+    <section
+      class="accounts-client"
+      aria-labelledby={heading}
+      data-client={props.client}
+    >
+      <div class="accounts-client-head">
+        <h4 id={heading}>{text.clients[props.client]}</h4>
+        <Show when={props.info}>
+          {(info) => (
+            <Show
+              when={info().installed}
+              fallback={
+                <span class="accounts-install">
+                  <span>{text.notInstalled}</span>
+                  <a
+                    href={facts.install}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {text.install}
+                  </a>
+                </span>
+              }
+            >
+              <span class="muted accounts-install" translate="no">
+                {text.installed(info().version)}
+              </span>
+            </Show>
+          )}
+        </Show>
+      </div>
+
+      <Show
+        when={accounts().length > 0 && !accounts().some((a) => a.is_default)}
+      >
+        <p class="accounts-warning">{text.noDefault}</p>
+      </Show>
+      <Show
+        when={accounts().length > 0}
+        fallback={<p class="muted">{text.none}</p>}
+      >
+        <ul class="accounts-list">
+          <For each={accounts()} keyed={(account) => account.id}>
+            {(account) => (
+              <AccountItem
+                core={props.core}
+                actions={props.actions}
+                account={account}
+                candidates={props.candidates}
+                onChanged={props.onChanged}
+              />
+            )}
+          </For>
+        </ul>
+      </Show>
+
+      <Show when={found().length > 0}>
+        <div class="accounts-found">
+          <h5>{text.found.title}</h5>
+          <ul class="candidates">
+            <For each={found()}>
+              {(candidate) => (
+                <li class="candidate">
+                  <span class="candidate-text">
+                    <span class="candidate-name" translate="no">
+                      {candidate.path}
+                    </span>
+                    <span class="muted">
+                      {candidate.found_by === "client_default"
+                        ? text.found.client_default
+                        : text.found.environment(facts.homeVariable ?? "")}
+                    </span>
+                    <Show when={candidate.generator}>
+                      {(generator) => (
+                        <span class="accounts-hint">
+                          {text.found.generator(
+                            text.generators[generator().name],
+                          )}
+                        </span>
+                      )}
+                    </Show>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={text.found.addLabel(candidate.path)}
+                    disabled={single && accounts().length > 0}
+                    onClick={() =>
+                      open({
+                        kind: "register",
+                        path: candidate.path,
+                        generator: candidate.generator,
+                      })
+                    }
+                  >
+                    {text.found.add}
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+
+      <Show when={single}>
+        <Show
+          when={accounts().length === 0}
+          fallback={<p class="muted">{text.antigravity.single}</p>}
+        >
+          <Show when={firstHome()}>
+            <div class="accounts-note">
+              <p>{text.antigravity.fixed}</p>
+              <ol class="accounts-ordered">
+                <li>{text.antigravity.install}</li>
+                <li>{text.antigravity.signIn}</li>
+                <li>{text.antigravity.add}</li>
+              </ol>
+              <a href={facts.install} target="_blank" rel="noopener noreferrer">
+                {text.steps.vendor}
+              </a>
+            </div>
+          </Show>
+        </Show>
+      </Show>
+      <Show when={!single}>
+        <div class="core-form-actions">
+          <button
+            type="button"
+            disabled={form()?.kind === "create"}
+            onClick={() => open({ kind: "create" })}
+          >
+            {text.newAccount}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            disabled={form()?.kind === "register"}
+            onClick={() =>
+              open({ kind: "register", path: null, generator: null })
+            }
+          >
+            {text.addHome}
+          </button>
+        </div>
+      </Show>
+      <Show when={notice()}>
+        {(message) => (
+          <p class="muted" role="status">
+            {message()}
+          </p>
+        )}
+      </Show>
+      <Show when={form()} keyed>
+        {(mode) => (
+          <AccountForm
+            core={props.core}
+            actions={props.actions}
+            client={props.client}
+            mode={mode}
+            count={accounts().length}
+            hasDefault={accounts().some((account) => account.is_default)}
+            onDone={(message) => {
+              setForm(null);
+              setNotice(message);
+              props.onChanged();
+            }}
+            onCancel={() => setForm(null)}
+          />
+        )}
+      </Show>
+    </section>
+  );
+}
+
+function signInText(account: Common_Account): string {
+  const state = text.signIn[account.sign_in.state];
+  const known = [account.sign_in.identity, account.sign_in.plan].filter(
+    (part): part is string => Boolean(part),
+  );
+  return known.length > 0 ? `${state}: ${known.join(", ")}` : state;
+}
+
+function billingText(account: Common_Account): string {
+  const kind = text.kind[account.kind];
+  return account.kind === "subscription"
+    ? `${kind}, ${text.overage[account.overage]}`
+    : kind;
+}
+
+function AccountItem(props: {
+  core: CoreActions;
+  actions: AccountActions;
+  account: Accessor<Common_Account>;
+  candidates: readonly Common_AccountHomeCandidate[];
+  onChanged: () => void;
+}) {
+  const account = props.account;
+  const action = createAction(props.core);
+  const [confirming, setConfirming] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [removing, setRemoving] = createSignal(false);
+  const generator = () =>
+    props.candidates.find(
+      (candidate) =>
+        candidate.account_id === account().id ||
+        candidate.path === account().home.path,
+    )?.generator ?? null;
+
+  async function makeDefault() {
+    setRemoving(false);
+    await action.run(() => props.actions.setDefault(account().id));
+  }
+
+  async function remove() {
+    setConfirming(false);
+    setRemoving(true);
+    if (await action.run((track) => props.actions.remove(account().id, track)))
+      props.onChanged();
+  }
+
+  return (
+    <li class="account" data-account-id={account().id}>
+      <div class="account-head">
+        <span class="account-label">{account().label}</span>
+        <Show when={account().is_default}>
+          <span class="ov-badge accounts-default">{text.isDefault}</span>
+        </Show>
+      </div>
+      <dl class="account-facts">
+        <div>
+          <dt>{text.facts.home}</dt>
+          <dd>
+            <span class="path" translate="no">
+              {account().home.path}
+            </span>
+            <span class="muted">{text.location[account().home.location]}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>{text.facts.signIn}</dt>
+          <dd>{signInText(account())}</dd>
+        </div>
+        <div>
+          <dt>{text.facts.billing}</dt>
+          <dd>{billingText(account())}</dd>
+        </div>
+        <div>
+          <dt>{text.facts.projection}</dt>
+          <dd>{text.projection[account().projection]}</dd>
+        </div>
+      </dl>
+      <Show when={account().home.state === "ok" ? null : account().home.state}>
+        {(state) => (
+          <p class="accounts-warning">
+            {state() === "missing"
+              ? text.homeState.missing
+              : text.homeState.not_a_directory}
+          </p>
+        )}
+      </Show>
+      <AccountSteps account={account()} />
+      <div class="account-actions">
+        <Show when={!account().is_default}>
+          <button
+            type="button"
+            aria-label={text.makeDefaultLabel(account().label)}
+            disabled={action.running()}
+            onClick={() => void makeDefault()}
+          >
+            {text.makeDefault}
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="quiet"
+          aria-label={text.editLabel(account().label)}
+          aria-expanded={editing() ? "true" : "false"}
+          disabled={action.running()}
+          onClick={() => {
+            setConfirming(false);
+            setEditing((open) => !open);
+          }}
+        >
+          {text.edit}
+        </button>
+        <button
+          type="button"
+          class="quiet"
+          aria-label={text.removeLabel(account().label)}
+          disabled={action.running() || confirming()}
+          onClick={() => {
+            setEditing(false);
+            setConfirming(true);
+          }}
+        >
+          {text.remove}
+        </button>
+      </div>
+      <Show when={confirming()}>
+        <div
+          class="core-confirm"
+          role="group"
+          aria-label={text.removeLabel(account().label)}
+        >
+          <p>{text.confirmRemove(account().label, account().home.path)}</p>
+          <button type="button" onClick={() => void remove()}>
+            {text.confirmRemoveButton}
+          </button>
+          <button
+            type="button"
+            class="quiet"
+            onClick={() => setConfirming(false)}
+          >
+            {text.cancel}
+          </button>
+        </div>
+      </Show>
+      <Progress
+        action={action}
+        what={removing() ? text.removing : text.settingDefault}
+      />
+      <Show when={action.error()}>
+        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
+      <Show when={editing()}>
+        <AccountForm
+          core={props.core}
+          actions={props.actions}
+          client={account().client}
+          mode={{ kind: "update", account: account(), generator: generator() }}
+          count={0}
+          hasDefault
+          onDone={() => setEditing(false)}
+          onCancel={() => setEditing(false)}
+        />
+      </Show>
+    </li>
+  );
+}
+
+/**
+ * The vendor's own steps (accounts.md 1.7, 1.8): how to sign in to a
+ * subscription in this home, or how to set up a key ADE never holds.
+ */
+function AccountSteps(props: { account: Common_Account }) {
+  const account = () => props.account;
+  const facts = () => clientFacts[account().client];
+  const subscription = () => account().kind === "subscription";
+  const shown = () =>
+    !subscription() ||
+    (account().sign_in.state !== "signed_in" &&
+      account().sign_in.state !== "configured");
+  const command = () => (subscription() ? facts().signIn : facts().keyCommand);
+
+  return (
+    <Show when={shown()}>
+      <details class="accounts-steps">
+        <summary>{subscription() ? text.steps.signIn : text.steps.key}</summary>
+        <Show when={subscription() && account().client === "claude_code"}>
+          <ClaudeSignInNote />
+        </Show>
+        <Show when={!subscription() && account().client === "claude_code"}>
+          <p>{text.steps.claudeKey}</p>
+        </Show>
+        <Show when={!subscription() && account().client === "antigravity"}>
+          <p>{text.steps.antigravityKey}</p>
+        </Show>
+        <Show when={command()}>
+          {(line) => (
+            <>
+              <p>{text.steps.run}</p>
+              <code class="accounts-command" translate="no">
+                {inHome(account(), line())}
+              </code>
+            </>
+          )}
+        </Show>
+        <Show when={account().client === "qwen_code"}>
+          <p>{subscription() ? text.steps.qwenAuth : text.steps.qwenKey}</p>
+        </Show>
+        <Show when={subscription() && account().client === "antigravity"}>
+          <p>{text.steps.antigravitySwitch}</p>
+        </Show>
+        <a href={facts().auth} target="_blank" rel="noopener noreferrer">
+          {text.steps.vendor}
+        </a>
+      </details>
+    </Show>
+  );
+}

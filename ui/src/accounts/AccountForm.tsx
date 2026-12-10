@@ -1,0 +1,382 @@
+// Adding a home, creating an account and changing one (accounts.md 2.3, 2.4,
+// 1.3): the questions of 1.4 (spending past the plan), 1.8 (the Claude
+// Console sign-in) and 2.5 (another program writing the home) in plain words.
+import { For, Show, createSignal, createUniqueId } from "solid-js";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import type {
+  Common_Account,
+  Common_AccountClient,
+  Common_AccountGenerator,
+  Common_AccountKind,
+  Common_AccountOverage,
+} from "../ipc/wire.generated";
+import { ErrorMessage, Progress, createAction } from "../core/parts";
+import { strings } from "../strings";
+import { accountErrorText } from "./errors";
+
+const text = strings.accounts;
+const form = text.form;
+
+type Projection = Common_Account["projection"];
+
+const kinds = ["subscription", "api_key", "prepaid"] as const;
+const overages = ["unknown", "none", "possible"] as const;
+const projections = ["none", "external", "ade"] as const;
+
+export type AccountFormMode =
+  | {
+      kind: "register";
+      /** A found home; null asks for the path. */
+      path: string | null;
+      /** Detection's hints for the found home (2.5). */
+      generator: Common_AccountGenerator | null;
+    }
+  | { kind: "create" }
+  | {
+      kind: "update";
+      account: Common_Account;
+      generator: Common_AccountGenerator | null;
+    };
+
+function Choice<T extends string>(props: {
+  legend: string;
+  value: T;
+  options: readonly T[];
+  label: (option: T) => string;
+  disabled: boolean;
+  onChange: (value: T) => void;
+}) {
+  const name = createUniqueId();
+  return (
+    <fieldset class="accounts-choice" disabled={props.disabled}>
+      <legend>{props.legend}</legend>
+      <For each={props.options}>
+        {(option) => (
+          <label>
+            <input
+              type="radio"
+              name={name}
+              value={option}
+              checked={props.value === option}
+              onChange={() => props.onChange(option)}
+            />
+            <span>{props.label(option)}</span>
+          </label>
+        )}
+      </For>
+    </fieldset>
+  );
+}
+
+/** The add-account text for Claude Code (accounts.md 1.8). */
+export function ClaudeSignInNote() {
+  return (
+    <div class="accounts-note">
+      <p>{text.claude.subscription}</p>
+      <p>{text.claude.console}</p>
+      <p>{text.claude.ownConsole}</p>
+    </div>
+  );
+}
+
+export function AccountForm(props: {
+  core: CoreActions;
+  actions: AccountActions;
+  client: Common_AccountClient;
+  mode: AccountFormMode;
+  /** Live accounts of the client before this one. */
+  count: number;
+  /** Whether one of them is the client's default. */
+  hasDefault: boolean;
+  onDone: (notice: string | null) => void;
+  onCancel: () => void;
+}) {
+  const mode = props.mode;
+  const existing = mode.kind === "update" ? mode.account : null;
+  const clientName = text.clients[props.client];
+  const action = createAction(props.core);
+  const pathId = createUniqueId();
+  const labelId = createUniqueId();
+  const labelHint = createUniqueId();
+  const [path, setPath] = createSignal(
+    mode.kind === "register" ? (mode.path ?? "") : "",
+  );
+  const [label, setLabel] = createSignal(
+    existing?.label ??
+      (props.count === 0 ? clientName : `${clientName} ${props.count + 1}`),
+  );
+  const [kind, setKind] = createSignal<Common_AccountKind>(
+    existing?.kind ?? "subscription",
+  );
+  const [overage, setOverage] = createSignal<Common_AccountOverage>(
+    existing?.overage ?? "unknown",
+  );
+  const [projection, setProjection] = createSignal<Projection>(
+    existing?.projection ??
+      (mode.kind === "register" && mode.generator ? "external" : "none"),
+  );
+  const [confirmed, setConfirmed] = createSignal(false);
+  // 1.6: the first account becomes the default. The core counts removed
+  // accounts too, so the form asks for it whenever the client has no live
+  // one, and offers it checked while the client has no default.
+  const [makeDefault, setMakeDefault] = createSignal(
+    props.count === 0 || !props.hasDefault,
+  );
+
+  const asksProjection =
+    mode.kind === "register" ||
+    (mode.kind === "update" && mode.account.home.origin === "adopted");
+  // An adopted home becomes ADE's to write only on the owner's word (2.5).
+  const needsConfirm = () =>
+    asksProjection && projection() === "ade" && existing?.projection !== "ade";
+  const generator = () =>
+    mode.kind === "create" ? null : (mode.generator ?? null);
+  const ready = () =>
+    !action.running() &&
+    label().trim().length > 0 &&
+    (mode.kind !== "register" || path().trim().length > 0) &&
+    (!needsConfirm() || confirmed());
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (!ready()) return;
+    const name = label().trim();
+    const subscription = kind() === "subscription";
+    const confirm = needsConfirm() ? { confirm_sole_writer: true } : {};
+    const defaults = makeDefault() ? { make_default: true } : {};
+    let notice: string | null = null;
+    const done = await action.run(async (track) => {
+      if (mode.kind === "register") {
+        const result = await props.actions.register(
+          {
+            client: props.client,
+            path: path().trim(),
+            label: name,
+            kind: kind(),
+            ...(subscription ? { overage: overage() } : {}),
+            projection: projection(),
+            ...confirm,
+            ...defaults,
+          },
+          track,
+        );
+        if (result.outcome === "restored")
+          notice = form.restored(result.account.label);
+      } else if (mode.kind === "create") {
+        await props.actions.create(
+          {
+            client: props.client,
+            label: name,
+            kind: kind(),
+            ...(subscription ? { overage: overage() } : {}),
+            ...defaults,
+          },
+          track,
+        );
+      } else {
+        // Only what changed: an unchanged `projection: ade` would ask again.
+        const account = mode.account;
+        await props.actions.update({
+          account_id: account.id,
+          ...(name !== account.label ? { label: name } : {}),
+          ...(kind() !== account.kind ? { kind: kind() } : {}),
+          ...(subscription && overage() !== account.overage
+            ? { overage: overage() }
+            : {}),
+          ...(asksProjection && projection() !== account.projection
+            ? { projection: projection(), ...confirm }
+            : {}),
+        });
+      }
+    });
+    if (done) props.onDone(notice);
+  }
+
+  return (
+    <form
+      class="core-form accounts-form"
+      onSubmit={(event) => void submit(event)}
+    >
+      <h5>
+        {mode.kind === "register"
+          ? form.registerTitle(clientName)
+          : mode.kind === "create"
+            ? form.createTitle(clientName)
+            : form.editTitle(mode.account.label)}
+      </h5>
+      <Show when={mode.kind === "register"}>
+        <Show
+          when={mode.kind === "register" && mode.path}
+          fallback={
+            <>
+              <label for={pathId}>{form.path}</label>
+              <input
+                id={pathId}
+                name="account-home"
+                type="text"
+                required
+                autocomplete="off"
+                spellcheck={false}
+                translate="no"
+                value={path()}
+                disabled={action.running()}
+                onInput={(event) => {
+                  action.clear();
+                  setPath(event.currentTarget.value);
+                }}
+              />
+            </>
+          }
+        >
+          {(found) => (
+            <p class="path" translate="no">
+              {found()}
+            </p>
+          )}
+        </Show>
+      </Show>
+      <Show when={mode.kind === "create"}>
+        <p class="muted">{form.createNote}</p>
+      </Show>
+
+      <label for={labelId}>{form.label}</label>
+      <input
+        id={labelId}
+        name="account-label"
+        type="text"
+        required
+        maxlength={80}
+        autocomplete="off"
+        aria-describedby={labelHint}
+        value={label()}
+        disabled={action.running()}
+        onInput={(event) => {
+          action.clear();
+          setLabel(event.currentTarget.value);
+        }}
+      />
+      <p id={labelHint} class="muted">
+        {form.labelHint}
+      </p>
+
+      <Choice
+        legend={form.kind}
+        value={kind()}
+        options={kinds}
+        label={(option) => text.kind[option]}
+        disabled={action.running()}
+        onChange={setKind}
+      />
+      <Show
+        when={kind() === "subscription"}
+        fallback={<p class="muted">{form.keyNote}</p>}
+      >
+        <Choice
+          legend={form.overage}
+          value={overage()}
+          options={overages}
+          label={(option) => form.overageChoice[option]}
+          disabled={action.running()}
+          onChange={setOverage}
+        />
+        <p class="muted">{form.overageNote}</p>
+        <Show when={props.client === "claude_code" && mode.kind !== "update"}>
+          <ClaudeSignInNote />
+        </Show>
+      </Show>
+
+      <Show when={asksProjection}>
+        <Choice
+          legend={form.projection}
+          value={projection()}
+          options={projections}
+          label={(option) => form.projectionChoice[option]}
+          disabled={action.running()}
+          onChange={(value) => {
+            setProjection(value);
+            setConfirmed(false);
+          }}
+        />
+      </Show>
+      <Show when={needsConfirm()}>
+        <div class="accounts-note accounts-sole-writer">
+          <p>{form.soleWriter}</p>
+          <Show
+            when={generator()}
+            fallback={
+              <p>
+                {mode.kind === "register" && !mode.path
+                  ? form.notChecked
+                  : form.noHints}
+              </p>
+            }
+          >
+            {(found) => (
+              <>
+                <p>{form.hints}</p>
+                <ul class="accounts-hints">
+                  <For each={found().evidence}>
+                    {(line) => <li translate="no">{line}</li>}
+                  </For>
+                </ul>
+              </>
+            )}
+          </Show>
+          <p class="muted">{form.hintsNote}</p>
+          <label class="accounts-check">
+            <input
+              type="checkbox"
+              checked={confirmed()}
+              disabled={action.running()}
+              onChange={(event) => setConfirmed(event.currentTarget.checked)}
+            />
+            <span>{form.confirmSoleWriter}</span>
+          </label>
+        </div>
+      </Show>
+
+      <Show when={mode.kind !== "update" && props.count > 0}>
+        <label class="accounts-check">
+          <input
+            type="checkbox"
+            checked={makeDefault()}
+            disabled={action.running()}
+            onChange={(event) => setMakeDefault(event.currentTarget.checked)}
+          />
+          <span>{form.makeDefault}</span>
+        </label>
+      </Show>
+
+      <Progress
+        action={action}
+        what={
+          mode.kind === "register"
+            ? form.registering
+            : mode.kind === "create"
+              ? form.creating
+              : form.saving
+        }
+      />
+      <Show when={action.error()}>
+        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
+      <div class="core-form-actions">
+        <button class="primary" type="submit" disabled={!ready()}>
+          {mode.kind === "register"
+            ? form.register
+            : mode.kind === "create"
+              ? form.create
+              : form.save}
+        </button>
+        <button
+          class="quiet"
+          type="button"
+          disabled={action.running()}
+          onClick={() => props.onCancel()}
+        >
+          {text.cancel}
+        </button>
+      </div>
+    </form>
+  );
+}

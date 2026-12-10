@@ -5,8 +5,12 @@
 // source (core-source.ts) does, with the core's actions on top.
 import { createContext } from "solid-js";
 import type { CoreClient } from "../ipc/client";
-import type { Args } from "../ipc/wire";
-import type { Common_Terminal, Common_Worktree } from "../ipc/wire.generated";
+import type { Args, Result } from "../ipc/wire";
+import type {
+  Common_Account,
+  Common_Terminal,
+  Common_Worktree,
+} from "../ipc/wire.generated";
 
 export type ProjectState =
   "ok" | "missing" | "not_a_repository" | "identity_changed";
@@ -200,6 +204,26 @@ export interface CoreActions {
   ): Promise<void>;
   /** The phase the core last recorded for an operation, null before the first. */
   phase(opId: string): string | null;
+  /** Account operations (accounts.md); null while the core has not negotiated them. */
+  accounts(): AccountActions | null;
+}
+
+/** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */
+export interface AccountActions {
+  list(): readonly Common_Account[];
+  detect(): Promise<Result<"account.detect">>;
+  register(
+    args: Args<"account.register">,
+    track?: (opId: string) => void,
+  ): Promise<Result<"account.register">>;
+  create(
+    args: Args<"account.create">,
+    track?: (opId: string) => void,
+  ): Promise<Common_Account>;
+  update(args: Args<"account.update">): Promise<Common_Account>;
+  setDefault(accountId: string): Promise<void>;
+  remove(accountId: string, track?: (opId: string) => void): Promise<void>;
+  resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
 }
 
 /** Linked worktrees: the ones beside the project, not its own checkout. */

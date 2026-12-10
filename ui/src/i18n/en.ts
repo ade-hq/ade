@@ -268,6 +268,9 @@ export const en = {
       unauthenticated: "The adehq core did not recognise this device",
       permission_denied:
         "This action is available only on the computer running adehq",
+      no_account: "No account is chosen for this client",
+      account_unusable: "The chosen account cannot start",
+      client_not_installed: "The agent client is not installed",
     } as Partial<Record<string, string>>,
     unknownError: (code: string) => `The core returned error ${code}`,
     unexpected: "Unexpected error",
@@ -1525,6 +1528,204 @@ export const en = {
       "The code no longer works. The QR code and the link work until they expire.",
     access: { lan: "home network", remote: "over the internet" },
     clock: (iso: string) => clock.format(new Date(iso)),
+  },
+  /** S10-c: the accounts screen in Settings (accounts.md). */
+  accounts: {
+    title: "Agent accounts",
+    lead: "Each account has its own client folder with its settings, history and sign-in. When no account is chosen for a start, the agent runs on the default account.",
+    detect: "Look again",
+    detecting: "Looking for clients and their folders…",
+    detectFailed: "Could not check the clients and their folders.",
+    clients: {
+      claude_code: "Claude Code",
+      codex: "Codex",
+      qwen_code: "Qwen Code",
+      antigravity: "Antigravity",
+    },
+    installed: (version: string | null) =>
+      version ? `Installed, version ${version}` : "Installed",
+    notInstalled: "Not installed",
+    install: "How to install",
+    none: "No accounts yet.",
+    noDefault:
+      "There is no default account: an agent without a chosen account will not start. Make one of the accounts the default.",
+    isDefault: "Default",
+    facts: {
+      home: "Folder",
+      signIn: "Sign-in",
+      billing: "Billing",
+      projection: "Skills and rules",
+    },
+    location: {
+      client_default: "the client's standard folder",
+      ade: "a folder adehq created",
+      elsewhere: "your own folder",
+    },
+    homeState: {
+      missing:
+        "The folder is not on disk. An agent on this account will not start.",
+      not_a_directory:
+        "This path is now a file, not a folder. An agent on this account will not start.",
+    },
+    signIn: {
+      signed_in: "Signed in",
+      signed_out: "Signed out",
+      expired: "Sign-in expired",
+      configured: "Sign-in set up",
+      unknown: "Sign-in not checked",
+    },
+    kind: {
+      subscription: "Subscription",
+      api_key: "API key, pay per use",
+      prepaid: "Prepaid, credit bought ahead",
+    },
+    overage: {
+      none: "spends nothing past the plan",
+      possible: "may spend past the plan",
+      unknown: "spending past the plan not checked",
+    },
+    projection: {
+      ade: "written by adehq",
+      external: "written by another program",
+      none: "kept by you, adehq writes nothing there",
+    },
+    makeDefault: "Make default",
+    makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    edit: "Edit",
+    editLabel: (label: string) => `Edit: ${label}`,
+    remove: "Remove from adehq",
+    removeLabel: (label: string) => `Remove from adehq: ${label}`,
+    confirmRemove: (label: string, path: string) =>
+      `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
+    confirmRemoveButton: "Yes, remove",
+    cancel: "Cancel",
+    removing: "Removing the account",
+    settingDefault: "Changing the default account",
+    found: {
+      title: "Folders found",
+      client_default: "the client's standard folder",
+      environment: (variable: string) => `from ${variable}`,
+      generator: (name: string) => `${name} seems to write here`,
+      add: "Add",
+      addLabel: (path: string) => `Add the folder ${path}`,
+    },
+    generators: { rulesync: "Rulesync", unknown: "another program" },
+    addHome: "Add a folder",
+    newAccount: "New account",
+    form: {
+      registerTitle: (client: string) => `Add a ${client} folder`,
+      createTitle: (client: string) => `New ${client} account`,
+      editTitle: (label: string) => `Edit “${label}”`,
+      path: "Absolute path to the client folder",
+      label: "Name",
+      labelHint: "What the account is called in adehq, up to 80 characters.",
+      labelOptional: (example: string) => `Empty: “${example}”.`,
+      kind: "How it is paid",
+      overage: "Can this account spend money past its subscription",
+      overageChoice: {
+        unknown: "Not checked",
+        none: "Checked: no usage credits or balance past the plan, automatic reload and overage are off",
+        possible: "May spend past the plan",
+      },
+      overageNote:
+        "Check this in the account's settings with the vendor. adehq moves sessions only onto accounts answered “Checked”. Until adehq can cap a project's spending, no session moves onto any other account.",
+      keyNote:
+        "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
+      createNote:
+        "adehq creates an empty folder for the account in its data folder. The client writes its settings there on its first start and sign-in.",
+      projection: "Who writes skills and rules into this folder",
+      projectionChoice: {
+        none: "You do; adehq writes nothing there",
+        external:
+          "Another program, such as Rulesync; adehq writes nothing there",
+        ade: "adehq",
+      },
+      soleWriter:
+        "adehq will be the only program that writes skills and rules into this folder. If another program writes there too, each will overwrite the other's changes.",
+      hints: "What adehq found in the folder:",
+      noHints: "adehq found no trace of another program.",
+      notChecked:
+        "adehq has not checked this folder for traces of other programs.",
+      hintsNote:
+        "These are hints only: they prove neither that another program writes there nor that none does.",
+      confirmSoleWriter:
+        "Neither Rulesync nor any other program writes into this folder any more",
+      makeDefault: "Make this the default account",
+      register: "Add",
+      create: "Create",
+      save: "Save",
+      registering: "Adding the account",
+      creating: "Creating the account",
+      saving: "Saving the account",
+      restored: (label: string) =>
+        `The account “${label}” is back in the list with its earlier settings.`,
+    },
+    claude: {
+      subscription:
+        "Sign in to this folder with your Claude subscription (claude.ai) account.",
+      console:
+        "Do not choose the Console sign-in. Its recommended keyless option stores an Anthropic profile outside the account's folder, so adehq cannot keep two such accounts apart. It also signs out every claude.ai account on this computer, so another account can lose its sign-in.",
+      ownConsole:
+        "A Console account you set up outside adehq yourself can be added with “API key” billing.",
+    },
+    steps: {
+      signIn: "How to sign in",
+      key: "How to set up the key",
+      run: "Run in a terminal:",
+      qwenAuth: "In Qwen Code, run /auth and choose how to sign in.",
+      qwenKey: "In Qwen Code, run /auth and choose an API key.",
+      claudeKey:
+        "Set up the Claude Console key with Anthropic's instructions, in your environment or in this folder's settings.",
+      antigravityKey:
+        'Put "modelProvider": "gemini" in this folder\'s settings.json and set the key in the GEMINI_API_KEY variable of your own environment.',
+      antigravitySwitch:
+        "To change the account, run /logout in agy and sign in again.",
+      vendor: "Vendor instructions",
+    },
+    antigravity: {
+      fixed:
+        "Antigravity has one folder per system user, ~/.gemini/antigravity-cli, and adehq cannot create another one for it.",
+      install: "Install the Antigravity CLI with Google's instructions.",
+      signIn: "Run agy in a terminal and sign in in the browser.",
+      add: "Press “Look again” and add the folder found.",
+      single:
+        "Antigravity can have only one account. To change it, run /logout in agy and sign in again.",
+    },
+    errors: {
+      already_exists: "This folder is already added as an account",
+      home_taken: "An account of another client already uses this folder",
+      home_not_a_directory: "This path is a file, not a folder",
+      single_account_client: "Antigravity can have only one account",
+      projection_needs_confirm:
+        "Confirm that no other program writes into this folder",
+      home_fixed:
+        "Antigravity works only with its standard folder ~/.gemini/antigravity-cli",
+      in_use: "Running terminals use this account. End them and try again.",
+    } as Partial<Record<string, string>>,
+    start: {
+      title: "Accounts for a start",
+      account: (client: string, label: string, by: string) =>
+        `${client}: “${label}”, ${by}`,
+      none: (client: string) => `${client}: no account chosen`,
+      unusable: (client: string, label: string, reason: string) =>
+        `${client}: “${label}” will not start, ${reason}`,
+      resolvedBy: {
+        explicit: "chosen for this start",
+        role: "the role's account",
+        project: "the project's account",
+        client_default: "default",
+      },
+      reasons: {
+        home_missing: "its folder is missing",
+        signed_out: "it is signed out",
+        expired: "its sign-in expired",
+        client_not_installed: "the client is not installed",
+      } as Partial<Record<string, string>>,
+      unknownAccount: "a removed account",
+      failed: (client: string) => `${client}: could not find out the account`,
+    },
+    tab: (entries: string) => `Tab accounts: ${entries}`,
+    tabEntry: (client: string, label: string) => `${client} “${label}”`,
   },
   phonePairing: {
     title: "Pair this device",

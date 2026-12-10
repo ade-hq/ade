@@ -19,9 +19,23 @@ function what(details: Record<string, unknown>): string | null {
   return typeof value === "string" ? value : null;
 }
 
-export function describeError(error: unknown, plain = false): ErrorText {
+/** A screen's own line for a code, before the general ones. */
+export type ErrorTexts = (
+  code: string,
+  details: Record<string, unknown>,
+) => string | undefined;
+
+export function describeError(
+  error: unknown,
+  plain = false,
+  texts?: ErrorTexts,
+): ErrorText {
+  const details: Record<string, unknown> =
+    error instanceof CoreError ? error.payload.details : {};
   const byCode = (code: string) =>
-    text.errors[code] ?? (plain ? text.unexpected : text.unknownError(code));
+    texts?.(code, details) ??
+    text.errors[code] ??
+    (plain ? text.unexpected : text.unknownError(code));
 
   if (plain) {
     const code =

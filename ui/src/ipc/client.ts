@@ -132,6 +132,7 @@ export class CoreClient {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-ui", version: "0.1.0" },
+      // The core enables the features both sides name (core-ipc 2.7).
       features: ["agents", "accounts", "sandbox"],
       ...(auth ? { auth } : {}),
     };
