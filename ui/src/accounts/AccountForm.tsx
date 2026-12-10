@@ -161,7 +161,8 @@ export function AccountForm(props: {
     !action.running() &&
     label().trim().length > 0 &&
     (mode.kind !== "register" || path().trim().length > 0) &&
-    (!needsConfirm() || confirmed());
+    (!needsConfirm() || confirmed()) &&
+    (existing === null || Object.keys(changes(existing)).length > 0);
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -244,6 +245,8 @@ export function AccountForm(props: {
                 disabled={action.running()}
                 onInput={(event) => {
                   action.clear();
+                  // A confirmation covers the folder it was given for (2.5).
+                  setConfirmed(false);
                   setPath(event.currentTarget.value);
                 }}
               />

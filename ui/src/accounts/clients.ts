@@ -18,10 +18,7 @@ export const accountClients = [
  * yet: until the core binds an account to a new tab, the screen says a start
  * picks no account rather than name one.
  */
-export const accountLaunches: ReadonlySet<Common_AccountClient> = new Set([
-  "claude_code",
-  "codex",
-]);
+export const accountLaunches: ReadonlySet<Common_AccountClient> = new Set();
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a
@@ -103,6 +100,7 @@ export function inHome(account: Common_Account, command: string): string {
       ? [...claudeCredentialVariables]
       : [];
   const words = ["env"];
+  if (account.home.location === "client_default") removed.unshift(variable);
   for (const name of removed) words.push("-u", name);
   if (account.home.location !== "client_default")
     words.push(
