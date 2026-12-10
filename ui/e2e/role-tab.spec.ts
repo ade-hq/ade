@@ -425,6 +425,8 @@ for (const width of [390, 1440]) {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     const resume = header.getByRole("button", { name: "Продолжить" });
+    // ADE-73: the header shows one action; the others are under «⋯».
+    await header.getByRole("button", { name: "Ещё действия" }).click();
     await expect(resume).toBeDisabled();
     await expect(resume).toHaveAccessibleDescription(
       "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",

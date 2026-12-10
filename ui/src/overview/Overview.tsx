@@ -116,8 +116,12 @@ function Deploy(props: {
   );
 }
 
-/** The blocks that read a team; single-agent mode has none (adapters.md 9). */
-const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits"];
+/**
+ * The blocks that read a team; single-agent mode has none (adapters.md 9).
+ * As v3-single (ADE-73), its agent's card and «Ждёт вас» stand above the
+ * grid, «Лимиты агента» takes the limits' place, and there is no «Модели».
+ */
+const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits", "models"];
 
 function Blocks(props: {
   project: Project;
@@ -127,6 +131,8 @@ function Blocks(props: {
   ci?: ProjectCi;
   open: boolean;
   teamless?: boolean;
+  /** Single-agent mode: «Лимиты агента», drawn where a team's limits are. */
+  agentLimits?: JSX.Element;
 }) {
   const latest = () =>
     headlineRun(
@@ -178,11 +184,20 @@ function Blocks(props: {
       />
     ),
     limits: () => (
-      <TeamBlock team={props.team} area="limits" title={text.limits.title}>
-        {(session) => (
-          <LimitsCard accounts={session ? limitAccounts(session.team) : []} />
-        )}
-      </TeamBlock>
+      <Show
+        when={props.teamless}
+        fallback={
+          <TeamBlock team={props.team} area="limits" title={text.limits.title}>
+            {(session) => (
+              <LimitsCard
+                accounts={session ? limitAccounts(session.team) : []}
+              />
+            )}
+          </TeamBlock>
+        }
+      >
+        {props.agentLimits}
+      </Show>
     ),
     worktree: () => (
       <WorktreeCard
@@ -217,7 +232,11 @@ function Blocks(props: {
   // A block with nothing to show (no deploy set up, no team) takes no place.
   const shown = (id: BlockId) =>
     (id !== "deploy" || props.overview.deploy !== null) &&
-    !(props.teamless && teamBlocks.includes(id));
+    !(
+      props.teamless &&
+      teamBlocks.includes(id) &&
+      !(id === "limits" && props.agentLimits)
+    );
   const placed = createMemo(() =>
     placeBlocks(projectLayout(props.project.id), shown),
   );
@@ -238,7 +257,7 @@ function Blocks(props: {
         {(id) => (
           <div
             class="ov-cell"
-            data-block={id}
+            data-block={props.teamless && id === "limits" ? "agent-limits" : id}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),
@@ -261,6 +280,7 @@ export function Overview(props: {
   /** Single-agent mode: no team blocks, and `agent` comes first in their place. */
   single?: boolean;
   agent?: JSX.Element;
+  agentLimits?: JSX.Element;
 }) {
   const source = useContext(OverviewSourceContext);
   const overview = createMemo(() => source.getOverview(props.project.id));
@@ -298,6 +318,7 @@ export function Overview(props: {
             links={props.links}
             open={props.open}
             teamless={props.single}
+            agentLimits={props.agentLimits}
           />
         </Loading>
       </Errored>

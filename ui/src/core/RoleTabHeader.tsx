@@ -1,6 +1,8 @@
 import {
   For,
+  Match,
   Show,
+  Switch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,8 +10,9 @@ import {
   onSettled,
 } from "solid-js";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
-import { ClientName } from "../clients/ClientMark";
+import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -55,6 +58,8 @@ export function RoleTabHeader(props: {
   sandbox?: true;
   /** Single-agent mode: a second role is refused, and says why (adapters.md 9). */
   single?: true;
+  /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
+  onDialog?: () => void;
 }) {
   const heading = createUniqueId();
   const [settings, setSettings] = createSignal(false);
@@ -209,99 +214,221 @@ export function RoleTabHeader(props: {
       : text.unknown;
   };
 
+  // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». The one
+  // shown stops a working agent; else it resumes, if it can, or starts anew.
+  const lead = (): "stop" | "resume" | "new" => {
+    if (props.terminal.state === "running") return "stop";
+    if (!props.sandbox && !resumeReason()) return "resume";
+    return "new";
+  };
+  const [menu, setMenu] = createSignal(false);
+  const menuId = createUniqueId();
+  let actionsBox: HTMLDivElement | undefined;
+  let menuButton: HTMLButtonElement | undefined;
+  // A press outside the actions closes «⋯».
+  createEffect(menu, (open) => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (
+        !(event.target instanceof Node) ||
+        !actionsBox?.contains(event.target)
+      )
+        setMenu(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  });
+  type Place = "lead" | "menu";
+  /** Any action closes «⋯» first, so its question or form shows. */
+  const from = (_place: Place, run?: () => void) =>
+    run
+      ? () => {
+          setMenu(false);
+          run();
+        }
+      : undefined;
+  const resumeAction = (place: Place) => (
+    <RoleAction
+      label={text.resume}
+      reason={resumeReason()}
+      run={from(
+        place,
+        guarded(text.resume, (at) => relaunch(at, "resume")),
+      )}
+      primary={props.terminal.state !== "running"}
+      compact={place === "lead"}
+    />
+  );
+  const newAction = (place: Place) => (
+    <RoleAction
+      label={text.newSession}
+      reason={busyReason()}
+      run={from(
+        place,
+        guarded(text.newSession, (at) => relaunch(at, "new")),
+      )}
+      compact={place === "lead"}
+    />
+  );
+  const stopAction = (place: Place) => (
+    <RoleAction
+      label={text.stop}
+      reason={stopReason()}
+      run={from(
+        place,
+        guarded(text.stop, (at) => props.controls.mutateRole("agent.stop", at)),
+      )}
+      compact={place === "lead"}
+    />
+  );
+  const teamReason = createUniqueId();
+
   return (
-    <section class="role-tab-header" aria-labelledby={heading}>
-      <div class="role-tab-title">
-        <h5 id={heading}>{props.terminal.title}</h5>
-        {/* The sandbox's stand-in shows the mark of the client it plays. */}
-        <ClientName client={agent().client}>
-          {props.sandbox
-            ? strings.core.sandbox.client
-            : clients[agent().client]}
-        </ClientName>
-        <span class="role-tab-state" data-state={agent().state}>
-          {roleStateLabel(props.terminal)}
-        </span>
-      </div>
-      <dl class="role-tab-facts">
-        <Show when={!props.sandbox}>
-          <div>
-            <dt>{text.account}</dt>
-            <dd>{accountLabel()}</dd>
-          </div>
-        </Show>
-        <div>
-          <dt>{text.model}</dt>
-          <dd>{agent().model ?? text.default}</dd>
-        </div>
-        {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox}>
-          <div>
-            <dt>{text.effort}</dt>
-            <dd>{agent().effort ?? text.default}</dd>
-          </div>
-        </Show>
-        <div>
-          <dt>{text.limit}</dt>
-          <dd>{agent().limit ? text.limitReached : text.unknown}</dd>
-        </div>
-        <div>
-          <dt>{text.usage}</dt>
-          <dd>{total()}</dd>
-        </div>
-      </dl>
-      <Show when={gateReason()}>
-        {(reason) => (
-          <p class="role-tab-gate" role="status">
-            {reason()}
-          </p>
-        )}
-      </Show>
-      <div class="role-tab-actions">
-        {/* ADE-23b N8: Resume is not promised for the sandbox. */}
-        <Show when={!props.sandbox}>
-          <RoleAction
-            label={text.resume}
-            reason={resumeReason()}
-            run={guarded(text.resume, (at) => relaunch(at, "resume"))}
-            primary={props.terminal.state !== "running"}
-          />
-        </Show>
-        <RoleAction
-          label={text.newSession}
-          reason={busyReason()}
-          run={guarded(text.newSession, (at) => relaunch(at, "new"))}
-        />
-        <Show when={!props.sandbox}>
-          <RoleAction
-            label={text.restart}
-            reason={busyReason()}
-            run={() => setSettings(!settings())}
-            expanded={settings()}
-          />
-          <RoleAction label={text.replace} reason={text.replaceUnavailable} />
-        </Show>
-        <RoleAction
-          label={text.stop}
-          reason={stopReason()}
-          run={guarded(text.stop, (at) =>
-            props.controls.mutateRole("agent.stop", at),
-          )}
-        />
+    <section
+      class="role-tab-header"
+      aria-labelledby={heading}
+      data-single={props.single ? "" : undefined}
+    >
+      <div class="role-tab-row">
         <Show when={props.single}>
-          <RoleAction
-            label={text.secondRole}
-            reason={strings.terminal.single.secondRole}
-          />
+          <span class="role-tab-tile" aria-hidden="true">
+            <ClientMark client={agent().client} />
+          </span>
         </Show>
-        <Show when={!props.sandbox}>
-          <RoleAction
-            label={text.remove}
-            reason={busyReason()}
-            run={() => setRemoving(!removing())}
-            expanded={removing()}
-          />
-        </Show>
+        <div class="role-tab-who">
+          <div class="role-tab-title">
+            <h5 id={heading}>{props.terminal.title}</h5>
+            {/* The sandbox's stand-in shows the mark of the client it plays. */}
+            <ClientName client={agent().client}>
+              {props.sandbox
+                ? strings.core.sandbox.client
+                : clients[agent().client]}
+            </ClientName>
+            <span class="role-tab-state" data-state={agent().state}>
+              {roleStateLabel(props.terminal)}
+            </span>
+          </div>
+          <dl class="role-tab-facts">
+            <Show when={!props.sandbox}>
+              <div>
+                <dt>{text.account}</dt>
+                <dd>{accountLabel()}</dd>
+              </div>
+            </Show>
+            <div>
+              <dt>{text.model}</dt>
+              <dd>{agent().model ?? text.default}</dd>
+            </div>
+            {/* ADE-23b N8: the stand-in has no effort to show. */}
+            <Show when={!props.sandbox}>
+              <div>
+                <dt>{text.effort}</dt>
+                <dd>{agent().effort ?? text.default}</dd>
+              </div>
+            </Show>
+            <div>
+              <dt>{text.limit}</dt>
+              <dd>{agent().limit ? text.limitReached : text.unknown}</dd>
+            </div>
+            <div>
+              <dt>{text.usage}</dt>
+              <dd>{total()}</dd>
+            </div>
+          </dl>
+          {/* ADE-75: why a ceiling or a project share holds the role. */}
+          <Show when={gateReason()}>
+            {(reason) => (
+              <p class="role-tab-gate" role="status">
+                {reason()}
+              </p>
+            )}
+          </Show>
+        </div>
+        <div
+          class="role-tab-actions"
+          ref={(element) => (actionsBox = element)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !menu()) return;
+            setMenu(false);
+            menuButton?.focus();
+          }}
+          onFocusOut={(event) => {
+            const next = event.relatedTarget;
+            if (next instanceof Node && !actionsBox?.contains(next))
+              setMenu(false);
+          }}
+        >
+          <Show when={props.onDialog}>
+            {(open) => (
+              <button
+                type="button"
+                class="role-tab-dialog"
+                onClick={() => open()()}
+              >
+                <ChatIcon />
+                {text.dialog}
+              </button>
+            )}
+          </Show>
+          <div class="role-tab-lead">
+            <Switch>
+              <Match when={lead() === "stop"}>{stopAction("lead")}</Match>
+              <Match when={lead() === "resume"}>{resumeAction("lead")}</Match>
+              <Match when={lead() === "new"}>{newAction("lead")}</Match>
+            </Switch>
+          </div>
+          <button
+            type="button"
+            class="icon-button role-tab-more"
+            ref={(element) => (menuButton = element)}
+            aria-label={text.more}
+            aria-expanded={menu() ? "true" : "false"}
+            aria-controls={menuId}
+            onClick={() => setMenu(!menu())}
+          >
+            <MoreIcon />
+          </button>
+          <div
+            id={menuId}
+            class="role-tab-menu"
+            role="group"
+            aria-label={text.more}
+            hidden={!menu()}
+          >
+            {/* ADE-23b N8: Resume is not promised for the sandbox. */}
+            <Show when={!props.sandbox && lead() !== "resume"}>
+              {resumeAction("menu")}
+            </Show>
+            <Show when={lead() !== "new"}>{newAction("menu")}</Show>
+            <Show when={!props.sandbox}>
+              <RoleAction
+                label={text.restart}
+                reason={busyReason()}
+                run={from("menu", () => setSettings(!settings()))}
+                expanded={settings()}
+              />
+              <RoleAction
+                label={text.replace}
+                reason={text.replaceUnavailable}
+              />
+            </Show>
+            <Show when={lead() !== "stop"}>{stopAction("menu")}</Show>
+            <Show when={props.single}>
+              <RoleAction
+                label={text.secondRole}
+                reason={strings.terminal.single.secondRole}
+              />
+            </Show>
+            <Show when={!props.sandbox}>
+              <RoleAction
+                label={text.remove}
+                reason={busyReason()}
+                run={from("menu", () => setRemoving(!removing()))}
+                expanded={removing()}
+              />
+            </Show>
+          </div>
+        </div>
       </div>
       <Show when={settings()}>
         <form
@@ -419,6 +546,28 @@ export function RoleTabHeader(props: {
           </button>
         </div>
       </Show>
+      {/* As v3-single: the mode under the agent, and the way to a team. */}
+      <Show when={props.single}>
+        <div class="role-tab-mode">
+          <span class="role-tab-mode-name">
+            <UsersIcon />
+            {strings.terminal.single.mode}
+          </span>
+          <button
+            type="button"
+            class="quiet role-tab-team"
+            disabled
+            title={strings.terminal.single.secondRole}
+            aria-describedby={teamReason}
+          >
+            {strings.terminal.single.team}
+            <ChevronRight />
+          </button>
+          <span id={teamReason} class="visually-hidden">
+            {strings.terminal.single.secondRole}
+          </span>
+        </div>
+      </Show>
     </section>
   );
 }
@@ -429,6 +578,8 @@ export function RoleAction(props: {
   run?: () => void;
   primary?: boolean;
   expanded?: boolean;
+  /** Shown as a button: the reason is its tooltip, read as its description. */
+  compact?: boolean;
 }) {
   const reason = createUniqueId();
   return (
@@ -436,6 +587,7 @@ export function RoleAction(props: {
       <button
         type="button"
         class={props.primary ? "primary" : "quiet"}
+        title={props.compact ? props.reason : undefined}
         disabled={Boolean(props.reason)}
         aria-describedby={props.reason ? reason : undefined}
         aria-expanded={
@@ -450,7 +602,12 @@ export function RoleAction(props: {
         {props.label}
       </button>
       <Show when={props.reason}>
-        <small id={reason}>{props.reason}</small>
+        <small
+          id={reason}
+          class={props.compact ? "visually-hidden" : undefined}
+        >
+          {props.reason}
+        </small>
       </Show>
     </div>
   );

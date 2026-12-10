@@ -551,6 +551,8 @@ test("starts Codex in the home of the account shown beside the start", async ({
     `ADE57 CODEX_HOME=${codexHome}`,
   );
   const resume = terminals.getByRole("button", { name: "Продолжить" });
+  // ADE-73: the role's header shows one action; the others are under «⋯».
+  await terminals.getByRole("button", { name: "Ещё действия" }).click();
   await expect(resume).toBeDisabled();
   await expect(resume).toHaveAccessibleDescription(
     "Продолжение сеанса роли Codex пока недоступно.",

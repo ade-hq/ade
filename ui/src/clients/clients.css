@@ -41,6 +41,6 @@ button svg.client-mark.neutral {
   min-inline-size: 0;
 }
 
-.client-select > select {
+.client-select > :is(select, .dropdown) {
   flex: 1 1 auto;
 }

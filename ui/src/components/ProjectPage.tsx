@@ -4,7 +4,7 @@ import {
   type TerminalCommands,
 } from "../core/ProjectTerminals";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
-import { SingleAgent } from "../core/SingleAgent";
+import { AgentLimits, SingleAgent } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
 import {
   ProjectsSourceContext,
@@ -113,6 +113,11 @@ export function ProjectPage(props: {
                 open={props.active && tabs.selected() === "overview"}
                 onTerminals={() => links.onTab("worktree")}
               />
+            ) : undefined
+          }
+          agentLimits={
+            terminals && single() ? (
+              <AgentLimits controls={terminals} />
             ) : undefined
           }
         />

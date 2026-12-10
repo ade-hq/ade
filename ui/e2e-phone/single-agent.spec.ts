@@ -56,6 +56,12 @@ const roleHeader = (agent: Locator) =>
 const roleState = (agent: Locator) =>
   roleHeader(agent).locator(".role-tab-state");
 
+/** ADE-73: the header shows one action; the others are under «⋯». */
+async function openMore(agent: Locator) {
+  const more = roleHeader(agent).getByRole("button", { name: "Ещё действия" });
+  if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+}
+
 /** The area at desktop and phone widths, with nothing wider than the window. */
 async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
   await page.evaluate(() => document.fonts.ready);
@@ -135,14 +141,15 @@ test("the project shows its one agent and nothing of a team", async ({
   for (const block of ["pm", "waiting", "limits"])
     await expect(page.locator(`.ov [data-block="${block}"]`)).toHaveCount(0);
 
-  await expect(agent.getByLabel("Агент", { exact: true })).toHaveValue(
+  // ADE-73: the native selects became the app's dropdowns, whose hidden
+  // inputs carry the values the form sends.
+  await expect(agent.locator('input[name="client"]')).toHaveValue(
     "claude_code",
   );
-  const account = agent.getByLabel("Аккаунт", { exact: true });
-  await expect(account).toHaveValue("");
-  await expect(account.locator("option").first()).toHaveText(
-    `По порядку запуска: «${fixture.claudeAccount}»`,
-  );
+  await expect(agent.locator('input[name="account"]')).toHaveValue("");
+  await expect(
+    agent.getByRole("combobox", { name: "Аккаунт", exact: true }),
+  ).toHaveText(`По порядку запуска: «${fixture.claudeAccount}»`);
   await expect(
     agent.getByRole("button", { name: "Запустить Claude Code", exact: true }),
   ).toBeEnabled();
@@ -160,6 +167,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
   await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
   await expect(roleHeader(agent)).toContainText(fixture.claudeAccount);
   // ADE-58 N4: before the first message the session is not written yet.
+  await openMore(agent);
   await expect(
     roleHeader(agent).getByRole("button", { name: "Продолжить" }),
   ).toHaveAccessibleDescription(
@@ -186,6 +194,7 @@ test("a second role is refused with its reason", async ({ page, request }) => {
   const second = roleHeader(agent).getByRole("button", {
     name: "Добавить агента",
   });
+  await openMore(agent);
   await expect(second).toBeDisabled();
   await expect(second).toHaveAccessibleDescription(
     "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
@@ -215,6 +224,7 @@ async function workingAgent(
     { timeout: 20_000 },
   );
   if ((await state.getAttribute("data-state")) === "ended") {
+    await openMore(agent);
     await roleHeader(agent)
       .getByRole("button", { name: "Новый сеанс" })
       .click();
@@ -247,6 +257,7 @@ test("«Продолжить» is not highlighted while the agent works", async 
   request,
 }) => {
   const agent = await workingAgent(page, request);
+  await openMore(agent);
   await expect(
     roleHeader(agent).getByRole("button", { name: "Продолжить" }),
   ).toHaveClass("quiet");
@@ -275,6 +286,7 @@ test("«Остановить» asks first while the agent works", async ({
   await question(agent).getByRole("button", { name: "Да, остановить" }).click();
   await expect(roleState(agent)).toHaveText("Остановлен", { timeout: 20_000 });
   // A stopped agent starts again at once, in the same tab, without a question.
+  await openMore(agent);
   await header.getByRole("button", { name: "Новый сеанс" }).click();
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
@@ -287,6 +299,7 @@ test("«Новый сеанс» asks first while the agent works", async ({
 }) => {
   const agent = await workingAgent(page, request);
   const fresh = roleHeader(agent).getByRole("button", { name: "Новый сеанс" });
+  await openMore(agent);
   await fresh.click();
   await expect(
     question(agent).getByRole("button", { name: "Да, новый сеанс" }),
@@ -296,6 +309,7 @@ test("«Новый сеанс» asks first while the agent works", async ({
   await expect(roleState(agent)).toHaveAttribute("data-state", "running");
 
   const { generation } = await agentState(request);
+  await openMore(agent);
   await fresh.click();
   await question(agent)
     .getByRole("button", { name: "Да, новый сеанс" })
@@ -320,6 +334,7 @@ test("«Продолжить» asks first while the agent works", async ({
 }) => {
   const agent = await workingAgent(page, request);
   const resume = roleHeader(agent).getByRole("button", { name: "Продолжить" });
+  await openMore(agent);
   await expect(resume).toBeEnabled({ timeout: 20_000 });
   await resume.click();
   await expect(question(agent)).toContainText(
@@ -341,6 +356,7 @@ test("a question asked before a restart from another connection sends nothing", 
 }, info) => {
   const agent = await workingAgent(page, request);
   const header = roleHeader(agent);
+  await openMore(agent);
   await header.getByRole("button", { name: "Параметры перезапуска" }).click();
   await header
     .getByRole("button", { name: "Перезапустить", exact: true })

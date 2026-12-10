@@ -233,6 +233,16 @@
         await log(`fail ${name}: ${error?.message ?? error}`);
       }
     }
+    /** ADE-73: the header shows one action; the others are under «⋯». */
+    async function more() {
+      const toggle = await until("the agent's «⋯»", () =>
+        button("Ещё действия", header()),
+      );
+      if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+      await until("the agent's other actions", () =>
+        shown(header()?.querySelector(".role-tab-menu")),
+      );
+    }
     /** The agent mid-turn, whatever an earlier check left. */
     async function working() {
       await until(
@@ -247,6 +257,7 @@
         20_000,
       );
       if (reported() === "ended") {
+        await more();
         await press("Новый сеанс", header());
         await until(
           "the new session",
@@ -260,6 +271,7 @@
     /** Opens the question, then cancels it; the agent keeps working. */
     async function asksFirst(action, yes) {
       await working();
+      await more();
       await press(action, header());
       const asked = await until("the question", question);
       if (!button(yes, asked))
@@ -290,7 +302,7 @@
         await until(
           "the start with the harness's Claude Code account",
           () =>
-            text(agent()?.querySelector('select[name="account"] option')) ===
+            text(agent()?.querySelector(".start-account .dropdown-value")) ===
             "По порядку запуска: «Claude рабочий»",
           20_000,
         );
@@ -317,7 +329,8 @@
     );
     await separately(
       `a second role is refused with its reason at ${width}px`,
-      () => {
+      async () => {
+        await more();
         const second = button("Добавить агента", header());
         const reason = document.getElementById(
           second?.getAttribute("aria-describedby") ?? "",

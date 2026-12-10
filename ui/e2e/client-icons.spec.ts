@@ -403,7 +403,9 @@ for (const width of [390, 1440]) {
       exact: true,
     });
     await expect(start).toBeEnabled();
-    await expect(form.getByLabel("Агент", { exact: true })).toHaveValue(
+    // ADE-73: the native select became the app's dropdown, whose hidden
+    // input carries the value the form sends.
+    await expect(form.locator('input[name="client"]')).toHaveValue(
       "claude_code",
     );
     const chosen = await mark(form.locator(".client-select"));
