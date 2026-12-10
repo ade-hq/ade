@@ -222,12 +222,17 @@ On both create and respawn, the core checks each binding separately. An unusable
 ### 3.4 Role and project settings
 
 - Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). A completed move updates it (5.4), so a role restarted later starts on the account it moved to.
-- Project: `AccountProjectSettings` holds `auto_move` (5.1) and `allowed`, an ordered list of `{account_id, spend_cap}`.
+- Subscription: `Account.limit_ceiling_percent` is the maximum share of that subscription's limit ADE may use across projects. It accepts a whole number from 0 through 100, or `null` for no ceiling (the default). Owners set it with `account.update`. An omitted field leaves the ceiling as it was, and `null` clears it. A non-null ceiling requires a subscription. Changing the account to another kind clears its ceiling.
+- Project: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
   - The first allowed account of a client is the project's preferred account for rule 3 of 3.1.
   - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
-  - An empty list means "no preference": rule 3 names nothing and automatic moves have no target. There is no fallback to the client default.
+  - An empty list means no project preference or automatic move target. A launch continues to rule 4 when rules 1 and 2 name no account.
+  - Each entry refers to a live account and can include its `client`. If supplied, `client` must match the registry. An account may appear only once. `account.project.set` replaces the settings as one write.
+  - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share once accounting is available.
   - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
   - `auto_move` stays `false`, and a core before S4's enforcement refuses `true` with `invalid_argument` (`reason: "auto_move_unavailable"`).
+
+ADE stores and displays the subscription ceiling and project share. The settings screens state that neither is enforced yet. The accounting card will enforce both alongside team shares using the limit readings in section 4.
 
 ## 4. Limit readings
 
@@ -428,7 +433,9 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4).
 
-## 7. Store additions (schema version 3, for S10-a)
+## 7. Store additions
+
+S10-a introduces these tables in schema version 3. S2 adds the role foreign key in version 4. S10-f adds nullable `accounts.limit_ceiling_percent` and `project_account_settings.limit_share_percent` in version 6. Existing rows keep their settings and start with no subscription ceiling and a project share of all limits.
 
 ```sql
 CREATE TABLE accounts (
@@ -436,6 +443,7 @@ CREATE TABLE accounts (
   client TEXT NOT NULL CHECK (client IN ('claude_code','codex','qwen_code','antigravity')),
   label TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('subscription','api_key','prepaid')),
+  limit_ceiling_percent INTEGER CHECK (limit_ceiling_percent BETWEEN 0 AND 100 AND kind = 'subscription'),
   overage TEXT NOT NULL DEFAULT 'unknown' CHECK (overage IN ('none','possible','unknown')),
   home_path TEXT NOT NULL,              -- display path
   home_canonical TEXT NOT NULL,
@@ -459,7 +467,8 @@ CREATE TABLE account_readings (
 ) STRICT;
 CREATE TABLE project_account_settings (
   project_id TEXT PRIMARY KEY REFERENCES projects(id),
-  auto_move INTEGER NOT NULL DEFAULT 0 CHECK (auto_move IN (0,1))   -- stays 0 until S4 (3.4)
+  auto_move INTEGER NOT NULL DEFAULT 0 CHECK (auto_move IN (0,1)),  -- stays 0 until S4 (3.4)
+  limit_share_percent INTEGER CHECK (limit_share_percent BETWEEN 0 AND 100)
 ) STRICT;
 CREATE TABLE project_accounts (
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -538,7 +547,7 @@ Kind is the card kind (critical, implementation, routine, research, design). Siz
 | S10-c | Accounts screen in the UI: per client with default, sign-in state, found homes to register, create, make default, remove; the plain-word texts of 1.4 (overage `none`), 1.8 (Claude Console risk) and 2.5 (other writer, `confirm_sole_writer`); vendor setup steps for API-key accounts and for a first Antigravity home; the account shown on the project page's start and on each tab; demo data first, then the core | implementation, M | S10-a (demo data can start in parallel) | **the owner sees the accounts; with ADE-15's Claude adapter, starts Claude in a project on the shown account** |
 | S10-d | Codex accounts, no moves: `CODEX_HOME` homes, the app-server probe with its bounded writable stdin (1.5) for `account/read` and `account/rateLimits/read`, `codex login` tab | implementation, M | S10-b | second client |
 | S10-e | Limit readers and the room verdict (4.1-4.3): Claude status line from the adapter, the reading store, `account.read_limits`, events; S4's «Лимиты» reads from it | implementation, M | S10-a, ADE-15 status-line hook | readings per account |
-| S10-f | Project accounts and role bindings: `account.project.get` and `set`, the full order of 3.1, the project settings UI (allowed list, order, caps stored for S4, `auto_move` shown off and refused until S4) | implementation, M | S10-a; S2 roles for rule 2 | project-preferred accounts |
+| S10-f | Project accounts and role bindings: `account.project.get` and `set`, the full order of 3.1, and the project settings UI (allowed list, order, caps stored for S4, `auto_move` shown off and refused until S4). Store and show subscription ceilings and project shares until the accounting card enforces them. | implementation, M | S10-a; S2 roles for rule 2 | project-preferred accounts |
 | S10-g | Claude move by hand: only from a session idle at the limit prompt (5.2), the one admission rule of 5.3 with non-metered targets only (metered targets off until S4, 5.1), departures for any move with evidence, the 5.4 states without `terminal.close`, the transcript carry with its path, length and SHA-256 check against the `transcript_path` of the resumed generation's `SessionStart` hook (5.4, 5.5), rollback that reports `lost`, `account.move` and `move.get`, the tab action; tests for rollback and a crash in each state | implementation, L | S10-b, S10-e, ADE-15 resume, identity and limit-prompt states | moving a Claude session by hand |
 | S10-h | After S4: automatic moves on a verified limit prompt (5.2 per client, targets from the allowed list only, non-metered only, `account.move.blocked`, the per-project switch), and moves by hand onto metered targets with the enforced cap and `confirm_spend` (5.1) | implementation, M | **S4 spend-cap enforcement**, S10-f, S10-g | moving by itself; off until S4 |
 | S10-i | Research: history sharing and lookup per client (5.5): Claude shared transcript store and `--resume <path>`; Codex rollout lookup with a source-checked rule (database row against carried file, including the thread-revert path of the 5.5 table) and a shared `CODEX_SQLITE_HOME`; Qwen shared `QWEN_RUNTIME_DIR`; experiments with real clients on the test machine, never the workstation | research, S | S10-g | the rules Codex and Qwen moves need; which clients can drop the carry |
