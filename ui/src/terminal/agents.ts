@@ -34,7 +34,14 @@ export function agentLaunchRequest(
     cwd: worktreeId
       ? { kind: "worktree", worktree_id: worktreeId }
       : { kind: "project", project_id: projectId },
-    shell: { program, args: [] },
+    shell: {
+      program: "env",
+      args: [
+        "-u",
+        program === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME",
+        program,
+      ],
+    },
     title: agents[program].title,
   };
 }
