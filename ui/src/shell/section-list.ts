@@ -88,6 +88,8 @@ function sectionUrl(section: Section): URL {
   const url = new URL(location.href);
   if (section === "projects") url.searchParams.delete(sectionParam);
   else url.searchParams.set(sectionParam, section);
+  // Настройки keeps its open section (`?settings=`) only while it is shown.
+  if (section !== "settings") url.searchParams.delete("settings");
   url.hash = "";
   return url;
 }

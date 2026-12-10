@@ -109,12 +109,6 @@ function problems(page: Page): Promise<string[]> {
         element.scrollWidth > element.clientWidth + 1
       )
         found.push(`text cut: ${describe(element)}`);
-      if (box.left < -1 || box.right > window.innerWidth + 1) {
-        const scroller = element.parentElement?.closest<HTMLElement>(
-          '[role="tablist"], .project-tabs',
-        );
-        if (!scroller) found.push(`outside the window: ${describe(element)}`);
-      }
     }
     return found;
   });

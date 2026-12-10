@@ -1126,7 +1126,7 @@ export const en = {
         notifications: "Where agents' questions arrive",
         access: "A browser on your network and your phone",
         folder: "Where projects and their worktrees live",
-        developer: "Demo data and the demo terminal",
+        developer: "Demo data, worst case, terminal",
       },
       needsCore:
         "These settings are in the desktop app while it is connected to its core.",

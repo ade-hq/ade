@@ -37,7 +37,8 @@ async function openAccounts(
   await expect(
     page.getByText(fixture.projectName, { exact: true }).first(),
   ).toBeVisible({ timeout: 20_000 });
-  await page.goto("/?section=settings");
+  // ADE-73: the accounts are a section of Настройки.
+  await page.goto("/?section=settings&settings=accounts");
   const screen = page.getByRole("region", { name: "Аккаунты агентов" });
   await expect(screen).toBeVisible({ timeout: 20_000 });
   return screen;

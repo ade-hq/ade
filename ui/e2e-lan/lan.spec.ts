@@ -110,6 +110,8 @@ test("a second browser pairs, works with real data and is refused after revoke",
     const menu = page.getByRole("button", { name: "Меню", exact: true });
     await menu.click();
     await page.getByRole("link", { name: "Настройки", exact: true }).click();
+    // ADE-73: the switch is in Настройки's «Общие» section.
+    await page.getByRole("link", { name: /^Общие/ }).click();
     await page
       .getByRole("switch", { name: "Экранный диктор в терминале" })
       .check();

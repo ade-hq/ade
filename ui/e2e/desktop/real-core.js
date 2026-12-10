@@ -1379,10 +1379,13 @@
       },
     );
 
-    await open("settings");
+    await openSettings("folder");
     await projectsRootSettings(1440);
+    await openSettings("notifications");
     await notificationSettings(1440);
+    await openSettings("general");
     await shot("settings-terminal-1440");
+    await openSettings("access");
     await remotePairing();
     // Last: minimize may hide the window where a compositor honours it.
     await windowFrame();
@@ -1509,9 +1512,11 @@
         await shellOutput("ADE18-CLAUDE-phone-task-1");
       },
     );
-    await open("settings");
+    await openSettings("folder");
     await projectsRootSettings(390);
+    await openSettings("notifications");
     await notificationSettings(390);
+    await openSettings("access");
     await check("phone: browser access is off by default", async () => {
       await until("the browser access block, off", () =>
         lanSection()?.querySelector('.lan-state[data-lan="off"]') &&
@@ -1619,7 +1624,7 @@
     await check(
       `restore the projects folder after the ${width}px scenario`,
       async () => {
-        await open("settings");
+        await openSettings("folder");
         await save(original);
       },
     );
@@ -1741,11 +1746,29 @@
     (await until(`the ${section} rail link`, link)).click();
   }
 
+  // ADE-73: Настройки has its own sections (Общие, Аккаунты, Уведомления,
+  // Доступ, Папка проектов); each block is found in its section.
+  async function openSettings(id) {
+    if (new URLSearchParams(location.search).get("section") !== "settings")
+      await open("settings");
+    const link = () =>
+      all(".settings-link").find(
+        (element) => shown(element) && element.dataset.settingsSection === id,
+      );
+    // A phone shows one section at a time and the list behind «Назад».
+    const back = document.querySelector(".settings-back");
+    if (!link() && shown(back)) back.click();
+    (await until(`the ${id} settings link`, link)).click();
+    await until(`the ${id} settings section`, () =>
+      document.querySelector(`.settings-section[data-settings="${id}"]`),
+    );
+  }
+
   const lanSection = () => document.querySelector("section.lan");
 
   async function enableTerminalScreenReader() {
     // The native scenario reads xterm's accessibility tree with either renderer.
-    await open("settings");
+    await openSettings("general");
     const mode = document.querySelector(".terminal-screen-reader input");
     if (mode && !mode.checked) mode.click();
     await open("projects");
@@ -1760,7 +1783,7 @@
   // scripts/desktop-e2e.sh starts beside this window; they meet through
   // e2e_note and e2e_wait.
   async function lanAccess() {
-    await open("settings");
+    await openSettings("access");
     let url;
     await check("turn on browser access on port 47188", async () => {
       const section = await until("the browser access block", () => {

@@ -317,7 +317,14 @@ export function Dropdown<T extends string>(props: {
       <Show when={props.name}>
         {(name) => <input type="hidden" name={name()} value={props.value} />}
       </Show>
-      <div class="dropdown-backdrop" hidden={!open()} aria-hidden="true" />
+      {/* The phone sheet's dimmed page: a press on it closes the sheet. */}
+      <div
+        class="dropdown-backdrop"
+        hidden={!open()}
+        aria-hidden="true"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => close()}
+      />
       <div class="dropdown-popup" hidden={!open()} style={place()}>
         <p class="dropdown-sheet-title" aria-hidden="true">
           {props.label}
