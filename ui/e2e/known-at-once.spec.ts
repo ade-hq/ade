@@ -219,6 +219,8 @@ function coreBridge(setup: Setup) {
     boot: "fixture",
     state: "ready",
     started_at: setup.at,
+    // The window's own build, so the build warning stays out of the shots.
+    build: "0.1.0",
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -264,7 +266,35 @@ function coreBridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
-  const state = { listAsked: 0, listAnswered: 0 };
+  const state = {
+    listAsked: 0,
+    listAnswered: 0,
+    /** How long the next account.resolve and account.project.get take. */
+    resolveDelayMs: 0,
+    projectGetDelayMs: 0,
+    registered: [] as unknown[],
+    removed: [] as unknown[],
+    down: false,
+    /** Pushes an event, as the core does. */
+    emit(name: string, data: object) {
+      // The core answers from the registry the event changed.
+      if (name === "account.updated") {
+        const { account } = data as { account: Common_Account };
+        const at = setup.accounts.findIndex((item) => item.id === account.id);
+        if (at >= 0) setup.accounts[at] = account;
+      }
+      send({ t: "evt", sub: 1, ev: ++ev, name, data });
+    },
+    /** Ends the connection and keeps the core unreachable. */
+    disconnect() {
+      state.down = true;
+      const body = encoder.encode(JSON.stringify({ reason: "closed" }));
+      const message = new Uint8Array(body.length + 1);
+      message[0] = 0xff;
+      message.set(body, 1);
+      channel?.({ index: index++, message });
+    },
+  };
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -304,6 +334,7 @@ function coreBridge(setup: Setup) {
       async invoke(command: string, args: unknown) {
         switch (command) {
           case "core_open":
+            if (state.down) throw new Error("core unreachable");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -385,27 +416,59 @@ function coreBridge(setup: Setup) {
                 const found = setup.accounts.find(
                   (item) => item.client === frame.args.client,
                 );
-                if (found)
-                  reply(frame.id, {
-                    account: found,
-                    binding: {
-                      client: found.client,
-                      account_id: found.id,
-                      resolved_by: "client_default",
-                    },
-                  });
-                else
-                  refuse(frame.id, "no_account", { client: frame.args.client });
+                setTimeout(() => {
+                  if (found)
+                    reply(frame.id, {
+                      account: found,
+                      binding: {
+                        client: found.client,
+                        account_id: found.id,
+                        resolved_by: "client_default",
+                      },
+                    });
+                  else
+                    refuse(frame.id, "no_account", {
+                      client: frame.args.client,
+                    });
+                }, state.resolveDelayMs);
                 break;
               }
               case "account.project.get":
-                reply(frame.id, {
-                  settings: {
-                    project_id: setup.project.id,
-                    auto_move: false,
-                    allowed: [],
+                setTimeout(
+                  () =>
+                    reply(frame.id, {
+                      settings: {
+                        project_id: setup.project.id,
+                        auto_move: false,
+                        allowed: [],
+                      },
+                    }),
+                  state.projectGetDelayMs,
+                );
+                break;
+              case "account.register": {
+                state.registered.push(frame.args);
+                const [first] = setup.accounts;
+                const account = {
+                  ...first,
+                  id: "01a254bc-f780-7004-8004-82000000004c",
+                  label: frame.args.label,
+                  is_default: false,
+                  home: {
+                    ...first?.home,
+                    path: frame.args.path,
+                    canonical_path: frame.args.path,
+                    state: "ok",
                   },
-                });
+                };
+                setup.accounts.push(account as Common_Account);
+                state.emit("account.added", { account });
+                reply(frame.id, { account, outcome: "registered" });
+                break;
+              }
+              case "account.remove":
+                state.removed.push(frame.args);
+                reply(frame.id, {});
                 break;
               case "account.sign_in":
                 refuse(frame.id, "account_unusable", {
@@ -548,40 +611,229 @@ const unusable = [
   {
     reason: "home_missing",
     text: "Папки аккаунта нет: её удалили, переместили или это не папка",
-    fix: "Изменить папку аккаунта",
   },
   {
     reason: "client_not_installed",
     text: "Клиент этого аккаунта не установлен на компьютере",
-    fix: "Как установить клиент",
   },
-  { reason: "signed_out", text: "В аккаунте не выполнен вход", fix: null },
-  { reason: "expired", text: "Вход в аккаунт истёк", fix: null },
+  { reason: "signed_out", text: "В аккаунте не выполнен вход" },
+  { reason: "expired", text: "Вход в аккаунт истёк" },
 ] as const;
 
-for (const { reason, text, fix } of unusable) {
+async function refusedSignIn(page: Page, reason: string) {
+  await open(page, 1440, "/?section=settings&settings=accounts", {
+    signInRefusal: reason,
+  });
+  const row = page.locator("li.account").first();
+  await row.getByRole("button", { name: /^Действия: / }).click();
+  await row.getByRole("button", { name: "Войти", exact: true }).click();
+  return row;
+}
+
+for (const { reason, text } of unusable) {
   test(`a sign-in that cannot run says why: ${reason}`, async ({ page }) => {
-    await open(page, 1440, "/?section=settings&settings=accounts", {
-      signInRefusal: reason,
-    });
-    const row = page.locator("li.account").first();
-    await row.getByRole("button", { name: /^Действия: / }).click();
-    await row.getByRole("button", { name: "Войти", exact: true }).click();
+    const row = await refusedSignIn(page, reason);
     const problem = row.getByRole("alert");
     await expect(problem).toContainText(text);
     await expect(problem).not.toContainText("Аккаунт сейчас недоступен");
-    if (!fix) {
-      await expect(row.locator(".account-fix")).toHaveCount(0);
-    } else if (reason === "client_not_installed") {
-      const link = row.getByRole("link", { name: fix });
+    if (reason === "client_not_installed") {
+      const link = row.getByRole("link", { name: "Как установить клиент" });
       await expect(link).toBeVisible();
       await expect(link).toHaveAttribute(
         "href",
         "https://code.claude.com/docs/en/setup",
       );
-    } else {
-      await row.getByRole("button", { name: fix }).click();
-      await expect(row.locator("form")).toBeVisible();
     }
+    if (reason !== "home_missing" && reason !== "client_not_installed")
+      await expect(row.locator(".account-fix")).toHaveCount(0);
   });
 }
+
+test("a missing account folder can be added where it moved to", async ({
+  page,
+}) => {
+  const row = await refusedSignIn(page, "home_missing");
+  // The reason names the path that is gone and what to do about it.
+  await expect(row).toContainText("Папки нет по пути /fixture/.claude");
+  await row.getByRole("button", { name: "Добавить папку" }).click();
+  const client = page.locator(
+    'section.accounts-client[data-client="claude_code"]',
+  );
+  const path = client.locator('form input[name="account-home"]');
+  await path.fill("/fixture/.claude-moved");
+  await path.press("Enter");
+  // The core was asked to register the folder at its new place, and the
+  // form is done.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_BRIDGE: { registered: unknown[] } })
+            .ADE_BRIDGE.registered,
+      ),
+    )
+    .toMatchObject([{ client: "claude_code", path: "/fixture/.claude-moved" }]);
+  await expect(client.locator("form")).toHaveCount(0);
+});
+
+test("a missing account folder's entry can be removed", async ({ page }) => {
+  const row = await refusedSignIn(page, "home_missing");
+  await row.getByRole("button", { name: "Убрать эту запись" }).click();
+  await row.getByRole("button", { name: "Да, убрать" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { ADE_BRIDGE: { removed: unknown[] } })
+            .ADE_BRIDGE.removed,
+      ),
+    )
+    .toMatchObject([{ account_id: claudeId }]);
+});
+
+test("kept project accounts are read-only until the core has answered", async ({
+  page,
+}) => {
+  await open(page, 1440, `/?project=${projectId}&tab=settings`);
+  const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+  const block = page.getByRole("region", { name: "Аккаунты проекта" });
+  await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible();
+  await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
+  await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+  // The next reading is held: the kept policy shows, and cannot be edited.
+  await page.evaluate(() => {
+    (
+      window as unknown as { ADE_BRIDGE: { projectGetDelayMs: number } }
+    ).ADE_BRIDGE.projectGetDelayMs = 2500;
+  });
+  await tabs.getByRole("tab", { name: "Настройки", exact: true }).click();
+  await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible({
+    timeout: 1000,
+  });
+  await expect(block.getByRole("button", { name: "Изменить" })).toBeDisabled();
+  await expect(block.getByText(/пока менять их нельзя/)).toBeVisible();
+  await expect(block.getByText("Загружаем аккаунты проекта…")).toHaveCount(0);
+  await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled({
+    timeout: 5000,
+  });
+  await expect(block.getByText(/пока менять их нельзя/)).toHaveCount(0);
+});
+
+test("a start line is not kept across an accounts event", async ({ page }) => {
+  await open(page, 1440, `/?project=${projectId}&tab=terminals`);
+  const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+  const panel = page.getByRole("tabpanel", { name: "Терминалы" });
+  const menu = panel.getByRole("button", { name: "Терминал с агентом" });
+  await menu.click();
+  const line = panel.locator(".terminal-launch-hint");
+  await expect(line.first()).toContainText("Claude рабочий");
+  await menu.click();
+  await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+  // The registry changes while the next answer is held.
+  await page.evaluate(
+    ({ account }) => {
+      const bridge = (
+        window as unknown as {
+          ADE_BRIDGE: {
+            resolveDelayMs: number;
+            emit(name: string, data: object): void;
+          };
+        }
+      ).ADE_BRIDGE;
+      bridge.resolveDelayMs = 2500;
+      bridge.emit("account.updated", {
+        account: { ...account, label: "Claude переименован" },
+      });
+    },
+    { account: accounts[0] },
+  );
+  await tabs.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  await menu.click();
+  // The old name is not shown for an account the registry has changed.
+  await expect(line.first()).not.toContainText("Claude рабочий");
+  await expect(line.first()).toContainText("Claude переименован", {
+    timeout: 5000,
+  });
+});
+
+test("«Агенты» keeps a role's account label when the core is lost", async ({
+  page,
+}) => {
+  await open(page, 1440, `/?project=${projectId}&tab=agents`);
+  const list = page
+    .getByRole("tabpanel", { name: "Агенты" })
+    .getByRole("list", { name: "Агенты", exact: true });
+  const lead = list.getByRole("button", { name: /Лид разработки/ });
+  await expect(lead).toContainText("Claude рабочий");
+  await page.evaluate(() =>
+    (
+      window as unknown as { ADE_BRIDGE: { disconnect(): void } }
+    ).ADE_BRIDGE.disconnect(),
+  );
+  await expect(page.getByText("Ядро: работает")).toHaveCount(0);
+  await expect(lead).toContainText("Claude рабочий");
+  await expect(lead).not.toContainText("нет аккаунта");
+});
+
+for (const width of [1024, 1440]) {
+  test(`the project's tabs are all reachable at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${projectId}&tab=agents`);
+    const bar = page.getByRole("tablist", { name: "Разделы проекта" });
+    const last = bar.getByRole("tab", { name: "Настройки", exact: true });
+    const fits = () =>
+      bar.evaluate((element) => element.scrollWidth <= element.clientWidth);
+    if (width === 1440) {
+      // The whole row is in view, the last tab whole.
+      expect(await fits()).toBe(true);
+    } else if (!(await fits())) {
+      // A row that scrolls says so with a fade at its end.
+      expect(
+        await bar.evaluate(
+          (element) => getComputedStyle(element).backgroundImage,
+        ),
+      ).toContain("gradient");
+    }
+    await last.scrollIntoViewIfNeeded();
+    const inside = await page.evaluate(() => {
+      const row = document.querySelector(
+        '[role="tablist"][aria-label="Разделы проекта"]',
+      );
+      const tab = [...document.querySelectorAll('[role="tab"]')].find(
+        (item) => item.textContent?.trim() === "Настройки",
+      );
+      if (!row || !tab) return false;
+      const a = row.getBoundingClientRect();
+      const b = tab.getBoundingClientRect();
+      return b.left >= a.left - 1 && b.right <= a.right + 1;
+    });
+    expect(inside).toBe(true);
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({
+      path: info.outputPath(`agents-tabs-${width}.png`),
+      animations: "disabled",
+    });
+  });
+}
+
+test("the client's mark does not touch its name in the roster", async ({
+  page,
+}) => {
+  await open(page, 1440, `/?project=${projectId}&tab=agents`);
+  const gap = await page.evaluate(() => {
+    const name = document.querySelector(".agent-row-model .client-name");
+    const mark = name?.querySelector(".client-mark");
+    const text = [...(name?.childNodes ?? [])].find(
+      (node) => node.nodeType === Node.TEXT_NODE,
+    );
+    if (!mark || !text) return null;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return (
+      range.getBoundingClientRect().left - mark.getBoundingClientRect().right
+    );
+  });
+  expect(gap).not.toBeNull();
+  expect(gap ?? 0).toBeGreaterThanOrEqual(3);
+});
