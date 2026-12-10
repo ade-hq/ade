@@ -32,15 +32,21 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   const project = page
     .locator("#projects .project-item")
     .filter({ has: page.getByText(fixture.projectName, { exact: true }) });
+  const demoSwitch = page.locator("header .demo-switch");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await openOffer(page);
   await expect(page).toHaveURL(`${fixture.origin}/`);
   await built;
   await expect(project).toBeVisible({ timeout: 20_000 });
+  await expect.soft(demoSwitch, "paired header at 390px").toHaveCount(0);
   await page.screenshot({ path: info.outputPath("projects-phone.png") });
   await page.reload();
   await expect(project).toBeVisible({ timeout: 20_000 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.soft(demoSwitch, "paired header at 1440px").toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("projects-desktop.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
 
   const menu = page.getByRole("button", { name: "Menu", exact: true });
   await menu.click();
