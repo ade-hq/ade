@@ -2,31 +2,38 @@
 // own icon, when the core found one in its icon folder, comes first. Without
 // it the mark ADE ships: the vendor's own unmodified mark where the vendor's
 // terms allow it (marks/SOURCES.md), otherwise a neutral mark drawn for ADE.
+// An image that fails to load gives way to the next of these.
 import { createSignal } from "solid-js";
 import type {
   Common_ClientIcon,
   Common_ClientIconId,
 } from "../ipc/wire.generated";
 import type { ClientId } from "../team/team-source";
-import cursorCube from "./marks/CUBE_2D_DARK.svg";
-import githubInvertocat from "./marks/GitHub_Invertocat_White.svg";
 import openAiBlossom from "./marks/OAI_OpenAI-Blossom_White.svg";
 
 export type ClientIconId = Common_ClientIconId;
 
-/** Vendor marks shipped unmodified: OpenAI for Codex, GitHub, Cursor. */
+/**
+ * Vendor marks shipped unmodified, only for a client ADE starts: OpenAI's for
+ * Codex. GitHub's and Cursor's come with the clients (marks/SOURCES.md).
+ */
 const vendorMarks: Partial<Record<ClientIconId, string>> = {
   codex: openAiBlossom,
-  copilot_cli: githubInvertocat,
-  cursor: cursorCube,
 };
 
-/** Neutral marks drawn for ADE: one letter, no vendor artwork. */
-const neutralLetters: Partial<Record<ClientIconId, string>> = {
+/**
+ * Neutral marks drawn for ADE: one letter, no vendor artwork. The name's first
+ * letter, or its next letter where an earlier client took it. Codex shows its
+ * letter only if the shipped mark failed to load.
+ */
+const neutralLetters: Record<ClientIconId, string> = {
   claude_code: "C",
+  codex: "O",
   qwen_code: "Q",
   antigravity: "A",
   gemini_cli: "G",
+  copilot_cli: "P",
+  cursor: "U",
 };
 
 export type MarkSource =
@@ -42,13 +49,17 @@ export function localIconUrls(icons: readonly Common_ClientIcon[]): LocalIcons {
   return urls;
 }
 
+/** The owner's icon, else the vendor mark, else the letter; `failed` are skipped. */
 export function markSource(
   client: ClientIconId,
   local: LocalIcons,
+  failed: ReadonlySet<string> = new Set(),
 ): MarkSource {
-  const src = local[client] ?? vendorMarks[client];
+  const src = [local[client], vendorMarks[client]].find(
+    (url) => url !== undefined && !failed.has(url),
+  );
   if (src) return { kind: "image", src };
-  return { kind: "neutral", letter: neutralLetters[client] ?? "?" };
+  return { kind: "neutral", letter: neutralLetters[client] };
 }
 
 /** The team views' client words (team-source.ts) in the core's terms. */
@@ -62,6 +73,18 @@ export const teamClientIcon: Record<ClientId, ClientIconId> = {
 // One core per window: what it last served, empty until it answers.
 const [localIcons, setLocalIcons] = createSignal<LocalIcons>({});
 export { localIcons };
+
+// Image URLs that failed to load in this window, a damaged icon file say.
+const [failedImages, setFailedImages] = createSignal<ReadonlySet<string>>(
+  new Set(),
+);
+export { failedImages };
+
+/** Shows the next mark wherever `src` stood. */
+export function imageFailed(src: string): void {
+  if (!failedImages().has(src))
+    setFailedImages((failed) => new Set([...failed, src]));
+}
 
 /** Replaces the icons with what the connected core serves. */
 export function showLocalIcons(icons: readonly Common_ClientIcon[]): void {

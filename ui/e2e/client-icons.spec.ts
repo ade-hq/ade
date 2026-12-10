@@ -138,6 +138,15 @@ const ownIcon: Common_ClientIcon = {
   ).toString("base64"),
 };
 
+/** A PNG whose bytes break off after the signature, as a damaged file would. */
+function damagedIcon(client: Common_ClientIcon["client"]): Common_ClientIcon {
+  return {
+    client,
+    media_type: "image/png",
+    data: Buffer.from("\x89PNG\r\n\x1a\ndamaged", "latin1").toString("base64"),
+  };
+}
+
 type Setup = {
   project: Common_Project;
   terminals: Common_Terminal[];
@@ -471,6 +480,42 @@ for (const width of [390, 1440]) {
       info.outputPath(`client-icons-accounts-${width}.png`),
     );
   });
+
+  test(`the command palette marks its launch commands at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${projectId}`);
+    await expect(
+      page.locator(".single-agent-start").getByRole("button", {
+        name: "Запустить Claude Code",
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: "Палитра команд" });
+    const option = (name: string) =>
+      palette.getByRole("option", { name, exact: true });
+    const claude = await mark(option("Запустить Claude"));
+    expect(claude).toMatchObject({ kind: "neutral", letter: "C" });
+    expect(claude.size).toEqual({ width: 16, height: 16 });
+    expect(await mark(option("Запустить Codex"))).toMatchObject({
+      kind: "image",
+      loaded: true,
+      size: { width: 16, height: 16 },
+    });
+    // A command that starts no client has no mark.
+    await expect(
+      palette
+        .getByRole("option")
+        .filter({ hasNot: page.locator(".client-mark") }),
+    ).not.toHaveCount(0);
+    await noSideScroll(page, width);
+    await shot(
+      page,
+      palette,
+      info.outputPath(`client-icons-palette-${width}.png`),
+    );
+  });
 }
 
 test("an icon the core serves replaces the shipped mark", async ({ page }) => {
@@ -499,4 +544,31 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
     kind: "neutral",
     letter: "Q",
   });
+});
+
+test("an icon that fails to load gives way to the shipped mark", async ({
+  page,
+}) => {
+  const qwen: Common_ClientIcon = { ...ownIcon, client: "qwen_code" };
+  await open(page, 1440, "/?section=settings", {
+    icons: [damagedIcon("claude_code"), damagedIcon("codex"), qwen],
+  });
+  const screen = page.getByRole("region", { name: "Аккаунты агентов" });
+  const heading = (name: string) =>
+    screen.getByRole("heading", { name, exact: true });
+  // The core's answer has arrived once Qwen shows the icon it served.
+  await expect
+    .poll(async () => mark(heading("Qwen Code")))
+    .toMatchObject({ kind: "image", loaded: true });
+  // Claude's damaged file leaves the neutral letter, Codex's OpenAI's mark.
+  await expect
+    .poll(async () => mark(heading("Claude Code")))
+    .toMatchObject({ kind: "neutral", letter: "C" });
+  const damaged = `data:image/png;base64,${damagedIcon("codex").data}`;
+  await expect
+    .poll(async () => {
+      const shown = await mark(heading("Codex"));
+      return shown.kind === "image" && shown.src !== damaged && shown.loaded;
+    })
+    .toBe(true);
 });

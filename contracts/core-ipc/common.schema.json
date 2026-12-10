@@ -1383,7 +1383,7 @@
       "enum": ["claude_code", "codex", "qwen_code", "antigravity"]
     },
     "ClientIconId": {
-      "description": "ADE-23e: a client whose icon ADE shows. The four of AccountClient, then Gemini CLI, GitHub Copilot CLI and Cursor, for which ADE ships marks but starts nothing yet (core-ipc 14).",
+      "description": "ADE-23e: a client whose icon ADE shows. The four of AccountClient, then Gemini CLI, GitHub Copilot CLI and Cursor, which ADE starts not yet but whose owners may already keep icons (core-ipc 14).",
       "enum": ["claude_code", "codex", "qwen_code", "antigravity", "gemini_cli", "copilot_cli", "cursor"]
     },
     "ClientIcon": {

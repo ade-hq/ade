@@ -1454,7 +1454,7 @@ Retention:
 
 ## 14. Client icons (ADE-23e)
 
-Every screen that names an agent client shows a 16 px mark before the name, smaller than ADE's own mark. The public tree ships the vendor's own unmodified mark only where the vendor's published terms allow it (OpenAI's Blossom for Codex, GitHub's Invertocat for Copilot, Cursor's cube), and a neutral letter drawn for ADE for Claude, Gemini, Antigravity and Qwen. `ui/src/clients/marks/SOURCES.md` names each file's source and terms. A machine can show the real icons from a folder outside the repository; the UI asks the core for them, so the window and a paired phone show the same ones.
+Every screen that names an agent client shows a 16 px mark before the name, smaller than ADE's own mark. The public tree ships a vendor's own unmodified mark only for a client ADE starts and only where the vendor's published terms allow it: today OpenAI's Blossom for Codex. Every other client gets a neutral letter drawn for ADE: Claude, Gemini, Antigravity and Qwen until their owners agree in writing, GitHub Copilot CLI and Cursor until ADE starts them. `ui/src/clients/marks/SOURCES.md` names the file's source and terms. An image that fails to load, a damaged icon file say, gives way to the shipped mark. A machine can show the real icons from a folder outside the repository; the UI asks the core for them, so the window and a paired phone show the same ones.
 
 ### 14.1 The folder
 

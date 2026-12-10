@@ -6,7 +6,10 @@ import type {
   Events_project_load,
   Events_terminal_load,
 } from "../ipc/wire.generated";
+import { ClientMark } from "../clients/ClientMark";
+import type { ClientIconId } from "../clients/marks";
 import { strings } from "../strings";
+import { agents } from "../terminal/agents";
 import { NoData } from "./parts";
 
 const text = strings.overview.load;
@@ -25,6 +28,8 @@ function LoadRow(props: {
   label: string;
   load: Events_process_load;
   class?: string;
+  /** The agent client a terminal row runs, marked before its name. */
+  client?: ClientIconId;
 }) {
   const cpu = () => props.load.cpu_hundredths;
   const cpuText = () => {
@@ -34,7 +39,12 @@ function LoadRow(props: {
   return (
     <tr class={props.class}>
       <th scope="row" title={props.label}>
-        <span>{props.label}</span>
+        <span class="client-inline">
+          <Show when={props.client}>
+            {(client) => <ClientMark client={client()} />}
+          </Show>
+          {props.label}
+        </span>
       </th>
       <td class="ov-load-cpu" data-cpu={cpu() ?? undefined}>
         {cpuText()}
@@ -89,6 +99,9 @@ export function ProjectBreakdown(props: { project: Events_project_load }) {
               class="ov-load-terminal"
               label={terminalLabel(terminal)}
               load={terminal.load}
+              client={
+                terminal.agent ? agents[terminal.agent].client : undefined
+              }
             />
           )}
         </For>

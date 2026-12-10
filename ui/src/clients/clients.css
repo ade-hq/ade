@@ -22,8 +22,9 @@ svg.client-mark.neutral {
   stroke-width: 1.5;
 }
 
-/* Inside a button the mark sits before the label. */
-button > .client-mark {
+/* Inside a button or a line of text the mark sits before the words. */
+button > .client-mark,
+.client-inline > .client-mark {
   margin-inline-end: var(--space-1);
   vertical-align: -0.15em;
 }

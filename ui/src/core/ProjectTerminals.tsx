@@ -17,6 +17,7 @@ import type {
   Common_AccountClient,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { ClientMark } from "../clients/ClientMark";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -329,6 +330,7 @@ export function ProjectTerminals(props: {
                   }
                   onClick={() => props.controls.launch(program)}
                 >
+                  <ClientMark client={agents[program].client} />
                   {strings.shell.palette.actions[agents[program].command]}
                 </button>
               )}

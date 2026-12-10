@@ -17,6 +17,8 @@ import {
   refresh,
   useContext,
 } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
@@ -678,7 +680,9 @@ function TeamStep(props: {
                 <span class="wizard-member-name">{role.name}</span>
                 <span class="wizard-member-hint">{role.hint}</span>
                 <span class="wizard-member-model">
-                  {clientModel(role)}
+                  <ClientName client={teamClientIcon[role.client]}>
+                    {clientModel(role)}
+                  </ClientName>
                   <Show when={role.account}>
                     {(account) => (
                       <>
@@ -705,7 +709,9 @@ function TeamStep(props: {
                   {strings.team.roleForm.reasons[role.reason]}
                 </span>
                 <span class="wizard-member-model">
-                  {clientModel(role)}
+                  <ClientName client={teamClientIcon[role.client]}>
+                    {clientModel(role)}
+                  </ClientName>
                   {", "}
                   <span translate="no">{role.account}</span>
                 </span>

@@ -2,10 +2,17 @@
 // component, so size and placement are the same everywhere: 16 px before the
 // name, smaller than ADE's own 28 px mark. Decorative, since the name is
 // always written beside it. Images, the owner's own SVG included, go through
-// an img element, where an SVG runs no script.
+// an img element, where an SVG runs no script. An image that fails to load
+// gives way to the shipped mark, so a damaged file never leaves a blank.
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { type ClientIconId, localIcons, markSource } from "./marks";
+import {
+  type ClientIconId,
+  failedImages,
+  imageFailed,
+  localIcons,
+  markSource,
+} from "./marks";
 import "./clients.css";
 
 /** Neutral letters drawn for ADE as strokes, no vendor artwork and no text node. */
@@ -14,10 +21,13 @@ const letters: Record<string, string> = {
   G: "M10.55 5.45A3.6 3.6 0 1 0 11.6 8H8.6",
   Q: "M8 4.4a3.6 3.6 0 1 0 0 7.2a3.6 3.6 0 1 0 0-7.2M9.6 9.6l2.2 2.2",
   A: "M5 11.5 8 4.5l3 7M6.1 9h3.8",
+  O: "M8 4.4a3.6 3.6 0 1 0 0 7.2a3.6 3.6 0 1 0 0-7.2",
+  P: "M6 11.6V4.4h2.4a2.1 2.1 0 0 1 0 4.2H6",
+  U: "M5.4 4.4v4.6a2.6 2.6 0 0 0 5.2 0V4.4",
 };
 
 export function ClientMark(props: { client: ClientIconId }) {
-  const source = () => markSource(props.client, localIcons());
+  const source = () => markSource(props.client, localIcons(), failedImages());
   const image = () => {
     const current = source();
     return current.kind === "image" ? current.src : undefined;
@@ -56,6 +66,7 @@ export function ClientMark(props: { client: ClientIconId }) {
           height="16"
           decoding="async"
           draggable={false}
+          onError={() => imageFailed(src())}
         />
       )}
     </Show>

@@ -4,6 +4,8 @@
 // and what «Да» does. The owner's words only: no files, commands or ids.
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { strings } from "../strings";
 import {
@@ -496,7 +498,11 @@ export function RoleForm(props: {
           <section class="role-cost" aria-label={text.cost}>
             <Heading level={props.level}>{text.cost}</Heading>
             <p class="role-cost-model">
-              <span class="role-cost-strong">{modelLabel()}</span>
+              <span class="role-cost-strong">
+                <ClientName client={teamClientIcon[draft().client]}>
+                  {modelLabel()}
+                </ClientName>
+              </span>
               <Show when={draft().account}>
                 {(account) => (
                   <>

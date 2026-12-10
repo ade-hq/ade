@@ -1,11 +1,9 @@
 // ADE-23e: a client's mark is the owner's own icon when the core served one
-// (core-ipc 14), else the mark ADE ships: the vendor's own file for Codex,
-// Copilot and Cursor, a neutral letter for the rest.
+// (core-ipc 14), else the mark ADE ships: the vendor's own file for Codex, a
+// neutral letter for the rest. An image that failed to load is skipped.
 import { describe, expect, it } from "vitest";
 import type { Common_ClientIcon } from "../ipc/wire.generated";
 import { type ClientIconId, localIconUrls, markSource } from "./marks";
-import cursorCube from "./marks/CUBE_2D_DARK.svg";
-import githubInvertocat from "./marks/GitHub_Invertocat_White.svg";
 import openAiBlossom from "./marks/OAI_OpenAI-Blossom_White.svg";
 
 const svg = btoa('<svg xmlns="http://www.w3.org/2000/svg"/>');
@@ -40,25 +38,41 @@ describe("client marks", () => {
       kind: "image",
       src: openAiBlossom,
     });
-    expect(markSource("copilot_cli", {})).toEqual({
-      kind: "image",
-      src: githubInvertocat,
-    });
-    expect(markSource("cursor", {})).toEqual({
-      kind: "image",
-      src: cursorCube,
-    });
   });
 
-  it("ships no vendor artwork for Anthropic, Google or Qwen", () => {
+  it("ships no vendor artwork for Anthropic, Google, Qwen, Copilot or Cursor", () => {
     const neutral: [ClientIconId, string][] = [
       ["claude_code", "C"],
       ["gemini_cli", "G"],
       ["antigravity", "A"],
       ["qwen_code", "Q"],
+      ["copilot_cli", "P"],
+      ["cursor", "U"],
     ];
     for (const [client, letter] of neutral)
       expect(markSource(client, {})).toEqual({ kind: "neutral", letter });
+  });
+
+  it("gives way to the shipped mark when an image fails to load", () => {
+    const local = localIconUrls([
+      { client: "claude_code", media_type: "image/png", data: png },
+      { client: "codex", media_type: "image/png", data: png },
+    ]);
+    const damaged = new Set([`data:image/png;base64,${png}`]);
+    expect(markSource("claude_code", local, damaged)).toEqual({
+      kind: "neutral",
+      letter: "C",
+    });
+    expect(markSource("codex", local, damaged)).toEqual({
+      kind: "image",
+      src: openAiBlossom,
+    });
+    // Even the shipped vendor mark has a letter behind it.
+    damaged.add(openAiBlossom);
+    expect(markSource("codex", local, damaged)).toEqual({
+      kind: "neutral",
+      letter: "O",
+    });
   });
 
   it("keeps the first icon the core sent for a client", () => {

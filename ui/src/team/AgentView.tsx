@@ -39,6 +39,8 @@ const tabs: readonly Tab[] = ["terminal", "dialogue"];
 interface Choice {
   value: string;
   label: string;
+  /** The client a choice starts, marked before its label. */
+  client?: ClientId;
   detail: string | null;
   /** Why this choice will not work now: a spent account. */
   warning: string | null;
@@ -220,6 +222,7 @@ function AgentPanel(props: {
             .map((model) => ({
               value: `${client}|${model}`,
               label: text.clientModel(text.clients[client], model),
+              client,
               detail: null,
               warning: null,
               current: false,
@@ -580,7 +583,13 @@ function AgentPanel(props: {
                         />
                         <span class="choice-text">
                           <span class="choice-label" translate="no">
-                            {choice.label}
+                            <Show when={choice.client} fallback={choice.label}>
+                              {(client) => (
+                                <ClientName client={teamClientIcon[client()]}>
+                                  {choice.label}
+                                </ClientName>
+                              )}
+                            </Show>
                           </span>{" "}
                           <Show when={choice.detail}>
                             {(detail) => (

@@ -7,8 +7,16 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { ClientMark } from "../clients/ClientMark";
 import { strings } from "../strings";
+import { agents } from "../terminal/agents";
 import type { Command } from "./commands";
+
+/** The client a command starts, whose mark goes before its title (ADE-23e). */
+function commandClient(command: Command) {
+  return Object.values(agents).find((agent) => agent.command === command.id)
+    ?.client;
+}
 
 const text = strings.shell.palette;
 
@@ -156,6 +164,9 @@ export function CommandPalette(props: {
                 tabindex="-1"
                 onClick={() => choose(command)}
               >
+                <Show when={commandClient(command)}>
+                  {(client) => <ClientMark client={client()} />}
+                </Show>
                 {command.title()}
               </button>
             )}
