@@ -1553,6 +1553,8 @@ fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
     let second_home = fx.dir("codex-second-limits");
     let first = fx.register("codex", &home);
     let second = fx.register("codex", &second_home);
+    let home = fx.core.client.paths.canonicalize(&home).unwrap();
+    let second_home = fx.core.client.paths.canonicalize(&second_home).unwrap();
     let claude_home = fx.dir("claude-idle-limits");
     let claude = fx.register("claude_code", &claude_home);
     let probes = Arc::new(AtomicUsize::new(0));
@@ -1565,10 +1567,10 @@ fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
         );
         calls.fetch_add(1, Ordering::SeqCst);
         let selected = ctx.environment().get(OsStr::new("CODEX_HOME"));
-        let primary = if selected == Some(home.as_os_str()) {
+        let primary = if selected == Some(home.as_path().as_os_str()) {
             json!({"usedPercent":25,"windowDurationMins":300,"resetsAt":4102444800_i64})
         } else {
-            assert_eq!(selected, Some(second_home.as_os_str()));
+            assert_eq!(selected, Some(second_home.as_path().as_os_str()));
             json!({"usedPercent":"unreadable"})
         };
         codex_reply(
