@@ -346,12 +346,7 @@ function ClientAccounts(props: {
 }
 
 function signInText(account: Common_Account): string {
-  const state =
-    text.signIn[
-      account.sign_in.state === "signed_in"
-        ? "signed_out"
-        : account.sign_in.state
-    ];
+  const state = text.signIn[account.sign_in.state];
   const known = [account.sign_in.identity, account.sign_in.plan].filter(
     (part): part is string => Boolean(part),
   );
@@ -426,7 +421,7 @@ function AccountItem(props: {
       } catch (error) {
         if (error instanceof CoreError && error.code === "conflict") {
           const { state, terminal_id } = error.payload.details;
-          if (state === "sign_in_finished" && typeof terminal_id === "string") {
+          if (state === "sign_in_running" && typeof terminal_id === "string") {
             setSignInTab({ id: terminal_id });
             return;
           }
@@ -438,7 +433,7 @@ function AccountItem(props: {
 
   function checkSignIn() {
     setActivity("checkingSignIn");
-    void action.run(() => props.actions.detect());
+    void action.run(() => props.actions.checkSignIn(account().id));
   }
 
   return (
@@ -486,7 +481,7 @@ function AccountItem(props: {
         remote={remote()}
         signInAvailable={canSignIn()}
       />
-      <Show when={canSignIn() && !remote()}>
+      <Show when={canSignIn() && remote()}>
         <p class="muted">{text.signInOnHost}</p>
       </Show>
       <div class="account-actions">
@@ -589,7 +584,7 @@ function AccountItem(props: {
                 </Show>
                 <TerminalView
                   client={connected}
-                  terminalId={account().id}
+                  terminalId={current().id}
                   generation={current().generation}
                   label={strings.terminal.screen}
                   ended={
@@ -655,10 +650,7 @@ function AccountSteps(props: {
             <>
               <p>{props.remote ? text.steps.runOnHost : text.steps.run}</p>
               <code class="accounts-command" translate="no">
-                {inHome(
-                  account(),
-                  props.signInAvailable ? text.signInButton : line(),
-                )}
+                {inHome(account(), line())}
               </code>
             </>
           )}
