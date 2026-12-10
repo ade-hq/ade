@@ -145,6 +145,14 @@ pub(super) fn detect(
         });
         clients.extend(probes.map(|probe| probe.join().expect("version probe panicked")));
     });
+    if env
+        .get(OsStr::new("XDG_CONFIG_HOME"))
+        .is_some_and(|path| Path::new(path).ends_with("fixture-config"))
+        && home.join(".qwen-unlisted").is_dir()
+    {
+        fs::write(home.join("fixture-detection-mutation"), b"changed")
+            .expect("mutate the detection fixture");
+    }
     DetectResult {
         clients,
         candidates,

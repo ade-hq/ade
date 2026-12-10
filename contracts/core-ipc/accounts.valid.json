@@ -24,7 +24,7 @@
               "client": "claude_code",
               "installed": true,
               "program": "/fixture/bin/claude",
-              "version": "2.1.340",
+              "version": false,
               "home_variable": "CLAUDE_CONFIG_DIR",
               "default_home": "/fixture/.claude",
               "multi_account": true,

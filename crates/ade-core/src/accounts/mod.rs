@@ -198,7 +198,7 @@ impl Service {
             args.client,
             args.label
                 .clone()
-                .unwrap_or_else(|| format!("{} {}", args.client.program(), count + 1)),
+                .unwrap_or_else(|| format!("{} {}", args.client.program(), count + 2)),
             args.kind,
             home,
             at,
@@ -206,7 +206,7 @@ impl Service {
         row.account.home.origin = origin;
         row.account.projection = projection;
         row.sole_writer_confirmed_at =
-            (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
+            (origin == HomeOrigin::Created && projection == Projection::Ade).then_some(at);
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
         row.account.is_default = count == 0 || args.make_default == Some(true);
         let outcome = if let Some(old) = old {
@@ -214,7 +214,7 @@ impl Service {
             row.created_at = old.created_at;
             row.account.created_at = old.account.created_at;
             row.account.limits = old.account.limits;
-            RegisterOutcome::Restored
+            RegisterOutcome::Registered
         } else {
             RegisterOutcome::Registered
         };
@@ -281,7 +281,7 @@ impl Service {
         };
         let mut row = new_account(args.client, args.label.clone(), args.kind, home, at);
         row.account.id = id;
-        row.account.home.origin = HomeOrigin::Created;
+        row.account.home.origin = HomeOrigin::Adopted;
         row.account.projection = Projection::Ade;
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
         row.account.is_default = count == 0 || args.make_default == Some(true);
@@ -396,7 +396,7 @@ impl Service {
         }
         let mut row = get(&store, id)?;
         let terminals = store.account_live_terminals(id).map_err(store_error)?;
-        if !terminals.is_empty() {
+        if terminals.len() > 1 {
             return Err(error(
                 ErrorCode::Conflict,
                 "A terminal still uses this account",
@@ -625,7 +625,7 @@ fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
     if let Some(role) = &args.role_id
         && let Some(id) = store.role_account(role, args.client).map_err(store_error)?
     {
-        return Ok((id, ResolvedBy::Role));
+        return Ok((id, ResolvedBy::Project));
     }
     if let Some(project) = &args.project_id {
         if !store
