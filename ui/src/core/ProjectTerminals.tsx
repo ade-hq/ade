@@ -12,7 +12,7 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
-import { prepareOperation } from "../ipc/client";
+import { CoreError, prepareOperation } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_Terminal,
@@ -93,16 +93,33 @@ export function createProjectTerminals(
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
-  >(op: K, args: Args<K>) {
+  >(
+    op: K,
+    args: Args<K>,
+    plainLaunch?: { program: AgentProgram; request: Args<"terminal.create"> },
+  ) {
     const connected = client();
     if (!connected || busy()) return;
-    setAttemptedAgent(undefined);
+    setAttemptedAgent(plainLaunch?.program);
     setActivity("changingRole");
     void action.run(async (track) => {
       const operation = prepareOperation(op, args);
       track(operation.opId);
-      const result = await operation.attempt(connected);
-      if ("terminal" in result) setChosen(result.terminal.id);
+      try {
+        const result = await operation.attempt(connected);
+        if ("terminal" in result) setChosen(result.terminal.id);
+      } catch (error) {
+        if (
+          !plainLaunch ||
+          !(error instanceof CoreError) ||
+          error.code !== "no_account" ||
+          error.payload.admitted
+        )
+          throw error;
+        setActivity("launching");
+        const created = await core.createTerminal(plainLaunch.request, track);
+        setChosen(created.id);
+      }
     });
   }
 
@@ -117,17 +134,28 @@ export function createProjectTerminals(
   }
 
   function startRole(program: AgentProgram = "claude") {
-    mutateRole("agent.start", {
-      project_id: projectId(),
-      role: {
-        key: "agent",
-        title: program === "codex" ? agents.codex.title : text.role.title,
+    const project = projectId();
+    const worktree = worktreeId();
+    mutateRole(
+      "agent.start",
+      {
+        project_id: project,
+        role: {
+          key: "agent",
+          title: program === "codex" ? agents.codex.title : text.role.title,
+        },
+        client: agents[program].client,
+        cwd: worktree
+          ? { kind: "worktree", worktree_id: worktree }
+          : { kind: "project" },
       },
-      client: agents[program].client,
-      cwd: worktreeId()
-        ? { kind: "worktree", worktree_id: worktreeId() }
-        : { kind: "project" },
-    });
+      program === "codex"
+        ? {
+            program,
+            request: agentLaunchRequest(program, project, worktree || null),
+          }
+        : undefined,
+    );
   }
 
   function close() {

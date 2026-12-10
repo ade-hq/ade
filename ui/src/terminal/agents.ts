@@ -51,7 +51,9 @@ export function terminalAgent(terminal: Common_Terminal) {
 export function agentLaunchError(program: AgentProgram, error: unknown) {
   if (
     !(error instanceof CoreError) ||
-    (error.code !== "shell_not_found" && error.code !== "spawn_failed")
+    (error.code !== "shell_not_found" &&
+      error.code !== "spawn_failed" &&
+      error.code !== "client_not_installed")
   )
     return null;
   return {
