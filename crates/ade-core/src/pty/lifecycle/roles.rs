@@ -62,6 +62,7 @@ impl Manager {
                 .find(|role| role.key == args.role.key);
             let previous = existing
                 .as_ref()
+                .filter(|role| role.terminal_id.is_some())
                 .map(|role| role_terminal(&store, role))
                 .transpose()?;
             if previous
