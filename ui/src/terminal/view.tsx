@@ -16,7 +16,7 @@ import { TerminalAttachment } from "./attachment";
 import { screenReaderMode } from "./preferences";
 import { suppressTerminalReplies } from "./queries";
 import { selectRenderer, type TerminalRenderer } from "./renderer";
-import { fontForColumns, wantedAtBase } from "./size";
+import { fontForGrid, wantedAtBase } from "./size";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
 
@@ -59,7 +59,6 @@ export function TerminalView(props: {
   const [mounted, setMounted] = createSignal<{
     terminal: Terminal;
     scheduleFit: () => void;
-    claimWhenFocused: () => void;
   }>();
   const keyboardHelp = createUniqueId();
   let host!: HTMLDivElement;
@@ -165,32 +164,40 @@ export function TerminalView(props: {
     let resizeFrame = 0;
     let resizing = false;
     let fitAgain = false;
-    let cellWidth = 0;
+    let cell: { width: number; height: number } | undefined;
 
-    /** The width of one column at the base font, measured once. */
-    function baseCell(): number {
-      if (!cellWidth) {
+    /** The size of one cell at the base font, measured once. */
+    function baseCell(): { width: number; height: number } {
+      if (!cell) {
         const context = document.createElement("canvas").getContext("2d");
         if (context) {
           context.font = `${fontSize}px ${fontFamily}`;
-          cellWidth = context.measureText("W").width;
+          const metrics = context.measureText("W");
+          cell = {
+            width: metrics.width,
+            height:
+              (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) *
+              (terminal.options.lineHeight ?? 1),
+          };
         }
       }
-      return cellWidth;
+      return cell ?? { width: 0, height: 0 };
     }
 
     /**
      * A view that does not own the size draws the PTY's columns as they are.
-     * When its box is narrower, the font shrinks to fit, down to a minimum;
-     * what still does not fit scrolls sideways.
+     * When its box is smaller, the font shrinks to fit both its width and its
+     * height, down to a minimum; what still does not fit scrolls.
      */
     function layout() {
       if (disposed) return;
       const follower = !owner() && !ended();
       const next = follower
-        ? fontForColumns({
-            available: host.clientWidth,
+        ? fontForGrid({
+            width: host.clientWidth,
+            height: host.clientHeight,
             cols: terminal.cols,
+            rows: terminal.rows,
             cell: baseCell(),
             base: fontSize,
           })
@@ -263,15 +270,17 @@ export function TerminalView(props: {
       });
     }
 
-    /** Typing is claimed by the core; focusing the terminal claims as well. */
-    // `attached` is true when the caller knows the attachment just attached:
-    // signals written in the same turn still read their old value.
-    function claim(attached = false) {
+    /**
+     * A tap or click on the terminal, focusing it, and typing claim the size
+     * (typing is claimed by the core). Attaching and reconnecting never do: a
+     * view that merely appears must not take the size from the device in use.
+     */
+    function claim() {
       const wanted = proposedSize();
       if (
         disposed ||
         props.ended ||
-        (!attached && status() !== "attached") ||
+        status() !== "attached" ||
         !attachment ||
         attachment.ownsSize ||
         !wanted
@@ -282,10 +291,8 @@ export function TerminalView(props: {
     }
     const onFocus = () => claim();
     terminal.textarea?.addEventListener("focus", onFocus);
-    /** A view attached in the window the person is using takes the size at once. */
-    function claimWhenFocused() {
-      if (document.hasFocus()) claim(true);
-    }
+    // A tap on a terminal that already has focus raises no focus event.
+    host.addEventListener("pointerdown", onFocus, true);
 
     const resizeListener = terminal.onResize((dimensions) => {
       setSize(dimensions);
@@ -317,10 +324,11 @@ export function TerminalView(props: {
     );
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
-    setMounted({ terminal, scheduleFit, claimWhenFocused });
+    setMounted({ terminal, scheduleFit });
     return () => {
       disposed = true;
       terminal.textarea?.removeEventListener("focus", onFocus);
+      host.removeEventListener("pointerdown", onFocus, true);
       cancelAnimationFrame(resizeFrame);
       resizeObserver.disconnect();
       input.dispose();
@@ -338,7 +346,7 @@ export function TerminalView(props: {
     () => [mounted(), props.terminalId, props.generation] as const,
     ([emulator, id]) => {
       if (!emulator) return;
-      const { terminal, scheduleFit, claimWhenFocused } = emulator;
+      const { terminal, scheduleFit } = emulator;
       const previous = attachment;
       if (previous) {
         // Keep the textarea and its focus. The old stream drains accepted
@@ -348,7 +356,6 @@ export function TerminalView(props: {
           .then(() => previous.finish())
           .finally(() => retiring.delete(previous));
       }
-      let claimedOnAttach = false;
       const next = new TerminalAttachment(
         id,
         terminal,
@@ -358,12 +365,6 @@ export function TerminalView(props: {
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (state === "attached" || state === "ended") scheduleFit();
-          // "attached" is reported again after later output: claim only once,
-          // or a focused view would take the size back from the device in use.
-          if (state === "attached" && !claimedOnAttach) {
-            claimedOnAttach = true;
-            claimWhenFocused();
-          }
         },
         undefined,
         (owns) => {

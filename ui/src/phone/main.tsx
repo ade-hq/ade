@@ -35,10 +35,12 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   const [known, setKnown] = createSignal(readCore()?.core ?? null);
   let unmount: (() => void) | undefined;
   let resumeApp: (() => void) | undefined;
+  let suspendApp: (() => void) | undefined;
   let busy = false;
 
   function teardown() {
     resumeApp = undefined;
+    suspendApp = undefined;
     unmount?.();
     unmount = undefined;
   }
@@ -102,6 +104,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
         revoked: () => revoked(core),
       });
       resumeApp = app.resume;
+      suspendApp = app.suspend;
       unmount = () => {
         app.dispose();
         version.removeStyle();
@@ -230,6 +233,13 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   window.addEventListener("hashchange", () => {
     const next = takeFragment();
     if (next) accept(next.link);
+  });
+  // Leaving the page closes the connection at once. Otherwise the core takes
+  // the closed browser for a live phone until its transport times out, and the
+  // desktop keeps the phone's terminal size meanwhile (core-ipc 4.5.6).
+  window.addEventListener("pagehide", () => suspendApp?.());
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) resumeApp?.();
   });
   let hidden = document.visibilityState === "hidden";
   document.addEventListener("visibilitychange", () => {

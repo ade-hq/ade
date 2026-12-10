@@ -19,6 +19,38 @@ export function fontForColumns(input: {
 }
 
 /**
+ * The font size at which a grid of `cols` by `rows` fits a box of `width` by
+ * `height` pixels, never above `base` and never below `min`. `cell` is one
+ * cell's size at `base`; the grid is fitted by width and by height.
+ */
+export function fontForGrid(input: {
+  width: number;
+  height: number;
+  cols: number;
+  rows: number;
+  cell: { width: number; height: number };
+  base: number;
+  min?: number;
+}): number {
+  const { width, height, cols, rows, cell, base, min = MIN_FONT_SIZE } = input;
+  const byWidth = fontForColumns({
+    available: width,
+    cols,
+    cell: cell.width,
+    base,
+    min,
+  });
+  const byHeight = fontForColumns({
+    available: height,
+    cols: rows,
+    cell: cell.height,
+    base,
+    min,
+  });
+  return Math.min(byWidth, byHeight);
+}
+
+/**
  * The size the view wants at its base font, from what a fit proposed at
  * `font`. A smaller font shows more columns and rows than the base font does.
  */

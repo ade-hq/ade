@@ -31,8 +31,11 @@ export function mountPhoneApp(
   let initial: CoreClient | undefined = CoreClient.adopt(carrier, welcome);
   let active: CoreClient | undefined;
   let disposed = false;
+  // The page is going away: no reconnect may attach a terminal again.
+  let suspended = false;
 
   async function connect(): Promise<CoreClient> {
+    if (suspended) throw new Error("ADE page is closing");
     const opened = initial;
     initial = undefined;
     try {
@@ -82,8 +85,14 @@ export function mountPhoneApp(
   source.start();
   return {
     resume() {
+      suspended = false;
       active?.close();
       source.core.retry();
+    },
+    /** Closes the connection now so the core hands the terminals' size on. */
+    suspend() {
+      suspended = true;
+      active?.close();
     },
     dispose() {
       disposed = true;

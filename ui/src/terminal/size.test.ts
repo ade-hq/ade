@@ -3,7 +3,12 @@ import { fixtureTerminalId, fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
 import type { Result } from "../ipc/wire";
 import { TerminalAttachment } from "./attachment";
-import { fontForColumns, MIN_FONT_SIZE, wantedAtBase } from "./size";
+import {
+  fontForColumns,
+  fontForGrid,
+  MIN_FONT_SIZE,
+  wantedAtBase,
+} from "./size";
 
 const epoch = fixtureWelcome.core.instance_id;
 
@@ -19,6 +24,21 @@ it("shrinks the font so the PTY's columns fit a phone, down to a minimum", () =>
   expect(fontForColumns({ ...phone, cols: 60 })).toBe(9);
   expect(fontForColumns({ ...phone, cols: 80 })).toBe(MIN_FONT_SIZE);
   expect(fontForColumns({ ...phone, cols: 140 })).toBe(MIN_FONT_SIZE);
+});
+
+it("fits the grid by height as well as by width", () => {
+  const cell = { width: 7.8, height: 15 };
+  const grid = { cols: 40, rows: 60, cell, base: 13 };
+  // Wide enough for 40 columns, but only 450 px for 60 rows of 15 px.
+  expect(fontForGrid({ ...grid, width: 800, height: 450 })).toBe(
+    Math.floor((13 * 450) / (60 * 15)),
+  );
+  // Width limits when the box is tall.
+  expect(fontForGrid({ ...grid, width: 250, height: 2000 })).toBe(
+    fontForColumns({ available: 250, cols: 40, cell: cell.width, base: 13 }),
+  );
+  expect(fontForGrid({ ...grid, width: 800, height: 2000 })).toBe(13);
+  expect(fontForGrid({ ...grid, width: 100, height: 100 })).toBe(MIN_FONT_SIZE);
 });
 
 it("gives the base font for a box that has no size yet", () => {

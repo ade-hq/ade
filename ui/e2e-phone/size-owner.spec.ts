@@ -6,11 +6,15 @@
 // marks a view attachment of the harness receives (core.mjs, watchSizes).
 //
 // 1. The desktop creates the terminal and owns its size.
-// 2. The phone attaches without focus: its fit must not reach the PTY.
+// 2. The phone attaches, in a focused page: attaching must not take the size.
 // 3. The phone types: the PTY takes the phone's size.
 // 4. Nothing resizes during 5 s of idle.
 // 5. The desktop types: the PTY returns to the desktop's size.
-// 6. The phone types again and closes: the desktop's size is back.
+// 6. A tap on the phone's terminal, which still has focus, takes the size.
+// 7. The desktop types again; the phone detaches and attaches again in a
+//    focused page, and the desktop keeps the size.
+// 8. The phone types, then leaves the page: within 5 s the desktop's size is
+//    back (the phone closes its connection on pagehide).
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -43,7 +47,6 @@ async function pair(
   request: APIRequestContext,
   width: number,
   height: number,
-  { focused = true } = {},
 ): Promise<Seat> {
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
@@ -53,12 +56,6 @@ async function pair(
     locale: "en-US",
     colorScheme: "dark",
   });
-  // A view attached in a window the person is not using does not claim the
-  // size on its own: it stands for a phone in a pocket.
-  if (!focused)
-    await context.addInitScript(() => {
-      document.hasFocus = () => false;
-    });
   const page = await context.newPage();
   await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
@@ -178,7 +175,7 @@ test("the device in use sets the PTY's size and the other one follows without fi
 
   // 2. The phone attaches. It fits to its own box and still does not resize
   // the PTY: the desktop's size stays, and the phone draws it smaller.
-  const phone = await pair(browser, request, 390, 844, { focused: false });
+  const phone = await pair(browser, request, 390, 844);
   try {
     await attached(phone);
     await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
@@ -219,22 +216,51 @@ test("the device in use sets the PTY's size and the other one follows without fi
     await shots(desktop, phone, info, "desktop-owns-again");
     await idle(request, [desktop, phone]);
 
-    // 6. The phone types again and closes: the desktop's size is back.
+    // 6. The phone's textarea still has focus, so a tap raises no focus event;
+    // the tap itself takes the size.
+    await phone.screen.click();
+    await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
+    await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
+    await expect.poll(() => grid(desktop)).toEqual(narrow);
+    await expect.poll(() => grid(phone)).toEqual(narrow);
+    await settled(request);
+
+    // 7. The desktop types again. The phone then attaches again with its page
+    // focused: only a tap, focus or input takes the size, never an attach.
+    await type(desktop, "printf 'desktop-%s\\n' ade72e");
+    await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
+    await expect.poll(() => grid(phone)).toEqual(wide);
+    await settled(request);
+    const owned = await marks(request);
+    await phone.terminals
+      .getByRole("button", { name: "Detach", exact: true })
+      .click();
+    await expect(phone.screen).toHaveAttribute("data-attachment", "detached");
+    await phone.terminals
+      .getByRole("button", { name: "Attach", exact: true })
+      .click();
+    await expect(phone.screen).toHaveAttribute("data-attachment", "attached");
+    await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
+    await idle(request, [desktop, phone]);
+    expect(await marks(request)).toEqual(owned);
+    await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
+
+    // 8. The phone types and leaves the page: its connection closes at once,
+    // and the desktop's size is back within 5 s.
     await type(phone, "printf 'phone-%s\\n' ade72d");
     await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
     await expect.poll(() => grid(desktop)).toEqual(narrow);
+    const leftAt = Date.now();
+    await phone.page.goto("about:blank");
+    await expect(desktop.screen).toHaveAttribute("data-size-owner", "true", {
+      timeout: 5_000,
+    });
+    console.log(
+      `size owner passed on ${Date.now() - leftAt} ms after the phone left`,
+    );
   } finally {
     await phone.context.close();
   }
-  // The phone's browser vanished without a goodbye, so the core learns of it
-  // from the transport; its time is logged so the report can quote it.
-  const closedAt = Date.now();
-  await expect(desktop.screen).toHaveAttribute("data-size-owner", "true", {
-    timeout: 120_000,
-  });
-  console.log(
-    `size owner passed on ${Date.now() - closedAt} ms after the close`,
-  );
   await expect.poll(() => grid(desktop)).toEqual(wide);
   await expect.poll(async () => (await marks(request)).at(-1)).toEqual(wide);
   await desktop.page.screenshot({
