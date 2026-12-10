@@ -689,6 +689,10 @@ fn create_and_default_changes_publish_committed_accounts() {
     assert_eq!(first["home"]["path"], json!(path));
     assert_eq!(fs::read_dir(path).unwrap().count(), 0);
     assert_eq!(fx.core.read(&mut *watch)["name"], "account.added");
+    let checked = fx.core.read(&mut *watch);
+    assert_eq!(checked["name"], "account.updated");
+    assert_eq!(checked["data"]["account"]["id"], id);
+    assert!(checked["data"]["account"]["sign_in"]["checked_at"].is_string());
     let second = ok(fx.write(
         "account.create",
         json!({"client":"codex","label":"Second","kind":"subscription"}),
@@ -697,6 +701,10 @@ fn create_and_default_changes_publish_committed_accounts() {
     let second_id = account_id(&second);
     assert_eq!(second["is_default"], false);
     assert_eq!(fx.core.read(&mut *watch)["name"], "account.added");
+    let checked = fx.core.read(&mut *watch);
+    assert_eq!(checked["name"], "account.updated");
+    assert_eq!(checked["data"]["account"]["id"], second_id);
+    assert!(checked["data"]["account"]["sign_in"]["checked_at"].is_string());
     let result = ok(fx.read("account.set_default", json!({"account_id":second_id})));
     assert_eq!(result["previous_default_id"], id);
     assert_eq!(result["account"]["is_default"], true);
