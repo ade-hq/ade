@@ -2,11 +2,12 @@ import { expect, it, vi } from "vitest";
 import { fixtureTerminalId, fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
 import { encodeDataFrame, fromBase64, utf8, type Result } from "../ipc/wire";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { TerminalAttachment } from "./attachment";
 
 const epoch = fixtureWelcome.core.instance_id;
 
-function setup() {
+function setup(state: Result<"terminal.attach">["state"] = "running") {
   const core = new CoreHarness();
   let stream = 0;
   const status = vi.fn();
@@ -64,7 +65,7 @@ function setup() {
         mode_used: "snapshot",
         output_epoch: epoch,
         size: { cols: 32, rows: 14 },
-        state: "running",
+        state,
         generation: 1,
         seq_head: 5,
       };
@@ -78,6 +79,10 @@ function setup() {
       }
     } else if (request.op === "terminal.detach") {
       core.reply(request, { stream });
+    } else if (request.op === "terminal.input") {
+      core.reply(request, { written: 1 });
+    } else if (request.op === "terminal.resize") {
+      core.reply(request, { size: request.args });
     }
   };
   function commit() {
@@ -86,6 +91,40 @@ function setup() {
     done();
   }
   return { core, view, display, status, snapshot, data, commit };
+}
+
+function runningUpdate(
+  core: CoreHarness,
+  { id = fixtureTerminalId, generation = 1, ev = 1 } = {},
+) {
+  const terminal: Common_Terminal = {
+    id,
+    generation,
+    state: "running",
+    project_id: null,
+    worktree_id: null,
+    cwd: "/demo",
+    shell: { program: "/bin/sh", args: [] },
+    title: "demo",
+    title_user: null,
+    title_program: null,
+    size: { cols: 32, rows: 14 },
+    process: { pid: 42, started: "1", boot: fixtureWelcome.core.boot },
+    exit: null,
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 5,
+    attached: 1,
+    position: 0,
+    created_at: fixtureWelcome.core.started_at,
+  };
+  core.frame({
+    t: "evt",
+    sub: 1,
+    ev,
+    name: "terminal.updated",
+    data: { terminal },
+  });
 }
 
 it("returns snapshot and output credit only after xterm completes each write", async () => {
@@ -137,6 +176,62 @@ it("delivers input from before attachment ahead of later keys", async () => {
   await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("attached"));
   await Promise.all([first, second, view.input(utf8.encode("c"))]);
   expect(received).toEqual(["Ж", "b", "c"]);
+  view.dispose();
+  client.close();
+});
+
+it.each(["before", "after"] as const)(
+  "enables input and resize when a starting generation runs %s snapshot completion",
+  async (when) => {
+    const { core, view, display, status, commit } = setup("starting");
+    const client = await core.connect();
+    const size = { cols: 40, rows: 18 };
+
+    const attaching = view.attach(client);
+    const earlyInput = view.input(utf8.encode("a"));
+    await attaching;
+    await vi.waitFor(() => expect(display.write).toHaveBeenCalledOnce());
+    await view.resize(size);
+    if (when === "before") runningUpdate(core);
+    commit();
+    await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("attached"));
+    await earlyInput;
+    expect(core.requests.map(({ op }) => op)).toEqual(["terminal.attach"]);
+
+    if (when === "after") runningUpdate(core);
+    await view.input(utf8.encode("x"));
+    await view.resize(size);
+    expect(core.requests.slice(1)).toMatchObject([
+      {
+        op: "terminal.input",
+        args: { stream: 1, expect_generation: 1, data: "eA==" },
+      },
+      {
+        op: "terminal.resize",
+        args: { stream: 1, expect_generation: 1, ...size },
+      },
+    ]);
+    expect(
+      status.mock.calls.filter(([state]) => state === "attached"),
+    ).toHaveLength(when === "after" ? 2 : 1);
+    view.dispose();
+    client.close();
+  },
+);
+
+it("ignores running updates for other terminals and newer generations", async () => {
+  const { core, view, display, status, commit } = setup("starting");
+  const client = await core.connect();
+  await view.attach(client);
+  await vi.waitFor(() => expect(display.write).toHaveBeenCalledOnce());
+  commit();
+  await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("attached"));
+
+  runningUpdate(core, { id: epoch });
+  runningUpdate(core, { generation: 2, ev: 2 });
+  await view.input(utf8.encode("x"));
+  await view.resize({ cols: 40, rows: 18 });
+  expect(core.requests.map(({ op }) => op)).toEqual(["terminal.attach"]);
   view.dispose();
   client.close();
 });
