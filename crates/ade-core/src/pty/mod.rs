@@ -523,7 +523,7 @@ impl Manager {
             self.publish_updated(service, &store, row)?;
             (session, handover)
         };
-        if let Some(size) = handover.filter(|_| false) {
+        if let Some(size) = handover {
             self.apply_wanted(service, store, &session, size, None);
         }
         Ok(DetachResult { stream: key.1 })
@@ -544,7 +544,7 @@ impl Manager {
                 if let Ok(row) = terminal(&store, &session.id) {
                     let _ = self.publish_updated(service, &store, row);
                 }
-                if let Some(size) = handover.filter(|_| false) {
+                if let Some(size) = handover {
                     handovers.push((session, size));
                 }
             }
@@ -611,7 +611,7 @@ impl Manager {
                 .lock_streams()
                 .touch(&service.hub, (connection, args.stream))
         };
-        if let (Some(size), Some(store)) = (moved.filter(|_| false), service.store_handle()) {
+        if let (Some(size), Some(store)) = (moved, service.store_handle()) {
             self.apply_wanted(service, &store, &session, size, Some(principal));
         }
         let _pass = enter(fence, principal)?;
@@ -646,7 +646,7 @@ impl Manager {
             )
         };
         let current = session.lock_streams().size;
-        if current == size {
+        if !owner || current == size {
             // Not the owner, or nothing to change: the PTY gets no signal.
             return Ok(ResizeResult { size: current });
         }

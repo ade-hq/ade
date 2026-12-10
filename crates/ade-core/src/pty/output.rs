@@ -303,6 +303,7 @@ impl Streams {
         let next = self
             .attachments
             .iter()
+            .filter(|(_, attachment)| attachment.mode == Mode::Control)
             .max_by_key(|(_, attachment)| attachment.touched)
             .map(|(&key, _)| key);
         self.owner = next;
