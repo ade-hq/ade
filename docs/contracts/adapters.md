@@ -123,6 +123,8 @@ pub enum Confirmation {
 
 ### 2.1 How a plan becomes a generation
 
+For a project created by `project.create_sandbox` (core IPC §4.3), the core uses the same tab, PTY, hook and session paths with the bundled `ade-replay` program, a sandbox-owned transcript home and one local scenario per role. The project origin admits this path, and the core verifies the assigned checkout before launch. The generation has no account binding and uses only ADE's hook settings. Normal project starts continue through account resolution. The session lease rules also apply to replay generations.
+
 1. The core resolves the account by the launch order of accounts.md 3.1 (ADE-14) and builds the `LaunchAccount`: the program's absolute path, the effective home, the kind and the detected version. The tab records only the `AccountBinding` as `Terminal.accounts` (ADE-14), as attribution.
 2. `launch` builds the plan. The core creates `generation_dir` with `Paths::ensure_private_dir` and writes `files` into it.
 3. Before the spawn of a resume, the core drains the previous generation's reader of the bound session file and records the pre-spawn boundary (section 7 rule 3), then checks that the lease is free (I4).

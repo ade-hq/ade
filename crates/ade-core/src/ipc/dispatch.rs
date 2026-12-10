@@ -70,6 +70,8 @@ impl Call {
                 | Request::ProjectCi(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
+                | Request::SandboxCreate(_)
+                | Request::SandboxRemove(_)
                 | Request::AgentStart(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
@@ -103,6 +105,7 @@ impl Service {
         message: Value,
         agents: bool,
         accounts: bool,
+        sandbox: bool,
     ) -> Result<Call, Fault> {
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
@@ -129,6 +132,14 @@ impl Service {
             .requests
             .decode_with_features(message, agents, accounts)
             .and_then(|request| {
+                if !sandbox
+                    && matches!(
+                        request,
+                        Request::SandboxCreate(_) | Request::SandboxRemove(_)
+                    )
+                {
+                    return Err(DecodeError::UnknownOp { id, op: op.clone() });
+                }
                 if let Request::EventsSubscribe(call) = &request
                     && let Some(index) = call.args.topics.iter().position(|topic| {
                         (*topic == Topic::Roles && !agents)
@@ -646,6 +657,15 @@ fn dispatch_module(
                 git_response(crate::projects::remove(context, request, call.args.clone()))
             })
         }
+        Request::SandboxCreate(_) => {
+            crate::projects::sandbox::create(service, store, receipt.ok_or_else(internal)?)
+        }
+        Request::SandboxRemove(call) => crate::projects::sandbox::remove(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
         Request::AgentStart(call) => {
             service
                 .pty

@@ -137,6 +137,17 @@ export const en = {
       creating: "Creating worktree",
       created: (folder: string) => `Created worktree ${folder}.`,
     },
+    sandbox: {
+      create: "Create sandbox",
+      creating: "Creating the sandbox",
+      remove: "Remove sandbox",
+      confirm: (path: string) =>
+        `Stop the role sessions and delete ${path} and its worktrees?`,
+      confirmRemove: "Yes, remove the sandbox",
+      removing: "Removing the sandbox",
+      roles: "Sandbox roles",
+      client: "ade-replay",
+    },
     settings: {
       remove: "Remove from adehq",
       confirm: (name: string) =>

@@ -539,7 +539,12 @@ macro_rules! upsert {
 }
 
 fn put_project(connection: &Connection, record: &ProjectRecord) -> Result<(), StoreError> {
-    upsert!(connection, projects, [id: record.id], [], {
+    let agent_mode = if record.origin.sandbox().is_some() {
+        "team"
+    } else {
+        "single"
+    };
+    upsert!(connection, projects, [id: record.id], [agent_mode: agent_mode], {
         key: record.key,
         name: record.name,
         path: record.path,

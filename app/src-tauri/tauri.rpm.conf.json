@@ -3,7 +3,7 @@
     "active": true,
     "license": "LicenseRef-PolyForm-Internal-Use-1.0.0",
     "targets": ["rpm"],
-    "externalBin": ["binaries/ade-core"],
+    "externalBin": ["binaries/ade-core", "binaries/ade-replay"],
     "shortDescription": "adehq",
     "longDescription": "adehq is a desktop environment for working with teams of AI agents.",
     "linux": {

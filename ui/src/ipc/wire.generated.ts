@@ -105,6 +105,16 @@ export type Wire = {
       };
       idempotent: true;
     };
+    "project.create_sandbox": {
+      args: Record<string, never>;
+      result: { project: Common_Project };
+      idempotent: true;
+    };
+    "project.remove_sandbox": {
+      args: { project_id: Common_Uuid7; confirm_path: Common_AbsPath };
+      result: { project_id: Common_Uuid7 };
+      idempotent: true;
+    };
     "worktree.list": {
       args: {
         project_id: Common_Uuid7;
@@ -531,6 +541,7 @@ export type Common_Project = {
   default_branch: Common_BranchName | null;
   state: "ok" | "missing" | "not_a_repository" | "identity_changed";
   origin?: Common_ProjectOrigin;
+  sandbox?: true;
   summary: {
     worktrees: {
       total: number;
@@ -1960,6 +1971,8 @@ export type Common_OpName =
   | "project.ci"
   | "project.register"
   | "project.remove"
+  | "project.create_sandbox"
+  | "project.remove_sandbox"
   | "worktree.list"
   | "worktree.create"
   | "worktree.remove"

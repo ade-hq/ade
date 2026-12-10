@@ -4,14 +4,17 @@ use std::sync::MutexGuard;
 
 use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript},
+    projects::sandbox,
+    store::ProjectRecord,
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, ResolveArgs, ResolvedBy},
+        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterCwd, AdapterRole, AdapterRoleState, AdapterSession,
             AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs, StopArgs,
         },
         common::CoreState,
+        projects::ProjectOrigin,
     },
 };
 
@@ -21,7 +24,7 @@ struct RoleLaunch {
     role: AdapterRole,
     row: TerminalRecord,
     plan: LaunchPlan,
-    account: AccountBinding,
+    account: Option<AccountBinding>,
     task: Option<String>,
 }
 
@@ -43,12 +46,13 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
-        let (mut role, row, location, registered_role) = {
+        let (mut role, row, location, registered_role, project) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if args.role.key != "agent" {
+            let project = role_project_record(&store, &args.project_id)?;
+            if project.origin != ProjectOrigin::Sandbox && args.role.key != "agent" {
                 return Err(error(
                     ErrorCode::SingleAgentProject,
                     "A single-agent project uses the agent role",
@@ -116,7 +120,7 @@ impl Manager {
                     at,
                 )?,
             };
-            (role, row, location, registered_role)
+            (role, row, location, registered_role, project)
         };
         role.client = args.client;
         role.model = args.model.clone().or(role.model);
@@ -126,6 +130,7 @@ impl Manager {
             role,
             row,
             location,
+            &project,
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
                 registered_role,
@@ -148,7 +153,7 @@ impl Manager {
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
-        let (mut role, row, location, resume) = {
+        let (mut role, row, location, resume, project_record) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -167,7 +172,8 @@ impl Manager {
                 None
             };
             let location = role_location(service, &store, &project, &role_cwd(&row))?;
-            (role, row, location, resume)
+            let project_record = role_project_record(&store, &project)?;
+            (role, row, location, resume, project_record)
         };
         role.client = args
             .client
@@ -181,6 +187,7 @@ impl Manager {
             role,
             row,
             location,
+            &project_record,
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
                 registered_role: true,
@@ -366,7 +373,7 @@ impl Manager {
         finish_role_failure(service, store, &receipt, &progress, result)
     }
 
-    fn project_role_operations(&self, project: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn project_role_operations(&self, project: &str) -> Arc<Mutex<()>> {
         let mut operations = self
             .role_operations
             .lock()
@@ -378,6 +385,33 @@ impl Manager {
         let lock = Arc::new(Mutex::new(()));
         operations.insert(project.into(), Arc::downgrade(&lock));
         lock
+    }
+
+    /// The caller holds the project role lock through the registry removal.
+    pub(crate) fn stop_sandbox_roles(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        project: &str,
+    ) -> Result<()> {
+        let rows = {
+            let store = store.lock().expect("store poisoned");
+            if role_project_record(&store, project)?.origin != ProjectOrigin::Sandbox {
+                return Err(invalid("/args/project_id"));
+            }
+            store
+                .roles(Some(project), false)
+                .map_err(store_failure)?
+                .iter()
+                .map(|role| role_terminal(&store, role))
+                .collect::<Result<Vec<_>>>()?
+        };
+        for row in rows {
+            let session = self.session(&row)?;
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            self.stop_role_process(service, store, &session, None, None)?;
+        }
+        Ok(())
     }
 
     fn launch_role(
@@ -406,10 +440,11 @@ impl Manager {
             if !admitted && let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            if store
-                .account(&account.account_id)
-                .map_err(store_failure)?
-                .is_none()
+            if let Some(account) = &account
+                && store
+                    .account(&account.account_id)
+                    .map_err(store_failure)?
+                    .is_none()
             {
                 return Err(not_found("account", &account.account_id));
             }
@@ -443,10 +478,12 @@ impl Manager {
                 Change::PutGeneration(&generation),
                 Change::PutClaudeLaunch(&prepared),
             ];
-            if account.resolved_by == ResolvedBy::Explicit {
+            if let Some(account) = &account
+                && account.resolved_by == ResolvedBy::Explicit
+            {
                 changes.push(Change::PutRoleAccount {
                     role: &role.id,
-                    binding: &account,
+                    binding: account,
                 });
             }
             if admitted {
@@ -618,6 +655,14 @@ fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
         .ok_or_else(|| not_found("role", id))
 }
 
+fn role_project_record(store: &Store, id: &str) -> Result<ProjectRecord> {
+    store
+        .project(id)
+        .map_err(store_failure)?
+        .filter(|project| project.removed_at.is_none())
+        .ok_or_else(|| not_found("project", id))
+}
+
 fn role_project(store: &SharedStore, id: &str) -> Result<String> {
     live_role(&store.lock().expect("store poisoned"), id).map(|role| role.project_id)
 }
@@ -666,9 +711,10 @@ fn new_tab(
 
 fn plan_role(
     service: &Service,
-    role: AdapterRole,
+    mut role: AdapterRole,
     mut row: TerminalRecord,
     location: Location,
+    project: &ProjectRecord,
     options: LaunchOptions<'_>,
 ) -> Result<RoleLaunch> {
     if role.client != AccountClient::ClaudeCode {
@@ -692,17 +738,37 @@ fn plan_role(
         env.set("ADE_WORKTREE_ID", id);
     }
     let cwd = row.cwd_canonical.as_path();
-    let account = LaunchAccount::resolve(
-        service,
-        &ResolveArgs {
-            client: role.client,
-            account_id: options.account_id.map(str::to_owned),
-            role_id: options.registered_role.then(|| role.id.clone()),
-            project_id: Some(role.project_id.clone()),
-        },
-        cwd,
-        &env,
-    )?;
+    let (account, scenario) = if project.origin == ProjectOrigin::Sandbox {
+        if options.account_id.is_some() {
+            return Err(invalid("/args/account_id"));
+        }
+        let replay = sandbox::replay_launch(service, project, &role.key, cwd)?;
+        role.model = Some("ade-replay".into());
+        (
+            LaunchAccount {
+                account_id: String::new(),
+                resolved_by: ResolvedBy::Explicit,
+                kind: AccountKind::Subscription,
+                program: replay.program,
+                home: Some(replay.home),
+                client_version: None,
+            },
+            Some(replay.scenario),
+        )
+    } else {
+        let account = LaunchAccount::resolve(
+            service,
+            &ResolveArgs {
+                client: role.client,
+                account_id: options.account_id.map(str::to_owned),
+                role_id: options.registered_role.then(|| role.id.clone()),
+                project_id: Some(role.project_id.clone()),
+            },
+            cwd,
+            &env,
+        )?;
+        (account, None)
+    };
     let owner_home = service.platform.paths.home();
     if let Some(session) = options.resume {
         let home = account
@@ -712,25 +778,25 @@ fn plan_role(
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
-    let plan = LaunchPlan::build(
-        LaunchRequest {
-            terminal_id: &row.id,
-            role_id: &role.id,
-            generation: row.generation,
-            cwd,
-            owner_home,
-            account: &account,
-            resume: options.resume,
-            model: role.model.as_deref(),
-            effort: role.effort.as_deref(),
-            prompt: options.prompt,
-            title: &role.title,
-            forwarder: &forwarder,
-            generation_dir: &generation_directory(service, &row),
-        },
-        env,
-        row.updated_at,
-    )
+    let request = LaunchRequest {
+        terminal_id: &row.id,
+        role_id: &role.id,
+        generation: row.generation,
+        cwd,
+        owner_home,
+        account: &account,
+        resume: options.resume,
+        model: role.model.as_deref(),
+        effort: role.effort.as_deref(),
+        prompt: options.prompt,
+        title: &role.title,
+        forwarder: &forwarder,
+        generation_dir: &generation_directory(service, &row),
+    };
+    let plan = match &scenario {
+        Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
+        None => LaunchPlan::build(request, env, row.updated_at),
+    }
     .map_err(|cause| match cause.kind() {
         std::io::ErrorKind::Unsupported => not_resumable("unverified"),
         std::io::ErrorKind::InvalidInput => invalid("/args"),
@@ -745,11 +811,11 @@ fn plan_role(
         .names()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    let account = AccountBinding {
+    let account = scenario.is_none().then_some(AccountBinding {
         account_id: account.account_id,
         client: role.client,
         resolved_by: account.resolved_by,
-    };
+    });
     Ok(RoleLaunch {
         role,
         row,

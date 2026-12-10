@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { CoreStatus } from "./core/CoreStatus";
+import { CreateSandbox } from "./core/SettingsPanel";
 import type { TerminalCommands } from "./core/ProjectTerminals";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
 import { ProjectsRail } from "./components/ProjectsRail";
@@ -140,6 +141,18 @@ function Shell(props: {
         }}
         query={props.query}
         onNewProject={props.onNewProject}
+        sandboxAction={
+          source.core && (
+            <CreateSandbox
+              core={source.core}
+              exists={projects().some((project) => project.sandbox)}
+              onCreated={(id) => {
+                props.wizard?.dismiss();
+                props.navigation.open(id, "worktree");
+              }}
+            />
+          )
+        }
       />
       <div class="pane">
         <For each={openProjects()} keyed={(project) => project.id}>

@@ -56,7 +56,7 @@ echo "pass: the e2e feature refuses a release build"
 # ui/dist, since ade-desktop always enables Tauri's custom-protocol feature.
 built=$SECONDS
 cargo build --locked -p ade-desktop -p ade-core \
-  --features ade-desktop/e2e,ade-core/test-loopback --target-dir "$target"
+  --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox --target-dir "$target"
 echo "Build took $((SECONDS - built)) s"
 desktop="$target/debug/ade-desktop"
 core="$target/debug/ade-core"

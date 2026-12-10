@@ -19,6 +19,25 @@ wire_enum!(RegisterOutcome {
 pub enum ProjectOrigin {
     Local,
     Invited { inviter_installation_id: Uuid7 },
+    Sandbox,
+}
+
+impl ProjectOrigin {
+    pub(crate) fn public(&self) -> Self {
+        match self {
+            Self::Sandbox => Self::Local,
+            other => other.clone(),
+        }
+    }
+
+    pub(crate) fn sandbox(&self) -> Option<bool> {
+        matches!(self, Self::Sandbox).then_some(true)
+    }
+
+    pub(crate) fn agent_mode(&self) -> Option<super::agents::AdapterAgentMode> {
+        self.sandbox()
+            .map(|_| super::agents::AdapterAgentMode::Team)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +56,8 @@ pub struct Project {
     pub origin: Option<ProjectOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_mode: Option<super::agents::AdapterAgentMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }
@@ -92,6 +113,13 @@ pub struct RemoveArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveResult {
     pub project_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxRemoveArgs {
+    pub project_id: Uuid7,
+    pub confirm_path: String,
 }
 
 pub type ListResponse = Success<ListResult>;

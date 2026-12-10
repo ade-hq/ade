@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
 import { useCore } from "../core/parts";
@@ -221,6 +222,7 @@ export function ProjectsRail(props: {
   query: string;
   /** Opens «Новый проект»; without it the button waits for its card. */
   onNewProject?: () => void;
+  sandboxAction?: JSX.Element;
 }) {
   const [filter, setFilter] = createSignal<ProjectFilter>("all");
   const found = createMemo(() =>
@@ -260,6 +262,7 @@ export function ProjectsRail(props: {
           }
         />
       </div>
+      {props.sandboxAction}
       <FirstRun projects={props.projects} />
       <Show
         when={props.projects.length > 0}

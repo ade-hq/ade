@@ -1,0 +1,310 @@
+//! The bundled replay sidecar through the real Linux core, role IPC and PTYs.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ade_platform::{IpcStream, Platform, PlatformConfig};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    runtime::{Builder, Runtime},
+    time::timeout,
+};
+use uuid::Uuid;
+
+const BOUND: Duration = Duration::from_secs(15);
+const CHECKOUT: &str = "ade-sandbox";
+const SIBLINGS: &str = ".worktrees/ade-sandbox";
+
+struct SandboxCore {
+    stream: Box<dyn IpcStream>,
+    runtime: Runtime,
+    child: Child,
+    platform: Platform,
+    projects: PathBuf,
+    _scratch: TempDir,
+}
+
+impl SandboxCore {
+    fn start() -> Option<Self> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let projects = root.join("projects");
+        let home = root.join("home");
+        let xdg = root.join("xdg");
+        let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
+        let platform = ade_platform::native(PlatformConfig {
+            root_override: Some(root.clone()),
+            instance_suffix: Some(suffix.clone()),
+            ..PlatformConfig::default()
+        })
+        .unwrap();
+        for dir in [&projects, &home, &xdg, &root.join("config")] {
+            platform.paths.ensure_private_dir(dir).unwrap();
+        }
+        fs::write(
+            root.join("config/config.toml"),
+            format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
+        )
+        .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args(["--service", "--test-loopback"])
+            .arg(root.join("port.json"))
+            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+            .arg(&root)
+            .args(["--test-instance", &suffix])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_RUNTIME_DIR", &xdg)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let stream = match runtime.block_on(platform.ipc.connect(BOUND)) {
+            Ok(connection) => connection.stream,
+            Err(error) => {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("test core did not bind its socket: {error}");
+            }
+        };
+        let mut core = Self {
+            stream,
+            runtime,
+            child,
+            platform,
+            projects,
+            _scratch: scratch,
+        };
+        let welcome = core.exchange(json!({
+            "t": "hello", "protocol": {"versions": [1]},
+            "client": {"name": "sandbox-test", "version": "1"},
+            "features": ["agents", "accounts", "sandbox"]
+        }));
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        assert!(
+            welcome["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sandbox"))
+        );
+        core.until("core ready", |core| {
+            let status = core.call("core.status", json!({}), None);
+            status["result"]["core"]["state"] == "ready"
+        });
+        Some(core)
+    }
+
+    fn exchange(&mut self, frame: Value) -> Value {
+        let body = serde_json::to_vec(&frame).unwrap();
+        let size = u32::try_from(body.len() + 1).unwrap();
+        self.runtime.block_on(async {
+            timeout(BOUND, async {
+                let stream = &mut self.stream;
+                stream.write_u32(size).await.unwrap();
+                stream.write_u8(0).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+                let size = stream.read_u32().await.unwrap() as usize;
+                assert!((2..=4_194_305).contains(&size));
+                assert_eq!(stream.read_u8().await.unwrap(), 0);
+                let mut reply = vec![0; size - 1];
+                stream.read_exact(&mut reply).await.unwrap();
+                serde_json::from_slice(&reply).unwrap()
+            })
+            .await
+            .expect("bounded local IPC")
+        })
+    }
+
+    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+        if let Some(op_id) = op_id {
+            frame["op_id"] = json!(op_id);
+        }
+        let response = self.exchange(frame);
+        assert_eq!(response["id"], 1, "{response}");
+        response
+    }
+
+    fn mutate(&mut self, op: &str, args: Value) -> Value {
+        self.call(op, args, Some(Uuid::now_v7()))
+    }
+
+    fn create(&mut self) -> Value {
+        let response = self.mutate("project.create_sandbox", json!({}));
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"]["project"].clone()
+    }
+
+    fn remove(&mut self, project: &Value) -> Value {
+        self.mutate(
+            "project.remove_sandbox",
+            json!({
+                "project_id": project["id"],
+                "confirm_path": project["path"],
+            }),
+        )
+    }
+
+    fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + BOUND;
+        while !ready(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for SandboxCore {
+    fn drop(&mut self) {
+        let _ = self.platform.lifetime.stop(Duration::from_secs(8));
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn creates_five_account_free_roles_and_removes_the_project() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let op_id = Uuid::now_v7();
+    let created = core.call("project.create_sandbox", json!({}), Some(op_id));
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(created["result"]["project"]["sandbox"], true);
+    let project = &created["result"]["project"];
+    assert_eq!(
+        project["canonical_path"],
+        json!(core.projects.join(CHECKOUT))
+    );
+    assert_eq!(
+        core.call("project.create_sandbox", json!({}), Some(op_id))["result"],
+        created["result"]
+    );
+    let checkout = core.projects.join(CHECKOUT);
+    assert!(checkout.join("index.html").is_file());
+    assert!(checkout.join("TASKS.md").is_file());
+    let trees = core.projects.join(SIBLINGS);
+    for task in ["task-counter", "task-styles"] {
+        assert!(trees.join(task).join(".git").is_file());
+    }
+
+    let args = json!({"project_id": project["id"]});
+    let roles = core.call("role.list", args.clone(), None);
+    let mut keys = roles["result"]["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|role| role["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(keys, ["lead", "pm", "reviewer", "worker-1", "worker-2"]);
+    core.until("five verified working replay tabs", |core| {
+        let response = core.call("terminal.list", args.clone(), None);
+        let rows = response["result"]["terminals"].as_array().unwrap();
+        assert_eq!(rows.len(), 5, "{response}");
+        rows.iter().all(|tab| {
+            assert!(tab.get("accounts").is_none(), "{tab}");
+            assert_eq!(tab["agent"]["model"], "ade-replay");
+            tab["state"] == "running"
+                && tab["agent"]["session"]["verification"] == "verified"
+                && tab["agent"]["state"] == "running"
+        })
+    });
+    let accounts = core.call("account.list", json!({}), None);
+    assert_eq!(accounts["result"]["accounts"], json!([]));
+
+    let removed = core.remove(project);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!checkout.exists());
+    assert!(!trees.exists());
+    let projects = core.call("project.list", json!({}), None);
+    assert_eq!(projects["result"]["projects"], json!([]));
+    let roles = core.call("role.list", json!({}), None);
+    assert_eq!(roles["result"]["roles"], json!([]));
+    let tabs = core.call("terminal.list", json!({}), None);
+    assert_eq!(tabs["result"]["terminals"], json!([]));
+}
+
+#[test]
+fn refuses_a_different_repository_at_the_sandbox_path() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let checkout = core.projects.join(CHECKOUT);
+    let original = core.projects.join("original");
+    fs::rename(&checkout, &original).unwrap();
+    init(&checkout);
+    let protected = checkout.join("keep.txt");
+    fs::write(&protected, "independent repository").unwrap();
+
+    let response = core.remove(&project);
+    assert_eq!(
+        response["error"]["code"], "repository_identity_mismatch",
+        "{response}"
+    );
+    assert_eq!(
+        fs::read_to_string(protected).unwrap(),
+        "independent repository"
+    );
+    assert!(original.join("index.html").is_file());
+    assert!(core.projects.join(SIBLINGS).is_dir());
+    fs::remove_dir_all(checkout).unwrap();
+    fs::rename(original, core.projects.join(CHECKOUT)).unwrap();
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+#[test]
+fn an_ordinary_project_cannot_launch_the_team_or_use_sandbox_removal() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let checkout = core.projects.join(CHECKOUT);
+    init(&checkout);
+    let added = core.mutate("project.register", json!({"path": checkout}));
+    assert_eq!(added["ok"], true, "{added}");
+    let project = &added["result"]["project"];
+    assert!(project.get("sandbox").is_none());
+
+    let start = core.mutate(
+        "agent.start",
+        json!({
+            "project_id": project["id"],
+            "role": {"key": "pm", "title": "PM"},
+            "client": "claude_code",
+            "model": "ade-replay"
+        }),
+    );
+    assert_eq!(start["error"]["code"], "single_agent_project", "{start}");
+    let response = core.remove(project);
+    assert_eq!(
+        response["error"]["code"], "repository_identity_mismatch",
+        "{response}"
+    );
+    assert!(checkout.join(".git").is_dir());
+}
+
+fn init(path: &Path) {
+    assert!(
+        Command::new("git")
+            .args(["init", "--quiet", "--template=", "-b", "main"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}

@@ -30,6 +30,7 @@ export function toProject(project: Common_Project): Project {
     name: project.name,
     path: project.path,
     canonical_path: project.canonical_path,
+    ...(project.sandbox ? { sandbox: project.sandbox } : {}),
     default_branch: project.default_branch,
     state: project.state,
     summary: {
@@ -362,6 +363,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     async removeProject(projectId, track) {
       await perform("project.remove", { project_id: projectId }, track);
+    },
+    sandboxAvailable() {
+      return (
+        connection().state === "live" &&
+        !!client?.welcome.features.includes("sandbox")
+      );
+    },
+    async createSandbox(track) {
+      const result = await perform("project.create_sandbox", {}, track);
+      return toProject(result.project);
+    },
+    async removeSandbox(project, track) {
+      await perform(
+        "project.remove_sandbox",
+        { project_id: project.id, confirm_path: project.path },
+        track,
+      );
     },
     async createWorktree(input, track) {
       await perform(

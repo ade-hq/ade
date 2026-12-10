@@ -31,6 +31,7 @@ export interface Project {
   path: string;
   /** The core's canonical path; the demo has none. */
   canonical_path?: string;
+  sandbox?: true;
   default_branch: string | null;
   state: ProjectState;
   summary: ProjectSummary;
@@ -162,6 +163,12 @@ export interface CoreActions {
   ): Promise<Project>;
   removeProject(
     projectId: string,
+    track?: (opId: string) => void,
+  ): Promise<void>;
+  sandboxAvailable(): boolean;
+  createSandbox(track?: (opId: string) => void): Promise<Project>;
+  removeSandbox(
+    project: Project,
     track?: (opId: string) => void,
   ): Promise<void>;
   createWorktree(

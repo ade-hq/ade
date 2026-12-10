@@ -34,6 +34,7 @@ pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
 pub use remove::remove_worktree;
+pub(crate) use runner::sandbox_git;
 pub use runner::{GitOutput, GitRunner, refresh_git, run_git_read};
 
 /// One record from Git's NUL-delimited worktree list (§4.4.2).

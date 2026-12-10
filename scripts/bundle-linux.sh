@@ -18,13 +18,14 @@ export ADE_BUILD_RELEASE ADE_BUILD_COMMIT
 node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 triple=$(rustc -vV | sed -n 's/^host: //p')
-cargo build --locked --release -p ade-core --target-dir "$target"
+cargo build --locked --release -p ade-core --features sandbox --target-dir "$target"
 # A release core cannot carry the test loopback: ade-core refuses it at compile time.
 core="$target/release/ade-core"
 
 staged=app/src-tauri/binaries
 mkdir -p "$staged"
 cp "$core" "$staged/ade-core-$triple"
+cp "$target/release/ade-replay" "$staged/ade-replay-$triple"
 trap 'rm -rf -- "$staged"' EXIT
 
 export CARGO_TARGET_DIR="$target"
@@ -54,6 +55,10 @@ if command -v rpm >/dev/null; then
   rpm -qpR "$rpm"
   if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-core'; then
     echo "The RPM does not hold the core at /usr/bin/ade-core" >&2
+    exit 1
+  fi
+  if ! rpm -qpl "$rpm" | grep -qx '/usr/bin/ade-replay'; then
+    echo "The RPM does not hold the sandbox stand-in at /usr/bin/ade-replay" >&2
     exit 1
   fi
 fi

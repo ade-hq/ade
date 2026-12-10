@@ -147,6 +147,64 @@
     );
   }
 
+  async function sandboxProject(width) {
+    await check(
+      `create five working sandbox role tabs at ${width}px`,
+      async () => {
+        await press("Создать песочницу", document.getElementById("projects"));
+        const group = await until("working sandbox roles", () => {
+          const found = document.querySelector('[aria-label="Роли песочницы"]');
+          const tabs = all("button", found ?? document)
+            .filter(shown)
+            .map(text);
+          const expected = [
+            "PM",
+            "Лид",
+            "Разработчик 1",
+            "Разработчик 2",
+            "Ревьюер",
+          ];
+          return found &&
+            tabs.length === expected.length &&
+            expected.every((role) => tabs.includes(`${role} · Работает`))
+            ? found
+            : null;
+        });
+        if (text(document.getElementById("project-title")) !== "Песочница ADE")
+          throw new Error("the Worktree tab is not in the sandbox project");
+        group.scrollIntoView({ block: "nearest" });
+        await shot(`sandbox-${width}`);
+      },
+    );
+    await check(
+      `confirm the sandbox folder and remove it at ${width}px`,
+      async () => {
+        const page = document.querySelector(".project-page");
+        await press("Настройки", page);
+        await press("Удалить песочницу", page);
+        const confirmation = page.querySelector(
+          '.core-confirm[aria-label="Удалить песочницу"]',
+        );
+        if (
+          !text(confirmation).includes("/project/ade-sandbox") ||
+          !text(confirmation).includes("рабочими копиями")
+        )
+          throw new Error(
+            `missing sandbox path or worktrees in confirmation: ${text(confirmation)}`,
+          );
+        await press("Да, удалить песочницу", confirmation);
+        await until(
+          "sandbox leaves the Projects list",
+          () =>
+            shown(document.getElementById("projects")) &&
+            !all("#projects .project-item-name").some(
+              (name) => text(name) === "Песочница ADE",
+            ),
+        );
+      },
+    );
+  }
+
   async function openProject(name) {
     const link = await until(`project ${name} in the list`, () =>
       all("#projects .project-item").find(
@@ -1660,8 +1718,11 @@
       await reopenTerminal();
       await reopenAgent();
     } else if (globalThis.ADE_E2E_LAN) await lanAccess();
-    else if (window.innerWidth < 600) await phone();
-    else await wide();
+    else {
+      await sandboxProject(window.innerWidth);
+      if (window.innerWidth < 600) await phone();
+      else await wide();
+    }
   } catch (error) {
     if (!(error instanceof Stop)) {
       failures += 1;

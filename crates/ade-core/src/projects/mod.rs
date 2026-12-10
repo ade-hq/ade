@@ -3,6 +3,7 @@
 
 mod receipt;
 mod repository;
+pub(crate) mod sandbox;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -58,6 +59,16 @@ pub fn register(
     request: &OperationRequest,
     args: RegisterArgs,
 ) -> Result<RegisterResult, Error> {
+    register_as(context, paths, request, args, None)
+}
+
+fn register_as(
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    request: &OperationRequest,
+    args: RegisterArgs,
+    sandbox_id: Option<&str>,
+) -> Result<RegisterResult, Error> {
     {
         let store = lock(context.store)?;
         if let Some(result) = replay(&store, request)? {
@@ -79,6 +90,13 @@ pub fn register(
             Utc::now().timestamp_millis(),
         )?
     };
+    if let Some(id) = sandbox_id {
+        if outcome != RegisterOutcome::Registered {
+            return Err(sandbox::identity_changed());
+        }
+        project.id = id.into();
+        project.origin = ProjectOrigin::Sandbox;
+    }
     project.default_branch = default_branch(context.runner, project.canonical_path.as_path())?;
     let holders = match outcome {
         RegisterOutcome::Registered => BTreeMap::new(),
@@ -180,6 +198,20 @@ pub fn remove(
     request: &OperationRequest,
     args: RemoveArgs,
 ) -> Result<RemoveResult, Error> {
+    remove_with(
+        context,
+        request,
+        args,
+        None::<fn(&ProjectRecord) -> Result<(), Error>>,
+    )
+}
+
+fn remove_with(
+    context: &GitContext<'_>,
+    request: &OperationRequest,
+    args: RemoveArgs,
+    sandbox: Option<impl FnOnce(&ProjectRecord) -> Result<(), Error>>,
+) -> Result<RemoveResult, Error> {
     let project_id = args.project_id;
     let common_dir = {
         let store = lock(context.store)?;
@@ -195,6 +227,13 @@ pub fn remove(
             return Ok(result);
         }
         let mut project = live_project(&store, &project_id)?;
+        if (project.origin == ProjectOrigin::Sandbox) != sandbox.is_some() {
+            return Err(error(
+                "unsupported",
+                "Use the sandbox removal operation for a sandbox project",
+                json!({"what": "sandbox_remove"}),
+            ));
+        }
         if project.common_dir != common_dir {
             return Err(error(
                 "conflict",
@@ -221,6 +260,28 @@ pub fn remove(
                 "Close the project's live terminals before removing it",
                 json!({"terminal_ids": live}),
             ));
+        }
+        if let Some(remove) = sandbox {
+            for terminal in store
+                .terminals(Some(&project_id), true)
+                .map_err(store_error)?
+            {
+                let sandbox_role = store.role_id(&terminal.id).map_err(store_error)?.is_some();
+                if (!sandbox_role || terminal.state == terminals::State::Lost)
+                    && store
+                        .generations(Some(&terminal.id))
+                        .map_err(store_error)?
+                        .iter()
+                        .any(|generation| generation.survivors == terminals::Survivors::Possible)
+                {
+                    return Err(error(
+                        "project_has_live_terminals",
+                        "The sandbox still has a terminal with possible survivors",
+                        json!({"terminal_ids": [terminal.id]}),
+                    ));
+                }
+            }
+            remove(&project)?;
         }
         let now = Utc::now().timestamp_millis();
         project.removed_at = Some(now);
@@ -304,7 +365,7 @@ fn registration(
         .iter()
         .filter(same_path)
         .filter(same_id)
-        .filter(|row| row.removed_at.is_some())
+        .filter(|row| row.removed_at.is_some() && row.origin != ProjectOrigin::Sandbox)
         .max_by_key(|row| row.removed_at);
     let relocated = projects.iter().filter(live).filter(same_id).find(|row| {
         row.common_dir != repository.common_dir
@@ -318,6 +379,9 @@ fn registration(
     } else {
         (None, RegisterOutcome::Registered)
     };
+    if previous.is_some_and(|row| row.origin == ProjectOrigin::Sandbox) {
+        return Err(sandbox::identity_changed());
+    }
     let directory = repository
         .canonical_path
         .as_path()
@@ -424,8 +488,9 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         common_dir: row.common_dir.as_str().to_owned(),
         default_branch: row.default_branch,
         state: row.state,
-        origin: Some(row.origin),
-        agent_mode: None,
+        agent_mode: row.origin.agent_mode(),
+        sandbox: row.origin.sandbox(),
+        origin: Some(row.origin.public()),
         summary: ProjectSummary {
             worktrees: counts,
             terminals: TerminalCounts { running },

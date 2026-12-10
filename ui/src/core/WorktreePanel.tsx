@@ -416,8 +416,14 @@ export function CoreWorktreeTab(props: {
       >
         <WorktreeList core={props.core} projectId={props.project.id} />
       </Loading>
-      <CreateWorktree core={props.core} project={props.project} />
-      <ProjectTerminals controls={props.terminals} open={props.open} />
+      <Show when={!props.project.sandbox}>
+        <CreateWorktree core={props.core} project={props.project} />
+      </Show>
+      <ProjectTerminals
+        controls={props.terminals}
+        open={props.open}
+        sandbox={props.project.sandbox}
+      />
     </TabPanel>
   );
 }

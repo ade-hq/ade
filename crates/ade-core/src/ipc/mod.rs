@@ -487,7 +487,7 @@ pub(crate) async fn connection(
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
-    let (principal, agents, accounts) = match hello.and_then(|hello| {
+    let (principal, agents, accounts, sandbox) = match hello.and_then(|hello| {
         let agents = matches!(auth, Authentication::Peer)
             && hello
                 .features
@@ -497,8 +497,11 @@ pub(crate) async fn connection(
             .features
             .iter()
             .any(|feature| feature == crate::wire::accounts::FEATURE);
+        let sandbox = agents
+            && hello.features.iter().any(|feature| feature == "sandbox")
+            && crate::projects::sandbox::available(service.platform.paths.as_ref());
         auth.principal(&service, &hello)
-            .map(|principal| (principal, agents, accounts))
+            .map(|principal| (principal, agents, accounts, sandbox))
     }) {
         Ok(negotiated) => negotiated,
         Err(fault) => {
@@ -507,7 +510,10 @@ pub(crate) async fn connection(
         }
     };
 
-    let welcome = welcome(&service, &principal, agents, accounts);
+    let mut welcome = welcome(&service, &principal, agents, accounts);
+    if sandbox {
+        welcome.features.push("sandbox".into());
+    }
     let accounts = welcome
         .features
         .iter()
@@ -637,7 +643,7 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message, agents, accounts) {
+                let call = match service.decode_call(message, agents, accounts, sandbox) {
                     Ok(call) => call,
                     Err(fault) => {
                         service.hub.close(id, fault);

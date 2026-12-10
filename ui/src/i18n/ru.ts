@@ -136,6 +136,17 @@ export const ru = {
       creating: "Создаём worktree",
       created: (folder: string) => `Worktree ${folder} создан.`,
     },
+    sandbox: {
+      create: "Создать песочницу",
+      creating: "Создаём песочницу",
+      remove: "Удалить песочницу",
+      confirm: (path: string) =>
+        `Остановить роли и удалить папку ${path} вместе с её рабочими копиями?`,
+      confirmRemove: "Да, удалить песочницу",
+      removing: "Удаляем песочницу",
+      roles: "Роли песочницы",
+      client: "ade-replay",
+    },
     settings: {
       remove: "Убрать из adehq",
       confirm: (name: string) =>

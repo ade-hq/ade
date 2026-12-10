@@ -265,7 +265,7 @@ pub(super) fn read_for_project(
         worktree,
         common_dir,
     } = &identity
-        && !reverify
+        && (!reverify || project.origin == crate::wire::projects::ProjectOrigin::Sandbox)
     {
         return Err(repository_mismatch(
             project,
@@ -397,8 +397,9 @@ fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), 
             common_dir: row.common_dir.to_string(),
             default_branch: row.default_branch.clone(),
             state: row.state,
-            origin: Some(row.origin.clone()),
-            agent_mode: None,
+            origin: Some(row.origin.public()),
+            agent_mode: row.origin.agent_mode(),
+            sandbox: row.origin.sandbox(),
             summary: ProjectSummary {
                 worktrees: WorktreeCounts {
                     total: trees.len() as u64,

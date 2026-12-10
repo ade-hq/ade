@@ -11,9 +11,19 @@ license-file = "../../LICENSE"
 name = "ade-replay"
 path = "src/bin/ade-replay.rs"
 test = false
+required-features = ["sandbox"]
+
+[[test]]
+name = "replay_client"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_project"
+required-features = ["sandbox", "test-loopback"]
 
 [features]
 test-loopback = []
+sandbox = []
 
 [dependencies]
 ade-platform = { path = "../ade-platform" }

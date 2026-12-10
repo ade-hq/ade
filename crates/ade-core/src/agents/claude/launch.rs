@@ -183,7 +183,25 @@ pub struct LaunchPlan {
 }
 
 impl LaunchPlan {
-    pub fn build(request: LaunchRequest<'_>, mut env: Environment, at: i64) -> io::Result<Self> {
+    pub fn build(request: LaunchRequest<'_>, env: Environment, at: i64) -> io::Result<Self> {
+        Self::build_for(request, env, at, None)
+    }
+
+    pub(crate) fn build_replay(
+        request: LaunchRequest<'_>,
+        env: Environment,
+        at: i64,
+        scenario: &Path,
+    ) -> io::Result<Self> {
+        Self::build_for(request, env, at, Some(scenario))
+    }
+
+    fn build_for(
+        request: LaunchRequest<'_>,
+        mut env: Environment,
+        at: i64,
+        scenario: Option<&Path>,
+    ) -> io::Result<Self> {
         let LaunchRequest {
             terminal_id,
             role_id,
@@ -227,18 +245,23 @@ impl LaunchPlan {
             cwd.join(".claude/settings.json"),
             home.join("settings.json"),
         ];
-        let user_settings: Vec<Value> = paths.iter().filter_map(|path| load(path)).collect();
-        let managed = managed_settings(&env);
+        let user_settings: Vec<Value> = if scenario.is_some() {
+            Vec::new()
+        } else {
+            paths.iter().filter_map(|path| load(path)).collect()
+        };
+        let managed = scenario.is_none().then(|| managed_settings(&env)).flatten();
         let disabled = managed.as_ref().is_some_and(|settings| {
             settings["allowManagedHooksOnly"] == true || settings["disableAllHooks"] == true
         }) || user_settings
             .iter()
             .find_map(|settings| settings["disableAllHooks"].as_bool())
             == Some(true);
-        let supported = account
-            .client_version
-            .as_deref()
-            .is_some_and(supported_version);
+        let supported = scenario.is_some()
+            || account
+                .client_version
+                .as_deref()
+                .is_some_and(supported_version);
         if resume.is_some() && (!supported || disabled) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -275,6 +298,9 @@ impl LaunchPlan {
         env.set("ADE_GENERATION", generation.to_string());
         env.set("ADE_ROLE_ID", role_id);
         env.remove(OsStr::new("ADE_CHAIN_STATUSLINE"));
+        if let Some(scenario) = scenario {
+            env.set("ADE_REPLAY_SCENARIO", scenario.as_os_str());
+        }
         let mut notes = Vec::new();
         let mut state = AdapterState::Unknown;
         let settings = if !supported {
@@ -308,11 +334,16 @@ impl LaunchPlan {
             recorded_args.extend(["--".into(), "<prompt>".into()]);
         }
         let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
-        let recorded = json!({
-            "client": AccountClient::ClaudeCode, "account_id": account.account_id,
-            "resolved_by": account.resolved_by, "program": account.program, "args": recorded_args,
+        let mut recorded = json!({
+            "client": AccountClient::ClaudeCode, "program": account.program, "args": recorded_args,
             "env_names": names, "model": model, "effort": effort, "session_mode": mode, "session_id": id,
         });
+        if scenario.is_some() {
+            recorded["sandbox"] = json!(true);
+        } else {
+            recorded["account_id"] = json!(account.account_id);
+            recorded["resolved_by"] = json!(account.resolved_by);
+        }
         Ok(Self {
             spec: LaunchSpec {
                 program: account.program.clone(),

@@ -93,7 +93,7 @@ impl GitRunner {
         tag: String,
         record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     ) -> CommandResult {
-        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record))
+        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), false)
     }
 
     fn execute<F>(
@@ -103,13 +103,14 @@ impl GitRunner {
         tag: String,
         timeout: Duration,
         record: Option<F>,
+        isolated: bool,
     ) -> CommandResult
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     {
         let write = record.is_some();
         let deadline = Instant::now() + timeout;
-        let started = self.spawn(cwd, args, &tag, write);
+        let started = self.spawn(cwd, args, &tag, write, isolated);
         let (mut child, deadline) = match started {
             Ok(child) => (child, deadline),
             Err(failure) => {
@@ -177,6 +178,7 @@ impl GitRunner {
         args: &[OsString],
         tag: &str,
         write: bool,
+        isolated: bool,
     ) -> Result<ade_platform::PipedChild, Error> {
         let command = self
             .command
@@ -196,7 +198,7 @@ impl GitRunner {
             .empty_dir()
             .map_err(super::platform_error)?;
         let mut hooks_arg = OsString::from("core.hooksPath=");
-        hooks_arg.push(hooks);
+        hooks_arg.push(&hooks);
         let git_args = [
             "-c".into(),
             hooks_arg,
@@ -216,6 +218,22 @@ impl GitRunner {
         .chain(args.iter().cloned())
         .collect();
         let mut env = command.environment;
+        if isolated {
+            let git_variables: Vec<_> = env
+                .names()
+                .filter(|name| {
+                    name.to_string_lossy()
+                        .to_ascii_uppercase()
+                        .starts_with("GIT_")
+                })
+                .map(std::ffi::OsStr::to_owned)
+                .collect();
+            for name in git_variables {
+                env.remove(&name);
+            }
+            env.set("GIT_CONFIG_NOSYSTEM", "1");
+            env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
+        }
         env.set("LC_ALL", "C.UTF-8");
         env.remove(std::ffi::OsStr::new("LANGUAGE"));
         env.set("GIT_TERMINAL_PROMPT", "0");
@@ -329,8 +347,25 @@ pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result
             format!("git:read:{}", Uuid::now_v7()),
             runner.read_timeout,
             None,
+            false,
         )
         .result
+}
+
+/// Bootstrap and inspect an ADE-owned demo repository without the owner's Git configuration.
+pub(crate) fn sandbox_git(runner: &GitRunner, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+    runner
+        .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+            cwd,
+            &args,
+            format!("git:sandbox:{}", Uuid::now_v7()),
+            READ_TIMEOUT,
+            None,
+            true,
+        )
+        .result?
+        .checked()
 }
 
 fn git_timeout(timeout: Duration) -> Error {

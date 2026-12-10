@@ -14,6 +14,7 @@ const clients = {
 export function RoleTabHeader(props: {
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
+  sandbox?: true;
 }) {
   const heading = createUniqueId();
   const [settings, setSettings] = createSignal(false);
@@ -21,7 +22,8 @@ export function RoleTabHeader(props: {
   const agent = () => props.terminal.agent!;
   const accounts = createMemo(async () => {
     const client = props.controls.client();
-    if (!client?.welcome.features.includes("accounts")) return [];
+    if (props.sandbox || !client?.welcome.features.includes("accounts"))
+      return [];
     const result = await client
       .request("account.list", { client: agent().client })
       .catch(() => null);
@@ -73,7 +75,11 @@ export function RoleTabHeader(props: {
     <section class="role-tab-header" aria-labelledby={heading}>
       <div class="role-tab-title">
         <h5 id={heading}>{props.terminal.title}</h5>
-        <span>{clients[agent().client]}</span>
+        <span>
+          {props.sandbox
+            ? strings.core.sandbox.client
+            : clients[agent().client]}
+        </span>
         <span class="role-tab-state">
           {props.terminal.state === "lost"
             ? text.lost
@@ -81,10 +87,12 @@ export function RoleTabHeader(props: {
         </span>
       </div>
       <dl class="role-tab-facts">
-        <div>
-          <dt>{text.account}</dt>
-          <dd>{accountLabel()}</dd>
-        </div>
+        <Show when={!props.sandbox}>
+          <div>
+            <dt>{text.account}</dt>
+            <dd>{accountLabel()}</dd>
+          </div>
+        </Show>
         <div>
           <dt>{text.model}</dt>
           <dd>{agent().model ?? text.default}</dd>
@@ -114,24 +122,28 @@ export function RoleTabHeader(props: {
           reason={busyReason()}
           run={() => relaunch("new")}
         />
-        <RoleAction
-          label={text.restart}
-          reason={busyReason()}
-          run={() => setSettings(!settings())}
-          expanded={settings()}
-        />
-        <RoleAction label={text.replace} reason={text.replaceUnavailable} />
+        <Show when={!props.sandbox}>
+          <RoleAction
+            label={text.restart}
+            reason={busyReason()}
+            run={() => setSettings(!settings())}
+            expanded={settings()}
+          />
+          <RoleAction label={text.replace} reason={text.replaceUnavailable} />
+        </Show>
         <RoleAction
           label={text.stop}
           reason={stopReason()}
           run={() => props.controls.mutateRole("agent.stop", target())}
         />
-        <RoleAction
-          label={text.remove}
-          reason={busyReason()}
-          run={() => setRemoving(!removing())}
-          expanded={removing()}
-        />
+        <Show when={!props.sandbox}>
+          <RoleAction
+            label={text.remove}
+            reason={busyReason()}
+            run={() => setRemoving(!removing())}
+            expanded={removing()}
+          />
+        </Show>
       </div>
       <Show when={settings()}>
         <form

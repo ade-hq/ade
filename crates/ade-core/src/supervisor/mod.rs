@@ -126,6 +126,7 @@ pub(crate) struct Service {
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     projects_root_change: Mutex<()>,
+    pub(crate) sandbox_operations: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
     pub(crate) ci: crate::ci::Cache,
     git: GitRunner,
@@ -204,6 +205,7 @@ impl Service {
             store: RwLock::new(None),
             active_requests: Arc::default(),
             projects_root_change: Mutex::new(()),
+            sandbox_operations: Mutex::new(()),
             machine_load: Mutex::default(),
             ci: crate::ci::Cache::default(),
             git,

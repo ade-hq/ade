@@ -114,6 +114,43 @@
       "unevaluatedProperties": false,
       "required": ["op_id"]
     },
+    "sandbox_create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.create_sandbox" },
+        "args": { "type": "object", "maxProperties": 0 }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "sandbox_create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["project"],
+          "properties": { "project": { "$ref": "common.schema.json#/$defs/Project" } }
+        }
+      }
+    },
+    "sandbox_remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.remove_sandbox" },
+        "args": {
+          "type": "object",
+          "required": ["project_id", "confirm_path"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "confirm_path": { "$ref": "common.schema.json#/$defs/AbsPath" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "sandbox_remove_response": { "$ref": "#/$defs/remove_response" },
     "remove_response": {
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": {

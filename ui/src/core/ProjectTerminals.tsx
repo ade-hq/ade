@@ -168,6 +168,7 @@ export interface TerminalCommands {
 export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
+  sandbox?: true;
 }) {
   const heading = createUniqueId();
   const checkout = createUniqueId();
@@ -211,111 +212,147 @@ export function ProjectTerminals(props: {
       <h4 id={heading} tabindex="-1">
         {text.projectTitle}
       </h4>
-      <div class="project-terminal-actions">
-        <button
-          type="button"
-          class="primary"
-          disabled={busy()}
-          onClick={props.controls.createShell}
-        >
-          {text.create}
-        </button>
-      </div>
-      <div class="project-agent-launch">
+      <Show when={!props.sandbox}>
         <div class="project-terminal-actions">
-          <label for={checkout}>{text.checkout}</label>
-          <select
-            id={checkout}
+          <button
+            type="button"
+            class="primary"
             disabled={busy()}
-            onChange={(event) =>
-              props.controls.setWorktree(event.currentTarget.value)
-            }
+            onClick={props.controls.createShell}
           >
-            <option value="" selected={!props.controls.worktreeId()}>
-              {text.mainCheckout}
-            </option>
-            <For each={props.controls.worktrees()}>
-              {(worktree) => (
-                <option
-                  value={worktree.id}
-                  selected={worktree.id === props.controls.worktreeId()}
+            {text.create}
+          </button>
+        </div>
+        <div class="project-agent-launch">
+          <div class="project-terminal-actions">
+            <label for={checkout}>{text.checkout}</label>
+            <select
+              id={checkout}
+              disabled={busy()}
+              onChange={(event) =>
+                props.controls.setWorktree(event.currentTarget.value)
+              }
+            >
+              <option value="" selected={!props.controls.worktreeId()}>
+                {text.mainCheckout}
+              </option>
+              <For each={props.controls.worktrees()}>
+                {(worktree) => (
+                  <option
+                    value={worktree.id}
+                    selected={worktree.id === props.controls.worktreeId()}
+                  >
+                    {worktree.path}
+                  </option>
+                )}
+              </For>
+            </select>
+          </div>
+          <div class="project-terminal-actions">
+            <For each={agentPrograms}>
+              {(program) => (
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={busy()}
+                  onClick={() => props.controls.launch(program)}
                 >
-                  {worktree.path}
-                </option>
+                  {strings.shell.palette.actions[agents[program].command]}
+                </button>
               )}
             </For>
-          </select>
-        </div>
-        <div class="project-terminal-actions">
-          <For each={agentPrograms}>
-            {(program) => (
+            <Show
+              when={props.controls.roleAvailable() && !props.controls.roleTab()}
+            >
               <button
                 type="button"
                 class="quiet"
                 disabled={busy()}
-                onClick={() => props.controls.launch(program)}
+                onClick={props.controls.startRole}
               >
-                {strings.shell.palette.actions[agents[program].command]}
+                {text.role.start}
+              </button>
+            </Show>
+          </div>
+        </div>
+      </Show>
+      <Show
+        when={props.sandbox}
+        fallback={
+          <div class="project-terminal-actions">
+            <Show when={terminal()}>
+              <select
+                aria-label={text.select}
+                onChange={(event) =>
+                  props.controls.setChosen(event.currentTarget.value)
+                }
+              >
+                <For each={terminals()}>
+                  {(item) => (
+                    <option
+                      value={item.id}
+                      selected={item.id === terminal()?.id}
+                    >
+                      {text.option(item.title, item.position)}
+                    </option>
+                  )}
+                </For>
+              </select>
+              <Show when={endedAgent()}>
+                {(current) => (
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={busy()}
+                    onClick={() => props.controls.respawn(current())}
+                  >
+                    {text.respawn}
+                  </button>
+                )}
+              </Show>
+              <Show when={!terminal()?.agent}>
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={busy()}
+                  onClick={props.controls.close}
+                >
+                  {text.close}
+                </button>
+              </Show>
+            </Show>
+          </div>
+        }
+      >
+        <div
+          class="project-terminal-actions"
+          role="group"
+          aria-label={strings.core.sandbox.roles}
+        >
+          <For each={terminals().filter((item) => item.agent)}>
+            {(item) => (
+              <button
+                type="button"
+                class={item.id === terminal()?.id ? "primary" : "quiet"}
+                aria-pressed={item.id === terminal()?.id ? "true" : "false"}
+                onClick={() => props.controls.setChosen(item.id)}
+              >
+                {item.title} ·{" "}
+                {item.state === "lost"
+                  ? text.role.lost
+                  : text.role.state[item.agent?.state ?? "unknown"]}
               </button>
             )}
           </For>
-          <Show
-            when={props.controls.roleAvailable() && !props.controls.roleTab()}
-          >
-            <button
-              type="button"
-              class="quiet"
-              disabled={busy()}
-              onClick={props.controls.startRole}
-            >
-              {text.role.start}
-            </button>
-          </Show>
         </div>
-      </div>
-      <div class="project-terminal-actions">
-        <Show when={terminal()}>
-          <select
-            aria-label={text.select}
-            onChange={(event) =>
-              props.controls.setChosen(event.currentTarget.value)
-            }
-          >
-            <For each={terminals()}>
-              {(item) => (
-                <option value={item.id} selected={item.id === terminal()?.id}>
-                  {text.option(item.title, item.position)}
-                </option>
-              )}
-            </For>
-          </select>
-          <Show when={endedAgent()}>
-            {(current) => (
-              <button
-                type="button"
-                class="primary"
-                disabled={busy()}
-                onClick={() => props.controls.respawn(current())}
-              >
-                {text.respawn}
-              </button>
-            )}
-          </Show>
-          <Show when={!terminal()?.agent}>
-            <button
-              type="button"
-              class="quiet"
-              disabled={busy()}
-              onClick={props.controls.close}
-            >
-              {text.close}
-            </button>
-          </Show>
-        </Show>
-      </div>
+      </Show>
       <Show when={terminal()?.agent && terminal()}>
         {(current) => (
-          <RoleTabHeader terminal={current()} controls={props.controls} />
+          <RoleTabHeader
+            terminal={current()}
+            controls={props.controls}
+            sandbox={props.sandbox}
+          />
         )}
       </Show>
       <Progress action={action} what={text[props.controls.activity()]} />

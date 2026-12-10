@@ -135,8 +135,9 @@ pub(crate) fn project(
         common_dir: row.common_dir.as_str().into(),
         default_branch: row.default_branch,
         state: row.state,
-        origin: Some(row.origin),
-        agent_mode: None,
+        agent_mode: row.origin.agent_mode(),
+        sandbox: row.origin.sandbox(),
+        origin: Some(row.origin.public()),
         summary: ProjectSummary {
             worktrees: counts,
             terminals: TerminalCounts { running },

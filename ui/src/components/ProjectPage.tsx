@@ -57,7 +57,10 @@ export function ProjectPage(props: {
   const terminals = core && createProjectTerminals(core, () => projectId);
   if (terminals) {
     const commands: TerminalCommands = {
-      available: () => props.project.state === "ok" && !terminals.busy(),
+      available: () =>
+        !props.project.sandbox &&
+        props.project.state === "ok" &&
+        !terminals.busy(),
       launch(program) {
         tabs.select("worktree");
         terminals.launch(program);

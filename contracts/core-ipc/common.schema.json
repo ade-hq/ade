@@ -57,7 +57,8 @@
       "description": "Operations of protocol 1 without optional features (section 4.1).",
       "enum": [
         "core.status", "core.set_projects_root", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
-        "project.ci", "project.register", "project.remove", "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
+        "project.ci", "project.register", "project.remove", "project.create_sandbox", "project.remove_sandbox",
+        "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
         "terminal.attach", "terminal.detach", "terminal.input", "terminal.resize", "terminal.signal", "terminal.rename", "terminal.close",
         "terminal.respawn", "stream.ack", "lan.status", "lan.configure", "lan.pairing_code", "device.list", "device.revoke",
         "device.pair"
@@ -791,6 +792,7 @@
         "default_branch": { "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] },
         "state": { "enum": ["ok", "missing", "not_a_repository", "identity_changed"] },
         "origin": { "$ref": "#/$defs/ProjectOrigin" },
+        "sandbox": { "const": true },
         "summary": {
           "type": "object",
           "required": ["worktrees", "terminals"],
