@@ -303,7 +303,7 @@ fn a_role_launch_requires_a_registered_account() {
 }
 
 #[test]
-fn restart_and_replacement_keep_the_tab_and_record_session_history() {
+fn restart_keeps_the_tab_and_records_session_history() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
     let account = fixture.account();
     let project = fixture.project.clone();
@@ -339,6 +339,10 @@ fn restart_and_replacement_keep_the_tab_and_record_session_history() {
         "explicit"
     );
     assert_eq!(
+        replacement["terminal"]["accounts"][0]["account_id"],
+        account
+    );
+    assert_eq!(
         replacement["role"]["history"][0]["id"],
         restarted["terminal"]["agent"]["session"]["id"]
     );
@@ -346,10 +350,22 @@ fn restart_and_replacement_keep_the_tab_and_record_session_history() {
         replacement["role"]["history"][1]["id"],
         first["terminal"]["agent"]["session"]["id"]
     );
-    fixture.verify(&replacement, "startup");
+}
+
+#[test]
+fn removing_a_role_closes_only_its_tab() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let project = fixture.project.clone();
+    let shell = ok(fixture.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"project","project_id":project}}),
+    ));
+    let role = fixture.start();
     let before = fixture.listed().len();
-    ok(fixture.write("role.remove", json!({"role_id":replacement["role"]["id"]})));
+    ok(fixture.write("role.remove", json!({"role_id":role["role"]["id"]})));
     assert_eq!(fixture.listed().len(), before - 1);
+    assert_eq!(fixture.listed()[0]["id"], shell["terminal"]["id"]);
     assert_eq!(ok(fixture.read("role.list", json!({})))["roles"], json!([]));
 }
 
@@ -374,16 +390,32 @@ fn replacing_the_vendor_keeps_the_tab_and_the_prior_binding() {
 }
 
 #[test]
-fn resume_after_clean_stop_reuses_the_tab_and_cleans_settings() {
+fn role_settings_are_private() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
     fixture.account();
     let first = fixture.start();
-    fixture.verify(&first, "startup");
     let settings = fixture.settings(&first);
     assert!(settings.is_file());
     if let Some(mode) = unix_mode(&settings) {
         assert_eq!(mode, 0o600);
     }
+}
+
+#[test]
+fn role_settings_are_removed_after_proven_exit() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    let settings = fixture.settings(&first);
+    ok(fixture.write("agent.stop", target(&first)));
+    assert!(!settings.parent().unwrap().exists());
+}
+
+#[test]
+fn generic_terminal_mutations_refuse_role_tabs() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
     for op in ["terminal.close", "terminal.respawn"] {
         failed(
             fixture.write(
@@ -410,12 +442,18 @@ fn resume_after_clean_stop_reuses_the_tab_and_cleans_settings() {
         }),
     );
     failed(fixture.core.read(&mut *legacy), "conflict", false);
+}
 
+#[test]
+fn resume_after_clean_stop_reuses_the_tab() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
     let stop_id = Uuid::now_v7();
     let stopped = ok(fixture.write_id("agent.stop", target(&first), stop_id));
     assert_eq!(stopped["terminal"]["state"], "exited");
     assert_eq!(stopped["terminal"]["survivors"], "none");
-    assert!(!settings.parent().unwrap().exists());
     assert_eq!(
         ok(fixture.write_id("agent.stop", target(&first), stop_id)),
         stopped

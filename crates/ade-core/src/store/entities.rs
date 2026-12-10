@@ -7,7 +7,7 @@ use super::{
     BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
     TerminalRecord, Uuid, WorktreeRecord,
 };
-use crate::wire::agents::AdapterRole;
+use crate::wire::agents::{AccountClient, AdapterRole};
 
 impl Store {
     pub(crate) fn roles(
@@ -23,7 +23,10 @@ impl Store {
              ORDER BY r.created_at, r.id",
             params![project, include_removed],
             role,
-        )
+        )?
+        .into_iter()
+        .map(|role| self.role_with_lease(role))
+        .collect()
     }
 
     pub(crate) fn role(&self, id: &str) -> Result<Option<AdapterRole>, StoreError> {
@@ -33,7 +36,22 @@ impl Store {
              LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND r.removed_at IS NULL",
             [id],
             role,
-        )
+        )?
+        .map(|role| self.role_with_lease(role))
+        .transpose()
+    }
+
+    fn role_with_lease(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        if let Some(session) = &mut role.session
+            && session.client == AccountClient::ClaudeCode
+            && session.resumable
+            && let Some(id) = &session.id
+            && let Some(lease) = self.claude_lease(id, &role.id)?
+            && (!lease.active || role.terminal_id.as_ref() != Some(&lease.terminal))
+        {
+            session.resumable = false;
+        }
+        Ok(role)
     }
 
     pub(crate) fn role_id(&self, terminal: &str) -> Result<Option<String>, StoreError> {

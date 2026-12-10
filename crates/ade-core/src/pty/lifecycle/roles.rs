@@ -10,7 +10,6 @@ use crate::{
         agents::{
             AccountClient, AdapterCwd, AdapterRole, AdapterRoleState, AdapterSession,
             AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs, StopArgs,
-            StopOutcome, StopResult,
         },
         common::CoreState,
     },
@@ -189,9 +188,7 @@ impl Manager {
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
-            if let Some(expected) = &resume {
-                check_current_resume(&store, &launch.role.id, expected, &launch.plan)?;
-            }
+            check_waiting_resume(&store, resume.as_ref().map(|expected| (&launch, expected)))?;
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
@@ -205,7 +202,7 @@ impl Manager {
                 args.wait_ms.unwrap_or(0),
                 resume.as_ref().map(|expected| (&launch, expected)),
             )?;
-            self.stop_role_process(service, store, &session, args.grace_ms)?;
+            self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");
@@ -291,12 +288,15 @@ impl Manager {
             receipt
         };
         let result = (|| {
-            let outcome = self.stop_role_process(
+            if let Some(result) = self.stop_role_process(
                 service,
                 store,
                 &session,
                 stop.and_then(|args| args.grace_ms),
-            )?;
+                stop.map(|_| (&receipt, &progress)),
+            )? {
+                return Ok(result);
+            }
             let mut store = store.lock().expect("store poisoned");
             let role = live_role(&store, id)?;
             let mut row = role_terminal(&store, &role)?;
@@ -307,7 +307,7 @@ impl Manager {
                 let result = object(StopResult {
                     role,
                     terminal,
-                    outcome,
+                    outcome: StopOutcome::AlreadyExited,
                 });
                 settle(
                     &mut store,
@@ -386,7 +386,7 @@ impl Manager {
     ) -> Result<JsonObject> {
         self.check_stopping()?;
         let RoleLaunch {
-            role,
+            mut role,
             row,
             plan,
             explicit_account,
@@ -412,6 +412,15 @@ impl Manager {
             let prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
+            role.worktree_id.clone_from(&row.worktree_id);
+            if let Some(id) = &role.worktree_id
+                && store
+                    .worktree(id)
+                    .map_err(store_failure)?
+                    .is_some_and(|worktree| worktree.location == worktrees::Location::Main)
+            {
+                role.worktree_id = None;
+            }
             let mut changes = vec![
                 Change::PutRole(&role, row.updated_at),
                 Change::PutTerminal(&row),
@@ -494,10 +503,8 @@ impl Manager {
             let process = session.running();
             {
                 let store = store.lock().expect("store poisoned");
-                if let Some((launch, expected)) = resume {
-                    check_current_resume(&store, &launch.role.id, expected, &launch.plan)?;
-                }
                 if wait_ms == 0 || process.is_none() {
+                    check_waiting_resume(&store, resume)?;
                     return Ok(fence);
                 }
                 if let Some(process) = process
@@ -506,10 +513,11 @@ impl Manager {
                         .map_err(store_failure)?
                 {
                     let last_write = process.writer.last_write();
-                    if adapter.confirmed_idle(last_write)
-                        && process.writer.stop_if_unchanged(last_write)
-                    {
-                        return Ok(fence);
+                    if adapter.confirmed_idle(last_write) {
+                        check_waiting_resume(&store, resume)?;
+                        if process.writer.stop_if_unchanged(last_write) {
+                            return Ok(fence);
+                        }
                     }
                 }
             }
@@ -533,11 +541,11 @@ impl Manager {
         store: &SharedStore,
         session: &Session,
         grace_ms: Option<u32>,
-    ) -> Result<StopOutcome> {
+        receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
         let Some(process) = session.running() else {
-            return Ok(StopOutcome::AlreadyExited);
+            return Ok(None);
         };
-        let n = process.generation;
         let grace = grace_ms.map_or(self.grace, |ms| Duration::from_millis(ms.into()));
         self.finalize(
             service,
@@ -545,18 +553,8 @@ impl Manager {
             session,
             process,
             (EndReason::Closed, None, grace),
-        )?;
-        let generation = store
-            .lock()
-            .expect("store poisoned")
-            .generation(&session.id, n)
-            .map_err(store_failure)?
-            .ok_or_else(internal)?;
-        Ok(if generation.forced == Some(true) {
-            StopOutcome::Forced
-        } else {
-            StopOutcome::Graceful
-        })
+            receipt,
+        )
     }
 }
 
@@ -656,7 +654,7 @@ fn new_tab(
 
 fn plan_role(
     service: &Service,
-    mut role: AdapterRole,
+    role: AdapterRole,
     mut row: TerminalRecord,
     location: Location,
     options: LaunchOptions<'_>,
@@ -676,7 +674,6 @@ fn plan_role(
     row.cwd = location.cwd.as_str().into();
     row.cwd_canonical = location.cwd;
     row.worktree_id = location.worktree;
-    role.worktree_id.clone_from(&row.worktree_id);
     let mut env = terminal_environment(service)?;
     env.set("ADE_PROJECT_ID", &role.project_id);
     if let Some(id) = &row.worktree_id {
@@ -785,6 +782,18 @@ fn check_current_resume(
         return Err(not_resumable("unverified"));
     }
     check_transcript(&plan.generation.home, binding)
+}
+
+fn check_waiting_resume(
+    store: &Store,
+    resume: Option<(&RoleLaunch, &AdapterSession)>,
+) -> Result<()> {
+    if let Some((launch, expected)) = resume {
+        check_current_resume(store, &launch.role.id, expected, &launch.plan)?;
+        let current = terminal(store, &launch.row.id)?;
+        check_lease(store, &launch.role, &current, expected, true)?;
+    }
+    Ok(())
 }
 
 fn check_lease(

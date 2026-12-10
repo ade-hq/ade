@@ -359,7 +359,10 @@ impl Manager {
                 && let Some(lease) = store.claude_lease(id, &binding.role_id)?
                 && (!lease.active
                     || lease.terminal != terminal.id
-                    || lease.generation != terminal.generation)
+                    || lease.generation != terminal.generation
+                    || generations.last().is_some_and(|generation| {
+                        generation.ended_at.is_some() && generation.survivors == Survivors::Possible
+                    }))
             {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);

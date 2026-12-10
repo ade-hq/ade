@@ -691,7 +691,7 @@ fn credential_environment_is_filtered_only_for_a_subscription() {
     use ade_core::wire::accounts::AccountKind;
     let root = tempfile::tempdir().unwrap();
     let mut account = account(root.path(), Some("2.1.341"));
-    let names = [
+    const NAMES: [&str; 7] = [
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_API_KEY",
         "CLAUDE_CODE_OAUTH_TOKEN",
@@ -701,7 +701,7 @@ fn credential_environment_is_filtered_only_for_a_subscription() {
         "CLAUDE_CODE_USE_FOUNDRY",
     ];
     let mut env = Environment::new();
-    for name in names {
+    for name in NAMES {
         env.set(name, "fixture");
     }
     env.set("UNRELATED_SETTING", "fixture");
@@ -728,11 +728,6 @@ fn credential_environment_is_filtered_only_for_a_subscription() {
         .unwrap()
     };
     let subscription = build(&account);
-    assert!(
-        names
-            .iter()
-            .all(|name| subscription.spec.env.get(OsStr::new(name)).is_none())
-    );
     assert_eq!(
         subscription.spec.env.get(OsStr::new("UNRELATED_SETTING")),
         Some(OsStr::new("fixture"))
@@ -740,10 +735,12 @@ fn credential_environment_is_filtered_only_for_a_subscription() {
 
     account.kind = AccountKind::ApiKey;
     let api_key = build(&account);
-    assert!(
-        names
-            .iter()
-            .all(|name| api_key.spec.env.get(OsStr::new(name)) == Some(OsStr::new("fixture")))
+    assert_eq!(
+        (
+            NAMES.map(|name| subscription.spec.env.get(OsStr::new(name)).is_none()),
+            NAMES.map(|name| api_key.spec.env.get(OsStr::new(name)) == Some(OsStr::new("fixture"))),
+        ),
+        ([true; NAMES.len()], [true; NAMES.len()]),
     );
 }
 

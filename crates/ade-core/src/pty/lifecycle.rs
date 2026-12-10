@@ -30,7 +30,7 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, AccountClient, ResolvedBy, SignInResult},
-        agents::LaunchResult,
+        agents::{LaunchResult, StopOutcome, StopResult},
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -562,13 +562,7 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
-            let mut generations = store.generations(Some(&row.id)).map_err(store_failure)?;
-            if let Some(pending) = generations.last_mut() {
-                *pending = generation.clone();
-            }
-            let view = self
-                .view(service, &store, row.clone(), &generations)
-                .map_err(store_failure)?;
+            let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
             let result = if signing_in {
                 object(SignInResult {
                     terminal_id: row.id.clone(),
@@ -757,7 +751,8 @@ impl Manager {
         session: &Session,
         process: Arc<Running>,
         exit: (EndReason, Option<ExitStatus>, Duration),
-    ) -> Result<()> {
+        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
         let end = if let Some(status) = status
             && session.ring.is_closed()
@@ -788,7 +783,7 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(internal)?;
         if generation.ended_at.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let at = now();
         if let Some(mut adapter) = store
@@ -816,12 +811,40 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        store
-            .apply(&[
-                Change::PutGeneration(&generation),
-                Change::PutTerminal(&row),
-            ])
-            .map_err(store_failure)?;
+        let changes = [
+            Change::PutGeneration(&generation),
+            Change::PutTerminal(&row),
+        ];
+        let result = if let Some((receipt, progress)) = stop_receipt {
+            let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+            let agent = view.agent.as_ref().ok_or_else(internal)?;
+            let mut role = store
+                .role(&agent.role_id)
+                .map_err(store_failure)?
+                .ok_or_else(internal)?;
+            role.session = Some(agent.session.clone());
+            let outcome = if generation.forced == Some(true) {
+                StopOutcome::Forced
+            } else {
+                StopOutcome::Graceful
+            };
+            let result = object(StopResult {
+                role,
+                terminal: view,
+                outcome,
+            });
+            settle(
+                &mut store,
+                receipt,
+                progress,
+                &Completion::Succeeded(result.clone()),
+                &changes,
+            )?;
+            Some(result)
+        } else {
+            store.apply(&changes).map_err(store_failure)?;
+            None
+        };
         self.remember(session, &generation, process);
         if generation.survivors == Survivors::None {
             store.clean_claude_directory(
@@ -842,7 +865,24 @@ impl Manager {
             publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
         }
         publish_project(service, &store, view.project_id.as_deref());
-        Ok(())
+        if let Some((receipt, _)) = stop_receipt {
+            publish_receipt(service, &store, receipt)?;
+        }
+        Ok(result)
+    }
+
+    fn view_with_generation(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+        generation: &GenerationRecord,
+    ) -> Result<crate::wire::terminals::Terminal> {
+        let mut generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        let current = generations.last_mut().ok_or_else(internal)?;
+        *current = generation.clone();
+        self.view(service, store, row, &generations)
+            .map_err(store_failure)
     }
 
     pub(crate) fn stop_all(&self, service: &Service) {
@@ -863,6 +903,7 @@ impl Manager {
                                 &session,
                                 process,
                                 (EndReason::CoreStop, None, self.grace),
+                                None,
                             )
                             .is_err()
                     {
@@ -1024,6 +1065,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                             &session,
                             process,
                             (EndReason::Exited, status, service.pty.grace),
+                            None,
                         )
                         .is_ok();
                     drop(_fence);
