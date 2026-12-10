@@ -26,8 +26,9 @@ function uuidv7() {
  * `codex` answer `--version` for detection, and started in a tab print the
  * home variable they got (3.2) and wait, so a test reads which account a
  * launch used. `claude auth status` reports signed out for a home holding a
- * `signed-out` file (1.5) and nothing parsable otherwise, which leaves the
- * sign-in unknown. No real client or account is involved.
+ * `signed-out` file, such as `~/claude-signed-out` (1.5), and nothing
+ * parsable otherwise, which leaves the sign-in unknown. No real client or
+ * account is involved.
  */
 async function writeClientHomes(home) {
   await mkdir(resolve(home, ".claude"), { recursive: true, mode: 0o700 });
@@ -37,6 +38,8 @@ async function writeClientHomes(home) {
   );
   await mkdir(resolve(home, ".codex"), { recursive: true, mode: 0o700 });
   await writeFile(resolve(home, ".codex/AGENTS.md"), "# Rules\n");
+  await mkdir(resolve(home, "claude-signed-out"), { mode: 0o700 });
+  await writeFile(resolve(home, "claude-signed-out/signed-out"), "");
   const bin = resolve(home, "bin");
   await mkdir(bin, { recursive: true, mode: 0o700 });
   await writeFile(

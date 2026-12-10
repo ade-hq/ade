@@ -2,7 +2,7 @@
 // client homes (ui/e2e-phone/core.mjs): ~/.claude with a Rulesync marker,
 // ~/.codex, and none for Qwen Code and Antigravity. Each test pairs this
 // browser anew and starts with no live account, so each stands alone.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import {
   expect,
   test,
@@ -488,10 +488,8 @@ test("opens the tab without a signed-out account it picked itself", async ({
   page,
   request,
 }) => {
-  // The fake claude reports this home signed out (1.5).
+  // The harness's fake claude reports this home signed out (1.5).
   const home = `${fixture.home}/claude-signed-out`;
-  mkdirSync(home, { recursive: true });
-  writeFileSync(`${home}/signed-out`, "");
   const screen = await openAccounts(page, request);
   await readTerminals(page);
   const claude = client(screen, "Claude Code");
