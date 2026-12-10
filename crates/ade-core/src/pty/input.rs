@@ -64,7 +64,7 @@ impl Queue {
             if !self.paste {
                 self.submissions += scanned
                     .iter()
-                    .filter(|byte| matches!(**byte, b'\r' | b'\t'))
+                    .filter(|byte| matches!(**byte, b'\r'))
                     .count() as u64;
             }
             let Some(at) = found else { return };

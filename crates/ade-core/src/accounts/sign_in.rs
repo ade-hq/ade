@@ -168,8 +168,10 @@ impl Service {
         // The home signed out, signed in or changed identity: the stored
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
-        let changed = row.account.sign_in.state != sign_in.state
-            || row.account.sign_in.identity != sign_in.identity;
+        let changed = matches!(
+            (&row.account.sign_in.identity, &sign_in.identity),
+            (Some(before), Some(after)) if before != after
+        ) && sign_in.state == SignInState::SignedIn;
         row.account.sign_in = sign_in;
         if changed {
             store
