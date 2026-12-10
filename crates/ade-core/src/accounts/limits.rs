@@ -102,10 +102,12 @@ impl Service {
                 && row.account.limits.is_some()
                 && !store.has_live_claude_account(id).map_err(store_error)?
             {
-                store
+                if store
                     .save_account_limits(&mut row, None, at)
-                    .map_err(store_error)?;
-                self.publish_account(row, false);
+                    .map_err(store_error)?
+                {
+                    self.publish_account(row, false);
+                }
                 return Ok(self.limit_result(id, None, at));
             }
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
@@ -137,10 +139,12 @@ impl Service {
                 complete,
                 at,
             );
-            store
+            if store
                 .save_account_limits(&mut current, Some(reading), at)
-                .map_err(store_error)?;
-            self.publish_account(current.clone(), false);
+                .map_err(store_error)?
+            {
+                self.publish_account(current.clone(), false);
+            }
         }
         Ok(self.limit_result(id, current.account.limits, at))
     }
@@ -168,27 +172,32 @@ impl Service {
         payload: &serde_json::Map<String, Value>,
         at: i64,
     ) -> std::result::Result<(), StoreError> {
+        let Some(rate_limits) = payload
+            .get("rate_limits")
+            .and_then(Value::as_object)
+            .filter(|limits| !limits.is_empty())
+        else {
+            return Ok(());
+        };
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(());
         };
         let Some(mut row) = store.account(&binding.account_id)? else {
             return Ok(());
         };
-        let (windows, complete) = claude_windows(payload.get("rate_limits"));
+        let (windows, complete) = claude_windows(rate_limits);
         let reading =
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
-        store.save_account_limits(&mut row, Some(reading), at)?;
-        self.publish_account(row, false);
+        if store.save_account_limits(&mut row, Some(reading), at)? {
+            self.publish_account(row, false);
+        }
         Ok(())
     }
 }
 
-fn claude_windows(rate_limits: Option<&Value>) -> (Vec<AccountLimitWindow>, bool) {
-    let Some(rate_limits) = rate_limits.and_then(Value::as_object) else {
-        return (Vec::new(), false);
-    };
+fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountLimitWindow>, bool) {
     let mut windows = Vec::new();
     let mut complete = true;
     for name in ["five_hour", "seven_day", "spend_limit"] {

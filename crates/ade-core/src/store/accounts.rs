@@ -60,7 +60,10 @@ impl Store {
         row: &mut AccountRecord,
         reading: Option<AccountLimitReading>,
         at: Millis,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        if row.account.limits == reading {
+            return Ok(false);
+        }
         let tx = self.connection.transaction()?;
         let id = &row.account.id;
         if let Some(reading) = &reading {
@@ -79,7 +82,7 @@ impl Store {
         tx.commit()?;
         row.touch(at);
         row.account.limits = reading;
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn removed_account(

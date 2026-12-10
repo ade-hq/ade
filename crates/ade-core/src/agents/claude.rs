@@ -105,6 +105,14 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    pub(crate) fn saw_new_api_response(&self, previous: &Self) -> bool {
+        self.last_status != previous.last_status
+            && self
+                .last_status
+                .as_ref()
+                .is_some_and(|(prompt, duration)| prompt.is_some() || duration.is_some())
+    }
+
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
         self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))

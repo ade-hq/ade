@@ -207,7 +207,11 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
-        if accepted && report.source == AdapterReportSource::ClaudeStatusline {
+        if accepted
+            && verified
+            && report.source == AdapterReportSource::ClaudeStatusline
+            && state.saw_new_api_response(&before)
+        {
             service.record_claude_limits(
                 store,
                 &report.terminal_id,

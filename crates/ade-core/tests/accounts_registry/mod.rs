@@ -1014,58 +1014,103 @@ fn project_and_role(db: &Connection) -> (String, String) {
     (project, role)
 }
 
-#[test]
-fn admitted_claude_statuslines_publish_account_verdicts() {
-    let mut fx = Fixture::new();
-    let cwd = fx.dir("statusline-work");
-    let home = fx.dir("statusline-account");
-    let registered = fx.register("claude_code", &home);
-    let id = account_id(&registered);
-    let tab = ok(fx.write("terminal.create", json!({"cwd":{"kind":"path","path":cwd}})));
-    let terminal = tab["terminal"]["id"].as_str().unwrap();
-    let db = fx.db();
-    let (_, role) = project_and_role(&db);
-    let launch_account = LaunchAccount {
-        account_id: id.into(),
-        resolved_by: ResolvedBy::Explicit,
-        kind: AccountKind::Subscription,
-        program: fx.home.join("bin/claude"),
-        home: Some(home),
-        client_version: Some("2.1.341".into()),
-    };
-    let plan = LaunchPlan::build(
-        LaunchRequest {
-            terminal_id: terminal,
-            generation: 1,
-            role_id: &role,
-            cwd: &cwd,
-            owner_home: &fx.home,
-            account: &launch_account,
-            resume: None,
-            model: None,
-            effort: None,
-            prompt: None,
-            title: "Fixture",
-            forwarder: Path::new(env!("CARGO_BIN_EXE_ade-core")),
-            generation_dir: &cwd.join("generation"),
-        },
-        Environment::new(),
-        1,
-    )
-    .unwrap();
-    let mut launch = plan.recorded;
-    launch["adapter"] = serde_json::to_value(&plan.generation).unwrap();
-    db.execute(
-        "UPDATE terminals SET role_id = ?1 WHERE id = ?2",
-        params![role, terminal],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE generations SET launch = ?2 WHERE terminal_id = ?1 AND n = 1",
-        params![terminal, launch.to_string()],
-    )
-    .unwrap();
+struct StatuslineSession {
+    terminal: String,
+    start: Value,
+    payload: Value,
+}
 
+impl StatuslineSession {
+    fn new(fx: &mut Fixture, cwd: &Path, home: &Path, id: &str, role: &str) -> Self {
+        let tab = ok(fx.write("terminal.create", json!({"cwd":{"kind":"path","path":cwd}})));
+        let terminal = tab["terminal"]["id"].as_str().unwrap();
+        let db = fx.db();
+        let launch_account = LaunchAccount {
+            account_id: id.into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: fx.home.join("bin/claude"),
+            home: Some(home.to_path_buf()),
+            client_version: Some("2.1.341".into()),
+        };
+        let plan = LaunchPlan::build(
+            LaunchRequest {
+                terminal_id: terminal,
+                generation: 1,
+                role_id: role,
+                cwd,
+                owner_home: &fx.home,
+                account: &launch_account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Fixture",
+                forwarder: Path::new(env!("CARGO_BIN_EXE_ade-core")),
+                generation_dir: &cwd.join("generation"),
+            },
+            Environment::new(),
+            1,
+        )
+        .unwrap();
+        let mut launch = plan.recorded;
+        launch["adapter"] = serde_json::to_value(&plan.generation).unwrap();
+        db.execute(
+            "UPDATE terminals SET role_id = ?1 WHERE id = ?2",
+            params![role, terminal],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE generations SET launch = ?2 WHERE terminal_id = ?1 AND n = 1",
+            params![terminal, launch.to_string()],
+        )
+        .unwrap();
+        let recorded: Value =
+            serde_json::from_str(include_str!("../fixtures/claude/recorded.json")).unwrap();
+        let mut start = recorded["SessionStart"].clone();
+        start["session_id"] = json!(plan.generation.binding.session.id);
+        let mut payload = recorded["statusline"].clone();
+        payload["session_id"] = start["session_id"].clone();
+        Self {
+            terminal: terminal.into(),
+            start,
+            payload,
+        }
+    }
+
+    fn confirm(&self, fx: &Fixture, adapter: &mut dyn IpcStream) {
+        self.send(
+            fx,
+            adapter,
+            "claude_hook",
+            Some("SessionStart"),
+            &self.start,
+        );
+    }
+
+    fn report(&self, fx: &Fixture, adapter: &mut dyn IpcStream) {
+        self.send(fx, adapter, "claude_statusline", None, &self.payload);
+    }
+
+    fn send(
+        &self,
+        fx: &Fixture,
+        adapter: &mut dyn IpcStream,
+        source: &str,
+        event: Option<&str>,
+        payload: &Value,
+    ) {
+        fx.core.write(
+            adapter,
+            &json!({"t":"ntf","op":"adapter.report","args":{
+                "terminal_id":self.terminal,"generation":1,"source":source,"event":event,
+                "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
+            }}),
+        );
+    }
+}
+
+fn connect_statusline(fx: &Fixture) -> Box<dyn IpcStream> {
     let mut adapter = fx.core.connect();
     let mut greeting = hello();
     greeting["features"] = json!(["agents", "accounts"]);
@@ -1074,40 +1119,45 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
         fx.core.read(&mut *adapter)["features"],
         json!(["agents", "accounts"])
     );
-    let (mut events, _) = fx.watch(&["accounts"]);
-    let recorded: Value =
-        serde_json::from_str(include_str!("../fixtures/claude/recorded.json")).unwrap();
-    let report =
-        |adapter: &mut dyn IpcStream, source: &str, event: Option<&str>, payload: &Value| {
-            fx.core.write(
-                adapter,
-                &json!({"t":"ntf","op":"adapter.report","args":{
-                    "terminal_id":terminal,"generation":1,"source":source,"event":event,
-                    "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
-                }}),
-            );
-        };
-    let mut start = recorded["SessionStart"].clone();
-    start["session_id"] = json!(plan.generation.binding.session.id);
-    report(&mut *adapter, "claude_hook", Some("SessionStart"), &start);
-    let mut statusline = recorded["statusline"].clone();
-    statusline["session_id"] = start["session_id"].clone();
+    adapter
+}
 
-    let read_event = |events: &mut dyn IpcStream| {
-        let event = fx.core.read(events);
-        assert_eq!(event["name"], "account.updated");
-        assert_eq!(event["data"]["account"]["id"], id);
-        event["data"]["account"]["limits"].clone()
-    };
-    report(&mut *adapter, "claude_statusline", None, &statusline);
-    let absent = read_event(&mut *events);
-    assert_eq!(absent["verdict"], "unknown");
-    assert_eq!(absent["windows"], json!([]));
+fn statusline_reading(fx: &Fixture, adapter: &mut dyn IpcStream, id: &str) -> Value {
+    ok(fx.core.request(
+        adapter,
+        11,
+        "account.read_limits",
+        json!({"account_id": id}),
+    ))["reading"]
+        .clone()
+}
+
+fn statusline_event(fx: &Fixture, events: &mut dyn IpcStream, id: &str) -> Value {
+    let event = fx.core.read(events);
+    assert_eq!(event["name"], "account.updated");
+    assert_eq!(event["data"]["account"]["id"], id);
+    event["data"]["account"].clone()
+}
+
+#[test]
+fn admitted_claude_statuslines_publish_account_verdicts() {
+    let mut fx = Fixture::new();
+    let cwd = fx.dir("statusline-work");
+    let home = fx.dir("statusline-account");
+    let registered = fx.register("claude_code", &home);
+    let id = account_id(&registered);
+    let (_, role) = project_and_role(&fx.db());
+    let mut session = StatuslineSession::new(&mut fx, &cwd, &home, id, &role);
+    let mut adapter = connect_statusline(&fx);
+    session.confirm(&fx, &mut *adapter);
+    let (mut events, _) = fx.watch(&["accounts"]);
+
+    session.report(&fx, &mut *adapter);
+    assert_eq!(statusline_reading(&fx, &mut *adapter, id), Value::Null);
 
     // The stock recording precedes the first API response. These quota rows
     // follow the documented status-line shape and use synthetic values.
     let cases = [
-        ("empty", json!({}), "unknown"),
         (
             "threshold",
             json!({"five_hour":{"used_percentage":90,"resets_at":4102444800_i64}}),
@@ -1144,20 +1194,27 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
             "unknown",
         ),
     ];
+    let mut duration = 20;
     let actual = cases.each_ref().map(|(case, windows, _)| {
-        statusline["rate_limits"] = windows.clone();
-        report(&mut *adapter, "claude_statusline", None, &statusline);
-        (*case, read_event(&mut *events)["verdict"].clone())
+        session.payload["cost"]["total_api_duration_ms"] = json!(duration);
+        duration += 1;
+        session.payload["rate_limits"] = windows.clone();
+        session.report(&fx, &mut *adapter);
+        (
+            *case,
+            statusline_event(&fx, &mut *events, id)["limits"]["verdict"].clone(),
+        )
     });
     let expected = cases
         .each_ref()
         .map(|(case, _, verdict)| (*case, json!(verdict)));
 
-    statusline["rate_limits"] = json!({
+    session.payload["cost"]["total_api_duration_ms"] = json!(duration);
+    session.payload["rate_limits"] = json!({
         "spend_limit":{"used_percentage":105.5,"resets_at":4102444800_i64,"used_usd":12}
     });
-    report(&mut *adapter, "claude_statusline", None, &statusline);
-    let capped = read_event(&mut *events);
+    session.report(&fx, &mut *adapter);
+    let capped = statusline_event(&fx, &mut *events, id)["limits"].clone();
     let expected_gateway = json!([{
         "name":"spend_limit","used_percent":100,"resets_at":"2100-01-01T00:00:00.000Z",
         "window_minutes":null,"reached":true
@@ -1166,16 +1223,133 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
     assert_eq!(capped["source"], "claude_statusline");
     assert_eq!(capped["verdict"], "full");
 
-    statusline["session_id"] = json!(Uuid::now_v7());
-    statusline["rate_limits"]["spend_limit"]["used_percentage"] = json!(12);
-    report(&mut *adapter, "claude_statusline", None, &statusline);
-    let result = ok(fx.core.request(
-        &mut *adapter,
-        11,
-        "account.read_limits",
-        json!({"account_id":id}),
+    session.payload["session_id"] = json!(Uuid::now_v7());
+    session.payload["prompt_id"] = json!("foreign-prompt");
+    session.payload["rate_limits"]["spend_limit"]["used_percentage"] = json!(12);
+    session.report(&fx, &mut *adapter);
+    assert_eq!(statusline_reading(&fx, &mut *adapter, id), capped);
+}
+
+#[test]
+fn idle_claude_statuslines_leave_readings_from_both_sessions_intact() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("shared-claude-account");
+    let cwd = fx.dir("shared-claude-work");
+    let registered = fx.register("claude_code", &home);
+    let id = account_id(&registered);
+    let db = fx.db();
+    let (project, first_role) = project_and_role(&db);
+    let second_role = Uuid::now_v7().to_string();
+    db.execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES (?1, ?2, 'second', 'Second', 'claude_code', 'never_started', 1, 1)",
+        params![second_role, project],
+    )
+    .unwrap();
+    let mut first = StatuslineSession::new(&mut fx, &cwd, &home, id, &first_role);
+    let mut second = StatuslineSession::new(&mut fx, &cwd, &home, id, &second_role);
+    let mut adapter = connect_statusline(&fx);
+    first.confirm(&fx, &mut *adapter);
+    second.confirm(&fx, &mut *adapter);
+    let (mut events, _) = fx.watch(&["accounts"]);
+
+    first.payload["rate_limits"] = json!({"five_hour":{"used_percentage":30}});
+    first.report(&fx, &mut *adapter);
+    let original = statusline_event(&fx, &mut *events, id);
+    assert_eq!(original["limits"]["verdict"], "room");
+
+    first.payload["rate_limits"]["five_hour"]["used_percentage"] = json!(45);
+    first.report(&fx, &mut *adapter);
+    let after_first_idle = statusline_reading(&fx, &mut *adapter, id);
+
+    // Use a fresh subscription so an unexpected earlier update cannot
+    // masquerade as the update from the second session.
+    let (mut events, _) = fx.watch(&["accounts"]);
+    second.payload["rate_limits"] = json!({"five_hour":{"used_percentage":95}});
+    second.report(&fx, &mut *adapter);
+    let newer = statusline_event(&fx, &mut *events, id);
+    assert_eq!(newer["limits"]["verdict"], "full");
+
+    first.report(&fx, &mut *adapter);
+    let after_second_idle = statusline_reading(&fx, &mut *adapter, id);
+    assert_eq!(
+        (after_first_idle, after_second_idle),
+        (original["limits"].clone(), newer["limits"].clone()),
+        "idle reports must preserve the reading, including read_at, for either session"
+    );
+    let account = ok(fx.core.request(
+        &mut *events,
+        2,
+        "account.list",
+        json!({"client":"claude_code"}),
     ));
-    assert_eq!(result, json!({"account_id":id,"reading":capped}));
+    assert_eq!(account["accounts"], json!([newer]));
+}
+
+#[test]
+fn claude_statuslines_require_session_confirmation() {
+    let mut fx = Fixture::new();
+    let cwd = fx.dir("pending-claude-work");
+    let home = fx.dir("pending-claude-account");
+    let registered = fx.register("claude_code", &home);
+    let id = account_id(&registered);
+    let (_, role) = project_and_role(&fx.db());
+    let mut session = StatuslineSession::new(&mut fx, &cwd, &home, id, &role);
+    let mut adapter = connect_statusline(&fx);
+    let (mut events, _) = fx.watch(&["accounts"]);
+
+    session.payload["rate_limits"] = json!({"five_hour":{"used_percentage":95}});
+    session.report(&fx, &mut *adapter);
+    assert_eq!(statusline_reading(&fx, &mut *adapter, id), Value::Null);
+
+    session.confirm(&fx, &mut *adapter);
+    session.payload["prompt_id"] = json!("next-prompt");
+    session.report(&fx, &mut *adapter);
+    assert_eq!(
+        statusline_event(&fx, &mut *events, id)["limits"]["verdict"],
+        "full"
+    );
+}
+
+#[test]
+fn claude_statuslines_without_rate_limits_preserve_the_reading() {
+    let mut fx = Fixture::new();
+    let cwd = fx.dir("claude-no-rate-limits-work");
+    let home = fx.dir("claude-no-rate-limits-account");
+    let registered = fx.register("claude_code", &home);
+    let id = account_id(&registered);
+    let (_, role) = project_and_role(&fx.db());
+    let mut session = StatuslineSession::new(&mut fx, &cwd, &home, id, &role);
+    let mut adapter = connect_statusline(&fx);
+    let (mut events, _) = fx.watch(&["accounts"]);
+
+    session.confirm(&fx, &mut *adapter);
+    session.payload["rate_limits"] = json!({"five_hour":{"used_percentage":30}});
+    session.report(&fx, &mut *adapter);
+    let account = statusline_event(&fx, &mut *events, id);
+    session.payload["prompt_id"] = json!("next-prompt");
+    session
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("rate_limits");
+    session.report(&fx, &mut *adapter);
+    let absent = statusline_reading(&fx, &mut *adapter, id);
+    session.payload["cost"]["total_api_duration_ms"] = json!(42);
+    session.payload["rate_limits"] = json!({});
+    session.report(&fx, &mut *adapter);
+    let empty = statusline_reading(&fx, &mut *adapter, id);
+    assert_eq!(
+        (absent, empty),
+        (account["limits"].clone(), account["limits"].clone())
+    );
+    let list = ok(fx.core.request(
+        &mut *events,
+        2,
+        "account.list",
+        json!({"client":"claude_code"}),
+    ));
+    assert_eq!(list["accounts"], json!([account]));
 }
 
 #[test]
