@@ -92,10 +92,16 @@ install_bun() {
       ;;
   esac
   fetch "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$name.zip" "$sum" "$tools/bun.zip"
-  if [[ $os == MINGW* || $os == MSYS* ]]; then
-    "$(cygpath -u "$SystemRoot")/System32/tar.exe" -xf "$tools/bun.zip" -C "$tools"
-  else
+  if command -v unzip >/dev/null; then
     unzip -q -o "$tools/bun.zip" -d "$tools"
+  else
+    local zip_win dir_win
+    zip_win=$(cygpath -w "$tools/bun.zip")
+    dir_win=$(cygpath -w "$tools")
+    zip_win=${zip_win//\'/\'\'}
+    dir_win=${dir_win//\'/\'\'}
+    powershell.exe -NoProfile -NonInteractive -Command \
+      "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '$zip_win' -DestinationPath '$dir_win' -Force"
   fi
   if [[ -f $tools/$name/bun.exe ]]; then
     cp "$tools/$name/bun.exe" "$bin/bun.exe"
