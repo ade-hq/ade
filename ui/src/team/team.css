@@ -1752,3 +1752,40 @@ textarea.role-input {
       minmax(7rem, 0.8fr) minmax(5rem, 0.6fr) 1.25rem;
   }
 }
+
+/* ADE-82: a narrow pane keeps all eight tabs in view (they were clipped at
+   1440 with the rail and the project list beside), and a row that still
+   scrolls shows it: a fade on the side that has more. */
+@container (max-width: 62rem) {
+  .pane .project-tabs > .project-tab {
+    gap: var(--space-1);
+    padding-inline: var(--space-3);
+  }
+}
+
+.project-tabs {
+  background:
+    linear-gradient(to right, var(--canvas) 40%, transparent) left / 2rem 100%
+      no-repeat local,
+    linear-gradient(to left, var(--canvas) 40%, transparent) right / 2rem 100%
+      no-repeat local,
+    linear-gradient(
+        to right,
+        color-mix(in srgb, var(--text) 18%, transparent),
+        transparent
+      )
+      left / 1.25rem 100% no-repeat scroll,
+    linear-gradient(
+        to left,
+        color-mix(in srgb, var(--text) 18%, transparent),
+        transparent
+      )
+      right / 1.25rem 100% no-repeat scroll;
+}
+
+/* The client's mark keeps its gap where the roster's name is inline. */
+@container (min-width: 52rem) {
+  .roster-table .agent-row-model .client-mark {
+    margin-inline-end: var(--space-1);
+  }
+}

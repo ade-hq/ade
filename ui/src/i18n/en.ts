@@ -209,7 +209,11 @@ export const en = {
     } as Partial<Record<string, string>>,
     unusableFix: {
       install: "How to install the client",
-      home: "Change the account's folder",
+      missing: (path: string) => `There is no folder at ${path}`,
+      moved:
+        "If you moved the folder, add it at its new place and remove this entry.",
+      addHome: "Add a folder",
+      removeEntry: "Remove this entry",
     },
     errors: {
       core_unreachable: "The adehq core could not start or is not responding",
@@ -1679,6 +1683,7 @@ export const en = {
       allLimits: "All limits",
       empty: "No preferred accounts.",
       loading: "Loading project accounts…",
+      updating: "Updating the settings; they cannot be changed yet.",
       retry: "Try again",
       choose: "Choose an account",
       add: "Add account",

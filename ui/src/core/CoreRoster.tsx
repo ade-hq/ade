@@ -1,7 +1,7 @@
 // «Агенты» on the real source: the project's live roles from the core, the
 // same terminals the role tabs in «Терминалы» read. The table is the roster's
 // (ADE-73); what a team adds (new members, shares, task links) waits for S3.
-import { For, Show, createUniqueId } from "solid-js";
+import { For, Show, createMemo, createUniqueId } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -54,15 +54,25 @@ function RoleRow(props: {
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
   const agent = () => props.terminal.agent!;
-  const account = () => {
-    const id = props.terminal.accounts?.find(
+  const bound = () =>
+    props.terminal.accounts?.find(
       (binding) => binding.client === agent().client,
     )?.account_id;
-    return props.controls
+  // The label the registry gives now. On a disconnect the accounts go away
+  // for a moment while the terminal keeps its binding: the row then keeps the
+  // last label it showed for that binding, and says the label is unknown
+  // (never «нет аккаунта») when it has none to keep.
+  let last: { id: string; label: string } | undefined;
+  const account = createMemo(() => {
+    const id = bound();
+    if (!id) return undefined;
+    const label = props.controls
       .accounts()
       ?.list()
       .find((item) => item.id === id)?.label;
-  };
+    if (label) last = { id, label };
+    return label ?? (last?.id === id ? last.label : role.unknown);
+  });
   return (
     <button
       type="button"
@@ -94,7 +104,7 @@ function RoleRow(props: {
         </span>
         <span
           class="agent-row-account"
-          data-missing={account() ? undefined : ""}
+          data-missing={bound() ? undefined : ""}
           translate="no"
         >
           {account() ?? text.noAccount}
