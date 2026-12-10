@@ -93,6 +93,13 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
         animations: "disabled",
       });
     }
+    // Back to the top of the page, where the agent's panel starts: scrolled
+    // down, the panel's top sits under the app bar. The terminal keeps the
+    // frame it drew.
+    await area.evaluate((element) => {
+      for (let node = element.parentElement; node; node = node.parentElement)
+        node.scrollTop = 0;
+    });
     await area.screenshot({
       path: info.outputPath(`${name}-${width}.png`),
       animations: "disabled",
