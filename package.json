@@ -22,7 +22,7 @@
     "check:targets": "bash scripts/check-targets.sh",
     "check": "bun run check:source && bun run check:targets",
     "test:ui": "vitest run --config ui/vite.config.ts",
-    "test:rust": "cargo test --locked --workspace --features ade-core/sandbox",
+    "test:rust": "cargo test --locked --workspace --features ade-core/sandbox --no-fail-fast",
     "test:rust:loopback": "cargo test --locked -p ade-core --features test-loopback,sandbox",
     "test:rust:desktop-e2e": "cargo test --locked -p ade-desktop --features e2e",
     "test": "bun run test:ui && bun run build && bun run test:rust && bun run test:rust:loopback && bun run test:rust:desktop-e2e",
