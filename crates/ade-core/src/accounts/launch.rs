@@ -191,6 +191,9 @@ impl Service {
                 result => result?,
             };
             apply_environment(env, &row);
+            if row.account.kind == AccountKind::ApiKey {
+                env.remove(OsStr::new("ANTHROPIC_API_KEY"));
+            }
             applied.push(binding);
         }
         Ok(applied)
