@@ -81,6 +81,8 @@ function streamEvent(name: string, data: Record<string, unknown>): boolean {
       );
     case "stream.resized":
       return integer(data.seq) && size(data);
+    case "stream.size_owner":
+      return typeof data.owner === "boolean";
     case "stream.generation":
       return integer(data.seq) && integer(data.generation, 1);
     case "stream.resync":

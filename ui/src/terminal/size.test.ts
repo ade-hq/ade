@@ -15,8 +15,9 @@ it("keeps the base font when the columns fit", () => {
 
 it("shrinks the font so the PTY's columns fit a phone, down to a minimum", () => {
   const phone = { available: 358, cell: 7.8, base: 13 };
-  expect(fontForColumns({ ...phone, cols: 80 })).toBe(7);
+  expect(fontForColumns({ ...phone, cols: 50 })).toBe(11);
   expect(fontForColumns({ ...phone, cols: 60 })).toBe(9);
+  expect(fontForColumns({ ...phone, cols: 80 })).toBe(MIN_FONT_SIZE);
   expect(fontForColumns({ ...phone, cols: 140 })).toBe(MIN_FONT_SIZE);
 });
 
