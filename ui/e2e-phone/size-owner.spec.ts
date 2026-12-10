@@ -132,9 +132,10 @@ async function idle(request: APIRequestContext, seats: Seat[]) {
 }
 
 async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
-  // xterm draws nothing while it is out of view: bring the phone's terminal
-  // into view first, then wait for two frames.
+  // xterm draws nothing while it is out of view: bring both terminals into
+  // view first, then wait for two frames.
   await phone.screen.scrollIntoViewIfNeeded();
+  await desktop.screen.scrollIntoViewIfNeeded();
   for (const seat of [desktop, phone]) {
     await seat.page.evaluate(() => document.fonts.ready);
     await seat.page.evaluate(
@@ -295,6 +296,7 @@ test("the desktop's size is back within 5 s of the phone leaving the page", asyn
     await expect
       .poll(async () => (await marks(request)).at(-1), { timeout: 5_000 })
       .toEqual(wide);
+    await desktop.screen.scrollIntoViewIfNeeded();
     await desktop.page.screenshot({
       path: info.outputPath("phone-closed-1440.png"),
       animations: "disabled",
