@@ -1,7 +1,8 @@
 //! Subscription ceilings and project shares enforced on role tabs
-//! (accounts.md 4.4): refused starts, stops at the end of a turn, the owner's
-//! notification, window resets, unknown readings and raised limits, on Claude
-//! Code roles and on Codex roles with a fake app-server.
+//! (accounts.md 4.4): refused starts, stops at the end of a turn once the tab
+//! is quiet, the periodic check, the owner's notification, window resets,
+//! unknown readings and raised limits, on Claude Code roles and on Codex roles
+//! with a fake app-server.
 
 use std::{
     sync::{
@@ -74,10 +75,26 @@ impl Gates {
 }
 
 fn gated() -> (Fixture, Arc<Gates>) {
+    gated_every(None)
+}
+
+/// A gated fixture whose core reads limits at most every `interval_ms`, the
+/// period of its gate checks too; `None` keeps the default minute.
+fn gated_every(interval_ms: Option<i64>) -> (Fixture, Arc<Gates>) {
     let gates = Arc::new(Gates::default());
     let sink = gates.clone();
     let fixture = Fixture::with_config(FakeContainment::Cgroup, None, move |config| {
         config.trace_sinks.push(sink);
+        if let Some(interval) = interval_ms {
+            // The fake platform keeps the core's configuration under ade/config.
+            let dir = config.root.join("ade/config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("config.toml"),
+                format!("reading_min_interval_ms = {interval}\n"),
+            )
+            .unwrap();
+        }
     });
     (fixture, gates)
 }
@@ -578,10 +595,11 @@ impl Typist {
     }
 }
 
-/// What the fake Codex app-server answers: the signed-in identity and the used
-/// percent of its five-hour window, and how many limit reads it served.
+/// What the fake Codex app-server answers: the signed-in identity, `None`
+/// when the home is signed out, and the used percent of its five-hour window,
+/// and how many limit reads it served.
 struct CodexServer {
-    identity: Mutex<String>,
+    identity: Mutex<Option<String>>,
     used: Mutex<u32>,
     reads: AtomicUsize,
 }
@@ -606,7 +624,9 @@ impl CodexServer {
         let result = match request["method"].as_str() {
             Some("account/read") => json!({
                 "requiresOpenaiAuth":true,
-                "account":{"type":"chatgpt","email":*self.identity.lock().unwrap(),"planType":"plus"},
+                "account":self.identity.lock().unwrap().as_ref().map(|email| json!({
+                    "type":"chatgpt","email":email,"planType":"plus",
+                })),
             }),
             Some("account/rateLimits/read") => {
                 self.reads.fetch_add(1, Ordering::SeqCst);
@@ -636,11 +656,18 @@ fn app_server_line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
 
 /// A Codex subscription served by the fake app-server, `used` percent spent.
 fn codex_account(used: u32) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value) {
-    let (mut fixture, gates) = gated();
+    codex_account_every(used, None)
+}
+
+fn codex_account_every(
+    used: u32,
+    interval_ms: Option<i64>,
+) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value) {
+    let (mut fixture, gates) = gated_every(interval_ms);
     let home = fixture.account_home.with_file_name("codex-gates");
     fs::create_dir(&home).unwrap();
     let server = Arc::new(CodexServer {
-        identity: Mutex::new("fixture-one".into()),
+        identity: Mutex::new(Some("fixture-one".into())),
         used: Mutex::new(used),
         reads: AtomicUsize::new(0),
     });
@@ -670,7 +697,14 @@ fn codex_account(used: u32) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value) {
 
 /// A Codex role started with a prompt on a Codex subscription.
 fn codex_role(used: u32) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value, Value) {
-    let (mut fixture, gates, server, account) = codex_account(used);
+    codex_role_every(used, None)
+}
+
+fn codex_role_every(
+    used: u32,
+    interval_ms: Option<i64>,
+) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value, Value) {
+    let (mut fixture, gates, server, account) = codex_account_every(used, interval_ms);
     let mut args = fixture.start_args();
     args["client"] = json!("codex");
     args["account_id"] = account.clone();
@@ -804,7 +838,7 @@ fn another_identity_in_the_codex_home_drops_the_stored_reading() {
     assert_eq!(listed["accounts"][0]["ceiling"]["state"], "at", "{listed}");
 
     // Another identity signs in to the same home: 95% was the first one's.
-    *server.identity.lock().unwrap() = "fixture-two".into();
+    *server.identity.lock().unwrap() = Some("fixture-two".into());
     std::thread::sleep(Duration::from_millis(5));
     let switched = ok(fixture.read("account.check_sign_in", args));
     assert_eq!(switched["account"]["sign_in"]["identity"], "fixture-two");
@@ -828,12 +862,8 @@ fn a_late_codex_completion_never_stops_the_turn_typed_after_it() {
     assert_eq!(pending["reason"], "ceiling_reached");
     assert_eq!(gates.count("account.gate_stop"), 0);
     assert_eq!(fixture.tab_state(&started), "running", "stopped mid-turn");
-    // The second turn's completion counts no new prompt: still ambiguous.
-    fixture.codex_turn_end(&started);
-    gates.wait("account.gate_pending", &terminal, 3);
-    assert_eq!(fixture.tab_state(&started), "running");
-    // One prompt, one completion: the turn ended and the role stops.
-    typist.type_text(&fixture, "Fixture third turn\r");
+    // The second turn's completion closes the prompt the first one left
+    // owed: the role stops once the tab is quiet.
     fixture.codex_turn_end(&started);
     gates.wait("account.gate_stop", &terminal, 1);
     fixture.wait_exited(&started);
@@ -894,4 +924,145 @@ fn a_codex_role_without_recorded_use_carries_the_whole_reading() {
         (&share["state"], &share["percent"]),
         (&json!("at"), &json!(80))
     );
+}
+
+impl Gates {
+    /// Wait until `terminal` has a `pending`th pending check or any stop, and
+    /// tell whether it was stopped.
+    fn pending_or_stop(&self, terminal: &Value, pending: usize) -> bool {
+        let bound = Instant::now() + BOUND;
+        loop {
+            let seen = |stage: &str| {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(name, tag)| *name == stage && tag["terminal_id"] == *terminal)
+                    .count()
+            };
+            if seen("account.gate_stop") > 0 {
+                return true;
+            }
+            if seen("account.gate_pending") >= pending {
+                return false;
+            }
+            assert!(
+                Instant::now() < bound,
+                "no pending #{pending} or stop for {terminal}: {:?}",
+                self.0.lock().unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn a_prompt_queued_with_tab_is_never_stopped_mid_turn() {
+    let (mut fixture, gates, _, account, started) = codex_role(95);
+    let terminal = started["terminal"]["id"].clone();
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_pending", &terminal, 1);
+    // Codex queues the next prompt with Tab while the first turn runs; the
+    // first turn's completion then follows two prompts.
+    let mut typist = Typist::attach(&fixture, &started);
+    typist.type_text(&fixture, "Fixture queued turn\t");
+    fixture.codex_turn_end(&started);
+    assert!(
+        !gates.pending_or_stop(&terminal, 2),
+        "stopped while the queued turn runs"
+    );
+    // Past the quiet period, a check still holds the queued turn.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(gates.count("account.gate_stop"), 0, "stopped mid-turn");
+    assert_eq!(fixture.tab_state(&started), "running", "stopped mid-turn");
+    fixture.ceiling(&account, json!(91));
+    gates.wait("account.gate_pending", &terminal, 3);
+    assert_eq!(fixture.tab_state(&started), "running");
+    // The queued turn's completion closes both prompts on a quiet tab.
+    fixture.codex_turn_end(&started);
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    fixture.wait_exited(&started);
+}
+
+#[test]
+fn a_role_left_idle_past_its_ceiling_stops_at_the_next_periodic_check() {
+    let (mut fixture, gates, server, account, started) = codex_role_every(89, Some(1_500));
+    let terminal = started["terminal"]["id"].clone();
+    fixture.ceiling(&account, json!(90));
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_clear", &terminal, 1);
+    // The vendor moves past the ceiling and nothing else happens in the tab:
+    // no input, no output, no report.
+    *server.used.lock().unwrap() = 91;
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    assert_eq!(server.reads(), 2, "one read per reading interval");
+    fixture.wait_exited(&started);
+}
+
+#[test]
+fn signing_out_and_in_again_drops_the_stored_reading() {
+    let (mut fixture, _, server, account) = codex_account(95);
+    let args = json!({"account_id":account});
+    let checked = ok(fixture.read("account.check_sign_in", args.clone()));
+    assert_eq!(checked["account"]["sign_in"]["identity"], "fixture-one");
+    fixture.ceiling(&account, json!(90));
+    let read = ok(fixture.read("account.read_limits", args.clone()));
+    assert_eq!(read["reading"]["windows"][0]["used_percent"], 95);
+
+    // The home signs out: 95% was the signed-out identity's.
+    *server.identity.lock().unwrap() = None;
+    std::thread::sleep(Duration::from_millis(5));
+    let signed_out = ok(fixture.read("account.check_sign_in", args.clone()));
+    assert_eq!(signed_out["account"]["sign_in"]["state"], "signed_out");
+    assert!(signed_out["account"]["limits"].is_null(), "{signed_out}");
+    assert_eq!(signed_out["account"]["ceiling"]["state"], "unknown");
+
+    // Another identity signs in to the home and gets a reading of its own.
+    *server.identity.lock().unwrap() = Some("fixture-two".into());
+    *server.used.lock().unwrap() = 40;
+    std::thread::sleep(Duration::from_millis(5));
+    let signed_in = ok(fixture.read("account.check_sign_in", args.clone()));
+    assert_eq!(signed_in["account"]["sign_in"]["identity"], "fixture-two");
+    assert!(signed_in["account"]["limits"].is_null(), "{signed_in}");
+    let read = ok(fixture.read("account.read_limits", args));
+    assert_eq!(read["reading"]["windows"][0]["used_percent"], 40);
+    let listed = ok(fixture.read("account.list", json!({})));
+    assert_eq!(
+        listed["accounts"][0]["ceiling"]["state"], "under",
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_turn_that_ends_right_after_its_input_stops_only_once_the_tab_is_quiet() {
+    let (mut fixture, gates, _, account, started) = codex_role(95);
+    let terminal = started["terminal"]["id"].clone();
+    // The launch prompt's turn ends before any gate applies.
+    fixture.codex_turn_end(&started);
+    let mut typist = Typist::attach(&fixture, &started);
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    let typed = Instant::now();
+    typist.type_text(&fixture, "Fixture next turn\r");
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_pending", &terminal, 1);
+    // The typed turn ends at once: input reached the tab inside the quiet
+    // period, so the check holds the stop.
+    fixture.codex_turn_end(&started);
+    assert!(
+        !gates.pending_or_stop(&terminal, 2),
+        "stopped inside the quiet period"
+    );
+    assert_eq!(fixture.tab_state(&started), "running");
+    // No further event: the clock checks again once the tab is quiet.
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    assert!(
+        typed.elapsed() >= Duration::from_secs(2),
+        "stopped {:?} after the input",
+        typed.elapsed()
+    );
+    fixture.wait_exited(&started);
 }
