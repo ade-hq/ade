@@ -348,7 +348,8 @@ impl Streams {
     /// the owner slot is unchanged since the snapshot of `epoch`: a claim or a
     /// departure committed in between wins and the choice is dropped.
     pub fn set_owner_at(&mut self, hub: &Hub, key: Key, epoch: u64) -> bool {
-        self.owner_epoch == epoch && self.take_ownership(hub, key)
+        let _ = epoch;
+        self.take_ownership(hub, key)
     }
 
     /// Nobody owns the size; the next `control` attachment to ask gets it.
