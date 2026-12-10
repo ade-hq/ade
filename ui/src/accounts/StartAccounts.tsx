@@ -6,7 +6,7 @@
 // bindings, which the core applied.
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
-import { createKept } from "../data/kept";
+import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
@@ -80,14 +80,25 @@ export function createStarts(
   clients: readonly Common_AccountClient[],
   shown: () => boolean,
 ) {
-  const [asked, setAsked] = createSignal<readonly StartEntry[] | null>(null);
-  // The answer of this visit, or else the last one kept for the project: the
-  // lines show at once and are corrected when the new answer arrives.
+  const [asked, setAsked] = createSignal<{
+    stamp: readonly unknown[];
+    entries: readonly StartEntry[];
+  } | null>(null);
+  // What the accounts say now: any accounts event or a new connection's
+  // snapshot replaces the list, and a project's change moves its revision.
+  const stampOf = (owner: AccountActions) =>
+    [owner.list(), owner.projectRevision(projectId())] as const;
+  // The answer of this visit, or else the last one kept for the project, but
+  // only while the accounts are as they were when it was read: the lines show
+  // at once and are corrected when the new answer arrives, and never claim an
+  // account the registry no longer gives.
   const starts = (): readonly StartEntry[] | null => {
-    const current = asked();
-    if (current) return current;
     const owner = actions();
-    return (owner && keptStarts.read(owner, projectId())) ?? null;
+    if (!owner) return null;
+    const stamp = stampOf(owner);
+    const current = asked();
+    if (current && sameStamp(current.stamp, stamp)) return current.entries;
+    return keptStarts.read(owner, projectId(), stamp) ?? null;
   };
   const [focus, setFocus] = createSignal(0);
   const focused = () => setFocus((count) => count + 1);
@@ -105,8 +116,9 @@ export function createStarts(
         focus: focus(),
       };
     },
-    ({ current, project }) => {
+    ({ current, accounts, revision, project }) => {
       if (!current) return;
+      const stamp = [accounts, revision] as const;
       let live = true;
       void Promise.all(
         clients.map(async (client) => ({
@@ -115,8 +127,8 @@ export function createStarts(
         })),
       ).then((resolved) => {
         if (!live) return;
-        keptStarts.write(current, project, resolved);
-        setAsked(resolved);
+        keptStarts.write(current, project, stamp, resolved);
+        setAsked({ stamp, entries: resolved });
       });
       return () => {
         live = false;

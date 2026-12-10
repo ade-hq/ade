@@ -73,13 +73,22 @@ export function ProjectAccounts(props: {
 }) {
   const heading = createUniqueId();
   const action = createAction(props.core);
-  const known = keptProject.read(props.actions, props.projectId);
+  // The last reading is shown at once, for reading only (`verified`), and
+  // only while the accounts are as they were when it was read.
+  const known = keptProject.read(props.actions, props.projectId, [
+    props.actions.list(),
+    props.actions.projectRevision(props.projectId),
+  ]);
   const [saved, setSaved] = createSignal<
     Common_AccountProjectSettings | undefined
   >(known?.settings);
   const [shares, setShares] = createSignal<Common_AccountProjectShare[]>(
     known?.shares ?? [],
   );
+  // True once the core has answered `account.project.get` since the last
+  // change in the accounts; until then Edit and Save are off, so a policy
+  // is never saved from a kept copy of an older one.
+  const [verified, setVerified] = createSignal(false);
   const [loadError, setLoadError] = createSignal<unknown>();
   const [retry, setRetry] = createSignal(0);
   const [draft, setDraft] = createSignal<{
@@ -100,15 +109,17 @@ export function ProjectAccounts(props: {
         props.actions.list(),
         retry(),
       ] as const,
-    ([actions, id]) => {
+    ([actions, id, revision, list]) => {
       let current = true;
       setLoadError(undefined);
+      setVerified(false);
       void actions.getProject(id).then(
         (result) => {
           if (!current) return;
           setSaved(result.settings);
           setShares(result.shares ?? []);
-          keptProject.write(actions, id, {
+          setVerified(true);
+          keptProject.write(actions, id, [list, revision], {
             settings: result.settings,
             shares: result.shares ?? [],
           });
@@ -195,6 +206,7 @@ export function ProjectAccounts(props: {
     return (
       current &&
       !stale() &&
+      verified() &&
       !loadError() &&
       !action.running() &&
       current.entries.every(({ cap }) => cap === null || capIsValid(cap))
@@ -350,11 +362,16 @@ export function ProjectAccounts(props: {
                 <button
                   class="ov-button quiet"
                   type="button"
-                  disabled={Boolean(loadError())}
+                  disabled={Boolean(loadError()) || !verified()}
                   onClick={() => edit(settings())}
                 >
                   {accountsText.edit}
                 </button>
+                <Show when={!verified() && !loadError()}>
+                  <p class="muted" role="status">
+                    {text.updating}
+                  </p>
+                </Show>
               </>
             }
           >
