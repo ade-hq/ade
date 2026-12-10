@@ -138,6 +138,9 @@ async function idle(request: APIRequestContext, seats: Seat[]) {
 }
 
 async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
+  // xterm draws nothing while it is out of view: bring the phone's terminal
+  // into view first, then wait for two frames.
+  await phone.screen.scrollIntoViewIfNeeded();
   for (const seat of [desktop, phone]) {
     await seat.page.evaluate(() => document.fonts.ready);
     await seat.page.evaluate(
@@ -151,7 +154,6 @@ async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
     path: info.outputPath(`${name}-1440.png`),
     animations: "disabled",
   });
-  await phone.screen.scrollIntoViewIfNeeded();
   await phone.page.screenshot({
     path: info.outputPath(`${name}-390.png`),
     animations: "disabled",
