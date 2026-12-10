@@ -83,7 +83,7 @@ When checks run: on registration, on `account.check_sign_in`, after a sign-in ta
 
 ### 1.6 Default account
 
-- Each client has zero or one default account (`is_default`). The first account registered or created for a client becomes its default; later ones do not unless `make_default` is set or the owner runs `account.set_default`.
+- Each client has zero or one default account (`is_default`). Registering, restoring or creating an account becomes the default when that client has no live accounts. With live accounts, changing the default requires `make_default` or `account.set_default`.
 - Setting a new default clears the old one in the same transaction (`previous_default_id` in the result).
 - Removing the default leaves the client without one; ADE does not pick another by itself. The accounts screen shows the client without a default, and a launch that reaches the last rule of 3.1 fails with `no_account`.
 - The default is what ADE uses when nothing more specific names an account (3.1) and what ADE's shell tabs export (3.3). To make a `claude` typed in any terminal agree with ADE, the owner registers the plain home (`~/.claude`) and makes it the default; ADE never edits the owner's shell profile to export a variable.
@@ -119,7 +119,7 @@ The add-account text for Claude Code says, in plain words, before the tab opens:
 - Do not choose the Console account. Its recommended keyless option stores an Anthropic profile outside this account's folder, so separate ADE accounts cannot keep two of them apart. It also "signs you out of any claude.ai login stored on the machine", which can sign another account out ([authentication, sign in without an API key](https://code.claude.com/docs/en/authentication#sign-in-without-an-api-key)).
 - A Console account the owner sets up outside ADE, by their own choice, can be registered as `api_key` afterwards.
 
-When the tab's process exits, the core runs the check of 1.5 and publishes `account.updated`. If the Claude check then reports an `authMethod` other than `claude.ai`, the account is shown with that method and stays metered (1.4, 5.3).
+When the tab's process exits, the core runs the check of 1.5 and publishes `account.updated`. Open a new tab through `account.sign_in` to repeat the sign-in. If the Claude check then reports an `authMethod` other than `claude.ai`, the account is shown with that method and stays metered (1.4, 5.3).
 
 ## 2. Detection and homes
 
@@ -188,6 +188,8 @@ For a client, a launch uses the first rule that names an account:
 3. project: the first account of this client in the project's allowed list (3.4);
 4. client default (1.6).
 
+Before applying this order, the core validates any supplied project and role. An unknown or removed role gives `not_found` with `details.kind: "role"`. A live role from another project gives `invalid_argument` with `details.pointer: "/args/role_id"` and `details.reason: "project_mismatch"` when both IDs are supplied.
+
 If no rule names one: `no_account` (`details.client`). The rule that names an account decides, and resolution never falls through to a later rule when that account cannot be used: a home that is missing, a sign-in that is `signed_out` or `expired`, or a client that is not installed gives `account_unusable` with `details.reason` and `details.account_id`, so the owner sees why instead of silently getting another account. Limits are not part of resolution; a session that hits its limit can be moved (section 5). `account.resolve` returns the `AccountBinding` (`client`, `account_id`, `resolved_by`) a launch would use, so the UI shows the account before the start.
 
 ### 3.2 The environment per client
@@ -207,7 +209,7 @@ Claude Code reads `CLAUDE_CONFIG_DIR` only from the environment for this purpose
 
 ### 3.3 ADE's shell tabs
 
-A shell tab is not tied to one client, so it carries one binding per client that has an account: for each client, the account resolved by 3.1 with the tab's project (no role), or the owner's explicit choice when opening the tab. The tab's environment gets the variables of 3.2 for each binding, so `claude`, `codex` or `qwen` typed in the tab use the account shown. `Terminal.accounts` (optional, `AccountBinding[]`) carries the bindings; the tab header shows each client's account label. The bindings are fixed for the generation: changing a tab's account respawns it (`terminal.respawn` with the new bindings, a request field the S10 core card adds), because a running shell's environment cannot be changed from outside. A tab opened without the accounts feature, or before any account exists, has no `accounts` and exports nothing.
+A shell tab carries one binding per client that has an account. For each client, `terminal.create` uses the explicit choice in its optional `accounts` array or resolves the account by 3.1 with the tab's project and no role. The tab's environment gets the variables of 3.2 for each binding, so `claude`, `codex` or `qwen` typed in the tab use the account shown. `Terminal.accounts` (optional, `AccountBinding[]`) carries the bindings and the tab header shows each client's account label. The bindings are fixed for the generation. A negotiated `terminal.respawn` keeps the previous bindings when its `accounts` field is omitted, or replaces them with the supplied array. Caller-supplied entries resolve as `explicit`, with one entry at most per client. A tab opened without the accounts feature, or before any account exists, has no `accounts` and exports nothing.
 
 ### 3.4 Role and project settings
 
@@ -351,7 +353,9 @@ A move needs the session's history to be findable from the target home. Until a 
 
 ### 6.1 Feature and where things live
 
-The accounts operations, events and error codes form the protocol-1 feature `accounts` (core-ipc 2.7): a core sends them only on a connection whose `hello.features` named `accounts`. Following the lead's schema rule for this card, the value types, event data and operation `*_args` and `*_result` definitions are in `common.schema.json`, in one block at the end of `$defs`, every name starting with `Account` or `account_`. The request and response wrappers, the conformance examples and the Rust types come with the S10 core card (S10-a), in a new family file `accounts.schema.json` with `accounts.valid.json` and `accounts.invalid.json`; that card names `crates/ade-core/tests/conformance.rs` and `crates/ade-core/src/wire/requests.rs` as files it changes. The one change to an existing definition is the optional `Terminal.accounts` (3.3), which a core without the feature never sends.
+A paired phone that negotiates `accounts` gets all implemented account operations in `welcome.grants`, including writes. Role principals cannot negotiate `accounts` and receive none of its grants.
+
+The accounts operations, events and error codes form the protocol-1 feature `accounts` (core-ipc 2.7): a core sends them only on a connection whose `hello.features` named `accounts`. Following the lead's schema rule for this card, the value types, event data and operation `*_args` and `*_result` definitions are in `common.schema.json`, in one block at the end of `$defs`, every name starting with `Account` or `account_`. The request and response wrappers, the conformance examples and the Rust types come with the S10 core card (S10-a), in a new family file `accounts.schema.json` with `accounts.valid.json` and `accounts.invalid.json`; that card names `crates/ade-core/tests/conformance.rs` and `crates/ade-core/src/wire/requests.rs` as files it changes. The optional `Terminal.accounts` and the `terminal.create` and `terminal.respawn` binding fields follow 3.3.
 
 ### 6.2 Operations
 

@@ -1,0 +1,258 @@
+//! Claude's auth status is interpreted in memory. Only the typed sign-in state is persisted.
+
+use std::path::{Path, PathBuf};
+
+use ade_platform::{Environment, LaunchSpec};
+use chrono::DateTime;
+use serde::Deserialize;
+
+use super::{Result, detection, get, home_state, invalid, store_error, unusable, vendor_output};
+use crate::{
+    ipc::{error, internal},
+    store::{AccountRecord, Change, Store},
+    supervisor::{Service, now, timestamp},
+    wire::{
+        accounts::{
+            Account, AccountClient, AccountKind, AccountResult, AccountSignIn, HomeState,
+            SignInSource, SignInState,
+        },
+        common::{ErrorCode, Principal},
+    },
+};
+
+pub(crate) const LOGIN_ARGS: [&str; 2] = ["auth", "login"];
+const STATUS_BYTES: u64 = 64 * 1024;
+const FRESH_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    config_directory: Option<String>,
+    auth_method: Method,
+    login_expires_at: Option<Expiry>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Expiry {
+    Rfc3339(String),
+    UnixMillis(i64),
+}
+
+impl Expiry {
+    fn millis(&self) -> Option<i64> {
+        match self {
+            Self::Rfc3339(value) => {
+                Some(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis())
+            }
+            Self::UnixMillis(value) => DateTime::from_timestamp_millis(*value).map(|_| *value),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "claude.ai")]
+    Subscription,
+    #[serde(rename = "oauth_token")]
+    OAuthToken,
+    #[serde(rename = "api_key")]
+    ApiKey,
+    #[serde(rename = "api_key_helper")]
+    ApiKeyHelper,
+    #[serde(rename = "third_party")]
+    ThirdParty,
+}
+
+impl Method {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Subscription => "claude.ai",
+            Self::OAuthToken => "oauth_token",
+            Self::ApiKey => "api_key",
+            Self::ApiKeyHelper => "api_key_helper",
+            Self::ThirdParty => "third_party",
+        }
+    }
+}
+
+impl Service {
+    pub(super) fn account_registered(&self, account: Account) {
+        if account.client == AccountClient::ClaudeCode {
+            self.refresh_sign_in(&account.id);
+        }
+    }
+
+    pub(crate) fn refresh_sign_in(&self, id: &str) {
+        if let Err(cause) = self.check_sign_in(id, None)
+            && cause.code != ErrorCode::NotFound
+        {
+            self.trace("account.sign_in_check_failed");
+        }
+    }
+
+    pub(crate) fn check_sign_in(
+        &self,
+        id: &str,
+        principal: Option<&Principal>,
+    ) -> Result<AccountResult> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let row = get(&store.lock().expect("store poisoned"), id)?;
+        if row.account.client != AccountClient::ClaudeCode {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "Sign-in checks are unavailable for this client",
+                false,
+                serde_json::json!({"what": "account.check_sign_in"}),
+            ));
+        }
+        self.probe_sign_in(row, principal)
+    }
+
+    pub(super) fn refresh_before_launch(&self, row: AccountRecord) -> Result<()> {
+        if row.account.client != AccountClient::ClaudeCode
+            || row
+                .account
+                .sign_in
+                .checked_at
+                .as_deref()
+                .is_some_and(|value| {
+                    DateTime::parse_from_rfc3339(value)
+                        .is_ok_and(|at| now().saturating_sub(at.timestamp_millis()) < FRESH_MS)
+                })
+        {
+            return Ok(());
+        }
+        self.probe_sign_in(row, None).map(|_| ())
+    }
+
+    fn probe_sign_in(
+        &self,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+    ) -> Result<AccountResult> {
+        let at = now();
+        let sign_in = self
+            .claude_status(&snapshot, at)
+            .unwrap_or_else(|| AccountSignIn {
+                checked_at: Some(timestamp(at)),
+                ..AccountSignIn::default()
+            });
+        let store = self.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        let _pass = principal
+            .map(|principal| self.lan.fence.pass(principal))
+            .transpose()
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        let mut row = get(&store, &snapshot.account.id)?;
+        // A check can overlap account edits, removal/restoration, or a newer check.
+        if row.updated_at != snapshot.updated_at
+            || row.account.sign_in != snapshot.account.sign_in
+            || row.account.kind != snapshot.account.kind
+            || row.file_id != snapshot.file_id
+        {
+            return Ok(AccountResult {
+                account: self.account_view(row),
+            });
+        }
+        row.account.sign_in = sign_in;
+        row.touch(now());
+        store
+            .change_accounts(&[Change::PutAccount(&row)])
+            .map_err(store_error)?;
+        Ok(AccountResult {
+            account: self.publish_account(row, false),
+        })
+    }
+
+    fn claude_status(&self, row: &AccountRecord, at: i64) -> Option<AccountSignIn> {
+        let home = row.canonical.as_path();
+        if home_state(home) != HomeState::Ok {
+            return None;
+        }
+        let mut env = self.platform.shells.base_environment(false).ok()?.env;
+        let program = detection::program(&self.platform, AccountClient::ClaudeCode, &env)?;
+        super::launch::apply_environment(&mut env, row);
+        let (code, bytes) = vendor_output(
+            &self.platform,
+            &LaunchSpec {
+                program,
+                args: vec!["auth".into(), "status".into()],
+                cwd: home.to_owned(),
+                env,
+                tag: format!("account.check_sign_in:{}", uuid::Uuid::now_v7()),
+                sandbox: None,
+            },
+            self.accounts.vendor_timeout,
+            STATUS_BYTES,
+        )?;
+        let status: Status = serde_json::from_slice(&bytes).ok()?;
+        let reported = self
+            .platform
+            .paths
+            .canonicalize(Path::new(&status.config_directory?))
+            .ok();
+        if reported.as_ref() != Some(&row.canonical) {
+            self.trace("account.claude_config_directory_mismatch");
+            return None;
+        }
+        let expiry = match status.login_expires_at {
+            Some(expiry) => Some(expiry.millis()?),
+            None => None,
+        };
+        let state = match code {
+            0 if expiry.is_some_and(|expires| expires <= at) => SignInState::Expired,
+            0 => SignInState::SignedIn,
+            1 => SignInState::SignedOut,
+            _ => return None,
+        };
+        Some(AccountSignIn {
+            state,
+            source: SignInSource::VendorStatus,
+            method: Some(status.auth_method.name().into()),
+            expires_at: expiry.map(timestamp),
+            checked_at: Some(timestamp(at)),
+            ..AccountSignIn::default()
+        })
+    }
+
+    pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
+        let row = get(store, id)?;
+        if row.account.kind != AccountKind::Subscription
+            || matches!(
+                row.account.sign_in.method.as_deref(),
+                Some("api_key" | "api_key_helper" | "third_party")
+            )
+        {
+            return Err(invalid("/args/account_id", "owner_setup"));
+        }
+        if row.account.client != AccountClient::ClaudeCode {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "Sign-in tabs are unavailable for this client",
+                false,
+                serde_json::json!({"what": "account.sign_in"}),
+            ));
+        }
+        if home_state(row.canonical.as_path()) != HomeState::Ok {
+            return Err(unusable(id, "home_missing"));
+        }
+        Ok(row)
+    }
+
+    pub(crate) fn claude_login_program(&self, id: &str, env: &Environment) -> Result<PathBuf> {
+        detection::program(&self.platform, AccountClient::ClaudeCode, env)
+            .ok_or_else(|| unusable(id, "client_not_installed"))
+    }
+}
+
+pub(crate) fn is_claude_login(shell: &crate::wire::terminals::Shell) -> bool {
+    Path::new(&shell.program)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("claude"))
+        && shell.args == LOGIN_ARGS
+}

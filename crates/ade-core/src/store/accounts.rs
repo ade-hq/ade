@@ -10,7 +10,8 @@ use super::{
 use crate::{
     supervisor::timestamp,
     wire::accounts::{
-        Account, AccountClient, AccountHome, AccountProjectEntry, AccountProjectSettings, HomeState,
+        Account, AccountBinding, AccountClient, AccountHome, AccountProjectEntry,
+        AccountProjectSettings, HomeState,
     },
 };
 
@@ -92,6 +93,34 @@ impl Store {
         )
     }
 
+    pub(crate) fn live_role_project(&self, role: &str) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT project_id FROM roles WHERE id = ?1 AND removed_at IS NULL",
+            [role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn terminal_accounts(
+        &self,
+        terminal: &str,
+    ) -> Result<Vec<AccountBinding>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT client, account_id, resolved_by FROM terminal_accounts
+             WHERE terminal_id = ?1 ORDER BY client",
+            [terminal],
+            |row| {
+                Ok(AccountBinding {
+                    client: from_text(row, "client")?,
+                    account_id: row.get("account_id")?,
+                    resolved_by: from_text(row, "resolved_by")?,
+                })
+            },
+        )
+    }
+
     pub(crate) fn preferred_project_account(
         &self,
         project: &str,
@@ -160,6 +189,24 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(super) fn set_terminal_accounts(
+    connection: &Connection,
+    terminal: &str,
+    bindings: &[AccountBinding],
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM terminal_accounts WHERE terminal_id = ?1",
+        [terminal],
+    )?;
+    for binding in bindings {
+        connection.execute(
+            "INSERT INTO terminal_accounts (terminal_id, client, account_id, resolved_by) VALUES (?1, ?2, ?3, ?4)",
+            params![terminal, enum_text(binding.client)?, binding.account_id, enum_text(binding.resolved_by)?],
+        )?;
+    }
+    Ok(())
 }
 
 fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {

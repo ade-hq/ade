@@ -60,6 +60,8 @@ impl Call {
                 | Request::AccountResolve(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
+                | Request::AccountCheckSignIn(_)
+                | Request::AccountSignIn(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
@@ -200,7 +202,12 @@ impl Service {
                 });
                 return;
             }
-            Ok(Execution::Reply(result)) => Ok(Some(result)),
+            Ok(Execution::Reply(mut result)) => {
+                if !call.accounts {
+                    crate::wire::accounts::strip_terminal_bindings(&mut result);
+                }
+                Ok(Some(result))
+            }
             Ok(Execution::Replied) => Ok(None),
             Err(error) => Err(error),
         };
@@ -240,6 +247,17 @@ impl Service {
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
+        if !accounts
+            && (matches!(request, Request::TerminalCreate(call) if call.args.accounts.is_some())
+                || matches!(request, Request::TerminalRespawn(call) if call.args.accounts.is_some()))
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Negotiate accounts before passing terminal bindings",
+                false,
+                json!({"pointer": "/args/accounts"}),
+            ));
+        }
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -419,6 +437,9 @@ impl Service {
             }
             Request::AccountDetect(_) => object(self.detect_accounts()?),
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
+            Request::AccountCheckSignIn(call) => {
+                object(self.check_sign_in(&call.args.account_id, Some(principal))?)
+            }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
@@ -462,6 +483,7 @@ impl Service {
                     principal,
                     request,
                     receipt.as_ref(),
+                    accounts,
                 )?
             }
         };
@@ -532,6 +554,7 @@ fn dispatch_module(
     principal: &Principal,
     request: &Request,
     receipt: Option<&receipts::Receipt>,
+    accounts: bool,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     match request {
         Request::AccountList(call) => service
@@ -561,6 +584,12 @@ fn dispatch_module(
         Request::AccountRemove(call) => {
             service.remove_account(receipt.ok_or_else(internal)?, &call.args.account_id)
         }
+        Request::AccountSignIn(call) => service.pty.sign_in(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args.account_id,
+        ),
         Request::WorktreeList(call) => service.with_git_context(store, |context| {
             git_response(if matches!(principal.kind, PrincipalKind::Phone) {
                 git::read_worktrees(context, call.args.clone())
@@ -600,16 +629,20 @@ fn dispatch_module(
                 git_response(crate::projects::remove(context, request, call.args.clone()))
             })
         }
-        Request::TerminalCreate(call) => {
-            service
-                .pty
-                .create(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
-        Request::TerminalRespawn(call) => {
-            service
-                .pty
-                .respawn(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
+        Request::TerminalCreate(call) => service.pty.create(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            accounts,
+        ),
+        Request::TerminalRespawn(call) => service.pty.respawn(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            accounts,
+        ),
         Request::TerminalClose(call) => {
             service
                 .pty

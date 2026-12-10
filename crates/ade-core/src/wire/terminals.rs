@@ -115,6 +115,8 @@ pub struct EnvEntry {
 pub struct CreateArgs {
     pub cwd: Cwd,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<super::accounts::AccountBinding>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<ShellArgs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<EnvEntry>>,
@@ -236,6 +238,8 @@ pub struct CloseResult {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RespawnArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     pub terminal_id: Uuid7,
     pub expect_generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

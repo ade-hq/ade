@@ -185,6 +185,53 @@
           "$ref": "common.schema.json#/$defs/account_resolve_result"
         }
       }
+    },
+    "check_sign_in_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.check_sign_in"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_check_sign_in_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "check_sign_in_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_check_sign_in_result"
+        }
+      }
+    },
+    "sign_in_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.sign_in"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_sign_in_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "sign_in_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_sign_in_result"
+        }
+      }
     }
   }
 }

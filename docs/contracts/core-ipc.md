@@ -692,7 +692,7 @@ Defaults: size 100 x 30, bounds 2-500 columns and 1-500 rows; `stop_grace_ms` 3,
 
 #### 4.5.3 `terminal.create` (`op_id`)
 
-`{cwd, shell?, env?, size?, title?}` returns `{terminal}`.
+`{cwd, shell?, env?, size?, title?, accounts?}` returns `{terminal}`. The optional `accounts` bindings require the `accounts` feature and follow [accounts.md 3.3](accounts.md#33-ades-shell-tabs).
 
 - `cwd` is `{kind: "worktree", worktree_id}`, `{kind: "project", project_id}` (its main worktree) or `{kind: "path", path}`. It must be an existing directory (`cwd_invalid`); the path rules of 4.1 apply.
 - `shell` absent: `Shells::default_shell()`, program and arguments. `shell.program` given: it must exist (`shell_not_found`), and the arguments are `shell.args` or none. `shell.args` without `shell.program` is refused by the schema.
@@ -770,7 +770,7 @@ Survivors (lead decisions 8 and 16). Each generation stores the platform's `Reco
 
 #### 4.5.11 `terminal.respawn` (`op_id`)
 
-`{terminal_id, expect_generation, env?}` returns `{terminal}`. Only for `exited` or `lost` (`terminal_running`; `conflict` for `closed`). It starts generation n+1 with the same cwd, shell, size and title in the same tab, in the order of 4.5.3 (queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record). Environment values are not stored, so `env` must be sent again if needed. Output positions continue, and a `stream.generation` mark sits at the new generation's first position (5.3). Errors: `not_found`, `terminal_running`, `conflict`, `generation_mismatch`, `cwd_invalid`, `shell_not_found`, `spawn_failed`, `timeout`. Events: `terminal.updated` (new generation, `running`), `operation.updated`.
+`{terminal_id, expect_generation, env?, accounts?}` returns `{terminal}`. Only for `exited` or `lost` (`terminal_running`; `conflict` for `closed`). It starts generation n+1 with the same cwd, shell, size and title in the same tab, in the order of 4.5.3 (queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record). Environment values are not stored, so `env` must be sent again if needed. Connections that negotiate `accounts` can replace the tab's bindings with `accounts`, or omit it to reuse them (accounts.md 3.3). Output positions continue, and a `stream.generation` mark sits at the new generation's first position (5.3). Errors: `not_found`, `terminal_running`, `conflict`, `generation_mismatch`, `cwd_invalid`, `shell_not_found`, `spawn_failed`, `timeout`. Events: `terminal.updated` (new generation, `running`), `operation.updated`.
 
 #### 4.5.12 `stream.ack`
 

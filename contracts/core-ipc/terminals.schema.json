@@ -85,10 +85,16 @@
         "cwd": { "$ref": "#/$defs/Cwd" },
         "shell": { "$ref": "#/$defs/ShellArgs" },
         "env": { "$ref": "#/$defs/Env" },
+        "accounts": { "$ref": "#/$defs/AccountBindings" },
         "size": { "$ref": "common.schema.json#/$defs/SizeArgs" },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 }
       },
       "additionalProperties": false
+    },
+    "AccountBindings": {
+      "type": "array",
+      "maxItems": 4,
+      "items": { "$ref": "common.schema.json#/$defs/AccountBinding" }
     },
     "create_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
@@ -306,7 +312,8 @@
           "properties": {
             "terminal_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "expect_generation": { "type": "integer", "minimum": 1 },
-            "env": { "$ref": "#/$defs/Env" }
+            "env": { "$ref": "#/$defs/Env" },
+            "accounts": { "$ref": "#/$defs/AccountBindings" }
           },
           "additionalProperties": false
         }

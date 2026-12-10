@@ -17,6 +17,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
+    accounts::{LOGIN_ARGS, is_account_variable, is_claude_login},
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
@@ -25,6 +26,7 @@ use crate::{
     supervisor::{Service, now, project_view},
     wire::{
         JsonObject,
+        accounts::{AccountBinding, AccountClient, ResolvedBy, SignInResult},
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -62,7 +64,14 @@ struct Start {
     cwd: Cwd,
     shell: Option<ShellArgs>,
     env: Vec<EnvEntry>,
+    accounts: Accounts,
     target: Target,
+}
+
+enum Accounts {
+    Disabled,
+    Shell(Option<Vec<AccountBinding>>),
+    SignIn(String),
 }
 
 enum Target {
@@ -77,6 +86,7 @@ impl Manager {
         store: &SharedStore,
         receipt: &Receipt,
         args: &CreateArgs,
+        accounts: bool,
     ) -> Result<JsonObject> {
         self.start(
             service,
@@ -86,6 +96,7 @@ impl Manager {
                 cwd: args.cwd.clone(),
                 shell: args.shell.clone(),
                 env: args.env.clone().unwrap_or_default(),
+                accounts: shell_accounts(accounts, args.accounts.as_ref())?,
                 target: Target::New {
                     title: args.title.clone(),
                     size: args.size.unwrap_or(DEFAULT_SIZE),
@@ -100,6 +111,7 @@ impl Manager {
         store: &SharedStore,
         receipt: &Receipt,
         args: &RespawnArgs,
+        accounts: bool,
     ) -> Result<JsonObject> {
         let row = terminal(&store.lock().expect("store poisoned"), &args.terminal_id)?;
         self.start(
@@ -113,9 +125,38 @@ impl Manager {
                     args: Some(row.shell.args),
                 }),
                 env: args.env.clone().unwrap_or_default(),
+                accounts: shell_accounts(accounts, args.accounts.as_ref())?,
                 target: Target::Respawn {
                     id: args.terminal_id.clone(),
                     generation: args.expect_generation,
+                },
+            },
+        )
+    }
+
+    pub(crate) fn sign_in(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        account_id: &str,
+    ) -> Result<JsonObject> {
+        let account =
+            service.sign_in_account(&store.lock().expect("store poisoned"), account_id)?;
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: Cwd::Path {
+                    path: account.canonical.as_str().into(),
+                },
+                shell: None,
+                env: Vec::new(),
+                accounts: Accounts::SignIn(account_id.into()),
+                target: Target::New {
+                    title: Some(format!("Sign in to {}", account.account.label)),
+                    size: DEFAULT_SIZE,
                 },
             },
         )
@@ -129,7 +170,21 @@ impl Manager {
         start: Start,
     ) -> Result<JsonObject> {
         let env_names = validate_env(&start.env)?;
-        let (shell, mut spec) = launch_spec(service, start.shell, &start.env)?;
+        if !matches!(start.accounts, Accounts::Disabled)
+            && env_names.iter().any(|name| is_account_variable(name))
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Choose the account with terminal bindings",
+                false,
+                json!({"pointer": "/args/env", "reason": "account_variable"}),
+            ));
+        }
+        let sign_in = match &start.accounts {
+            Accounts::SignIn(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
         let requested = {
             let store = store.lock().expect("store poisoned");
             resolve_location(service, &store, &start.cwd)?
@@ -156,7 +211,7 @@ impl Manager {
                 ));
             }
             let at = now();
-            let mut row = match start.target {
+            let (mut row, prior_bindings) = match start.target {
                 Target::New { title, size } => {
                     let position = store
                         .terminals(location.project.as_deref(), false)
@@ -166,29 +221,45 @@ impl Manager {
                         .map(|row| row.position)
                         .max()
                         .map_or(0, |position| position + 1);
-                    TerminalRecord {
-                        id: Uuid::now_v7().to_string(),
-                        project_id: None,
-                        worktree_id: None,
-                        cwd: String::new(),
-                        cwd_canonical: location.cwd.clone(),
-                        shell,
-                        env_names: Vec::new(),
-                        title_user: title,
-                        size,
-                        state: State::Starting,
-                        generation: 1,
-                        position,
-                        created_at: at,
-                        updated_at: at,
-                        closed_at: None,
-                    }
+                    (
+                        TerminalRecord {
+                            id: Uuid::now_v7().to_string(),
+                            project_id: None,
+                            worktree_id: None,
+                            cwd: String::new(),
+                            cwd_canonical: location.cwd.clone(),
+                            shell,
+                            env_names: Vec::new(),
+                            title_user: title,
+                            size,
+                            state: State::Starting,
+                            generation: 1,
+                            position,
+                            created_at: at,
+                            updated_at: at,
+                            closed_at: None,
+                        },
+                        None,
+                    )
                 }
                 Target::Respawn { ref id, generation } => {
                     let mut row = terminal(&store, id)?;
                     check_respawn(&row, generation)?;
+                    let previous = store.terminal_accounts(id).map_err(store_failure)?;
+                    if previous
+                        .iter()
+                        .any(|binding| binding.client == AccountClient::ClaudeCode)
+                        && is_claude_login(&row.shell)
+                    {
+                        return Err(error(
+                            ErrorCode::Conflict,
+                            "Open a new sign-in tab from the account",
+                            false,
+                            json!({"state": "sign_in_tab"}),
+                        ));
+                    }
                     row.generation += 1;
-                    row
+                    (row, Some(previous))
                 }
             };
             row.project_id = location.project;
@@ -198,9 +269,27 @@ impl Manager {
             row.env_names = env_names;
             row.state = State::Starting;
             row.updated_at = at;
-            (row, location.task)
+            let bindings = match &start.accounts {
+                Accounts::Disabled => Vec::new(),
+                Accounts::Shell(explicit) => service.shell_bindings(
+                    &store,
+                    row.project_id.as_deref(),
+                    explicit.as_deref(),
+                    prior_bindings,
+                )?,
+                Accounts::SignIn(id) => vec![AccountBinding {
+                    client: AccountClient::ClaudeCode,
+                    account_id: id.clone(),
+                    resolved_by: ResolvedBy::Explicit,
+                }],
+            };
+            (row, location.task, bindings)
         };
-        let (mut row, task) = row;
+        let (mut row, task, bindings) = row;
+        let signing_in = matches!(start.accounts, Accounts::SignIn(_));
+        if !signing_in {
+            service.refresh_shell_bindings(store, &spec.env, &bindings)?;
+        }
         let size = pty_size(row.size)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -236,11 +325,16 @@ impl Manager {
                 check_respawn(&latest, row.generation - 1)?;
                 row.title_user = latest.title_user;
             }
+            service.apply_bindings(&store, &mut spec.env, &bindings, signing_in)?;
+            for entry in &start.env {
+                spec.env.set(&entry.name, &entry.value);
+            }
             if let Some(result) = receipt.admit(
                 &mut store,
                 &progress,
                 &[
                     Change::PutTerminal(&row),
+                    Change::SetTerminalAccounts(&row.id, &bindings),
                     Change::PutGeneration(&generation),
                 ],
             )? {
@@ -273,15 +367,19 @@ impl Manager {
         if let Some(id) = &row.worktree_id {
             spec.env.set("ADE_WORKTREE_ID", id);
         }
-        let project_name = row.project_id.as_ref().and_then(|id| {
-            store
-                .lock()
-                .expect("store poisoned")
-                .project(id)
-                .ok()
-                .flatten()
-                .map(|project| project.name)
-        });
+        let project_name = row
+            .project_id
+            .as_ref()
+            .filter(|_| !signing_in)
+            .and_then(|id| {
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .project(id)
+                    .ok()
+                    .flatten()
+                    .map(|project| project.name)
+            });
         let agent = project_name.and_then(|project| {
             crate::notifications::Agent::launch(service, &row, project, &mut spec, seq)
         });
@@ -347,6 +445,10 @@ impl Manager {
             resize: Mutex::new(()),
             agent,
             adapter_dirty: false.into(),
+            sign_in_account: match start.accounts {
+                Accounts::SignIn(id) => Some(id),
+                _ => None,
+            },
         });
         row.state = State::Running;
         row.updated_at = now();
@@ -357,7 +459,13 @@ impl Manager {
             let view = self
                 .view(service, &store, row.clone(), &[generation.clone()])
                 .map_err(store_failure)?;
-            let result = object(TerminalResult { terminal: view });
+            let result = if signing_in {
+                object(SignInResult {
+                    terminal_id: row.id.clone(),
+                })
+            } else {
+                object(TerminalResult { terminal: view })
+            };
             if let Err(cause) = settle(
                 &mut store,
                 &receipt,
@@ -410,6 +518,9 @@ impl Manager {
             (receipt, row, progress)
         };
         let process = session.running();
+        let sign_in_account = process
+            .as_ref()
+            .and_then(|process| process.sign_in_account.clone());
         let ended = process.as_ref().map(|process| {
             let grace = args
                 .grace_ms
@@ -496,6 +607,11 @@ impl Manager {
             .lock()
             .expect("PTY manager poisoned")
             .remove(&row.id);
+        drop(store);
+        drop(_fence);
+        if let Some(id) = sign_in_account {
+            service.refresh_sign_in(&id);
+        }
         Ok(result)
     }
 
@@ -723,7 +839,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
                 {
                     let status = exit.map(|(_, status)| status);
-                    if service
+                    let sign_in_account = process.sign_in_account.clone();
+                    let finalized = service
                         .pty
                         .finalize(
                             &service,
@@ -733,9 +850,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                             EndReason::Exited,
                             status,
                         )
-                        .is_err()
-                    {
+                        .is_ok();
+                    drop(_fence);
+                    if !finalized {
                         service.trace("terminal.finalize_failed");
+                    } else if let Some(id) = sign_in_account {
+                        service.refresh_sign_in(&id);
                     }
                     return None;
                 }
@@ -1113,14 +1233,22 @@ fn validate_env(env: &[EnvEntry]) -> Result<Vec<String>> {
     Ok(env.iter().map(|entry| entry.name.clone()).collect())
 }
 
-fn launch_spec(
-    service: &Service,
-    shell: Option<ShellArgs>,
-    overrides: &[EnvEntry],
-) -> Result<(Shell, LaunchSpec)> {
-    let shells = service.platform.shells.as_ref();
-    let mut env = shells
+fn shell_accounts(accounts: bool, explicit: Option<&Vec<AccountBinding>>) -> Result<Accounts> {
+    if accounts {
+        return Ok(Accounts::Shell(explicit.cloned()));
+    }
+    if explicit.is_some() {
+        return Err(invalid("/args/accounts"));
+    }
+    Ok(Accounts::Disabled)
+}
+
+fn base_environment(service: &Service) -> Result<Environment> {
+    service
+        .platform
+        .shells
         .base_environment(false)
+        .map(|base| base.env)
         .map_err(|_| {
             error(
                 ErrorCode::Unavailable,
@@ -1128,9 +1256,22 @@ fn launch_spec(
                 true,
                 json!({"dependency": "shell"}),
             )
-        })?
-        .env;
-    let (program, args) = if let Some(shell) = shell
+        })
+}
+
+fn launch_spec(
+    service: &Service,
+    shell: Option<ShellArgs>,
+    sign_in: Option<&str>,
+) -> Result<(Shell, LaunchSpec)> {
+    let shells = service.platform.shells.as_ref();
+    let mut env = base_environment(service)?;
+    let (program, args) = if let Some(id) = sign_in {
+        (
+            service.claude_login_program(id, &env)?,
+            LOGIN_ARGS.into_iter().map(Into::into).collect(),
+        )
+    } else if let Some(shell) = shell
         && let Some(program) = shell.program
     {
         let path = shells
@@ -1181,9 +1322,6 @@ fn launch_spec(
         "ADE_WORKTREE_ID",
     ] {
         env.remove(OsStr::new(name));
-    }
-    for entry in overrides {
-        env.set(&entry.name, &entry.value);
     }
     let shell = Shell {
         program: program.to_string_lossy().into_owned(),

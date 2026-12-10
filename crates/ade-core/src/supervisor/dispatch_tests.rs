@@ -544,3 +544,63 @@ fn assert_receipt_and_replay(core: &Core, socket: &mut dyn IpcStream, mut reques
     assert_eq!(replay["result"], reply["result"]);
     reply["result"].clone()
 }
+
+#[test]
+fn welcome_accounts_grants_are_for_a_negotiating_phone_and_exclude_roles() {
+    use crate::wire::common::{AuthScheme, Principal, PrincipalKind, Scope};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, _) = platform(FakeConfig::new(scratch.path())).unwrap();
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let root = platform.paths.canonicalize(scratch.path()).unwrap();
+    let service = Service::new(
+        platform,
+        guard,
+        root,
+        ipc::default_limits(),
+        super::Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+    )
+    .unwrap();
+    let phone = Principal {
+        kind: PrincipalKind::Phone,
+        via: AuthScheme::PhoneSession,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: Some(Uuid::now_v7().to_string()),
+    };
+    let role = Principal {
+        kind: PrincipalKind::Role,
+        via: AuthScheme::RoleCapability,
+        role_id: Some(Uuid::now_v7().to_string()),
+        project_id: Some(Uuid::now_v7().to_string()),
+        generation: Some(1),
+        device_id: None,
+    };
+    let phone_welcome = ipc::welcome(&service, &phone, false, true);
+    assert_eq!(phone_welcome.features, ["accounts"]);
+    assert_eq!(phone_welcome.grants[0].scope, Scope::All);
+    for op in crate::wire::accounts::OPS {
+        assert!(
+            phone_welcome.grants[0]
+                .ops
+                .iter()
+                .any(|granted| granted == op),
+            "{op}"
+        );
+        assert!(!ipc::granted(&role, op), "{op}");
+    }
+    for welcome in [
+        ipc::welcome(&service, &role, false, true),
+        ipc::welcome(&service, &phone, false, false),
+    ] {
+        assert!(welcome.features.is_empty());
+        assert!(
+            welcome
+                .grants
+                .iter()
+                .flat_map(|grant| &grant.ops)
+                .all(|op| { !op.starts_with("account.") })
+        );
+    }
+}

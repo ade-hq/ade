@@ -2,12 +2,16 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use ade_core::wire::accounts::Account;
 use ade_platform::{
-    BaseEnvironment, Environment, IpcStream, PlatformError, ShellInfo, Shells,
+    BaseEnvironment, Environment, IpcStream, LaunchSpec, PlatformError, PtyChild, PtyOutput,
+    PtySize, PtySystem, ShellInfo, Shells,
     fake::{FakeConfig, platform},
 };
 use rusqlite::{Connection, params};
@@ -49,7 +53,37 @@ struct Fixture {
     home: PathBuf,
     data: PathBuf,
     state: PathBuf,
+    launches: Arc<Mutex<Vec<Launch>>>,
     _root: TempDir,
+}
+
+struct Launch {
+    program: PathBuf,
+    cwd: PathBuf,
+    env: Environment,
+    args: Vec<std::ffi::OsString>,
+}
+
+struct CapturePty {
+    delegate: Arc<dyn PtySystem>,
+    launches: Arc<Mutex<Vec<Launch>>>,
+}
+
+impl PtySystem for CapturePty {
+    fn spawn(
+        &self,
+        spec: &LaunchSpec,
+        size: PtySize,
+        output: Arc<dyn PtyOutput>,
+    ) -> Result<PtyChild, PlatformError> {
+        self.launches.lock().unwrap().push(Launch {
+            program: spec.program.clone(),
+            cwd: spec.cwd.clone(),
+            env: spec.env.clone(),
+            args: spec.args.clone(),
+        });
+        self.delegate.spawn(spec, size, output)
+    }
 }
 
 impl Fixture {
@@ -58,6 +92,10 @@ impl Fixture {
     }
 
     fn without_program(missing: &str) -> Self {
+        Self::start(missing, false)
+    }
+
+    fn start(missing: &str, claude_sign_in: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
         let home = platform.paths.home().to_owned();
@@ -65,12 +103,39 @@ impl Fixture {
         let state = platform.paths.dirs().state.clone();
         fs::create_dir_all(&home).unwrap();
         let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("bash"), b"").unwrap();
+        machine.register_program(
+            bin.join("bash"),
+            Arc::new(|ctx, _| {
+                let _ = ctx.next_event(true, std::time::Duration::from_secs(15));
+            }),
+        );
+        let launches = Arc::new(Mutex::new(Vec::new()));
+        platform.pty = Arc::new(CapturePty {
+            delegate: platform.pty.clone(),
+            launches: launches.clone(),
+        });
         let mut environment = Environment::new();
         environment.set("HOME", home.as_os_str());
         environment.set("XDG_CONFIG_HOME", home.join("fixture-config").as_os_str());
         environment.set("QWEN_HOME", home.join(".qwen-second").as_os_str());
         environment.set("CODEX_HOME", home.join(".codex").as_os_str());
         environment.set("PATH", bin.as_os_str());
+        if claude_sign_in {
+            environment.set("CLAUDE_CONFIG_DIR", home.join("unrelated").as_os_str());
+            for name in [
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_PROFILE",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ] {
+                environment.set(name, "synthetic-value");
+            }
+        }
         platform.shells = Arc::new(FixtureShells {
             delegate: platform.shells.clone(),
             environment,
@@ -84,12 +149,33 @@ impl Fixture {
             if program == missing {
                 continue;
             }
+            let chosen = home.join("selected-claude");
+            let logged_in = AtomicBool::new(false);
             machine.register_program(
                 bin.join(program),
                 Arc::new(move |ctx, args| {
-                    assert_eq!(args, ["--version"]);
-                    ctx.write_out(format!("{program} {version}\n").as_bytes())
-                        .unwrap();
+                    if args == ["--version"] {
+                        ctx.write_out(format!("{program} {version}\n").as_bytes())
+                            .unwrap();
+                    } else if program == "claude" && args == ["auth", "status"] {
+                        let signed_in = logged_in.load(Ordering::SeqCst);
+                        let status = if claude_sign_in {
+                            json!({
+                                "configDirectory": chosen,
+                                "authMethod": if signed_in { "claude.ai" } else { "none" },
+                                "email": "discard-this-field@example.invalid",
+                                "other": "discard-this-field",
+                            })
+                        } else {
+                            json!({})
+                        };
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        ctx.exit(u32::from(!signed_in));
+                    } else if program == "claude" && args == ["auth", "login"] && claude_sign_in {
+                        logged_in.store(true, Ordering::SeqCst);
+                    } else {
+                        panic!("Unexpected fake executable arguments");
+                    }
                 }),
             );
         }
@@ -108,6 +194,7 @@ impl Fixture {
             home,
             data,
             state,
+            launches,
             _root: root,
         }
     }
@@ -143,7 +230,15 @@ impl Fixture {
     }
 
     fn register(&mut self, client: &str, path: &Path) -> Value {
-        ok(self.write("account.register", register_args(client, path)))["account"].clone()
+        let registered = ok(self.write("account.register", register_args(client, path)));
+        let accounts = ok(self.read("account.list", json!({"client": client})));
+        accounts["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == registered["account"]["id"])
+            .unwrap()
+            .clone()
     }
 
     fn watch(&self, topics: &[&str]) -> (Box<dyn IpcStream>, Value) {
@@ -746,4 +841,240 @@ fn project_and_role(db: &Connection) -> (String, String) {
     db.execute("INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at)         VALUES (?1, 'fixture', 'Fixture', '/fixture', '/fixture', '1:1', '/fixture/.git', '1:2', 'ok', 1, 1)", [&project]).unwrap();
     db.execute("INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)         VALUES (?1, ?2, 'fixture', 'Fixture', 'claude_code', 'never_started', 1, 1)",params![role,project]).unwrap();
     (project, role)
+}
+
+#[test]
+fn claude_sign_in_and_bound_shell_use_the_selected_home() {
+    let mut fx = Fixture::start("", true);
+    let default = fx.dir(".claude");
+    let selected = fx.dir("selected-claude");
+    let canonical = fx.core.client.paths.canonicalize(&selected).unwrap();
+    let other = fx.register("claude_code", &default);
+    let account = fx.register("claude_code", &selected);
+    let id = account_id(&account);
+    let rows = ok(fx.read("account.list", json!({"client":"claude_code"})));
+    assert_eq!(rows["accounts"][0]["sign_in"]["state"], "unknown");
+    assert_eq!(rows["accounts"][1]["sign_in"]["state"], "signed_out");
+    let binding = json!({"client":"claude_code","account_id":id,"resolved_by":"explicit"});
+    let cwd = json!({"kind":"path","path":selected});
+    refusal(
+        fx.write("terminal.create", json!({"cwd":cwd, "accounts":[binding]})),
+        "account_unusable",
+    );
+
+    let mut setup = register_args("claude_code", &fx.dir("console"));
+    setup["kind"] = json!("api_key");
+    let api_key = ok(fx.write("account.register", setup))["account"].clone();
+    assert_eq!(
+        refusal(
+            fx.write("account.sign_in", json!({"account_id":api_key["id"]})),
+            "invalid_argument"
+        )["reason"],
+        "owner_setup"
+    );
+    assert!(fx.launches.lock().unwrap().is_empty());
+
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let op_id = Uuid::now_v7();
+    let login_args = json!({"account_id":id});
+    let login = ok(fx.write_id("account.sign_in", login_args.clone(), op_id));
+    assert_eq!(
+        ok(fx.write_id("account.sign_in", login_args.clone(), op_id)),
+        login
+    );
+    assert_eq!(
+        fx.core.read(&mut *events)["data"]["account"]["sign_in"]["state"],
+        "signed_in"
+    );
+    let status = ok(fx.read("account.check_sign_in", login_args));
+    assert_eq!(status["account"]["sign_in"]["state"], "signed_in");
+    assert_eq!(status["account"]["sign_in"]["method"], "claude.ai");
+    assert!(status["account"]["sign_in"]["identity"].is_null());
+    assert!(!status.to_string().contains("discard-this-field"));
+
+    let create_id = Uuid::now_v7();
+    let tab = ok(fx.write_id(
+        "terminal.create",
+        json!({
+            "cwd":cwd,
+            "accounts":[binding],
+            "env":[{"name":"ADE56_FIXTURE","value":"caller-value"}],
+        }),
+        create_id,
+    ))["terminal"]
+        .clone();
+    assert_eq!(tab["accounts"], json!([binding]));
+    {
+        let launches = fx.launches.lock().unwrap();
+        assert_eq!(launches.len(), 2);
+        assert_eq!(launches[0].program.file_name(), Some(OsStr::new("claude")));
+        assert_eq!(launches[0].args, ["auth", "login"]);
+        assert_eq!(launches[0].cwd, canonical.as_path());
+        for launch in launches.iter() {
+            assert_eq!(
+                launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+                Some(canonical.as_path().as_os_str())
+            );
+            for variable in [
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_PROFILE",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ] {
+                assert!(launch.env.get(OsStr::new(variable)).is_none(), "{variable}");
+            }
+        }
+        assert_eq!(
+            launches[1].env.get(OsStr::new("ADE56_FIXTURE")),
+            Some(OsStr::new("caller-value"))
+        );
+    }
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.create",
+                json!({
+                    "cwd":cwd,"env":[{"name":"claude_config_dir","value":"different"}]
+                })
+            ),
+            "invalid_argument"
+        )["reason"],
+        "account_variable"
+    );
+
+    // End the fixture process, then wait for its generation to settle.
+    let (mut exits, _) = fx.watch(&["terminals"]);
+    let mut controller = fx.core.connect();
+    fx.core.greet(&mut *controller);
+    let attached = ok(fx.core.request(
+        &mut *controller,
+        11,
+        "terminal.attach",
+        json!({
+            "terminal_id":tab["id"],"mode":"control",
+            "resume":{"epoch":tab["output_epoch"],"seq":tab["seq_head"]},
+        }),
+    ));
+    assert_eq!(attached["mode_used"], "replay");
+    ok(fx.core.request(
+        &mut *controller,
+        12,
+        "terminal.signal",
+        json!({
+            "stream":attached["stream"],"expect_generation":1,"signal":"KILL",
+        }),
+    ));
+    assert!((0..8).any(|_| {
+        let event = fx.core.read(&mut *exits);
+        event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
+    }));
+    let replacement =
+        json!({"client":"claude_code","account_id":other["id"],"resolved_by":"explicit"});
+    let respawn = ok(fx.write(
+        "terminal.respawn",
+        json!({
+            "terminal_id":tab["id"],"expect_generation":1,"accounts":[replacement]
+        }),
+    ));
+    assert_eq!(respawn["terminal"]["generation"], 2);
+    assert_eq!(respawn["terminal"]["accounts"], json!([replacement]));
+    assert!(
+        fx.launches
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .env
+            .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+            .is_none()
+    );
+
+    let mut plain = fx.core.connect();
+    fx.core.greet(&mut *plain);
+    let receipt = ok(fx
+        .core
+        .request(&mut *plain, 14, "operation.get", json!({"op_id":create_id})));
+    assert!(
+        receipt["operation"]["result"]["terminal"]
+            .get("accounts")
+            .is_none()
+    );
+    let list = ok(fx.core.request(&mut *plain, 15, "terminal.list", json!({})));
+    for terminal in list["terminals"].as_array().unwrap() {
+        assert!(terminal.get("accounts").is_none());
+    }
+}
+
+#[test]
+fn first_live_account_is_default_after_removing_the_last_account() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("first-claude");
+    let first = fx.register("claude_code", &home);
+    let id = account_id(&first);
+    ok(fx.write("account.remove", json!({"account_id":id})));
+    let restored = ok(fx.write("account.register", register_args("claude_code", &home)));
+    let (outcome, account) = (&restored["outcome"], &restored["account"]);
+    assert_eq!(outcome, "restored");
+    assert_eq!(account["id"], id);
+    assert_eq!(account["is_default"], true);
+    ok(fx.write("account.remove", json!({"account_id":id})));
+    let created = ok(fx.write(
+        "account.create",
+        json!({
+            "client":"claude_code", "label":"Fresh Claude", "kind":"subscription"
+        }),
+    ));
+    assert_eq!(created["account"]["is_default"], true);
+}
+
+#[test]
+fn resolution_rejects_unknown_removed_and_other_project_roles() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".claude");
+    fx.register("claude_code", &home);
+    let db = fx.db();
+    let (project, role) = project_and_role(&db);
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.resolve",
+                json!({
+                    "client":"claude_code","role_id":Uuid::now_v7(),"project_id":project,
+                })
+            ),
+            "not_found"
+        )["kind"],
+        "role"
+    );
+    let other_project = Uuid::now_v7().to_string();
+    db.execute("INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at) VALUES (?1, 'other', 'Other', '/other', '/other', '2:1', '/other/.git', '2:2', 'ok', 1, 1)", [&other_project]).unwrap();
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.resolve",
+                json!({
+                    "client":"claude_code","role_id":role,"project_id":other_project,
+                })
+            ),
+            "invalid_argument"
+        )["reason"],
+        "project_mismatch"
+    );
+    db.execute("UPDATE roles SET removed_at = 2 WHERE id = ?1", [&role])
+        .unwrap();
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.resolve",
+                json!({
+                    "client":"claude_code","role_id":role,"project_id":project,
+                })
+            ),
+            "not_found"
+        )["kind"],
+        "role"
+    );
 }

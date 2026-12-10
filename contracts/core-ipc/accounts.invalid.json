@@ -487,6 +487,53 @@
           "details": {}
         }
       }
+    },
+    {
+      "name": "invalid account check sign in request",
+      "ref": "accounts.schema.json#/$defs/check_sign_in_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.check_sign_in",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        },
+        "op_id": "019a5daa-0000-7000-8000-000000000002"
+      }
+    },
+    {
+      "name": "invalid account check sign in response",
+      "ref": "accounts.schema.json#/$defs/check_sign_in_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "invalid account sign in request",
+      "ref": "accounts.schema.json#/$defs/sign_in_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.sign_in",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "invalid account sign in response",
+      "ref": "accounts.schema.json#/$defs/sign_in_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
     }
   ]
 }

@@ -247,6 +247,7 @@ export type Wire = {
         terminal_id: Common_Uuid7;
         expect_generation: number;
         env?: Terminals_Env;
+        accounts?: Terminals_AccountBindings;
       };
       result: Terminals_TerminalResult;
       idempotent: true;
@@ -386,6 +387,16 @@ export type Wire = {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
       idempotent: false;
+    };
+    "account.check_sign_in": {
+      args: Common_account_check_sign_in_args;
+      result: Common_account_check_sign_in_result;
+      idempotent: false;
+    };
+    "account.sign_in": {
+      args: Common_account_sign_in_args;
+      result: Common_account_sign_in_result;
+      idempotent: true;
     };
   };
   hello: Session_hello;
@@ -641,6 +652,7 @@ export type Terminals_create_args = {
   cwd: Terminals_Cwd;
   shell?: Terminals_ShellArgs;
   env?: Terminals_Env;
+  accounts?: Terminals_AccountBindings;
   size?: Common_SizeArgs;
   title?: string;
 };
@@ -665,6 +677,8 @@ export type Terminals_Env = {
   name: string;
   value: string;
 }[];
+
+export type Terminals_AccountBindings = Common_AccountBinding[];
 
 export type Lan_status_result = {
   enabled: boolean;
@@ -879,6 +893,22 @@ export type Common_account_resolve_args = {
 export type Common_account_resolve_result = {
   binding: Common_AccountBinding;
   account: Common_Account;
+};
+
+export type Common_account_check_sign_in_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_check_sign_in_result = {
+  account: Common_Account;
+};
+
+export type Common_account_sign_in_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_sign_in_result = {
+  terminal_id: Common_Uuid7;
 };
 
 export type Session_hello = {
@@ -1976,22 +2006,6 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
-
-export type Common_account_check_sign_in_args = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_check_sign_in_result = {
-  account: Common_Account;
-};
-
-export type Common_account_sign_in_args = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_sign_in_result = {
-  terminal_id: Common_Uuid7;
-};
 
 export type Common_account_read_limits_args = {
   account_id: Common_Uuid7;

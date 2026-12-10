@@ -228,6 +228,9 @@ pub(super) fn apply_changes(
                 connection.execute("DELETE FROM worktrees WHERE id = ?1", [id])?;
             }
             Change::PutTerminal(record) => put_terminal(connection, record)?,
+            Change::SetTerminalAccounts(terminal, bindings) => {
+                super::accounts::set_terminal_accounts(connection, terminal, bindings)?;
+            }
             Change::PutGeneration(record) => put_generation(connection, record)?,
         }
     }

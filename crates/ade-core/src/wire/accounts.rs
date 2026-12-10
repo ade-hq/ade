@@ -1,8 +1,26 @@
 //! Protocol types for the optional accounts feature.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::common::{Error, Timestamp, Uuid7};
+
+pub(crate) fn strip_terminal_bindings(result: &mut super::JsonObject) {
+    if let Some(Value::Object(terminal)) = result.get_mut("terminal") {
+        terminal.remove("accounts");
+    }
+    if let Some(Value::Array(terminals)) = result.get_mut("terminals") {
+        for terminal in terminals.iter_mut().filter_map(Value::as_object_mut) {
+            terminal.remove("accounts");
+        }
+    }
+}
+
+pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
+    if let super::common::OperationOutcome::Succeeded { result } = &mut operation.outcome {
+        strip_terminal_bindings(result);
+    }
+}
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
@@ -14,6 +32,8 @@ pub(crate) const OPS: &[&str] = &[
     "account.update",
     "account.set_default",
     "account.remove",
+    "account.check_sign_in",
+    "account.sign_in",
     "account.resolve",
 ];
 
@@ -141,7 +161,15 @@ pub struct Account {
 
 impl Account {
     pub fn is_metered(&self) -> bool {
-        self.kind != AccountKind::Subscription || self.overage != AccountOverage::None
+        self.kind != AccountKind::Subscription
+            || self.overage != AccountOverage::None
+            || (self.client == AccountClient::ClaudeCode
+                && self.sign_in.state == SignInState::SignedIn
+                && self
+                    .sign_in
+                    .method
+                    .as_deref()
+                    .is_some_and(|method| method != "claude.ai"))
     }
 }
 
@@ -350,6 +378,11 @@ pub struct RegisterResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountResult {
     pub account: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInResult {
+    pub terminal_id: Uuid7,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

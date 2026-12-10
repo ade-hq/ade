@@ -512,11 +512,33 @@ impl Outbox {
             #[serde(flatten)]
             event: &'a SubscriptionData,
         }
+        let filtered = if subscription.accounts {
+            None
+        } else {
+            match &entry.data {
+                SubscriptionData::TerminalAdded { terminal } if terminal.accounts.is_some() => {
+                    let mut terminal = terminal.clone();
+                    terminal.accounts = None;
+                    Some(SubscriptionData::TerminalAdded { terminal })
+                }
+                SubscriptionData::TerminalUpdated { terminal } if terminal.accounts.is_some() => {
+                    let mut terminal = terminal.clone();
+                    terminal.accounts = None;
+                    Some(SubscriptionData::TerminalUpdated { terminal })
+                }
+                SubscriptionData::OperationUpdated { operation } => {
+                    let mut operation = operation.clone();
+                    crate::wire::accounts::strip_receipt_bindings(&mut operation);
+                    Some(SubscriptionData::OperationUpdated { operation })
+                }
+                _ => None,
+            }
+        };
         let text = encode(&Frame {
             t: EventTag::Evt,
             sub,
             ev: entry.ev,
-            event: &entry.data,
+            event: filtered.as_ref().unwrap_or(&entry.data),
         });
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);

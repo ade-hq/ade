@@ -1,6 +1,12 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
 mod detection;
+mod launch;
+pub(crate) use launch::is_account_variable;
+mod probe;
+use probe::vendor_output;
+mod sign_in;
+pub(crate) use sign_in::{LOGIN_ARGS, is_claude_login};
 
 use std::{
     collections::HashMap,
@@ -208,7 +214,8 @@ impl Service {
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
-        row.account.is_default = count == 0 || args.make_default == Some(true);
+        row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
+            || args.make_default == Some(true);
         let outcome = if let Some(old) = old {
             row.account.id = old.account.id;
             row.created_at = old.created_at;
@@ -254,7 +261,6 @@ impl Service {
             return Err(invalid("/args/client", "home_fixed"));
         }
         let live = store.accounts().map_err(store_error)?;
-        let count = store.account_count(args.client).map_err(store_error)?;
         let progress = progress();
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
@@ -284,7 +290,8 @@ impl Service {
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
-        row.account.is_default = count == 0 || args.make_default == Some(true);
+        row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
+            || args.make_default == Some(true);
         let previous = clear_previous(&live, &row, at);
         let result = object(AccountResult {
             account: row.account.clone(),
@@ -548,10 +555,6 @@ impl Service {
         self.publish_account(row.clone(), true);
     }
 
-    // S10-b and the later client cards add their status checks here, outside
-    // the store lock, and publish the committed sign-in change separately.
-    fn account_registered(&self, _account: Account) {}
-
     fn finish_account_write(
         &self,
         store: &mut Store,
@@ -619,6 +622,23 @@ impl Service {
 }
 
 fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
+    if let Some(role) = &args.role_id {
+        let project = store
+            .live_role_project(role)
+            .map_err(store_error)?
+            .ok_or_else(|| not_found("role", role))?;
+        if args.project_id.as_ref().is_some_and(|id| *id != project) {
+            return Err(invalid("/args/role_id", "project_mismatch"));
+        }
+    }
+    if let Some(project) = &args.project_id
+        && !store
+            .project(project)
+            .map_err(store_error)?
+            .is_some_and(|row| row.removed_at.is_none())
+    {
+        return Err(not_found("project", project));
+    }
     if let Some(id) = &args.account_id {
         return Ok((id.clone(), ResolvedBy::Explicit));
     }
@@ -627,20 +647,12 @@ fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
     {
         return Ok((id, ResolvedBy::Role));
     }
-    if let Some(project) = &args.project_id {
-        if !store
-            .project(project)
-            .map_err(store_error)?
-            .is_some_and(|row| row.removed_at.is_none())
-        {
-            return Err(not_found("project", project));
-        }
-        if let Some(id) = store
+    if let Some(project) = &args.project_id
+        && let Some(id) = store
             .preferred_project_account(project, args.client)
             .map_err(store_error)?
-        {
-            return Ok((id, ResolvedBy::Project));
-        }
+    {
+        return Ok((id, ResolvedBy::Project));
     }
     let live = store.accounts().map_err(store_error)?;
     client_default(&live, args.client)

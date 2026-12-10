@@ -178,7 +178,11 @@ pub(super) fn get_visible(
             if !accounts && crate::wire::accounts::OPS.contains(&row.request.op.as_str()) {
                 return Err(super::not_found("operation", id));
             }
-            operation(*row).ok_or_else(|| super::not_found("operation", id))
+            let mut operation = operation(*row).ok_or_else(|| super::not_found("operation", id))?;
+            if !accounts {
+                crate::wire::accounts::strip_receipt_bindings(&mut operation);
+            }
+            Ok(operation)
         }
     }
 }

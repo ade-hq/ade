@@ -66,7 +66,13 @@ pub(crate) fn snapshot(
         let generations = store.generations(None)?;
         result.terminals = Some(
             rows.into_iter()
-                .map(|row| service.pty.view(service, store, row, &generations))
+                .map(|row| {
+                    let mut terminal = service.pty.view(service, store, row, &generations)?;
+                    if !accounts {
+                        terminal.accounts = None;
+                    }
+                    Ok::<_, StoreError>(terminal)
+                })
                 .collect::<Result<_, _>>()?,
         );
     }

@@ -325,6 +325,7 @@ pub enum Change<'a> {
     PutWorktree(&'a WorktreeRecord),
     RemoveWorktree(&'a str),
     PutTerminal(&'a TerminalRecord),
+    SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),
 }
 

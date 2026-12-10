@@ -71,6 +71,7 @@ struct Session {
 }
 
 struct Running {
+    sign_in_account: Option<String>,
     generation: u64,
     tag: String,
     control: Box<dyn PtyControl>,
@@ -317,6 +318,10 @@ impl Manager {
     ) -> std::result::Result<Terminal, StoreError> {
         let mut terminal = terminal_view(row, generations)?;
         let mut adapter = store.claude_generation(&terminal.id, terminal.generation)?;
+        let bindings = store.terminal_accounts(&terminal.id)?;
+        if !bindings.is_empty() {
+            terminal.accounts = Some(bindings);
+        }
         let epoch = service.status_data().core.instance_id;
         if terminal.output_epoch != epoch {
             terminal.output_epoch = epoch;
