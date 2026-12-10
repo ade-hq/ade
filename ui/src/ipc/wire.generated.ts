@@ -182,6 +182,7 @@ export type Wire = {
         generation: number;
         state: Common_TerminalState;
         size: Common_Size;
+        size_owner: boolean;
         output_epoch: Common_Uuid7;
         seq_head: Common_Seq;
       };
@@ -213,6 +214,7 @@ export type Wire = {
         expect_generation: number;
         cols: number;
         rows: number;
+        claim?: boolean;
       };
       result: {
         size: Common_Size;
@@ -1132,6 +1134,7 @@ export type Common_Topic =
 export type Events_stream_event =
   | Events_stream_snapshot
   | Events_stream_resized
+  | Events_stream_size_owner
   | Events_stream_generation
   | Events_stream_resync
   | Events_stream_ended;
@@ -1665,6 +1668,13 @@ export type Events_stream_resized = Envelope_stream_event_base & {
     seq: Common_Seq;
     cols: number;
     rows: number;
+  };
+};
+
+export type Events_stream_size_owner = Envelope_stream_event_base & {
+  name?: "stream.size_owner";
+  data?: {
+    owner: boolean;
   };
 };
 

@@ -27,6 +27,8 @@
      "message": { "t": "evt", "stream": 1, "name": "stream.snapshot", "data": { "seq": 1, "generation": 1, "cols": 100, "rows": 30, "encoding": "vt-replay-1", "bytes": 10 } }},
     {"name": "snapshot number 0", "ref": "events.schema.json#/$defs/stream_snapshot", "why": "snapshots are numbered from 1; 0 means none",
      "message": { "t": "evt", "stream": 1, "name": "stream.snapshot", "data": { "snap": 0, "seq": 1, "generation": 1, "cols": 100, "rows": 30, "encoding": "vt-replay-1", "bytes": 10 } }},
+    {"name": "size_owner as a string", "ref": "events.schema.json#/$defs/stream_size_owner", "why": "owner is a boolean",
+     "message": { "t": "evt", "stream": 1, "name": "stream.size_owner", "data": { "owner": "yes" } }},
     {"name": "resized without seq", "ref": "events.schema.json#/$defs/stream_resized", "why": "marks carry their position",
      "message": { "t": "evt", "stream": 1, "name": "stream.resized", "data": { "cols": 80, "rows": 24 } }},
     {"name": "resync for another reason", "ref": "events.schema.json#/$defs/stream_resync", "why": "reason outside the enum",

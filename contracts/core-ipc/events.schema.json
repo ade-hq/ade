@@ -336,6 +336,13 @@
         }
       }
     },
+    "stream_size_owner": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "properties": {
+        "name": { "const": "stream.size_owner" },
+        "data": { "type": "object", "required": ["owner"], "properties": { "owner": { "type": "boolean" } }, "additionalProperties": false }
+      }
+    },
     "stream_generation": {
       "$ref": "envelope.schema.json#/$defs/stream_event_base",
       "properties": {
@@ -372,6 +379,7 @@
       "oneOf": [
         { "$ref": "#/$defs/stream_snapshot" },
         { "$ref": "#/$defs/stream_resized" },
+        { "$ref": "#/$defs/stream_size_owner" },
         { "$ref": "#/$defs/stream_generation" },
         { "$ref": "#/$defs/stream_resync" },
         { "$ref": "#/$defs/stream_ended" }

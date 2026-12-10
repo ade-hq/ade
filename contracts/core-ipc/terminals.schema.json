@@ -135,7 +135,7 @@
       "properties": {
         "result": {
           "type": "object",
-          "required": ["stream", "mode", "mode_used", "generation", "state", "size", "output_epoch", "seq_head"],
+          "required": ["stream", "mode", "mode_used", "generation", "state", "size", "size_owner", "output_epoch", "seq_head"],
           "properties": {
             "stream": { "$ref": "common.schema.json#/$defs/U32" },
             "mode": { "enum": ["control", "view"] },
@@ -143,6 +143,7 @@
             "generation": { "type": "integer", "minimum": 1 },
             "state": { "$ref": "common.schema.json#/$defs/TerminalState" },
             "size": { "$ref": "common.schema.json#/$defs/Size" },
+            "size_owner": { "type": "boolean" },
             "output_epoch": { "$ref": "common.schema.json#/$defs/Uuid7" },
             "seq_head": { "$ref": "common.schema.json#/$defs/Seq" }
           }
@@ -212,7 +213,8 @@
             "stream": { "$ref": "common.schema.json#/$defs/U32" },
             "expect_generation": { "type": "integer", "minimum": 1 },
             "cols": { "type": "integer", "minimum": 2, "maximum": 500 },
-            "rows": { "type": "integer", "minimum": 1, "maximum": 500 }
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "claim": { "type": "boolean" }
           },
           "additionalProperties": false
         },

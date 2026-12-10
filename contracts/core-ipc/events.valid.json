@@ -52,6 +52,8 @@
      "message": { "t": "evt", "stream": 1, "name": "stream.snapshot", "data": { "snap": 2, "seq": 0, "generation": 1, "cols": 100, "rows": 30, "encoding": "vt-replay-1", "bytes": 0 } }},
     {"name": "stream.resized", "ref": "events.schema.json#/$defs/stream_resized",
      "message": { "t": "evt", "stream": 1, "name": "stream.resized", "data": { "seq": 18400, "cols": 132, "rows": 43 } }},
+    {"name": "stream.size_owner", "ref": "events.schema.json#/$defs/stream_size_owner",
+     "message": { "t": "evt", "stream": 1, "name": "stream.size_owner", "data": { "owner": false } }},
     {"name": "stream.generation", "ref": "events.schema.json#/$defs/stream_generation",
      "message": { "t": "evt", "stream": 1, "name": "stream.generation", "data": { "seq": 18342, "generation": 2 } }},
     {"name": "stream.resync", "ref": "events.schema.json#/$defs/stream_resync",
