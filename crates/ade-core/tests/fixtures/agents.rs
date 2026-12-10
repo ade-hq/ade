@@ -66,7 +66,7 @@ fn verify_current_schema(db: &Connection) {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     for table in [
         "roles",
         "role_accounts",
@@ -119,7 +119,7 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                 .unwrap()
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
-            assert_eq!(steps, [(2, 3), (3, 4), (4, 5)]);
+            assert_eq!(steps, [(2, 3), (3, 4), (4, 5), (5, 6)]);
         } else {
             assert!(store.status().unwrap().last_backup.is_none());
         }

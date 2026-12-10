@@ -228,7 +228,7 @@ fn foreign_newer_and_orphaned_files_are_preserved() {
         connection
             .pragma_update(None, "application_id", id)
             .unwrap();
-        connection.execute_batch("PRAGMA user_version = 6; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
+        connection.execute_batch("PRAGMA user_version = 7; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
         drop(connection);
         let before = fs::read(fixture.db()).unwrap();
         open_failure(&fixture, expected);
@@ -305,7 +305,7 @@ fn migration_installs_missing_tables_without_replacing_existing_rows() {
         .unwrap();
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
-    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 5]);
+    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 6]);
     let backup = fixture
         .backup_files()
         .into_iter()
@@ -526,7 +526,7 @@ fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     fs::write(&unrelated, b"keep").unwrap();
     let mut expected = snapshots[1..].to_vec();
     let (_guard, _store) = fixture.open().unwrap();
-    for version_before in 1..=4 {
+    for version_before in 1..=5 {
         let prefix = format!("ade-v{version_before}-");
         let backup = fixture
             .backup_files()
