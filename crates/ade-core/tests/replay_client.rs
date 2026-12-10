@@ -205,14 +205,19 @@ impl Run {
         };
         let version = Command::new(REPLAY).arg("--version").output().unwrap();
         assert!(version.status.success());
-        machine.register_program(
-            REPLAY,
-            Arc::new(move |process, _| {
-                process.write_out(&version.stdout).unwrap();
-            }),
-        );
         let home = root.join("replay-home");
         fs::create_dir(&home).unwrap();
+        let status = json!({"configDirectory":home,"authMethod":"claude.ai"}).to_string();
+        machine.register_program(
+            REPLAY,
+            Arc::new(move |process, args| {
+                if args == ["auth", "status"] {
+                    process.write_out(status.as_bytes()).unwrap();
+                } else {
+                    process.write_out(&version.stdout).unwrap();
+                }
+            }),
+        );
         let pty = Arc::new(ReplayPty {
             native,
             root,

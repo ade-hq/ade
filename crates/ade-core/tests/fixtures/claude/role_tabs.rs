@@ -88,11 +88,17 @@ impl Fixture {
                     paths.file_id(git.as_path()).unwrap().as_str()]).unwrap();
         }
         let bin = root.path().canonicalize().unwrap().join("bin");
+        let status_home = account_home.clone();
         machine.register_program(
             bin.join("claude"),
-            Arc::new(|process, args| {
+            Arc::new(move |process, args| {
                 if args == ["--version"] {
                     process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                    return;
+                }
+                if args == ["auth", "status"] {
+                    let status = json!({"configDirectory":status_home,"authMethod":"claude.ai"});
+                    process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
                 process.write_out(b"ADE role fixture\n").unwrap();
