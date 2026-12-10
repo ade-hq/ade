@@ -237,7 +237,7 @@ function start(root: HTMLElement, fragment: ReturnType<typeof takeFragment>) {
   // Leaving the page closes the connection at once. Otherwise the core takes
   // the closed browser for a live phone until its transport times out, and the
   // desktop keeps the phone's terminal size meanwhile (core-ipc 4.5.6).
-  window.addEventListener("pagehide", () => void suspendApp);
+  window.addEventListener("pagehide", () => suspendApp?.());
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) resumeApp?.();
   });

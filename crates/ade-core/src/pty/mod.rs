@@ -566,11 +566,7 @@ impl Manager {
         let _terminal = process.resize.lock().expect("PTY resize poisoned");
         let successors = session.lock_streams().successors();
         let successor = successors.into_iter().find(|(key, principal)| {
-            let _ = (
-                service.hub.is_open(key.0),
-                service.lan.fence.allows(principal),
-            );
-            true
+            service.hub.is_open(key.0) && service.lan.fence.allows(principal)
         });
         if let Some((key, _)) = successor {
             session.lock_streams().adopt(&service.hub, key);
@@ -638,6 +634,7 @@ impl Manager {
         let key = (connection, args.stream);
         let (session, process) = self.control(key, args.expect_generation)?;
         // Only input the queue admits claims the size: capacity is reserved first.
+        let reserved = process.writer.reserve_input(data.len())?;
         {
             // Typing claims the size, so the device in use wins; a failed resize
             // does not stop the input.
@@ -654,7 +651,6 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
-        let reserved = process.writer.reserve_input(data.len())?;
         let _pass = enter(fence, principal)?;
         let completion = reserved.submit(data)?;
         if let Some(agent) = &process.agent {
@@ -680,7 +676,7 @@ impl Manager {
         pty_size(size)?;
         // One lock orders the ownership check and the platform resize, so a
         // request that waited here for another owner's resize is judged after it.
-        let _terminal = ();
+        let _terminal = process.resize.lock().expect("PTY resize poisoned");
         let owner = {
             let _pass = enter(&service.lan.fence, principal)?;
             session
