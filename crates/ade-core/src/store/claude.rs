@@ -22,7 +22,8 @@ use crate::{
     },
 };
 
-/// How long a cursor that moved without a counted record may stay unsaved.
+/// Backstop for how long a cursor that moved without a counted record may stay
+/// unsaved when no tick saves it sooner.
 const CURSOR_FLUSH: Duration = Duration::from_secs(30);
 
 /// Terminal, generation and transcript path of one cursor row.
@@ -202,6 +203,24 @@ impl Store {
         terminal: &str,
         state: &Generation,
     ) -> Result<(), StoreError> {
+        self.save_claude_with_cursors(terminal, state, false)
+    }
+
+    /// `save_claude`, and when `with_cursors` is set, in the same transaction
+    /// the cursors of this generation that moved without a counted record.
+    /// The observed length and the cursor that read up to it then become
+    /// durable together, with no commit of their own.
+    pub(crate) fn save_claude_with_cursors(
+        &mut self,
+        terminal: &str,
+        state: &Generation,
+        with_cursors: bool,
+    ) -> Result<(), StoreError> {
+        let moved = if with_cursors {
+            self.pending_for(terminal, state.generation)
+        } else {
+            Vec::new()
+        };
         let adapter = serde_json::to_string(state)?;
         let generation = sqlite_integer(state.generation)?;
         let stored: Option<bool> = self
@@ -215,10 +234,13 @@ impl Store {
             .optional()?;
         let role = role_values(&self.connection, terminal, state)?
             .and_then(|(role, unchanged)| (!unchanged).then_some(role));
-        if stored != Some(false) && role.is_none() {
+        if stored != Some(false) && role.is_none() && moved.is_empty() {
             return Ok(());
         }
         let tx = self.connection.transaction()?;
+        for (key, read) in &moved {
+            store_cursor(&tx, key, *read)?;
+        }
         if stored != Some(true) {
             tx.execute(
                 "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
@@ -229,6 +251,36 @@ impl Store {
             role.write(&tx)?;
         }
         tx.commit()?;
+        for (key, _) in moved {
+            self.pending_cursors.remove(&key);
+        }
+        Ok(())
+    }
+
+    /// Cursors of one generation that moved without a counted record.
+    fn pending_for(&self, terminal: &str, generation: u64) -> Vec<(CursorKey, u64)> {
+        self.pending_cursors
+            .iter()
+            .filter(|(key, _)| key.0 == terminal && key.1 == generation)
+            .map(|(key, (read, _))| (key.clone(), *read))
+            .collect()
+    }
+
+    /// Store those cursors in one transaction, on a tick where the transcript
+    /// did not grow.
+    fn flush_pending(&mut self, terminal: &str, generation: u64) -> Result<(), StoreError> {
+        let moved = self.pending_for(terminal, generation);
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let tx = self.connection.transaction()?;
+        for (key, read) in &moved {
+            store_cursor(&tx, key, *read)?;
+        }
+        tx.commit()?;
+        for (key, _) in moved {
+            self.pending_cursors.remove(&key);
+        }
         Ok(())
     }
 
@@ -283,7 +335,11 @@ impl Store {
         }
         if state.usage_ends != before {
             // A retry may only use a byte range observed while the generation owned the session.
-            self.save_claude(terminal, state)?;
+            // A cursor left by an earlier tick rides in this transaction.
+            self.save_claude_with_cursors(terminal, state, true)?;
+        } else {
+            // The transcript stopped growing: store what the last tick read.
+            self.flush_pending(terminal, state.generation)?;
         }
         unreadable |= self.drain_observed_usage(terminal, state, drain)?;
         set_unreadable(state, unreadable);
@@ -423,10 +479,11 @@ impl Store {
     /// Each committed batch advances only past complete, readable records.
     ///
     /// A batch without usage records moves the cursor in memory only. It is
-    /// stored with the next batch that counts usage, at a final drain, or after
-    /// `CURSOR_FLUSH`. A crash in between rereads bytes that held no records,
-    /// and records already counted are skipped by `usage_records`
-    /// (adapters.md section 7, rules 4 and 5).
+    /// stored with the next batch that counts usage, with the next save of the
+    /// observed length, by `flush_pending` on the first tick without growth,
+    /// at a final drain, or after `CURSOR_FLUSH` as a backstop. A crash before
+    /// that rereads bytes that held no records, and records already counted
+    /// are skipped by `usage_records` (adapters.md section 7, rules 4 and 5).
     fn drain_claude(
         &mut self,
         terminal: &str,
@@ -441,7 +498,7 @@ impl Store {
             path_text(&transcript.path)?.to_owned(),
         );
         let result = self.read_claude_batches(&key, state, transcript, drain, observed_end);
-        let flushed = self.flush_cursor(&key, drain);
+        let flushed = self.flush_cursor(&key, drain, Instant::now());
         let unreadable = result?;
         flushed?;
         Ok(unreadable)
@@ -524,19 +581,20 @@ impl Store {
     }
 
     /// Store a cursor that moved without a counted record, when it is final or
-    /// has waited `CURSOR_FLUSH`.
-    fn flush_cursor(&mut self, key: &CursorKey, drain: bool) -> Result<(), StoreError> {
+    /// has waited `CURSOR_FLUSH` at `now`.
+    fn flush_cursor(
+        &mut self,
+        key: &CursorKey,
+        drain: bool,
+        now: Instant,
+    ) -> Result<(), StoreError> {
         let Some((read, since)) = self.pending_cursors.get(key).copied() else {
             return Ok(());
         };
-        if !drain && since.elapsed() < CURSOR_FLUSH {
+        if !drain && now.saturating_duration_since(since) < CURSOR_FLUSH {
             return Ok(());
         }
-        self.connection.execute(
-            "UPDATE adapter_cursors SET read_bytes = ?4
-             WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3 AND read_bytes < ?4",
-            params![key.0, sqlite_integer(key.1)?, key.2, sqlite_integer(read)?],
-        )?;
+        store_cursor(&self.connection, key, read)?;
         self.pending_cursors.remove(key);
         Ok(())
     }
@@ -581,6 +639,16 @@ fn path_text(path: &Path) -> Result<&str, StoreError> {
     path.to_str().ok_or(StoreError::InvalidData(
         "Claude transcript path is not UTF-8",
     ))
+}
+
+/// Move a stored cursor forward to `read`. Never backward.
+fn store_cursor(connection: &Connection, key: &CursorKey, read: u64) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE adapter_cursors SET read_bytes = ?4
+         WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3 AND read_bytes < ?4",
+        params![key.0, sqlite_integer(key.1)?, key.2, sqlite_integer(read)?],
+    )?;
+    Ok(())
 }
 
 /// Register a transcript's cursor once. A cursor that exists is left alone and
@@ -934,6 +1002,167 @@ mod tests {
         assert_eq!(cursor(&fixture.store, &path), end as i64);
         assert!(fixture.store.pending_cursors.is_empty());
         assert_eq!(count(&fixture.store, "usage_records"), 1);
+    }
+
+    fn key(path: &Path) -> CursorKey {
+        (TERMINAL.into(), 1, path.to_str().unwrap().into())
+    }
+
+    /// A transcript with one line that holds no usage, and a cursor row at 0.
+    fn transcript_with_chatter(fixture: &Fixture) -> (PathBuf, Transcript) {
+        let path = fixture.root.path().join(format!("{SESSION}.jsonl"));
+        std::fs::write(&path, b"{\"type\":\"user\",\"message\":{}}\n").unwrap();
+        add_cursor(&fixture.store.connection, TERMINAL, 1, &path, 0).unwrap();
+        let transcript = Transcript {
+            path: path.clone(),
+            session_id: SESSION.into(),
+        };
+        (path, transcript)
+    }
+
+    #[test]
+    fn a_pending_cursor_rides_with_the_next_observed_length_save() {
+        let mut fixture = fixture();
+        let mut state = generation();
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        let (path, transcript) = transcript_with_chatter(&fixture);
+        let end = std::fs::metadata(&path).unwrap().len();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        assert_eq!(cursor(&fixture.store, &path), 0);
+
+        // A save that does not ask for cursors leaves it pending.
+        state.usage_ends.insert(path.clone(), end);
+        let before = fixture.store.changes();
+        fixture.store.save_claude(TERMINAL, &state).unwrap();
+        assert_eq!(fixture.store.changes() - before, 1, "generation only");
+        assert_eq!(cursor(&fixture.store, &path), 0);
+
+        // The save of the next growth carries it: the generation row and the
+        // cursor row, in one transaction.
+        state.usage_ends.insert(path.clone(), end + 10);
+        let before = fixture.store.changes();
+        fixture
+            .store
+            .save_claude_with_cursors(TERMINAL, &state, true)
+            .unwrap();
+        assert_eq!(fixture.store.changes() - before, 2);
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
+        assert!(fixture.store.pending_cursors.is_empty());
+    }
+
+    #[test]
+    fn a_pending_cursor_is_stored_alone_on_a_tick_without_growth() {
+        let mut fixture = fixture();
+        let state = generation();
+        let (path, transcript) = transcript_with_chatter(&fixture);
+        let end = std::fs::metadata(&path).unwrap().len();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        let before = fixture.store.changes();
+        fixture.store.flush_pending(TERMINAL, 1).unwrap();
+        assert_eq!(fixture.store.changes() - before, 1);
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
+        // The next quiet tick has nothing to store.
+        let before = fixture.store.changes();
+        fixture.store.flush_pending(TERMINAL, 1).unwrap();
+        assert_eq!(fixture.store.changes(), before);
+        // Another generation's pending cursor is left alone.
+        fixture
+            .store
+            .pending_cursors
+            .insert((TERMINAL.into(), 2, "/other".into()), (5, Instant::now()));
+        fixture.store.flush_pending(TERMINAL, 1).unwrap();
+        assert_eq!(fixture.store.pending_cursors.len(), 1);
+    }
+
+    #[test]
+    fn the_backstop_stores_a_pending_cursor_after_thirty_seconds() {
+        let mut fixture = fixture();
+        let state = generation();
+        let (path, transcript) = transcript_with_chatter(&fixture);
+        let end = std::fs::metadata(&path).unwrap().len();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, false, end)
+            .unwrap();
+        let (_, since) = fixture.store.pending_cursors[&key(&path)];
+        let before = fixture.store.changes();
+        fixture
+            .store
+            .flush_cursor(&key(&path), false, since + Duration::from_secs(29))
+            .unwrap();
+        assert_eq!(fixture.store.changes(), before, "stored too early");
+        assert_eq!(cursor(&fixture.store, &path), 0);
+        fixture
+            .store
+            .flush_cursor(&key(&path), false, since + Duration::from_secs(31))
+            .unwrap();
+        assert_eq!(fixture.store.changes() - before, 1);
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
+        assert!(fixture.store.pending_cursors.is_empty());
+    }
+
+    #[test]
+    fn a_pending_span_lost_in_a_crash_is_replayed_without_counting_twice() {
+        let mut fixture = fixture();
+        let state = generation();
+        let path = fixture.root.path().join(format!("{SESSION}.jsonl"));
+        let record = serde_json::json!({"type":"assistant","timestamp":"2026-12-11T01:00:00Z",
+            "message":{"id":"msg-1","model":"m","usage":{"input_tokens":3,"output_tokens":4}}});
+        std::fs::write(
+            &path,
+            format!("{record}\n{{\"type\":\"user\",\"message\":{{}}}}\n"),
+        )
+        .unwrap();
+        add_cursor(&fixture.store.connection, TERMINAL, 1, &path, 0).unwrap();
+        let transcript = Transcript {
+            path: path.clone(),
+            session_id: SESSION.into(),
+        };
+        let end = std::fs::metadata(&path).unwrap().len();
+        let tokens = |store: &Store| -> i64 {
+            store
+                .connection
+                .query_row("SELECT sum(input_tokens) FROM usage_buckets", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(
+            (tokens(&fixture.store), cursor(&fixture.store, &path)),
+            (3, end as i64)
+        );
+
+        // The cursor write is lost with the process: the stored cursor is back
+        // at the start and nothing is pending.
+        fixture
+            .store
+            .connection
+            .execute("UPDATE adapter_cursors SET read_bytes = 0", [])
+            .unwrap();
+        fixture.store.pending_cursors.clear();
+        fixture
+            .store
+            .drain_claude(TERMINAL, &state, &transcript, true, end)
+            .unwrap();
+        assert_eq!(
+            (
+                tokens(&fixture.store),
+                count(&fixture.store, "usage_records")
+            ),
+            (3, 1),
+            "the replayed record counted again"
+        );
+        assert_eq!(cursor(&fixture.store, &path), end as i64);
     }
 
     #[test]

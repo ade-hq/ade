@@ -742,3 +742,71 @@ fn clear_reads_usage_from_the_reported_transition_transcript() {
     totals.sort_unstable();
     assert_eq!(totals, vec![(1, 10, 4, 3, 5), (1, 11, 4, 3, 5)]);
 }
+
+#[test]
+fn a_lost_transcript_tail_does_not_leave_usage_unreadable_after_a_crash() {
+    let fixture = Fixture::new();
+    let cursor = || -> i64 {
+        fixture
+            .db
+            .query_row(
+                "SELECT read_bytes FROM adapter_cursors WHERE terminal_id=?1 AND generation=1",
+                [TERMINAL],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let transcript;
+    let counted;
+    {
+        let (mut store, _guard) = fixture.store();
+        let mut state = fixture.launch(&mut store, 1, None);
+        transcript = fixture.verify(&mut state, false);
+        append(&transcript, row("counted", 11));
+        store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        counted = fs::metadata(&transcript).unwrap().len();
+        assert_eq!(cursor(), i64::try_from(counted).unwrap());
+
+        // Lines that hold no usage: the observed length is stored at once and
+        // the cursor waits for the first tick without growth.
+        for _ in 0..3 {
+            append(&transcript, json!({"type":"user","message":{}}));
+        }
+        let grown = i64::try_from(fs::metadata(&transcript).unwrap().len()).unwrap();
+        store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        assert_eq!(cursor(), i64::try_from(counted).unwrap());
+        store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        assert_eq!(cursor(), grown, "the quiet tick did not store the cursor");
+        // The core stops here with the generation still recorded as running.
+    }
+    // The vendor's unflushed tail is gone when the core comes back.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_len(counted)
+        .unwrap();
+    let mut core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    let mut client = core.connect();
+    core.greet(&mut *client);
+    let status = core.wait_initialized(&mut *client);
+    assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
+    core.stop(&mut *client);
+
+    let (store, _guard) = fixture.store();
+    let lost = store.claude_generation(TERMINAL, 1).unwrap().unwrap();
+    assert!(
+        !lost.binding.notes.contains(&AdapterNote::UsageUnreadable),
+        "a tail the core had already read left a lasting usage warning"
+    );
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
+}
