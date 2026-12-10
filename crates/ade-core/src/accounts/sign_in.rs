@@ -1,4 +1,4 @@
-//! Claude's auth status is interpreted in memory. Only the typed sign-in state is persisted.
+//! Vendor auth status is interpreted in memory. Only the typed sign-in state is persisted.
 
 use std::path::{Path, PathBuf};
 
@@ -6,7 +6,9 @@ use ade_platform::{Environment, LaunchSpec};
 use chrono::DateTime;
 use serde::Deserialize;
 
-use super::{Result, detection, get, home_state, invalid, store_error, unusable, vendor_output};
+use super::{
+    Result, codex, detection, get, home_state, invalid, store_error, unusable, vendor_output,
+};
 use crate::{
     ipc::{error, internal},
     store::{AccountRecord, Change, Store},
@@ -20,7 +22,6 @@ use crate::{
     },
 };
 
-pub(crate) const LOGIN_ARGS: [&str; 2] = ["auth", "login"];
 const STATUS_BYTES: u64 = 64 * 1024;
 const FRESH_MS: i64 = 10 * 60 * 1000;
 
@@ -81,7 +82,7 @@ impl Method {
 
 impl Service {
     pub(super) fn account_registered(&self, account: Account) {
-        if account.client == AccountClient::ClaudeCode {
+        if login_args(account.client).is_some() {
             self.refresh_sign_in(&account.id);
         }
     }
@@ -101,7 +102,7 @@ impl Service {
     ) -> Result<AccountResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let row = get(&store.lock().expect("store poisoned"), id)?;
-        if row.account.client != AccountClient::ClaudeCode {
+        if login_args(row.account.client).is_none() {
             return Err(error(
                 ErrorCode::Unsupported,
                 "Sign-in checks are unavailable for this client",
@@ -117,7 +118,7 @@ impl Service {
         row: AccountRecord,
         principal: &Principal,
     ) -> Result<()> {
-        if row.account.client != AccountClient::ClaudeCode
+        if login_args(row.account.client).is_none()
             || row
                 .account
                 .sign_in
@@ -139,12 +140,17 @@ impl Service {
         principal: Option<&Principal>,
     ) -> Result<AccountResult> {
         let at = now();
-        let sign_in = self
-            .claude_status(&snapshot, at)
-            .unwrap_or_else(|| AccountSignIn {
-                checked_at: Some(timestamp(at)),
-                ..AccountSignIn::default()
-            });
+        let sign_in = match snapshot.account.client {
+            AccountClient::ClaudeCode => self.claude_status(&snapshot, at),
+            AccountClient::Codex => {
+                codex::sign_in(&self.platform, &snapshot, self.accounts.vendor_timeout, at)
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| AccountSignIn {
+            checked_at: Some(timestamp(at)),
+            ..AccountSignIn::default()
+        });
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = principal
@@ -232,12 +238,12 @@ impl Service {
         if row.account.kind != AccountKind::Subscription
             || matches!(
                 row.account.sign_in.method.as_deref(),
-                Some("api_key" | "api_key_helper" | "third_party")
+                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
             )
         {
             return Err(invalid("/args/account_id", "owner_setup"));
         }
-        if row.account.client != AccountClient::ClaudeCode {
+        if login_args(row.account.client).is_none() {
             return Err(error(
                 ErrorCode::Unsupported,
                 "Sign-in tabs are unavailable for this client",
@@ -251,16 +257,35 @@ impl Service {
         Ok(row)
     }
 
-    pub(crate) fn claude_login_program(&self, id: &str, env: &Environment) -> Result<PathBuf> {
-        detection::program(&self.platform, AccountClient::ClaudeCode, env)
-            .ok_or_else(|| unusable(id, "client_not_installed"))
+    pub(crate) fn account_login_command(
+        &self,
+        binding: &crate::wire::accounts::AccountBinding,
+        env: &Environment,
+    ) -> Result<(PathBuf, &'static [&'static str])> {
+        let args = login_args(binding.client).ok_or_else(internal)?;
+        let program = detection::program(&self.platform, binding.client, env)
+            .ok_or_else(|| unusable(&binding.account_id, "client_not_installed"))?;
+        Ok((program, args))
     }
 }
 
-pub(crate) fn is_claude_login(shell: &crate::wire::terminals::Shell) -> bool {
-    Path::new(&shell.program)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("claude"))
-        && shell.args == LOGIN_ARGS
+fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
+    match client {
+        AccountClient::ClaudeCode => Some(&["auth", "login"]),
+        AccountClient::Codex => Some(&["login"]),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_account_login(
+    client: AccountClient,
+    shell: &crate::wire::terminals::Shell,
+) -> bool {
+    login_args(client).is_some_and(|args| {
+        shell.args == args
+            && Path::new(&shell.program)
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(client.program()))
+    })
 }

@@ -1,12 +1,13 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
+pub mod codex;
 mod detection;
 mod launch;
 pub(crate) use launch::is_account_variable;
 mod probe;
 use probe::vendor_output;
 mod sign_in;
-pub(crate) use sign_in::{LOGIN_ARGS, is_claude_login};
+pub(crate) use sign_in::is_account_login;
 
 use std::{
     collections::HashMap,

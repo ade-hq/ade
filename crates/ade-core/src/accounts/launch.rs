@@ -25,12 +25,14 @@ const CLAUDE_OVERRIDES: &[&str] = &[
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
+const CODEX_OVERRIDES: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"];
 
 pub(crate) fn is_account_variable(name: &str) -> bool {
     detection::CLIENTS
         .into_iter()
         .filter_map(AccountClient::home_variable)
         .chain(CLAUDE_OVERRIDES.iter().copied())
+        .chain(CODEX_OVERRIDES.iter().copied())
         .any(|variable| variable.eq_ignore_ascii_case(name))
 }
 
@@ -42,10 +44,13 @@ pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
             env.set(variable, row.canonical.as_path().as_os_str());
         }
     }
-    if row.account.client == AccountClient::ClaudeCode
-        && row.account.kind == AccountKind::Subscription
-    {
-        for variable in CLAUDE_OVERRIDES {
+    if row.account.kind == AccountKind::Subscription {
+        let overrides = match row.account.client {
+            AccountClient::ClaudeCode => CLAUDE_OVERRIDES,
+            AccountClient::Codex => CODEX_OVERRIDES,
+            _ => &[],
+        };
+        for variable in overrides {
             env.remove(OsStr::new(variable));
         }
     }
@@ -64,7 +69,8 @@ fn validate_sign_in(row: &AccountRecord) -> Result<()> {
 }
 
 fn skip_unusable(binding: &AccountBinding, code: ErrorCode) -> bool {
-    binding.resolved_by != ResolvedBy::Explicit && code == ErrorCode::AccountUnusable
+    binding.resolved_by != ResolvedBy::Explicit
+        && matches!(code, ErrorCode::AccountUnusable | ErrorCode::NotFound)
 }
 
 impl Service {
@@ -167,8 +173,13 @@ impl Service {
             };
             let row = match result {
                 Err(error) if skip_unusable(&binding, error.code) => {
+                    let reason = if error.code == ErrorCode::NotFound {
+                        "account_removed"
+                    } else {
+                        error.details["reason"].as_str().unwrap_or("unknown")
+                    };
                     let tag = serde_json::json!({
-                        "account_id": binding.account_id, "reason": error.details["reason"],
+                        "account_id": binding.account_id, "reason": reason,
                     });
                     self.platform.trace.emit(
                         &tag.to_string(),

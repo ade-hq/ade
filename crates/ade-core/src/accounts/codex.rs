@@ -1,0 +1,254 @@
+//! One-shot Codex app-server reads for an account's home.
+
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use ade_platform::{LaunchSpec, PipedStdio, Platform, Signal};
+use chrono::DateTime;
+use serde::Deserialize;
+use serde_json::{Number, Value};
+
+use super::{detection, home_state, launch::apply_environment, probe::STOP_GRACE};
+use crate::{
+    store::AccountRecord,
+    supervisor::timestamp,
+    wire::accounts::{
+        AccountClient, AccountLimitWindow, AccountSignIn, HomeState, SignInSource, SignInState,
+    },
+};
+
+const INITIALIZE: &str = concat!(
+    r#"{"id":0,"method":"initialize","params":{"clientInfo":{"name":"ade","title":"ADE","version":""#,
+    env!("CARGO_PKG_VERSION"),
+    "\"}}}\n",
+);
+const INITIALIZED: &str = "{\"method\":\"initialized\"}\n";
+const ACCOUNT_READ: &str =
+    "{\"id\":1,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n";
+const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
+const OUTPUT_BYTES: usize = 1024 * 1024;
+
+// The sole writer sends less than the minimum pipe capacity in total, even if
+// the server never reads stdin. Only the stdout reader needs a separate thread.
+const _: () =
+    assert!(INITIALIZE.len() + INITIALIZED.len() + ACCOUNT_READ.len() + LIMITS_READ.len() <= 512);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountStatus {
+    requires_openai_auth: bool,
+    account: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    #[serde(rename = "type")]
+    method: String,
+    email: Option<String>,
+    plan_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateLimits {
+    rate_limits: Bucket,
+    rate_limits_by_limit_id: Option<BTreeMap<String, Bucket>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bucket {
+    limit_id: String,
+    primary: Option<Window>,
+    secondary: Option<Window>,
+    rate_limit_reached_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    used_percent: Option<Number>,
+    window_duration_mins: Option<u64>,
+    resets_at: Option<i64>,
+}
+
+pub(super) fn sign_in(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    at: i64,
+) -> Option<AccountSignIn> {
+    let status: AccountStatus =
+        serde_json::from_value(probe(platform, row, timeout, ACCOUNT_READ)?).ok()?;
+    let checked_at = Some(timestamp(at));
+    if status.account.is_null() {
+        return status.requires_openai_auth.then_some(AccountSignIn {
+            state: SignInState::SignedOut,
+            source: SignInSource::VendorStatus,
+            checked_at,
+            ..AccountSignIn::default()
+        });
+    }
+    let identity: Identity = serde_json::from_value(status.account).ok()?;
+    Some(AccountSignIn {
+        state: SignInState::SignedIn,
+        source: SignInSource::VendorStatus,
+        method: Some(identity.method),
+        identity: identity.email,
+        plan: identity.plan_type,
+        checked_at,
+        ..AccountSignIn::default()
+    })
+}
+
+/// Read the windows reported by Codex. The caller owns caching and the room verdict.
+pub fn read_limits(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+) -> Option<Vec<AccountLimitWindow>> {
+    let result: RateLimits =
+        serde_json::from_value(probe(platform, row, timeout, LIMITS_READ)?).ok()?;
+    let mut buckets = result.rate_limits_by_limit_id.unwrap_or_default();
+    buckets
+        .entry(result.rate_limits.limit_id.clone())
+        .or_insert(result.rate_limits);
+    let mut windows = Vec::new();
+    for (id, bucket) in buckets {
+        for (side, window) in [("primary", bucket.primary), ("secondary", bucket.secondary)] {
+            let Some(window) = window else { continue };
+            if window
+                .used_percent
+                .as_ref()
+                .and_then(Number::as_f64)
+                .is_some_and(|used| !(0.0..=100.0).contains(&used))
+            {
+                return None;
+            }
+            let resets_at = match window.resets_at {
+                Some(seconds) => Some(timestamp(
+                    DateTime::from_timestamp(seconds, 0)?.timestamp_millis(),
+                )),
+                None => None,
+            };
+            windows.push(AccountLimitWindow {
+                name: format!("{id}.{side}"),
+                used_percent: window.used_percent,
+                resets_at,
+                window_minutes: window.window_duration_mins,
+                reached: bucket.rate_limit_reached_type.is_some(),
+            });
+        }
+    }
+    Some(windows)
+}
+
+fn probe(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    request: &'static str,
+) -> Option<Value> {
+    let home = row.canonical.as_path();
+    if row.account.client != AccountClient::Codex || home_state(home) != HomeState::Ok {
+        return None;
+    }
+    let mut env = platform.shells.base_environment(false).ok()?.env;
+    let program = detection::program(platform, AccountClient::Codex, &env)?;
+    apply_environment(&mut env, row);
+    let spec = LaunchSpec {
+        program,
+        args: vec!["app-server".into()],
+        cwd: home.to_owned(),
+        env,
+        tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
+        sandbox: None,
+    };
+    let until = Instant::now() + timeout;
+    let mut child = platform
+        .processes
+        .spawn_piped(
+            &spec,
+            PipedStdio {
+                stdin: true,
+                stdout: true,
+                stderr: false,
+            },
+        )
+        .ok()?;
+    let result = child
+        .stdin
+        .take()
+        .zip(child.stdout.take())
+        .and_then(|(input, output)| exchange(input, output, request, until));
+    let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+    result
+}
+
+fn exchange(
+    mut input: Box<dyn Write + Send>,
+    output: Box<dyn Read + Send>,
+    request: &str,
+    until: Instant,
+) -> Option<Value> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("ade-codex-probe".into())
+        .spawn(move || {
+            let mut output = BufReader::new(output.take(OUTPUT_BYTES as u64 + 1));
+            let mut budget = OUTPUT_BYTES;
+            for id in [0, 1] {
+                let Some(result) = response(&mut output, id, &mut budget) else {
+                    break;
+                };
+                if tx.send(result).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    let receive = || {
+        let result = rx
+            .recv_timeout(until.checked_duration_since(Instant::now())?)
+            .ok()?;
+        (Instant::now() < until).then_some(result)
+    };
+    if Instant::now() >= until {
+        return None;
+    }
+    input.write_all(INITIALIZE.as_bytes()).ok()?;
+    input.flush().ok()?;
+    receive()?;
+    input.write_all(INITIALIZED.as_bytes()).ok()?;
+    input.write_all(request.as_bytes()).ok()?;
+    input.flush().ok()?;
+    receive()
+}
+
+fn response(output: &mut impl BufRead, id: u64, budget: &mut usize) -> Option<Value> {
+    let mut line = Vec::new();
+    loop {
+        let bytes = output.read_until(b'\n', &mut line).ok()?;
+        if bytes == 0 || line.last() != Some(&b'\n') {
+            return None;
+        }
+        *budget = budget.checked_sub(bytes)?;
+        let mut message: Value = serde_json::from_slice(&line).ok()?;
+        if message.get("method").is_none() && message["id"].as_u64() == Some(id) {
+            if message.get("error").is_some() {
+                return None;
+            }
+            return message
+                .as_object_mut()?
+                .remove("result")
+                .filter(Value::is_object);
+        }
+        line.clear();
+    }
+}

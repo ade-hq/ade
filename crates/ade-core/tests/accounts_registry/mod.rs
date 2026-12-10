@@ -6,13 +6,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-use ade_core::wire::accounts::Account;
+use ade_core::{codex, store::AccountRecord, wire::accounts::Account};
 use ade_platform::{
     BaseEnvironment, Environment, IpcStream, LaunchSpec, Platform, PlatformError, PtyChild,
     PtyOutput, PtySize, PtySystem, ShellInfo, Shells,
-    fake::{FakeConfig, FakeHandle, platform},
+    fake::{Event, FakeConfig, FakeHandle, ProcCtx, platform},
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ const CLAUDE_OVERRIDES: [&str; 7] = [
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
+const CODEX_OVERRIDES: [&str; 3] = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"];
 
 struct FixtureShells {
     delegate: Arc<dyn Shells>,
@@ -144,6 +146,9 @@ impl Fixture {
         environment.set("XDG_CONFIG_HOME", home.join("fixture-config").as_os_str());
         environment.set("QWEN_HOME", home.join(".qwen-second").as_os_str());
         environment.set("CODEX_HOME", home.join(".codex").as_os_str());
+        for name in CODEX_OVERRIDES {
+            environment.set(name, "synthetic-value");
+        }
         environment.set("PATH", bin.as_os_str());
         if claude_sign_in {
             environment.set("CLAUDE_CONFIG_DIR", home.join("unrelated").as_os_str());
@@ -174,6 +179,9 @@ impl Fixture {
                     if args == ["--version"] {
                         ctx.write_out(format!("{program} {version}\n").as_bytes())
                             .unwrap();
+                    } else if program == "codex" && args == ["app-server"] {
+                        codex_request(&ctx);
+                        codex_reply(&ctx, json!({"account":null,"requiresOpenaiAuth":false}));
                     } else if program == "claude" && args == ["auth", "status"] {
                         let env = ctx.environment();
                         probes.lock().unwrap().push(env.clone());
@@ -365,6 +373,48 @@ impl Fixture {
             event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
         }));
     }
+
+    fn fake_codex(&self, run: impl Fn(ProcCtx, Vec<String>) + Send + Sync + 'static) {
+        self.machine
+            .register_program(self._root.path().join("bin/codex"), Arc::new(run));
+    }
+}
+
+fn codex_line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Value {
+    loop {
+        if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<_> = buffer.drain(..=end).collect();
+            return serde_json::from_slice(&line).unwrap();
+        }
+        let event = ctx.next_event(true, Duration::from_secs(5)).unwrap();
+        let Event::Input(bytes) = event else {
+            panic!("Expected an app-server request, received {event:?}");
+        };
+        buffer.extend(bytes);
+    }
+}
+
+fn codex_request(ctx: &ProcCtx) -> Value {
+    let mut buffer = Vec::new();
+    let initialize = codex_line(ctx, &mut buffer);
+    assert_eq!(initialize["method"], "initialize");
+    assert_eq!(initialize["id"], 0);
+    assert_eq!(initialize["params"]["clientInfo"]["name"], "ade");
+    ctx.write_out(b"{\"id\":0,\"result\":{\"userAgent\":\"fixture\"}}\n")
+        .unwrap();
+    let initialized = codex_line(ctx, &mut buffer);
+    assert_eq!(initialized["method"], "initialized");
+    assert!(initialized.get("id").is_none());
+    let request = codex_line(ctx, &mut buffer);
+    assert_eq!(request["id"], 1);
+    assert!(buffer.is_empty());
+    request
+}
+
+fn codex_reply(ctx: &ProcCtx, result: Value) {
+    ctx.write_out(b"{\"method\":\"account/updated\",\"params\":{}}\n")
+        .unwrap();
+    let _ = ctx.write_out(format!("{}\n", json!({"id":1,"result":result})).as_bytes());
 }
 
 fn register_args(client: &str, path: &Path) -> Value {
@@ -1080,6 +1130,277 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
     for terminal in list["terminals"].as_array().unwrap() {
         assert!(terminal.get("accounts").is_none());
     }
+}
+
+#[test]
+fn codex_sign_in_and_bound_shell_use_the_selected_home() {
+    let mut fx = Fixture::new();
+    let default_home = fx.dir(".codex");
+    let selected = fx.dir("selected-codex");
+    let canonical = fx.core.client.paths.canonicalize(&selected).unwrap();
+    let default = fx.register("codex", &default_home);
+    let home = canonical.as_path().to_owned();
+    let signed_in = AtomicBool::new(false);
+    fx.fake_codex(move |ctx, args| {
+        let is_selected = ctx.environment().get(OsStr::new("CODEX_HOME")) == Some(home.as_os_str());
+        match args.as_slice() {
+            [command] if command == "login" => {
+                signed_in.store(is_selected, Ordering::SeqCst);
+            }
+            [command] if command == "app-server" => {
+                assert_eq!(
+                    codex_request(&ctx),
+                    json!({"id":1,"method":"account/read","params":{"refreshToken":false}}),
+                );
+                let account = if is_selected && signed_in.load(Ordering::SeqCst) {
+                    json!({"type":"chatgpt","email":"fixture@example.invalid","planType":"pro","extra":"discard-me"})
+                } else {
+                    Value::Null
+                };
+                codex_reply(&ctx, json!({"account":account,"requiresOpenaiAuth":true}));
+            }
+            _ => panic!("Unexpected Codex command {args:?}"),
+        }
+    });
+    let account = fx.register("codex", &selected);
+    assert_eq!(account["sign_in"]["state"], "signed_out");
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let login_args = json!({"account_id":account["id"]});
+    let login = ok(fx.write("account.sign_in", login_args.clone()));
+    let event = fx.core.read(&mut *events);
+    assert_eq!(event["name"], "account.updated");
+    assert_eq!(event["data"]["account"]["id"], account["id"]);
+    assert_eq!(event["data"]["account"]["sign_in"]["state"], "signed_in");
+    let status = ok(fx.read("account.check_sign_in", login_args));
+    let status = &status["account"]["sign_in"];
+    assert_eq!(status["state"], "signed_in");
+    assert_eq!(status["method"], "chatgpt");
+    assert_eq!(status["identity"], "fixture@example.invalid");
+    assert_eq!(status["plan"], "pro");
+    assert!(!status.to_string().contains("discard-me"));
+
+    let binding = json!({"client":"codex","account_id":account["id"],"resolved_by":"explicit"});
+    let cwd = json!({"kind":"path","path":fx.home});
+    let tab = ok(fx.write("terminal.create", json!({"cwd":cwd,"accounts":[binding]})));
+    assert_eq!(tab["terminal"]["accounts"], json!([binding]));
+    let default_binding =
+        json!({"client":"codex","account_id":default["id"],"resolved_by":"explicit"});
+    ok(fx.write(
+        "terminal.create",
+        json!({"cwd":cwd,"accounts":[default_binding]}),
+    ));
+    {
+        let launches = fx.launches.lock().unwrap();
+        assert_eq!(launches[0].program.file_name(), Some(OsStr::new("codex")));
+        assert_eq!(launches[0].args, ["login"]);
+        assert_eq!(launches[0].cwd, canonical.as_path());
+        for launch in &launches[..2] {
+            assert_eq!(
+                launch.env.get(OsStr::new("CODEX_HOME")),
+                Some(canonical.as_path().as_os_str())
+            );
+            for variable in CODEX_OVERRIDES {
+                assert!(launch.env.get(OsStr::new(variable)).is_none(), "{variable}");
+            }
+        }
+        assert!(launches[2].env.get(OsStr::new("CODEX_HOME")).is_none());
+    }
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.respawn",
+                json!({"terminal_id":login["terminal_id"],"expect_generation":1})
+            ),
+            "conflict"
+        )["state"],
+        "sign_in_tab"
+    );
+}
+
+#[test]
+fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("limits-codex");
+    let account: Account = serde_json::from_value(fx.register("codex", &home)).unwrap();
+    let platform = &fx.core.client;
+    let row = AccountRecord {
+        account,
+        canonical: platform.paths.canonicalize(&home).unwrap(),
+        file_id: platform.paths.file_id(&home).unwrap(),
+        sole_writer_confirmed_at: None,
+        created_at: 0,
+        updated_at: 0,
+        removed_at: None,
+    };
+    let selected = row.canonical.as_path().to_owned();
+    fx.fake_codex(move |ctx, args| {
+        assert_eq!(args, ["app-server"]);
+        assert_eq!(ctx.environment().get(OsStr::new("CODEX_HOME")), Some(selected.as_os_str()));
+        for variable in CODEX_OVERRIDES {
+            assert!(ctx.environment().get(OsStr::new(variable)).is_none(), "{variable}");
+        }
+        assert_eq!(codex_request(&ctx), json!({"id":1,"method":"account/rateLimits/read"}));
+        let primary = json!({
+            "limitId":"codex", "primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":1893456000},
+        });
+        codex_reply(&ctx, json!({
+            "rateLimits":primary,
+            "rateLimitsByLimitId":{
+                "codex":primary,
+                "other":{"limitId":"other","secondary":{"usedPercent":95},"rateLimitReachedType":"example"}
+            },
+            "rateLimitResetCredits":{"availableCount":99},
+        }));
+    });
+    let mut platform = fx.machine.another_instance();
+    platform.shells = Arc::new(FixtureShells {
+        delegate: platform.shells.clone(),
+        environment: fx.environment.clone(),
+    });
+    let windows = codex::read_limits(&platform, &row, Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        serde_json::to_value(windows).unwrap(),
+        json!([
+            {"name":"codex.primary","used_percent":25,"resets_at":"2030-01-01T00:00:00.000Z","window_minutes":300,"reached":false},
+            {"name":"other.secondary","used_percent":95,"resets_at":null,"window_minutes":null,"reached":true},
+        ])
+    );
+}
+
+#[test]
+fn codex_probe_times_out_and_stops_a_server_that_never_reads_stdin() {
+    let mut fx = Fixture::new();
+    let config = &fx.core.client.paths.dirs().config;
+    fs::write(
+        config.join("config.toml"),
+        "vendor_command_timeout_ms = 500\n",
+    )
+    .unwrap();
+    fx.restart();
+    let home = fx.dir("hung-codex");
+    let account = fx.register("codex", &home);
+    let process = Arc::new(Mutex::new(None));
+    let child = Arc::clone(&process);
+    fx.fake_codex(move |ctx, _| {
+        *child.lock().unwrap() = Some(ctx.pid());
+        let _ = ctx.next_event(false, Duration::from_secs(30));
+    });
+    let start = Instant::now();
+    let status = ok(fx.read("account.check_sign_in", json!({"account_id":account["id"]})));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "hung Codex exceeded the probe deadline"
+    );
+    assert_eq!(status["account"]["sign_in"]["state"], "unknown");
+    let pid = process.lock().unwrap().unwrap();
+    assert!(
+        fx.machine.identity_of(pid).is_none(),
+        "Codex survived probe cleanup"
+    );
+}
+
+#[test]
+fn codex_probe_rejects_an_oversized_stdout_line_before_the_answer() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("flooding-codex");
+    let account = fx.register("codex", &home);
+    fx.fake_codex(|ctx, _| {
+        codex_request(&ctx);
+        if ctx.write_out(&vec![b' '; 1024 * 1024]).is_ok() {
+            codex_reply(
+                &ctx,
+                json!({"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}),
+            );
+        }
+    });
+    let status = ok(fx.read("account.check_sign_in", json!({"account_id":account["id"]})));
+    assert_eq!(status["account"]["sign_in"]["state"], "unknown");
+}
+
+#[test]
+fn omitted_respawn_keeps_an_implicit_account_skipped_until_a_new_create() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir(".claude");
+    *fx.claude_status.lock().unwrap() = ClaudeStatus::SignedOut;
+    let account = fx.register("claude_code", &home);
+    let create = json!({"cwd":{"kind":"path","path":home}});
+    let tab = ok(fx.write("terminal.create", create.clone()))["terminal"].clone();
+    assert!(tab.get("accounts").is_none());
+    fx.finish_shell(&tab);
+    assert_eq!(
+        fx.check_claude_status(&account, ClaudeStatus::FromHome)["state"],
+        "signed_in"
+    );
+    let respawn = ok(fx.write(
+        "terminal.respawn",
+        json!({"terminal_id":tab["id"],"expect_generation":1}),
+    ));
+    assert!(respawn["terminal"].get("accounts").is_none(), "{respawn}");
+    let new_tab = ok(fx.write("terminal.create", create));
+    assert_eq!(
+        new_tab["terminal"]["accounts"][0]["account_id"],
+        account["id"]
+    );
+}
+
+#[test]
+fn omitted_respawn_skips_a_removed_implicit_account() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".codex");
+    let account = fx.register("codex", &home);
+    let tab = ok(fx.write(
+        "terminal.create",
+        json!({"cwd":{"kind":"path","path":home}}),
+    ))["terminal"]
+        .clone();
+    assert_eq!(tab["accounts"][0]["account_id"], account["id"]);
+    fx.finish_shell(&tab);
+    ok(fx.write("account.remove", json!({"account_id":account["id"]})));
+    let respawn = ok(fx.write(
+        "terminal.respawn",
+        json!({"terminal_id":tab["id"],"expect_generation":1}),
+    ));
+    assert_eq!(respawn["terminal"]["generation"], 2);
+    assert!(respawn["terminal"].get("accounts").is_none(), "{respawn}");
+}
+
+#[test]
+fn terminal_paths_refuse_explicit_homes_that_disappear_and_skip_implicit_ones() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("missing-home");
+    let account = fx.register("codex", &home);
+    fs::remove_dir(&home).unwrap();
+    assert_terminal_account_unusable(&mut fx, &account, "home_missing");
+}
+
+#[test]
+fn terminal_paths_refuse_explicit_clients_that_are_missing_and_skip_implicit_ones() {
+    let mut fx = Fixture::without_program("codex");
+    let home = fx.dir(".codex");
+    let account = fx.register("codex", &home);
+    assert_terminal_account_unusable(&mut fx, &account, "client_not_installed");
+}
+
+fn assert_terminal_account_unusable(fx: &mut Fixture, account: &Value, reason: &str) {
+    let cwd = json!({"kind":"path","path":fx.home});
+    let binding = json!({"client":"codex","account_id":account["id"],"resolved_by":"explicit"});
+    let details = json!({"account_id":account["id"],"reason":reason});
+    assert_eq!(
+        refusal(
+            fx.write("terminal.create", json!({"cwd":cwd,"accounts":[binding]})),
+            "account_unusable"
+        ),
+        details,
+    );
+    assert_eq!(
+        refusal(
+            fx.write("account.sign_in", json!({"account_id":account["id"]})),
+            "account_unusable"
+        ),
+        details,
+    );
+    let tab = ok(fx.write("terminal.create", json!({"cwd":cwd})));
+    assert!(tab["terminal"].get("accounts").is_none(), "{tab}");
 }
 
 #[test]

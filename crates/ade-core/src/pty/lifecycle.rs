@@ -19,7 +19,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    accounts::{LOGIN_ARGS, is_account_variable, is_claude_login},
+    accounts::{is_account_login, is_account_variable},
     claude::LaunchPlan,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
@@ -29,7 +29,7 @@ use crate::{
     supervisor::{Service, now, project_view},
     wire::{
         JsonObject,
-        accounts::{AccountBinding, AccountClient, ResolvedBy, SignInResult},
+        accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{LaunchResult, StopOutcome, StopResult},
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
@@ -75,7 +75,7 @@ struct Start {
 enum Accounts {
     Disabled,
     Shell(Option<Vec<AccountBinding>>),
-    SignIn(String),
+    SignIn(AccountBinding),
 }
 
 enum Target {
@@ -170,7 +170,11 @@ impl Manager {
                 },
                 shell: None,
                 env: Vec::new(),
-                accounts: Accounts::SignIn(account_id.into()),
+                accounts: Accounts::SignIn(AccountBinding {
+                    client: account.account.client,
+                    account_id: account_id.into(),
+                    resolved_by: ResolvedBy::Explicit,
+                }),
                 target: Target::New {
                     title: Some(format!("Sign in to {}", account.account.label)),
                     size: DEFAULT_SIZE,
@@ -198,7 +202,7 @@ impl Manager {
             ));
         }
         let sign_in = match &start.accounts {
-            Accounts::SignIn(id) => Some(id.as_str()),
+            Accounts::SignIn(binding) => Some(binding),
             _ => None,
         };
         let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
@@ -236,8 +240,7 @@ impl Manager {
                     let previous = store.terminal_accounts(id).map_err(store_failure)?;
                     if previous
                         .iter()
-                        .any(|binding| binding.client == AccountClient::ClaudeCode)
-                        && is_claude_login(&row.shell)
+                        .any(|binding| is_account_login(binding.client, &row.shell))
                     {
                         return Err(error(
                             ErrorCode::Conflict,
@@ -265,11 +268,7 @@ impl Manager {
                     explicit.as_deref(),
                     prior_bindings,
                 )?,
-                Accounts::SignIn(id) => vec![AccountBinding {
-                    client: AccountClient::ClaudeCode,
-                    account_id: id.clone(),
-                    resolved_by: ResolvedBy::Explicit,
-                }],
+                Accounts::SignIn(binding) => vec![binding.clone()],
             };
             (row, location.task, bindings, location.common_dir)
         };
@@ -297,10 +296,10 @@ impl Manager {
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.check_stopping()?;
         let mut receipt = scoped_receipt(receipt, &row, task);
-        if let Some(account_id) = sign_in {
+        if let Some(binding) = sign_in {
             receipt.request.target = Some(OperationTarget {
                 kind: "account".into(),
-                id: account_id.into(),
+                id: binding.account_id.clone(),
             });
         }
         let progress = progress("spawning");
@@ -337,12 +336,12 @@ impl Manager {
                     .max()
                     .map_or(0, |position| position + 1);
             }
-            if let Some(account_id) = sign_in {
+            if let Some(binding) = sign_in {
                 for id in store
-                    .account_live_terminals(account_id)
+                    .account_live_terminals(&binding.account_id)
                     .map_err(store_failure)?
                 {
-                    if is_claude_login(&terminal(&store, &id)?.shell) {
+                    if is_account_login(binding.client, &terminal(&store, &id)?.shell) {
                         return Err(error(
                             ErrorCode::Conflict,
                             "A sign-in tab is already active for this account",
@@ -395,7 +394,7 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
-                sign_in_account: sign_in.map(str::to_owned),
+                sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
             },
         )
     }
@@ -1479,15 +1478,13 @@ fn base_environment(service: &Service) -> Result<Environment> {
 fn launch_spec(
     service: &Service,
     shell: Option<ShellArgs>,
-    sign_in: Option<&str>,
+    sign_in: Option<&AccountBinding>,
 ) -> Result<(Shell, LaunchSpec)> {
     let shells = service.platform.shells.as_ref();
     let env = terminal_environment(service)?;
-    let (program, args) = if let Some(id) = sign_in {
-        (
-            service.claude_login_program(id, &env)?,
-            LOGIN_ARGS.into_iter().map(Into::into).collect(),
-        )
+    let (program, args) = if let Some(binding) = sign_in {
+        let (program, args) = service.account_login_command(binding, &env)?;
+        (program, args.iter().copied().map(Into::into).collect())
     } else if let Some(shell) = shell
         && let Some(program) = shell.program
     {

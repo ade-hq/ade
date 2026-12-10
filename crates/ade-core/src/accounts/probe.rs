@@ -9,7 +9,7 @@ use std::{
 
 use ade_platform::{ExitStatus, LaunchSpec, PipedStdio, Platform, Signal};
 
-const STOP_GRACE: Duration = Duration::from_secs(2);
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(2);
 
 pub(super) fn vendor_output(
     platform: &Platform,
