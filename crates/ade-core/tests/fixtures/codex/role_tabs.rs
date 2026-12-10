@@ -301,7 +301,7 @@ fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
     assert_eq!(usage["buckets"], json!([]));
     let db = fixture.db();
     for table in ["usage_records", "adapter_cursors"] {
-        let count: u64 = db
+        let count: i64 = db
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
             })
