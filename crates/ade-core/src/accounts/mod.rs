@@ -214,7 +214,8 @@ impl Service {
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
         row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
-        row.account.is_default = count == 0 || args.make_default == Some(true);
+        row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
+            || args.make_default == Some(true);
         let outcome = if let Some(old) = old {
             row.account.id = old.account.id;
             row.created_at = old.created_at;
@@ -621,9 +622,7 @@ impl Service {
 }
 
 fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
-    if !cfg!(target_os = "linux")
-        && let Some(role) = &args.role_id
-    {
+    if let Some(role) = &args.role_id {
         let project = store
             .live_role_project(role)
             .map_err(store_error)?
