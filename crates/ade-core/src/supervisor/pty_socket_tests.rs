@@ -441,28 +441,15 @@ fn native_terminal_size_has_one_owner() {
         size(120, 40)
     );
 
-    // A second control attachment and a view are not owners. The phone's
+    // A second control attachment is not the owner. The phone's
     // resize is stored, answered with the real size, and never reaches the PTY.
     let mut phone = Seat::open(&core, &id, "control");
-    let mut viewer = Seat::open(&core, &id, "view");
-    assert!(!phone.owner && !viewer.owner);
+    assert!(!phone.owner);
     assert_eq!(phone.resize(&core, 44, 30, false), size(120, 40));
     assert_eq!(
         published_size(&core, &mut *probe, 4, &project),
         size(120, 40)
     );
-    // A view never owns the size and cannot claim it.
-    let refused = viewer.call(
-        &core,
-        "terminal.resize",
-        json!({"cols": 30, "rows": 10, "claim": true}),
-    );
-    assert_eq!(refused["error"]["code"], "stream_view_only", "{refused}");
-    assert_eq!(
-        published_size(&core, &mut *probe, 5, &project),
-        size(120, 40)
-    );
-
     // Typing on the phone moves the ownership and applies the size it wanted.
     phone.type_in(&core);
     assert_eq!(
@@ -495,10 +482,24 @@ fn native_terminal_size_has_one_owner() {
     );
     assert!(phone.owner_event(&core));
     assert!(!desktop.owner_event(&core));
+    // A view attached last is the most recent attachment, yet it never owns
+    // the size and cannot claim it.
+    let mut viewer = Seat::open(&core, &id, "view");
+    assert!(!viewer.owner);
+    let refused = viewer.call(
+        &core,
+        "terminal.resize",
+        json!({"cols": 30, "rows": 10, "claim": true}),
+    );
+    assert_eq!(refused["error"]["code"], "stream_view_only", "{refused}");
+    assert_eq!(
+        published_size(&core, &mut *probe, 10, &project),
+        size(44, 30)
+    );
     let detached = phone.call(&core, "terminal.detach", json!({}));
     assert_eq!(detached["ok"], true, "{detached}");
     assert_eq!(
-        published_size(&core, &mut *probe, 10, &project),
+        published_size(&core, &mut *probe, 11, &project),
         size(130, 41)
     );
     assert!(desktop.owner_event(&core));
@@ -507,7 +508,7 @@ fn native_terminal_size_has_one_owner() {
     let detached = desktop.call(&core, "terminal.detach", json!({}));
     assert_eq!(detached["ok"], true, "{detached}");
     assert_eq!(
-        published_size(&core, &mut *probe, 11, &project),
+        published_size(&core, &mut *probe, 12, &project),
         size(130, 41)
     );
     let again = viewer.call(&core, "terminal.resize", json!({"cols": 30, "rows": 10}));
