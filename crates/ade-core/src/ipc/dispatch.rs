@@ -472,7 +472,12 @@ impl Service {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)
             }
             Request::AccountReadLimits(call) => {
-                object(self.read_account_limits(&call.args.account_id)?)
+                let result = self.read_account_limits(&call.args.account_id)?;
+                self.pty.check_gates(
+                    self,
+                    crate::pty::GateScope::Account(call.args.account_id.clone()),
+                );
+                object(result)
             }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -624,7 +629,13 @@ fn dispatch_module(
                 principal,
                 &call.args,
             )
-            .map(object),
+            .map(|result| {
+                service.pty.check_gates(
+                    service,
+                    crate::pty::GateScope::Project(call.args.project_id.clone()),
+                );
+                object(result)
+            }),
         Request::AccountRegister(call) => {
             service.register_account(receipt.ok_or_else(internal)?, &call.args)
         }
@@ -637,7 +648,13 @@ fn dispatch_module(
                 principal,
                 &call.args,
             )
-            .map(object),
+            .map(|result| {
+                service.pty.check_gates(
+                    service,
+                    crate::pty::GateScope::Account(call.args.account_id.clone()),
+                );
+                object(result)
+            }),
         Request::AccountSetDefault(call) => service
             .set_default_account(
                 &mut store.lock().expect("store poisoned"),

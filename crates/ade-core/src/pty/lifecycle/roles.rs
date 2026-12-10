@@ -587,7 +587,7 @@ impl Manager {
         }
     }
 
-    fn stop_role_process(
+    pub(super) fn stop_role_process(
         &self,
         service: &Service,
         store: &SharedStore,

@@ -3,6 +3,7 @@
 mod claude_usage;
 pub mod codex;
 mod detection;
+pub(crate) mod gate;
 pub(crate) mod icons;
 mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
@@ -194,7 +195,8 @@ impl Service {
     ) -> Result<AccountProjectResult> {
         validate_project(store, project)?;
         let settings = store.project_accounts(project).map_err(store_error)?;
-        Ok(AccountProjectResult { settings })
+        let shares = Some(self.project_shares(store, project).map_err(store_error)?);
+        Ok(AccountProjectResult { settings, shares })
     }
 
     pub(crate) fn set_account_project(
@@ -241,7 +243,10 @@ impl Service {
                 None,
             );
         }
-        Ok(AccountProjectResult { settings })
+        Ok(AccountProjectResult {
+            settings,
+            shares: None,
+        })
     }
 
     /// The selection used by both account.resolve and the agent launch path.
@@ -281,6 +286,9 @@ impl Service {
         if detection::program(&self.platform, args.client, &env.env).is_none() {
             return Err(unusable(&account.account.id, "client_not_installed"));
         }
+        // The owner's ceiling and the project's share come after the rule that
+        // named the account, with no fall-through (accounts.md 4.4).
+        self.check_start_gates(&account.binding.account_id, args.project_id.as_deref())?;
         Ok(account)
     }
 
@@ -667,8 +675,11 @@ impl Service {
 
     fn account_view(&self, row: AccountRecord) -> Account {
         let mut account = row.account;
+        let at = now();
+        // The gate reads the stored verdict, before the view refreshes it.
+        account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
         if let Some(reading) = &mut account.limits {
-            self.accounts.limits.refresh_verdict(reading, now(), false);
+            self.accounts.limits.refresh_verdict(reading, at, false);
         }
         account.home.state = home_state(row.canonical.as_path());
         let mut observed = self
@@ -690,6 +701,11 @@ impl Service {
 
     fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
         let mut account = row.account;
+        account.ceiling = gate::ceiling(
+            account.limit_ceiling_percent,
+            account.limits.as_ref(),
+            now(),
+        );
         account.home.state = home_state(row.canonical.as_path());
         self.accounts
             .observed
@@ -857,6 +873,7 @@ fn new_account(
             is_default: false,
             sign_in: Default::default(),
             limits: None,
+            ceiling: None,
             projection: Projection::None,
             created_at: timestamp(at),
             updated_at: timestamp(at),

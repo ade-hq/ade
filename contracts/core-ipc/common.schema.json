@@ -626,7 +626,7 @@
           }
         },
         {"if":{"properties":{"code":{"const":"no_account"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
-        {"if":{"properties":{"code":{"const":"account_unusable"}}},"then":{"properties":{"details":{"required":["account_id","reason"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"reason":{"enum":["home_missing","signed_out","expired","client_not_installed"]}}}}}},
+        {"if":{"properties":{"code":{"const":"account_unusable"}}},"then":{"properties":{"details":{"required":["account_id","reason"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"reason":{"enum":["home_missing","signed_out","expired","client_not_installed","ceiling_reached","ceiling_unknown","share_reached","share_unknown"]},"limit_percent":{"type":"integer","minimum":0,"maximum":100},"percent":{"type":"integer","minimum":0,"maximum":100},"window":{"type":"string","maxLength":64},"resets_at":{"$ref":"#/$defs/Timestamp"}}}}}},
         {"if":{"properties":{"code":{"const":"home_not_a_directory"}}},"then":{"properties":{"details":{"required":["path"],"properties":{"path":{"$ref":"#/$defs/DisplayPath"}}}}}},
         {"if":{"properties":{"code":{"const":"home_taken"}}},"then":{"properties":{"details":{"required":["account_id"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"}}}}}},
         {"if":{"properties":{"code":{"const":"client_not_installed"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
@@ -1422,6 +1422,7 @@
         "is_default": { "description": "At most one default account per client (1.6).", "type": "boolean" },
         "sign_in": { "$ref": "#/$defs/AccountSignIn" },
         "limits": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] },
+        "ceiling": { "description": "The subscription ceiling's gate, computed when the account is read (accounts.md 4.4). Omitted without a ceiling.", "$ref": "#/$defs/AccountLimitGate" },
         "projection": {
           "description": "Who writes skills and rules into the home (2.5): ade (S11 projection), external (another generator, such as Rulesync, owns it; ADE writes nothing), none (ADE writes nothing). An adopted home starts as none and becomes ade only with the owner's confirmation that no other writer targets it (confirm_sole_writer).",
           "enum": ["ade", "external", "none"]
@@ -1465,6 +1466,29 @@
         "read_at": { "$ref": "#/$defs/Timestamp" },
         "verdict": { "enum": ["room", "full", "unknown"] },
         "windows": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/AccountLimitWindow" } }
+      }
+    },
+    "AccountLimitGate": {
+      "description": "One of the owner's limits checked against the account's reading (accounts.md 4.4). none: no limit set; under: use below it; at: use reached it, and the start is refused and a running session stops at the end of its turn; unknown: the reading cannot tell, so new starts are refused and running sessions go on. percent is the compared use rounded down; window the window that decides; resets_at when an at gate lifts, null when no reset time is known.",
+      "type": "object",
+      "required": ["state", "percent", "window", "resets_at"],
+      "properties": {
+        "state": { "enum": ["none", "under", "at", "unknown"] },
+        "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "window": { "type": ["string", "null"], "maxLength": 64 },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AccountProjectShare": {
+      "description": "A project's current share of one subscription (accounts.md 4.4): the gate fields for that account. A share includes use of the account outside ADE, charged to ADE's projects pro rata.",
+      "type": "object",
+      "required": ["account_id", "state", "percent", "window", "resets_at"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "state": { "enum": ["none", "under", "at", "unknown"] },
+        "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "window": { "type": ["string", "null"], "maxLength": 64 },
+        "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
       }
     },
     "AccountLimitWindow": {
@@ -1854,7 +1878,10 @@
     "account_project_get_result": {
       "type": "object",
       "required": ["settings"],
-      "properties": { "settings": { "$ref": "#/$defs/AccountProjectSettings" } }
+      "properties": {
+        "settings": { "$ref": "#/$defs/AccountProjectSettings" },
+        "shares": { "description": "The project's current share of every live subscription (accounts.md 4.4).", "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/AccountProjectShare" } }
+      }
     },
     "account_project_set_args": {
       "description": "Replace a project's account settings (by value).",

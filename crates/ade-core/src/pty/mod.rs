@@ -5,6 +5,8 @@ mod lifecycle;
 mod output;
 mod screen;
 
+pub(crate) use lifecycle::GateScope;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -83,6 +85,20 @@ struct Running {
     resize: Mutex<()>,
     agent: Option<crate::notifications::Agent>,
     adapter_dirty: AtomicBool,
+    /// Codex: the tab's last input when the generation reported
+    /// `agent-turn-complete`; the outer `None` is no turn end yet (accounts.md 4.4).
+    turn_end: Mutex<Option<Option<i64>>>,
+}
+
+impl Running {
+    fn end_turn(&self) {
+        *self.turn_end.lock().expect("PTY turn end poisoned") = Some(self.writer.last_write());
+    }
+
+    /// The turn ended and no input reached the tab since.
+    fn turn_ended(&self, last_write: Option<i64>) -> bool {
+        *self.turn_end.lock().expect("PTY turn end poisoned") == Some(last_write)
+    }
 }
 
 impl Session {
@@ -114,6 +130,7 @@ impl Manager {
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
         let running = session.as_ref().and_then(|session| session.running());
         let agent = running.as_ref().and_then(|running| running.agent.as_ref());
+        let mut gates = None;
         let role_report = {
             let mut store = store.lock().expect("store poisoned");
             let terminal = match store.terminal(id) {
@@ -144,12 +161,27 @@ impl Manager {
                 }
                 Some(_) => {}
             }
-            // Codex completion reports reach only the notification episode below.
+            // Codex completion reports reach only the notification episode
+            // below and the gates of accounts.md 4.4.
+            if role_client.is_some()
+                && report.source == AdapterReportSource::CodexNotify
+                && !report.truncated
+                && report
+                    .payload
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("agent-turn-complete")
+                && let Some(process) = &running
+            {
+                process.end_turn();
+                gates = Some(GateScope::Terminal(id.clone()));
+            }
             if role_client.is_some()
                 && report.source.client() == AccountClient::ClaudeCode
                 && let Some(process) = &running
             {
-                match Self::observe_claude_report(service, &mut store, process, report) {
+                match Self::observe_claude_report(service, &mut store, process, report, &mut gates)
+                {
                     Ok(ClaudeReport::Admitted) => {}
                     Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
                     Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
@@ -158,6 +190,9 @@ impl Manager {
             }
             role_client.is_some()
         };
+        if let Some(scope) = gates {
+            self.check_gates(service, scope);
+        }
         if let Some(agent) = agent
             && (role_report || agent.installed_client() == Some(report.source.client()))
             && let Some(session) = &session
@@ -172,6 +207,7 @@ impl Manager {
         store: &mut Store,
         process: &Running,
         report: &ReportArgs,
+        gates: &mut Option<GateScope>,
     ) -> std::result::Result<ClaudeReport, StoreError> {
         let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
         else {
@@ -208,18 +244,22 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
+        if before.binding.idle_confirmed_at.is_none() && state.binding.idle_confirmed_at.is_some() {
+            *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
+        }
         if accepted
             && verified
             && report.source == AdapterReportSource::ClaudeStatusline
             && state.saw_new_api_response(&before)
-        {
-            service.record_claude_limits(
+            && let Some(account) = service.record_claude_limits(
                 store,
                 &report.terminal_id,
                 report.generation,
                 &report.payload,
                 at,
-            )?;
+            )?
+        {
+            *gates = Some(GateScope::Account(account));
         }
         Ok(if accepted && verified {
             ClaudeReport::Admitted

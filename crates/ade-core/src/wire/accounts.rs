@@ -163,9 +163,35 @@ pub struct Account {
     pub is_default: bool,
     pub sign_in: AccountSignIn,
     pub limits: Option<AccountLimitReading>,
+    /// The subscription ceiling's gate, computed when the account is read (4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<AccountLimitGate>,
     pub projection: Projection,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+wire_enum!(LimitGateState {
+    None,
+    Under,
+    At,
+    Unknown
+});
+
+/// One of the owner's limits checked against a reading (accounts.md 4.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLimitGate {
+    pub state: LimitGateState,
+    pub percent: Option<u8>,
+    pub window: Option<String>,
+    pub resets_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProjectShare {
+    pub account_id: Uuid7,
+    #[serde(flatten)]
+    pub gate: AccountLimitGate,
 }
 
 impl Account {
@@ -247,7 +273,7 @@ impl AccountLimitReading {
     }
 }
 
-fn parse_limit_timestamp(value: &str) -> Option<i64> {
+pub(crate) fn parse_limit_timestamp(value: &str) -> Option<i64> {
     Some(DateTime::parse_from_rfc3339(value).ok()?.timestamp_millis())
 }
 
@@ -322,6 +348,9 @@ pub struct AccountProjectSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProjectResult {
     pub settings: AccountProjectSettings,
+    /// Only `account.project.get` computes the project's current shares (4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shares: Option<Vec<AccountProjectShare>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,10 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod gates;
 mod roles;
+
+pub(crate) use gates::GateScope;
 
 use std::{
     collections::HashSet,
@@ -553,6 +556,7 @@ impl Manager {
             resize: Mutex::new(()),
             agent,
             adapter_dirty: false.into(),
+            turn_end: Mutex::new(None),
             sign_in_account,
         });
         row.state = State::Running;

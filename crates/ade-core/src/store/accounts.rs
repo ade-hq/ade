@@ -209,6 +209,37 @@ impl Store {
         )
     }
 
+    /// Weighted tokens on an account from the bucket hour `from` onwards
+    /// (accounts.md 4.4): the project's own and every project's together.
+    /// The weights are scaled by 20 to stay whole: input 20, cache write 25,
+    /// cache read 2, and `output_weight` for output.
+    pub(crate) fn account_usage_weights(
+        &self,
+        account: &str,
+        project: &str,
+        from: Millis,
+        output_weight: i64,
+    ) -> Result<(i64, i64), StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(sum(CASE WHEN project_id = ?2 THEN w END), 0), coalesce(sum(w), 0)
+             FROM (SELECT project_id, 20 * input_tokens + 25 * cache_write_tokens
+                          + 2 * cache_read_tokens + ?4 * output_tokens AS w
+                   FROM usage_buckets WHERE account_id = ?1 AND hour >= ?3)",
+            params![account, project, from, output_weight],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    pub(crate) fn project_share_percent(&self, project: &str) -> Result<Option<u8>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT limit_share_percent FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| Ok(row.get::<_, Option<u8>>(0)?),
+        )?
+        .flatten())
+    }
+
     pub(crate) fn has_live_claude_account(&self, id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS (
@@ -353,6 +384,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             is_default: row.get("is_default")?,
             sign_in: from_json(row, "sign_in")?,
             limits: optional_json(row, "reading")?,
+            ceiling: None,
             projection: from_text(row, "projection")?,
             created_at: timestamp(created_at),
             updated_at: timestamp(updated_at),

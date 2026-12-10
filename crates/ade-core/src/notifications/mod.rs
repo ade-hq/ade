@@ -50,6 +50,8 @@ enum Reason {
     Approval,
     NoOutput,
     Limit,
+    /// A subscription ceiling or project share stopped the agent (accounts.md 4.4).
+    Stopped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,18 +223,29 @@ impl Notifications {
     }
 
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
+        let (title, text) = message.render(reason);
+        self.deliver(service, reason, (title, text), message.link);
+    }
+
+    fn deliver(
+        &self,
+        service: &Arc<Service>,
+        reason: Reason,
+        rendered: (String, String),
+        link: Option<String>,
+    ) {
         let (channels, binding) = {
             let inner = self.inner.lock().expect("notifications poisoned");
             (inner.settings.channels, inner.settings.binding.clone())
         };
         #[cfg(feature = "test-loopback")]
         if channels.desktop
-            && let (Some(path), Some(link)) = (&self.link_capture, &message.link)
+            && let (Some(path), Some(link)) = (&self.link_capture, &link)
             && records::save_json(service.platform.paths.as_ref(), path, link).is_err()
         {
             service.trace("notifications.link_capture_failed");
         }
-        channels.deliver(reason, |channel, reason| {
+        channels.deliver(reason, |channel, _| {
             if channel == Channel::Telegram && binding.is_none() {
                 return;
             }
@@ -245,34 +258,23 @@ impl Notifications {
                 return;
             };
             let service = service.clone();
-            let message = message.clone();
+            let (title, text) = rendered.clone();
+            let link = link.clone();
             let binding = binding.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                let (title, text) = message.render(reason);
                 match channel {
                     Channel::Desktop => {
-                        if !ade_platform::desktop_notification(
-                            &title,
-                            &text,
-                            message.link.as_deref(),
-                        )
-                        .await
+                        if !ade_platform::desktop_notification(&title, &text, link.as_deref()).await
                         {
                             service.trace("notifications.desktop_failed");
                         }
                     }
                     Channel::Telegram => {
                         if let Some(binding) = binding
-                            && deliver_telegram(
-                                &service,
-                                binding,
-                                &title,
-                                &text,
-                                message.link.as_deref(),
-                            )
-                            .await
-                            .is_err()
+                            && deliver_telegram(&service, binding, &title, &text, link.as_deref())
+                                .await
+                                .is_err()
                         {
                             report_telegram_failure(&service.platform.trace);
                         }
@@ -327,6 +329,7 @@ impl Message {
                 "No terminal output for 5 minutes. Check whether the agent needs input."
             }
             Reason::Limit => "The agent reached its usage or rate limit",
+            Reason::Stopped => "Stopped at a usage limit you set",
         };
         (format!("{} · {}", self.project, self.agent), text.into())
     }

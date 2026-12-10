@@ -22,6 +22,9 @@ use crate::service_helpers::{Core, hello};
 #[path = "../codex/role_tabs.rs"]
 mod codex;
 
+#[path = "limit_gates.rs"]
+mod limit_gates;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 struct FixtureShells {

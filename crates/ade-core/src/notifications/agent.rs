@@ -9,7 +9,7 @@ use std::{
 use ade_platform::{LaunchSpec, quote_hook_argument};
 use serde_json::json;
 
-use super::{Episode, Message, Signal};
+use super::{Episode, Message, Reason, Signal};
 use crate::{
     lan::records,
     store::TerminalRecord,
@@ -134,6 +134,24 @@ impl Agent {
         if time.saturating_duration_since(activity.since) >= QUIET_AFTER {
             self.record(service, &mut activity.episode, Signal::Quiet);
         }
+    }
+
+    /// Tell the owner that a ceiling or a project share stopped this agent
+    /// at the end of its turn (accounts.md 4.4).
+    pub(crate) fn gate_stopped(&self, service: &Arc<Service>, text: String) {
+        service.platform.trace.emit(
+            &self.terminal,
+            None,
+            ade_platform::Stage::Core("notifications.gate_stop"),
+        );
+        service.notifications.deliver(
+            service,
+            Reason::Stopped,
+            (format!("{} · {}", self.project_name, self.name), text),
+            service
+                .remote
+                .terminal_link(&self.terminal, &self.project_id),
+        );
     }
 
     pub(crate) fn installed_client(&self) -> Option<AccountClient> {

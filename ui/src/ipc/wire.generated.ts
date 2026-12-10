@@ -988,6 +988,7 @@ export type Common_account_project_get_args = {
 
 export type Common_account_project_get_result = {
   settings: Common_AccountProjectSettings;
+  shares?: Common_AccountProjectShare[];
 };
 
 export type Common_account_project_set_args = {
@@ -1254,6 +1255,7 @@ export type Common_Account = {
   is_default: boolean;
   sign_in: Common_AccountSignIn;
   limits: Common_AccountLimitReading | null;
+  ceiling?: Common_AccountLimitGate;
   projection: "ade" | "external" | "none";
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
@@ -1484,6 +1486,14 @@ export type Common_AccountProjectSettings = {
   auto_move: boolean;
   limit_share_percent?: number;
   allowed: Common_AccountProjectEntry[];
+};
+
+export type Common_AccountProjectShare = {
+  account_id: Common_Uuid7;
+  state: "none" | "under" | "at" | "unknown";
+  percent: number | null;
+  window: string | null;
+  resets_at: Common_Timestamp | null;
 };
 
 export type Common_AccountProjectEntry = {
@@ -1809,6 +1819,13 @@ export type Common_AccountHome = {
   location: "client_default" | "ade" | "elsewhere";
   origin: "adopted" | "created";
   state: "ok" | "missing" | "not_a_directory";
+};
+
+export type Common_AccountLimitGate = {
+  state: "none" | "under" | "at" | "unknown";
+  percent: number | null;
+  window: string | null;
+  resets_at: Common_Timestamp | null;
 };
 
 export type Common_ExitStatus =

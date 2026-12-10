@@ -208,29 +208,32 @@ impl Service {
         generation: u64,
         payload: &serde_json::Map<String, Value>,
         at: i64,
-    ) -> std::result::Result<(), StoreError> {
+    ) -> std::result::Result<Option<String>, StoreError> {
         let Some(rate_limits) = payload
             .get("rate_limits")
             .and_then(Value::as_object)
             .filter(|limits| !limits.is_empty())
         else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(binding) = store.claude_account(terminal, generation)? else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(mut row) = store.account(&binding.account_id)? else {
-            return Ok(());
+            return Ok(None);
         };
         let (windows, complete) = claude_windows(rate_limits);
         let reading =
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
-        if store.save_account_limits(&mut row, Some(reading), at)? {
-            self.publish_account(row, false);
+        if !store.save_account_limits(&mut row, Some(reading), at)? {
+            return Ok(None);
         }
-        Ok(())
+        let id = row.account.id.clone();
+        self.publish_account(row, false);
+        // The caller checks the gates of 4.4 for the generations on this account.
+        Ok(Some(id))
     }
 }
 
