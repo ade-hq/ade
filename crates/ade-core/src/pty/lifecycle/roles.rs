@@ -448,13 +448,18 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
-                // Deliberate break: the refusal right before the spawn is ignored.
-                let _ = crate::accounts::gate::start_refusal(
+                // The gates again right before the spawn: a limit or a reading
+                // can change while a relaunch waits (accounts.md 4.4).
+                if let Some(refusal) = crate::accounts::gate::start_refusal(
                     &store,
                     &record,
                     row.project_id.as_deref(),
                     now(),
-                );
+                )
+                .map_err(store_failure)?
+                {
+                    return Err(refusal);
+                }
             }
             if row.generation > 1 {
                 let current = terminal(&store, &row.id)?;

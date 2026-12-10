@@ -59,7 +59,7 @@ export type RoleGate = {
 
 /** A reset time that has passed by `now` (ms): the window restarted. */
 function passed(resetsAt: string | null | undefined, now: number): boolean {
-  return resetsAt != null && Date.parse(resetsAt) <= now - 1e15;
+  return resetsAt != null && Date.parse(resetsAt) <= now;
 }
 
 /** A reached gate whose window has not reset by `now`. */
@@ -78,7 +78,7 @@ export function roleGateLine(
   gates: RoleGate[],
   now: number,
 ): string | null {
-  if (stop && stop.limit_percent < 0 && !passed(stop.resets_at, now))
+  if (stop && !passed(stop.resets_at, now))
     return gateLine(
       stop.gate === "ceiling" ? "ceiling" : "share",
       stop.limit_percent,
@@ -90,8 +90,8 @@ export function roleGateLine(
       },
     );
   const shown =
-    gates.find((gate) => gate.gate?.state === "unknown") ??
-    gates.find((gate) => holds(gate, now));
+    gates.find((gate) => holds(gate, now)) ??
+    gates.find((gate) => gate.gate?.state === "unknown");
   return shown ? gateLine(shown.kind, shown.limit, shown.gate) : null;
 }
 

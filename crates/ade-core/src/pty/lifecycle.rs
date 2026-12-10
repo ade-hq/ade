@@ -1047,7 +1047,9 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 if time >= next_adapter {
                     match update_adapter(&service, &store, &session, &process) {
                         // New usage moves the project's share (accounts.md 4.4).
-                        Ok(Some(_)) => {}
+                        Ok(Some(account)) => service
+                            .pty
+                            .check_gates(&service, gates::GateScope::Account(account)),
                         Ok(None) => {}
                         Err(_) => service.trace("adapter.update_failed"),
                     }

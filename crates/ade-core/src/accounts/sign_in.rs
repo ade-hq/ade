@@ -167,11 +167,16 @@ impl Service {
         }
         // Another identity signed in to the same home: the stored reading
         // was that identity's, so the gates wait for a new one (accounts.md 4.4).
-        let _switched = matches!(
+        let switched = matches!(
             (&row.account.sign_in.identity, &sign_in.identity),
             (Some(before), Some(after)) if before != after
         ) && sign_in.state == SignInState::SignedIn;
         row.account.sign_in = sign_in;
+        if switched {
+            store
+                .save_account_limits(&mut row, None, at)
+                .map_err(store_error)?;
+        }
         row.touch(now());
         store
             .change_accounts(&[Change::PutAccount(&row)])

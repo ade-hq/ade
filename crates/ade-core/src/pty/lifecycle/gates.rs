@@ -119,7 +119,7 @@ impl Manager {
     /// stored reading. Returns the account whose generations to check.
     fn read_turn_limits(
         &self,
-        _service: &Service,
+        service: &Service,
         store: &SharedStore,
         terminal: &str,
     ) -> Result<Option<String>> {
@@ -145,6 +145,7 @@ impl Manager {
             }
             target.account
         };
+        let _ = service.read_account_limits(&account);
         Ok(Some(account))
     }
 
