@@ -658,6 +658,7 @@ export const ru = {
     },
     roster: {
       title: "Агенты",
+      limits: "Лимиты этих агентов",
       count: (count: number) =>
         counted(count, {
           one: "агент",

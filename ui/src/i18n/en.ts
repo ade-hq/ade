@@ -665,6 +665,7 @@ export const en = {
     },
     roster: {
       title: "Agents",
+      limits: "These agents' limits",
       count: (count: number) =>
         counted(count, {
           one: "agent",

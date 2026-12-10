@@ -414,6 +414,11 @@
 
 /* Roster */
 
+.roster-table {
+  display: grid;
+  gap: var(--space-2);
+}
+
 .roster-columns {
   display: none;
 }
@@ -1636,6 +1641,64 @@ textarea.role-input {
 
 .role-form-actions > button {
   flex: 1 1 8rem;
+}
+
+/* ADE-73, as v3-agents: from 52rem the roster is one table in a card, a
+   line between its rows, every cell on one line. A row keeps its 44 px. */
+@container (min-width: 52rem) {
+  .roster-table {
+    gap: 0;
+    padding: var(--space-1) var(--space-3) var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .roster-table .roster-columns {
+    padding-block: var(--space-2);
+    padding-inline: var(--space-3);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .roster-table > .roster {
+    gap: 0;
+  }
+
+  .roster-table .roster-item + .roster-item {
+    border-block-start: 1px solid var(--border);
+  }
+
+  .roster-table .roster-item {
+    padding-block: 0.125rem;
+  }
+
+  .roster-table .agent-row {
+    padding-block: var(--space-1);
+    padding-inline: var(--space-3);
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .roster-table .agent-row > .agent-mark {
+    inline-size: 2rem;
+    block-size: 2rem;
+    font-size: var(--text-xs);
+  }
+
+  .roster-table :is(.agent-row-name, .agent-row-details > *) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  .roster-table .agent-row-model .client-name {
+    display: inline;
+  }
+
+  .roster-limits {
+    margin-block-start: var(--space-4);
+  }
 }
 
 @container (min-width: 52rem) {

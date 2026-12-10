@@ -520,42 +520,44 @@ export function Roster(props: {
           {text.roster.add}
         </button>
       </div>
-      <div class="roster-columns" aria-hidden="true">
-        <span class="roster-column-name">{columns.agent}</span>
-        <span>{columns.model}</span>
-        <span>{columns.account}</span>
-        <span>{columns.state}</span>
-        <span>{columns.task}</span>
-      </div>
-      <ul class="roster" aria-label={text.roster.title}>
-        <For each={agents()}>
-          {(agent) => (
-            <li
-              class="roster-item"
-              data-manage={canPause(agent) ? "" : undefined}
-            >
-              <AgentRow
-                session={props.session}
-                agent={agent}
-                opener={`roster:${agent.id}`}
-                onOpen={props.onOpenAgent}
-              />
-              <Show when={canPause(agent)}>
-                <RoleManage
+      <div class="roster-table">
+        <div class="roster-columns" aria-hidden="true">
+          <span class="roster-column-name">{columns.agent}</span>
+          <span>{columns.model}</span>
+          <span>{columns.account}</span>
+          <span>{columns.state}</span>
+          <span>{columns.task}</span>
+        </div>
+        <ul class="roster" aria-label={text.roster.title}>
+          <For each={agents()}>
+            {(agent) => (
+              <li
+                class="roster-item"
+                data-manage={canPause(agent) ? "" : undefined}
+              >
+                <AgentRow
+                  session={props.session}
                   agent={agent}
-                  open={openRow() === agent.id}
-                  onToggle={() =>
-                    setOpenRow((current) =>
-                      current === agent.id ? null : agent.id,
-                    )
-                  }
-                  onAsk={(action, button) => ask(action, agent.id, button)}
+                  opener={`roster:${agent.id}`}
+                  onOpen={props.onOpenAgent}
                 />
-              </Show>
-            </li>
-          )}
-        </For>
-      </ul>
+                <Show when={canPause(agent)}>
+                  <RoleManage
+                    agent={agent}
+                    open={openRow() === agent.id}
+                    onToggle={() =>
+                      setOpenRow((current) =>
+                        current === agent.id ? null : agent.id,
+                      )
+                    }
+                    onAsk={(action, button) => ask(action, agent.id, button)}
+                  />
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
       <p class="agent-notice" role="status">
         {props.session.rosterNotice()}
       </p>

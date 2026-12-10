@@ -43,7 +43,11 @@ function AccountRow(props: { account: LimitAccount; window: LimitWindow }) {
   );
 }
 
-export function LimitsCard(props: { accounts: readonly LimitAccount[] }) {
+export function LimitsCard(props: {
+  accounts: readonly LimitAccount[];
+  /** «Лимиты проекта» unless named otherwise, as under the roster. */
+  title?: string;
+}) {
   const [window, setWindow] = createSignal<LimitWindow>("fiveHour");
   const known = () =>
     props.accounts.some((account) => account[window()] !== null);
@@ -56,7 +60,7 @@ export function LimitsCard(props: { accounts: readonly LimitAccount[] }) {
   return (
     <Card
       area="limits"
-      title={text.title}
+      title={props.title ?? text.title}
       head={
         <div class="ov-switch" role="group" aria-label={text.period}>
           <For each={windows}>

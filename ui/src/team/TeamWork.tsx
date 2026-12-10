@@ -15,6 +15,8 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isRendered } from "../format";
+import { LimitsCard } from "../overview/LimitsCard";
+import { limitAccounts } from "../overview/team-view";
 import { strings } from "../strings";
 import { AgentView } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
@@ -229,6 +231,13 @@ function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
             props.nav.open(props.tab, { kind: "add" }, opener)
           }
         />
+        {/* As in v3-agents: the accounts these agents spend, under them. */}
+        <div class="roster-limits">
+          <LimitsCard
+            title={text.roster.limits}
+            accounts={limitAccounts(props.session.team)}
+          />
+        </div>
       </Match>
     </Switch>
   );
