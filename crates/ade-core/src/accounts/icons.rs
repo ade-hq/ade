@@ -54,8 +54,8 @@ fn read_bounded(path: &Path) -> Option<Vec<u8>> {
 /// script.
 fn usable(bytes: &[u8], media_type: IconMediaType) -> bool {
     match media_type {
-        IconMediaType::Png => bytes.starts_with(PNG_SIGNATURE),
-        IconMediaType::Svg => std::str::from_utf8(bytes).is_ok_and(|text| text.contains("<svg")),
+        IconMediaType::Png => bytes.starts_with(PNG_SIGNATURE) || bytes.starts_with(b"<svg"),
+        IconMediaType::Svg => std::str::from_utf8(bytes).is_ok(),
     }
 }
 

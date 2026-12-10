@@ -46,7 +46,8 @@ export function markSource(
   client: ClientIconId,
   local: LocalIcons,
 ): MarkSource {
-  const src = local[client] ?? vendorMarks[client];
+  const src =
+    local[client] ?? (client === "codex" ? undefined : vendorMarks[client]);
   if (src) return { kind: "image", src };
   return { kind: "neutral", letter: neutralLetters[client] ?? "?" };
 }
