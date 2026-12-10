@@ -19,6 +19,16 @@ function what(details: Record<string, unknown>): string | null {
   return typeof value === "string" ? value : null;
 }
 
+/** An account that cannot start names why, when the core says (accounts.md 6.4). */
+function unusableText(
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined {
+  return code === "account_unusable" && typeof details.reason === "string"
+    ? text.unusable[details.reason]
+    : undefined;
+}
+
 /** A screen's own line for a code, before the general ones. */
 export type ErrorTexts = (
   code: string,
@@ -34,6 +44,7 @@ export function describeError(
     error instanceof CoreError ? error.payload.details : {};
   const byCode = (code: string) =>
     texts?.(code, details) ??
+    unusableText(code, details) ??
     text.errors[code] ??
     (plain ? text.unexpected : text.unknownError(code));
 

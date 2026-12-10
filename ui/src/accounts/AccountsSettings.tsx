@@ -27,7 +27,7 @@ import { strings } from "../strings";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
-import { accountErrorText } from "./errors";
+import { accountErrorText, unusableFix } from "./errors";
 import { ceilingText } from "./gates";
 import { userHome } from "./homePath";
 import { InfoTip, MoreMenu } from "../shell/MoreMenu";
@@ -552,7 +552,42 @@ function AccountItem(props: {
       </Show>
       <Progress action={action} what={text[activity()]} />
       <Show when={action.error()}>
-        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+        {(error) => (
+          <>
+            <ErrorMessage error={error()} texts={accountErrorText} />
+            <Show when={unusableFix(error(), account().client)}>
+              {(fix) => (
+                <Show
+                  when={fix().href}
+                  fallback={
+                    <button
+                      type="button"
+                      class="quiet account-fix"
+                      onClick={() => {
+                        action.clear();
+                        setConfirming(false);
+                        setEditing(true);
+                      }}
+                    >
+                      {fix().label}
+                    </button>
+                  }
+                >
+                  {(href) => (
+                    <a
+                      class="account-fix"
+                      href={href()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {fix().label}
+                    </a>
+                  )}
+                </Show>
+              )}
+            </Show>
+          </>
+        )}
       </Show>
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (

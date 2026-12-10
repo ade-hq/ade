@@ -669,3 +669,8 @@
 .no-account a {
   color: var(--accent-text);
 }
+
+.account-fix {
+  display: inline-block;
+  margin-block-start: var(--space-2);
+}
