@@ -434,8 +434,11 @@ for (const width of [390, 1440]) {
     const screen = page.getByRole("region", { name: "Аккаунты агентов" });
     const heading = (name: string) =>
       screen.getByRole("heading", { name, exact: true });
+    // `has` is matched inside each section, so its locator starts at the page.
     const section = (name: string) =>
-      screen.locator("section.accounts-client").filter({ has: heading(name) });
+      screen.locator("section.accounts-client").filter({
+        has: page.getByRole("heading", { name, exact: true }),
+      });
     for (const [name, letter] of [
       ["Claude Code", "C"],
       ["Qwen Code", "Q"],
