@@ -135,6 +135,7 @@ impl Manager {
                 Some(_) => {}
             }
             if role_client.is_some()
+                && report.source == crate::wire::agents::AdapterReportSource::ClaudeStatusline
                 && let Some(process) = &running
             {
                 match Self::observe_claude_report(&mut store, process, report) {
