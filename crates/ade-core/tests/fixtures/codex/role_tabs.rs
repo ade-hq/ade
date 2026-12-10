@@ -76,11 +76,16 @@ fn start_fixture(
             let _ = ctx.sleep(Duration::from_secs(30));
         }),
     );
-    let account = ok(fixture.write(
+    let registered = ok(fixture.write(
         "account.register",
         json!({"client":"codex","path":home,"kind":"subscription","label":"Codex fixture"}),
-    ))["account"]["id"]
-        .clone();
+    ));
+    let account = registered["account"]["id"].clone();
+    let canonical_home = PathBuf::from(
+        registered["account"]["home"]["canonical_path"]
+            .as_str()
+            .unwrap(),
+    );
     let mut args = fixture.start_args();
     args["client"] = json!("codex");
     args["account_id"] = account.clone();
@@ -88,7 +93,7 @@ fn start_fixture(
     args["effort"] = json!("low");
     args["prompt"] = json!("--fixture prompt");
     let result = ok(fixture.write("agent.start", args));
-    (fixture, home, account, result, recv)
+    (fixture, canonical_home, account, result, recv)
 }
 
 #[test]
