@@ -123,8 +123,8 @@ impl Manager {
         store: &SharedStore,
         receipt: &Receipt,
         args: &RespawnArgs,
-        accounts: bool,
         agents: bool,
+        accounts: bool,
     ) -> Result<JsonObject> {
         let row = {
             let store = store.lock().expect("store poisoned");
