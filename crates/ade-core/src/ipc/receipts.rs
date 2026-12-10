@@ -175,7 +175,7 @@ pub(super) fn get_visible(
         OperationLookup::Missing => Err(super::not_found("operation", id)),
         OperationLookup::Expired | OperationLookup::Future => Err(expired()),
         OperationLookup::Found(row) => {
-            if !accounts && row.request.op == "account.remove" {
+            if !accounts && crate::wire::accounts::OPS.contains(&row.request.op.as_str()) {
                 return Err(super::not_found("operation", id));
             }
             operation(*row).ok_or_else(|| super::not_found("operation", id))
