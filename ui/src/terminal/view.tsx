@@ -260,24 +260,27 @@ export function TerminalView(props: {
     }
 
     /** Typing is claimed by the core; focusing the terminal claims as well. */
-    function claim() {
+    // `attached` is true when the caller knows the attachment just attached:
+    // signals written in the same turn still read their old value.
+    function claim(attached = false) {
       const wanted = proposedSize();
       if (
         disposed ||
         props.ended ||
-        status() !== "attached" ||
-        owner() ||
-        !wanted ||
-        !attachment
+        (!attached && status() !== "attached") ||
+        !attachment ||
+        attachment.ownsSize ||
+        !wanted
       )
         return;
       lastWanted = wanted;
       void attachment.resize(wanted, true).catch(() => setInputError(true));
     }
-    terminal.textarea?.addEventListener("focus", claim);
+    const onFocus = () => claim();
+    terminal.textarea?.addEventListener("focus", onFocus);
     /** A view attached in the window the person is using takes the size at once. */
     function claimWhenFocused() {
-      if (document.hasFocus()) claim();
+      if (document.hasFocus()) claim(true);
     }
 
     const resizeListener = terminal.onResize((dimensions) => {
@@ -313,7 +316,7 @@ export function TerminalView(props: {
     setMounted({ terminal, scheduleFit, claimWhenFocused });
     return () => {
       disposed = true;
-      terminal.textarea?.removeEventListener("focus", claim);
+      terminal.textarea?.removeEventListener("focus", onFocus);
       cancelAnimationFrame(resizeFrame);
       resizeObserver.disconnect();
       input.dispose();
