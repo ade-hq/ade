@@ -141,9 +141,19 @@ struct Attachment {
     principal: Principal,
 }
 
+/// A snapshot of who may own the size (`Streams::electorate`).
+pub(super) struct Electorate {
+    pub epoch: u64,
+    pub owner: Option<Key>,
+    pub candidates: Vec<(Key, Principal)>,
+}
+
 pub(super) struct Streams {
     attachments: BTreeMap<Key, Attachment>,
     owner: Option<Key>,
+    /// Counts every change of `owner`, so a choice made from a snapshot can be
+    /// dropped when the slot changed since.
+    owner_epoch: u64,
     tick: u64,
     marks: VecDeque<(u64, Mark)>,
     first_mark: u64,
@@ -164,6 +174,7 @@ impl Streams {
             lost_mark: None,
             attachments: BTreeMap::new(),
             owner: None,
+            owner_epoch: 0,
             tick: 0,
         }
     }
@@ -229,7 +240,7 @@ impl Streams {
             },
         );
         if mode == Mode::Control && self.owner.is_none() {
-            self.owner = Some(key);
+            self.put_owner(Some(key));
         }
         if resume.is_some() {
             ModeUsed::Replay
@@ -284,7 +295,8 @@ impl Streams {
         {
             return false;
         }
-        let previous = self.owner.replace(key);
+        let previous = self.owner;
+        self.put_owner(Some(key));
         if let Some(previous) = previous {
             self.tell_owner(hub, previous, false);
         }
@@ -306,9 +318,14 @@ impl Streams {
         Some((attachment.wanted?, attachment.principal.clone()))
     }
 
-    /// The current owner and the `control` attachments, most recently active
-    /// first, for choosing the one that owns the size.
-    pub fn electorate(&self) -> (Option<Key>, Vec<(Key, Principal)>) {
+    fn put_owner(&mut self, owner: Option<Key>) {
+        self.owner = owner;
+        self.owner_epoch += 1;
+    }
+
+    /// The owner slot's epoch, the current owner, and the `control`
+    /// attachments, most recently active first, for choosing who owns the size.
+    pub fn electorate(&self) -> Electorate {
         let mut found: Vec<_> = self
             .attachments
             .iter()
@@ -320,17 +337,26 @@ impl Streams {
             .into_iter()
             .map(|(_, key, principal)| (key, principal))
             .collect();
-        (self.owner, candidates)
+        Electorate {
+            epoch: self.owner_epoch,
+            owner: self.owner,
+            candidates,
+        }
     }
 
-    /// Gives the size to `key`, if it is a `control` attachment that exists.
-    pub fn set_owner(&mut self, hub: &Hub, key: Key) {
-        self.take_ownership(hub, key);
+    /// Gives the size to `key`, a `control` attachment that exists, only if
+    /// the owner slot is unchanged since the snapshot of `epoch`: a claim or a
+    /// departure committed in between wins and the choice is dropped.
+    pub fn set_owner_at(&mut self, hub: &Hub, key: Key, epoch: u64) -> bool {
+        self.owner_epoch == epoch && self.take_ownership(hub, key)
     }
 
     /// Nobody owns the size; the next `control` attachment to ask gets it.
-    pub fn clear_owner(&mut self) {
-        self.owner = None;
+    /// Dropped, like `set_owner_at`, when the slot changed since `epoch`.
+    pub fn clear_owner_at(&mut self, epoch: u64) {
+        if self.owner_epoch == epoch && self.owner.is_some() {
+            self.put_owner(None);
+        }
     }
 
     /// `false` when the attachment does not exist. If it owned the size, the
@@ -341,7 +367,7 @@ impl Streams {
         }
         hub.discard_stream(key.0, key.1);
         if self.owner == Some(key) {
-            self.owner = None;
+            self.put_owner(None);
         }
         true
     }
@@ -351,7 +377,7 @@ impl Streams {
         let count = self.attachments.len();
         self.attachments.retain(|&(id, _), _| id != connection);
         if self.owner.is_some_and(|(id, _)| id == connection) {
-            self.owner = None;
+            self.put_owner(None);
         }
         count != self.attachments.len()
     }
@@ -488,7 +514,7 @@ impl Streams {
     }
 
     pub fn end(&mut self, hub: &Hub, reason: StreamEndReason, final_seq: u64) {
-        self.owner = None;
+        self.put_owner(None);
         for (key, _) in std::mem::take(&mut self.attachments) {
             event(hub, key, StreamData::Ended { reason, final_seq });
         }

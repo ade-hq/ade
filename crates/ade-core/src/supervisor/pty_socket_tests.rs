@@ -734,7 +734,10 @@ fn native_terminal_size_a_follower_inherits_when_the_owner_leaves_between_genera
                 json!({"terminal_id": id, "expect_generation": 1}),
             ),
         );
-        success(core, probe, 40);
+        // The reply already carries the elected owner's size: the generation
+        // was spawned at it, not at the departed phone's 44x30.
+        let reply = success(core, probe, 40);
+        assert_eq!(reply["terminal"]["size"], size(120, 40), "{reply}");
         size_becomes(core, probe, 100, project, size(120, 40));
     });
 }

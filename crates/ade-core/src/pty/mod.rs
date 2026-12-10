@@ -44,7 +44,7 @@ use crate::{
 
 use self::{
     input::Writer,
-    output::{Key, Mark, Ring, Streams},
+    output::{Electorate, Key, Mark, Ring, Streams},
 };
 
 type Failure = Error<ErrorCode>;
@@ -562,7 +562,11 @@ impl Manager {
     /// `control` attachment that is eligible takes over (core-ipc 4.5.6). This
     /// works between generations too, when no process runs.
     fn elect(&self, service: &Service, session: &Session) {
-        let (owner, candidates) = session.lock_streams().electorate();
+        let Electorate {
+            epoch,
+            owner,
+            candidates,
+        } = session.lock_streams().electorate();
         let eligible = |key: Key, principal: &Principal| {
             service.hub.is_open(key.0) && service.lan.fence.allows(principal)
         };
@@ -577,11 +581,16 @@ impl Manager {
             .iter()
             .find(|(key, principal)| Some(*key) != owner && eligible(*key, principal))
             .map(|(key, _)| *key);
+        #[cfg(test)]
+        tests_hook::before_install(&session.id);
+        // A claim or a departure committed since the snapshot wins: the slot is
+        // changed only if it is still as it was when the choice was made.
         let mut streams = session.lock_streams();
         match successor {
-            Some(key) => streams.set_owner(&service.hub, key),
-            None if owner.is_some() => streams.clear_owner(),
-            None => {}
+            Some(key) => {
+                streams.set_owner_at(&service.hub, key, epoch);
+            }
+            None => streams.clear_owner_at(epoch),
         }
     }
 
@@ -600,7 +609,7 @@ impl Manager {
         let mut failed = None;
         for _ in 0..turns {
             self.elect(service, session);
-            let owner = session.lock_streams().electorate().0;
+            let owner = session.lock_streams().electorate().owner;
             if owner.is_some() && owner == failed {
                 break;
             }
@@ -1116,6 +1125,7 @@ pub(crate) mod tests_hook {
 
     static RESIZE: Mutex<Option<(u16, Arc<Gate>)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
 
     /// Parks the first request that is about to apply a size of exactly `cols`
     /// columns, until `Gate::open`.
@@ -1131,6 +1141,27 @@ pub(crate) mod tests_hook {
         let gate = Arc::new(Gate::default());
         *SETTLE.lock().expect("gate poisoned") = Some((terminal.to_owned(), gate.clone()));
         gate
+    }
+
+    /// Parks the first election of this terminal that has chosen a successor
+    /// from its snapshot and not yet installed it.
+    pub(crate) fn park_election_of(terminal: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *INSTALL.lock().expect("gate poisoned") = Some((terminal.to_owned(), gate.clone()));
+        gate
+    }
+
+    pub(super) fn before_install(terminal: &str) {
+        let gate = {
+            let mut slot = INSTALL.lock().expect("gate poisoned");
+            match slot.as_ref() {
+                Some((id, _)) if id == terminal => slot.take().map(|(_, gate)| gate),
+                _ => None,
+            }
+        };
+        if let Some(gate) = gate {
+            gate.park();
+        }
     }
 
     pub(super) fn after_owner_read(size: Size) {

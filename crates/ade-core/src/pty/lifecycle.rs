@@ -419,6 +419,14 @@ impl Manager {
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
         let progress = progress("spawning");
+        // Attachments outlive a generation, and the owner may have changed
+        // while no process ran: the new generation starts at the size the
+        // elected owner wants, not at the one the departed owner left.
+        self.elect(service, session);
+        let wanted = session.lock_streams().owner_wanted();
+        if let Some((wanted, _)) = wanted {
+            row.size = wanted;
+        }
         let size = pty_size(row.size)?;
 
         let seq = session.ring.next_generation();
@@ -426,6 +434,12 @@ impl Manager {
             session
                 .lock_streams()
                 .mark(seq, Mark::Generation(row.generation));
+        }
+        {
+            let mut streams = session.lock_streams();
+            if streams.size != row.size {
+                streams.mark(seq, Mark::Size(row.size));
+            }
         }
         spec.cwd = row.cwd_canonical.as_path().into();
         spec.tag = format!("{}:{}", row.id, row.generation);

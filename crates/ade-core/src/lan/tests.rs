@@ -1100,3 +1100,113 @@ fn a_successor_that_became_fenced_before_its_size_is_applied_is_replaced() {
         "the handover kept a successor that was revoked after the choice"
     );
 }
+
+#[test]
+fn a_claim_committed_while_a_successor_is_chosen_is_not_overwritten_by_the_choice() {
+    use crate::wire::{
+        common::{AuthScheme, Principal, PrincipalKind},
+        terminals::{AttachArgs, Mode, ResizeArgs},
+    };
+
+    let core = Core::start();
+    let mut owner = core.owner();
+    let (project, _) = core.seed_project("alpha");
+    core.write(
+        &mut *owner,
+        &json!({"t": "req", "id": 2, "op": "terminal.create", "op_id": uuid::Uuid::now_v7(),
+                "args": {"cwd": {"kind": "project", "project_id": project}}}),
+    );
+    let created = core.read(&mut *owner);
+    assert_eq!(created["ok"], true, "{created}");
+    let terminal = created["result"]["terminal"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let service = &core.service;
+    let store = service.store_handle().expect("the store is open");
+    let local = Principal {
+        kind: PrincipalKind::Owner,
+        via: AuthScheme::Peer,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+    };
+    // Each seat is a connection with one control attachment, stream 1.
+    let seat = |principal: &Principal| {
+        let (connection, _) = service.hub.attach_with_features(false, false);
+        service
+            .pty
+            .attach(
+                service,
+                &store,
+                connection,
+                1,
+                &AttachArgs {
+                    terminal_id: terminal.clone(),
+                    mode: Some(Mode::Control),
+                    resume: None,
+                    window_bytes: None,
+                },
+                principal,
+            )
+            .expect("attach");
+        connection
+    };
+    let resize = |connection, principal: &Principal, cols, rows, claim: Option<bool>| {
+        service
+            .pty
+            .resize(
+                service,
+                &store,
+                connection,
+                &ResizeArgs {
+                    stream: 1,
+                    expect_generation: 1,
+                    cols,
+                    rows,
+                    claim,
+                },
+                principal,
+            )
+            .expect("resize");
+    };
+    let published = |owner: &mut dyn IpcStream, id: u32| {
+        core.request(owner, id, "terminal.list", json!({"project_id": project}))["result"]
+            ["terminals"][0]["size"]
+            .clone()
+    };
+
+    // A owns the size at 120x40. B asked last for 44x30, so B is the
+    // successor; C, a desktop view, wants 120x40 and asked before B.
+    let first = seat(&local);
+    resize(first, &local, 120, 40, None);
+    let desktop = seat(&local);
+    resize(desktop, &local, 120, 40, None);
+    let narrow = seat(&local);
+    resize(narrow, &local, 44, 30, None);
+    assert_eq!(published(&mut *owner, 3), json!({"cols": 120, "rows": 40}));
+
+    // A leaves. The election has snapshotted the others and chosen B when C
+    // claims the size by a tap: C is the owner now, the PTY already has its
+    // size. The election must not take the size away from C afterwards.
+    let gate = crate::pty::tests_hook::park_election_of(&terminal);
+    thread::scope(|scope| {
+        let detaching = scope.spawn(|| {
+            service
+                .pty
+                .detach(service, &store, (first, 1))
+                .expect("detach")
+        });
+        gate.wait_parked();
+        resize(desktop, &local, 120, 40, Some(true));
+        gate.open();
+        detaching.join().expect("the detach finishes");
+    });
+    assert_eq!(
+        published(&mut *owner, 4),
+        json!({"cols": 120, "rows": 40}),
+        "the election overwrote a claim committed after its snapshot"
+    );
+}
