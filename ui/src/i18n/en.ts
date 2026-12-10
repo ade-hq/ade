@@ -199,6 +199,18 @@ export const en = {
       degraded: "Core running with limited features",
       stopping: "Core stopping",
     },
+    /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
+    unusable: {
+      home_missing:
+        "The account's folder is missing: it was deleted, moved or is not a folder",
+      client_not_installed: "This account's client is not installed",
+      signed_out: "The account is signed out",
+      expired: "The account's sign-in has expired",
+    } as Partial<Record<string, string>>,
+    unusableFix: {
+      install: "How to install the client",
+      home: "Change the account's folder",
+    },
     errors: {
       core_unreachable: "The adehq core could not start or is not responding",
       connection_closed: "Lost connection to the adehq core",
@@ -698,6 +710,11 @@ export const en = {
         account: "Account",
         state: "Status",
         task: "Task",
+      },
+      live: {
+        folder: "Folder",
+        empty: "No roles are running",
+        emptyText: "Start an agent above: its role will appear in this list.",
       },
       noTask: "no task",
       add: "Add role",

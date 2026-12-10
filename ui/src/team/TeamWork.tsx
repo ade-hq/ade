@@ -254,6 +254,8 @@ export function TeamPanels(props: {
   onLink?: (open: (target: TeamTarget) => void) => void;
   /** ADE-73: the launch, at the top of «Агенты». */
   agentsLaunch?: JSX.Element;
+  /** With a core, the live roles take the place of the team's roster. */
+  agentsLive?: JSX.Element;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -367,9 +369,13 @@ export function TeamPanels(props: {
           ref={(element) => (panels[tab] = element)}
         >
           {tab === "agents" ? props.agentsLaunch : null}
-          <TeamLoad team={props.team}>
-            {(session) => <TabArea tab={tab} session={session} nav={nav} />}
-          </TeamLoad>
+          {tab === "agents" && props.agentsLive ? (
+            props.agentsLive
+          ) : (
+            <TeamLoad team={props.team}>
+              {(session) => <TabArea tab={tab} session={session} nav={nav} />}
+            </TeamLoad>
+          )}
         </div>
       ))}
     </>

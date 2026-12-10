@@ -198,6 +198,18 @@ export const ru = {
       degraded: "Ядро: работает с ограничениями",
       stopping: "Ядро: останавливается",
     },
+    /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
+    unusable: {
+      home_missing:
+        "Папки аккаунта нет: её удалили, переместили или это не папка",
+      client_not_installed: "Клиент этого аккаунта не установлен на компьютере",
+      signed_out: "В аккаунте не выполнен вход",
+      expired: "Вход в аккаунт истёк",
+    } as Partial<Record<string, string>>,
+    unusableFix: {
+      install: "Как установить клиент",
+      home: "Изменить папку аккаунта",
+    },
     errors: {
       core_unreachable: "Ядро adehq не запустилось или не отвечает",
       connection_closed: "Связь с ядром adehq прервалась",
@@ -691,6 +703,11 @@ export const ru = {
         account: "Аккаунт",
         state: "Состояние",
         task: "Задача",
+      },
+      live: {
+        folder: "Папка",
+        empty: "Работающих ролей нет",
+        emptyText: "Запустите агента выше: его роль появится в этом списке.",
       },
       noTask: "нет задачи",
       add: "Добавить роль",

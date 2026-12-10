@@ -14,6 +14,7 @@ import {
   useContext,
   type Accessor,
 } from "solid-js";
+import { ProjectsSourceContext } from "../data/projects-source";
 import { createTeamSession, type TeamSession } from "./session";
 import { TeamSourceContext, type Team, type TeamSource } from "./team-source";
 
@@ -61,6 +62,10 @@ function keptSession(
 
 export function createProjectTeam(projectId: Accessor<string>): ProjectTeam {
   const source = useContext(TeamSourceContext);
+  // With a core there is no team source yet (S3): the demo's teams never show,
+  // and nothing waits on them. «Агенты» lists the core's roles instead.
+  if (useContext(ProjectsSourceContext).core)
+    return { session: () => null, retry: () => undefined };
   const loaded = createMemo(() => source.getTeam(projectId()));
   const session = createMemo(() => {
     const team = loaded();

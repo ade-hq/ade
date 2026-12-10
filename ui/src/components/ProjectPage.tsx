@@ -4,6 +4,7 @@ import {
   createProjectTerminals,
   type TerminalCommands,
 } from "../core/ProjectTerminals";
+import { CoreRoster } from "../core/CoreRoster";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { AgentLimits, SingleAgent, StartForm } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
@@ -142,6 +143,17 @@ export function ProjectPage(props: {
             selected={tabs.selected()}
             onTab={(tab) => tabs.select(tab)}
             onLink={(open) => (openTeam = open)}
+            agentsLive={
+              terminals ? (
+                <CoreRoster
+                  controls={terminals}
+                  onOpen={(terminalId) => {
+                    terminals.setChosen(terminalId);
+                    tabs.select("terminals");
+                  }}
+                />
+              ) : undefined
+            }
             agentsLaunch={
               terminals ? (
                 <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
