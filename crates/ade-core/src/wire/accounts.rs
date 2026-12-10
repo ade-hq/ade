@@ -221,7 +221,8 @@ impl AccountLimitReading {
     /// Recheck a stored reading at the time it is used. Move admission supplies
     /// its freshness limit in milliseconds.
     pub fn verdict_at(&self, at: i64, max_age_ms: Option<i64>) -> LimitVerdict {
-        let too_old = max_age_ms.is_some_and(|limit| self.age_ms(at).is_none_or(|age| age > limit));
+        let too_old =
+            max_age_ms.is_some_and(|limit| self.age_ms(at).is_none_or(|age| age >= limit));
         let reset_passed = self.verdict == LimitVerdict::Room
             && self.windows.iter().any(|window| {
                 window.resets_at.as_deref().is_some_and(|reset| {
