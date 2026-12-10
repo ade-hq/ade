@@ -69,8 +69,7 @@ fn validate_sign_in(row: &AccountRecord) -> Result<()> {
 }
 
 fn skip_unusable(binding: &AccountBinding, code: ErrorCode) -> bool {
-    binding.resolved_by != ResolvedBy::Explicit
-        && matches!(code, ErrorCode::AccountUnusable | ErrorCode::NotFound)
+    binding.resolved_by != ResolvedBy::Explicit && code == ErrorCode::AccountUnusable
 }
 
 impl Service {
@@ -98,10 +97,12 @@ impl Service {
             });
         }
         if let Some(previous) = previous {
-            if explicit.is_none() {
+            if explicit.is_some() {
+                return Ok(bindings);
+            }
+            if !previous.is_empty() {
                 return Ok(previous);
             }
-            return Ok(bindings);
         }
         for client in detection::CLIENTS {
             if bindings.iter().any(|binding| binding.client == client)
@@ -207,10 +208,10 @@ impl Service {
             return Err(invalid("/args/accounts", "client_mismatch"));
         }
         if detection::program(&self.platform, binding.client, env).is_none() {
-            return Err(unusable(&binding.account_id, "client_not_installed"));
+            return Err(unusable(&binding.account_id, "client_unavailable"));
         }
         if home_state(row.canonical.as_path()) != HomeState::Ok {
-            return Err(unusable(&binding.account_id, "home_missing"));
+            return Err(unusable(&binding.account_id, "home_unavailable"));
         }
         Ok(row)
     }

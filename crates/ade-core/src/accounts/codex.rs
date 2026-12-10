@@ -31,7 +31,7 @@ const INITIALIZED: &str = "{\"method\":\"initialized\"}\n";
 const ACCOUNT_READ: &str =
     "{\"id\":1,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n";
 const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
-const OUTPUT_BYTES: usize = 1024 * 1024;
+const OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 // The sole writer sends less than the minimum pipe capacity in total, even if
 // the server never reads stdin. Only the stdout reader needs a separate thread.
@@ -101,7 +101,7 @@ pub(super) fn sign_in(
         source: SignInSource::VendorStatus,
         method: Some(identity.method),
         identity: identity.email,
-        plan: identity.plan_type,
+        plan: identity.plan_type.map(|_| "unknown".into()),
         checked_at,
         ..AccountSignIn::default()
     })
@@ -141,7 +141,7 @@ pub fn read_limits(
                 name: format!("{id}.{side}"),
                 used_percent: window.used_percent,
                 resets_at,
-                window_minutes: window.window_duration_mins,
+                window_minutes: window.window_duration_mins.map(|minutes| minutes * 60),
                 reached: bucket.rate_limit_reached_type.is_some(),
             });
         }
@@ -170,7 +170,7 @@ fn probe(
         tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    let until = Instant::now() + timeout;
+    let until = Instant::now() + timeout.max(Duration::from_secs(4));
     let mut child = platform
         .processes
         .spawn_piped(
