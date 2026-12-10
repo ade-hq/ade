@@ -606,7 +606,9 @@ article.project-page > .back {
     );
   }
 
-  .app-header {
+  /* The desktop window's own frame too, whose bar is otherwise relative. */
+  .app-header,
+  .topbar[data-own-frame] {
     position: sticky;
     z-index: 22;
     inset-block-start: 0;
