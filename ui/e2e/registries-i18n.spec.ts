@@ -10,6 +10,7 @@ const labels = {
     language: "Язык",
     menu: "Меню",
     projects: "Проекты",
+    general: "Общие",
   },
   en: {
     locale: "en-US",
@@ -20,8 +21,10 @@ const labels = {
     language: "Language",
     menu: "Menu",
     projects: "Projects",
+    general: "General",
   },
 };
+const names = { ru: "Русский", en: "English" };
 
 for (const language of ["ru", "en"] as const) {
   const text = labels[language];
@@ -71,22 +74,28 @@ for (const language of ["ru", "en"] as const) {
         await page
           .getByRole("link", { name: text.settings, exact: true })
           .click();
+        // ADE-73: Settings in sections; a phone lists them first.
+        if (width === 390)
+          await page
+            .getByRole("link", { name: new RegExp(`^${text.general}`) })
+            .click();
         const select = page.getByRole("combobox", { name: text.language });
-        await expect(select).toHaveValue(language);
+        await expect(select).toHaveText(names[language]);
         await capture("settings");
 
         const other = language === "ru" ? "en" : "ru";
-        await select.selectOption(other);
+        await select.click();
+        await page.getByRole("option", { name: names[other] }).click();
         await expect(page.locator("html")).toHaveAttribute("lang", other);
         await expect(page).toHaveTitle(`${labels[other].settings} | adehq`);
         await expect(
           page.getByRole("combobox", { name: labels[other].language }),
-        ).toHaveValue(other);
+        ).toHaveText(names[other]);
         await page.reload();
         await expect(page.locator("html")).toHaveAttribute("lang", other);
         await expect(
           page.getByRole("combobox", { name: labels[other].language }),
-        ).toHaveValue(other);
+        ).toHaveText(names[other]);
       });
     });
   }
@@ -123,7 +132,7 @@ test.describe("command navigation and saved registries", () => {
         "ade.ui.rail.v1",
         JSON.stringify({
           order: ["unknown", "settings", "projects"],
-          hidden: ["teams"],
+          hidden: ["resources"],
         }),
       );
       localStorage.setItem(
@@ -145,14 +154,7 @@ test.describe("command navigation and saved registries", () => {
     await page.goto("/?project=demo-lotos&tab=ci");
     await expect(
       page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
-    ).toHaveText([
-      "Settings",
-      "Projects",
-      "Waiting for you",
-      "Limits",
-      "Usage",
-      "Models",
-    ]);
+    ).toHaveText(["Settings", "Projects", "Agents", "Overview", "Limits"]);
     const tabs = page.getByRole("tablist").getByRole("tab");
     await expect(tabs).toHaveText([
       "Tasks",
@@ -171,10 +173,9 @@ test.describe("command navigation and saved registries", () => {
       "Settings",
       "Search projects",
       "Projects",
-      "Waiting for you",
+      "Agents",
+      "Overview",
       "Limits",
-      "Usage",
-      "Models",
     ]);
   });
 });

@@ -38,11 +38,10 @@ for (const width of [390, 1440]) {
       await expect(page.locator("[data-ui-ready]")).toBeVisible();
       for (const name of [
         "Settings",
-        "Waiting for you",
+        "Agents",
+        "Overview",
         "Limits",
-        "Usage",
-        "Models",
-        "Teams",
+        "Resources",
         "Projects",
       ]) {
         await openSection(page, name);
@@ -52,8 +51,11 @@ for (const width of [390, 1440]) {
         if (name === "Settings") {
           await page.screenshot({ path: info.outputPath("settings-open.png") });
           await page.keyboard.press("Tab");
+          // ADE-73: the settings sections come first, General at the top.
           await expectKeyboardRing(
-            page.getByRole("combobox", { name: "Language" }),
+            page
+              .getByRole("navigation", { name: "Settings sections" })
+              .getByRole("link", { name: /^General/ }),
           );
           await page.screenshot({ path: info.outputPath("settings-tab.png") });
         }

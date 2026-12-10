@@ -365,6 +365,20 @@ export function App(props: {
     navigation.projectId();
     return sections.href(section);
   };
+  /** The demo data switch and the demo terminal, in «Настройки». */
+  const developerTools = () =>
+    props.demo ? (
+      <>
+        <Show when={props.showDemoSwitch && props.demo}>
+          {(dataset) => <DemoDataSwitch current={dataset()} />}
+        </Show>
+        <Show when={props.demo !== "core"}>
+          <a class="terminal-demo-link" href="?terminal=demo">
+            {strings.terminal.demoTitle}
+          </a>
+        </Show>
+      </>
+    ) : undefined;
   const view = () =>
     !inProjects()
       ? "section"
@@ -398,26 +412,15 @@ export function App(props: {
           menuOpen={menuOpen()}
           onMenu={() => setMenuOpen(true)}
           demo={
-            props.demo ? (
-              <>
-                <Show
-                  when={props.showDemoSwitch && !terminalDemo && props.demo}
-                >
-                  {(dataset) => <DemoDataSwitch current={dataset()} />}
-                </Show>
-                <CoreStatus />
-                <Show when={props.demo !== "core"}>
-                  <a
-                    class="terminal-demo-link"
-                    href={terminalDemo ? "./" : "?terminal=demo"}
-                  >
-                    {terminalDemo
-                      ? strings.projects.heading
-                      : strings.terminal.demoTitle}
-                  </a>
-                </Show>
-              </>
-            ) : undefined
+            <>
+              <CoreStatus />
+              {/* The demo terminal's way back; its link is in «Настройки». */}
+              <Show when={terminalDemo}>
+                <a class="terminal-demo-link" href="./">
+                  {strings.projects.heading}
+                </a>
+              </Show>
+            </>
           }
         />
         <CommandPalette
@@ -472,7 +475,15 @@ export function App(props: {
                     when={inProjects()}
                     fallback={
                       <Show when={sectionEntry()}>
-                        {(entry) => <SectionPage entry={entry()} />}
+                        {(entry) => (
+                          <SectionPage
+                            entry={entry()}
+                            developer={developerTools()}
+                            developerShown={Boolean(
+                              props.demo && props.demo !== "core",
+                            )}
+                          />
+                        )}
                       </Show>
                     }
                   >

@@ -1,0 +1,405 @@
+// The app's one dropdown (ADE-73): a select-only combobox in the WAI-ARIA
+// pattern. Focus stays on the button, which names the active option with
+// aria-activedescendant; the arrows, Home, End, Enter, Space, Escape, Tab and
+// typing a label's first letters work as in a native select. Beside its
+// button on a wide window, a bottom sheet on a phone. A `name` adds a hidden
+// input, so a form reads the value as it read the native select's.
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { strings } from "../strings";
+import { ChevronDown } from "./icons";
+import "./dropdown.css";
+
+export interface DropdownOption<T extends string> {
+  value: T;
+  label: string;
+  /** A heading the option is listed under; options of one group are adjacent. */
+  group?: string;
+  /** A second line, such as why the option is unavailable. */
+  hint?: string;
+  disabled?: boolean;
+  /** The label's language, when it differs from the page's. */
+  lang?: string;
+  icon?: () => JSX.Element;
+}
+
+type Group<T extends string> = {
+  label: string | undefined;
+  options: { option: DropdownOption<T>; index: number }[];
+};
+
+/** Room the popup wants below its button before it opens upward instead. */
+const roomBelow = 200;
+
+export function Dropdown<T extends string>(props: {
+  /** The button's id: a `<label for>` with it names the dropdown. */
+  id?: string;
+  /** The name read aloud and shown over the phone sheet. */
+  label: string;
+  /** Hide the label visually; it still names the button. */
+  labelledBy?: string;
+  value: T;
+  options: readonly DropdownOption<T>[];
+  onChange: (value: T) => void;
+  name?: string;
+  disabled?: boolean;
+  describedBy?: string;
+  class?: string;
+}) {
+  const ownId = createUniqueId();
+  const buttonId = () => props.id ?? ownId;
+  const listId = createUniqueId();
+  const optionId = (index: number) => `${listId}-${String(index)}`;
+  const [open, setOpen] = createSignal(false);
+  const [active, setActive] = createSignal(0);
+  const [place, setPlace] = createSignal<JSX.CSSProperties>({});
+  let root: HTMLDivElement | undefined;
+  let button: HTMLButtonElement | undefined;
+  let list: HTMLDivElement | undefined;
+  let typed = "";
+  let typedAt = 0;
+
+  const selectedIndex = createMemo(() =>
+    Math.max(
+      0,
+      props.options.findIndex((option) => option.value === props.value),
+    ),
+  );
+  const selected = () => props.options[selectedIndex()];
+  const groups = createMemo(() => {
+    const result: Group<T>[] = [];
+    props.options.forEach((option, index) => {
+      const last = result.at(-1);
+      if (last && last.label === option.group)
+        last.options.push({ option, index });
+      else result.push({ label: option.group, options: [{ option, index }] });
+    });
+    return result;
+  });
+
+  const usable = (index: number) => {
+    const option = props.options[index];
+    return option !== undefined && !option.disabled;
+  };
+  const step = (from: number, by: 1 | -1) => {
+    for (
+      let index = from + by;
+      index >= 0 && index < props.options.length;
+      index += by
+    )
+      if (usable(index)) return index;
+    return from;
+  };
+  const first = () => step(-1, 1);
+  const last = () => step(props.options.length, -1);
+
+  const position = () => {
+    if (!button) return;
+    const box = button.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom;
+    const up = below < roomBelow && box.top > below;
+    setPlace({
+      "--dropdown-left": `${String(Math.round(box.left))}px`,
+      "--dropdown-width": `${String(Math.round(box.width))}px`,
+      "--dropdown-top": up ? "auto" : `${String(Math.round(box.bottom + 4))}px`,
+      "--dropdown-bottom": up
+        ? `${String(Math.round(window.innerHeight - box.top + 4))}px`
+        : "auto",
+      "--dropdown-room": `${String(Math.round((up ? box.top : below) - 12))}px`,
+    });
+  };
+
+  const reveal = (index: number) => {
+    list
+      ?.querySelector<HTMLElement>(`#${CSS.escape(optionId(index))}`)
+      ?.scrollIntoView({ block: "nearest" });
+  };
+  const moveTo = (index: number) => {
+    setActive(index);
+    reveal(index);
+  };
+
+  const show = (at = selectedIndex()) => {
+    if (props.disabled || open()) return;
+    position();
+    setActive(usable(at) ? at : first());
+    setOpen(true);
+    requestAnimationFrame(() => reveal(active()));
+  };
+  const close = (focus = true) => {
+    if (!open()) return;
+    setOpen(false);
+    if (focus) button?.focus();
+  };
+  const choose = (index: number) => {
+    const option = props.options[index];
+    if (!option || option.disabled) return;
+    close();
+    if (option.value !== props.value) props.onChange(option.value);
+  };
+
+  /** Typing a label's start moves to it, as in a native select. */
+  const typeahead = (key: string) => {
+    const now = Date.now();
+    typed = now - typedAt > 700 ? key : typed + key;
+    typedAt = now;
+    const needle = typed.toLocaleLowerCase(strings.locale);
+    const count = props.options.length;
+    const start = open() ? active() : selectedIndex();
+    for (let offset = typed.length > 1 ? 0 : 1; offset <= count; offset++) {
+      const index = (start + offset) % count;
+      const option = props.options[index];
+      if (
+        option &&
+        !option.disabled &&
+        option.label.toLocaleLowerCase(strings.locale).startsWith(needle)
+      )
+        return index;
+    }
+    return null;
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    const key = event.key;
+    if (!open()) {
+      if (
+        key === "ArrowDown" ||
+        key === "ArrowUp" ||
+        key === "Enter" ||
+        key === " "
+      ) {
+        event.preventDefault();
+        show();
+      } else if (key === "Home" || key === "End") {
+        event.preventDefault();
+        show(key === "Home" ? first() : last());
+      } else if (
+        key.length === 1 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        const found = typeahead(key);
+        if (found !== null) {
+          event.preventDefault();
+          choose(found);
+        }
+      }
+      return;
+    }
+    switch (key) {
+      case "ArrowDown":
+        event.preventDefault();
+        if (event.altKey) choose(active());
+        else moveTo(step(active(), 1));
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        if (event.altKey) choose(active());
+        else moveTo(step(active(), -1));
+        return;
+      case "Home":
+        event.preventDefault();
+        moveTo(first());
+        return;
+      case "End":
+        event.preventDefault();
+        moveTo(last());
+        return;
+      case "PageDown":
+        event.preventDefault();
+        moveTo(Math.min(last(), active() + 10));
+        return;
+      case "PageUp":
+        event.preventDefault();
+        moveTo(Math.max(first(), active() - 10));
+        return;
+      case "Enter":
+        event.preventDefault();
+        choose(active());
+        return;
+      case " ":
+        event.preventDefault();
+        if (Date.now() - typedAt < 700) {
+          const found = typeahead(key);
+          if (found !== null) moveTo(found);
+        } else choose(active());
+        return;
+      case "Escape":
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      case "Tab":
+        choose(active());
+        return;
+      default:
+        if (
+          key.length === 1 &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        ) {
+          const found = typeahead(key);
+          if (found !== null) {
+            event.preventDefault();
+            moveTo(found);
+          }
+        }
+    }
+  };
+
+  onSettled(() => {
+    const outside = (event: PointerEvent) => {
+      if (open() && root && !root.contains(event.target as Node)) close(false);
+    };
+    const follow = (event: Event) => {
+      if (!open()) return;
+      // The list's own scrolling keeps it where it is.
+      if (list && event.target instanceof Node && list.contains(event.target))
+        return;
+      position();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    });
+  });
+
+  return (
+    <div
+      class={["dropdown", props.class]}
+      ref={(element) => (root = element)}
+      data-open={open() ? "" : undefined}
+    >
+      <button
+        type="button"
+        id={buttonId()}
+        ref={(element) => (button = element)}
+        class="dropdown-button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={listId}
+        aria-labelledby={props.labelledBy}
+        aria-label={props.labelledBy ? undefined : props.label}
+        aria-describedby={props.describedBy}
+        aria-activedescendant={open() ? optionId(active()) : undefined}
+        disabled={props.disabled}
+        onClick={() => (open() ? close() : show())}
+        onKeyDown={onKeyDown}
+        onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node) || !root?.contains(next)) close(false);
+        }}
+      >
+        <Show when={selected()?.icon}>
+          {(icon) => <span class="dropdown-icon">{icon()()}</span>}
+        </Show>
+        <span class="dropdown-value" lang={selected()?.lang}>
+          {selected()?.label ?? ""}
+        </span>
+        <ChevronDown />
+      </button>
+      <Show when={props.name}>
+        {(name) => <input type="hidden" name={name()} value={props.value} />}
+      </Show>
+      <div class="dropdown-backdrop" hidden={!open()} aria-hidden="true" />
+      <div class="dropdown-popup" hidden={!open()} style={place()}>
+        <p class="dropdown-sheet-title" aria-hidden="true">
+          {props.label}
+        </p>
+        <div
+          id={listId}
+          ref={(element) => (list = element)}
+          class="dropdown-list"
+          role="listbox"
+          aria-label={props.label}
+          tabindex="-1"
+        >
+          <For each={groups()}>
+            {(group) => {
+              const items = (
+                <For each={group.options}>
+                  {({ option, index }) => (
+                    <div
+                      id={optionId(index)}
+                      class="dropdown-option"
+                      role="option"
+                      aria-selected={
+                        index === selectedIndex() ? "true" : "false"
+                      }
+                      aria-disabled={option.disabled ? "true" : undefined}
+                      data-active={
+                        open() && index === active() ? "" : undefined
+                      }
+                      lang={option.lang}
+                      onPointerMove={() => {
+                        if (!option.disabled) setActive(index);
+                      }}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => choose(index)}
+                    >
+                      <Show when={option.icon}>
+                        {(icon) => (
+                          <span class="dropdown-icon">{icon()()}</span>
+                        )}
+                      </Show>
+                      <span class="dropdown-option-text">
+                        <span class="dropdown-option-label">
+                          {option.label}
+                        </span>
+                        <Show when={option.hint}>
+                          {(hint) => (
+                            <span class="dropdown-option-hint">{hint()}</span>
+                          )}
+                        </Show>
+                      </span>
+                      <span class="dropdown-check" aria-hidden="true" />
+                    </div>
+                  )}
+                </For>
+              );
+              return (
+                <Show when={group.label} fallback={items}>
+                  {(label) => {
+                    const heading = createUniqueId();
+                    return (
+                      <div
+                        class="dropdown-group"
+                        role="group"
+                        aria-labelledby={heading}
+                      >
+                        <p
+                          id={heading}
+                          class="dropdown-group-label"
+                          role="presentation"
+                        >
+                          {label()}
+                        </p>
+                        {items}
+                      </div>
+                    );
+                  }}
+                </Show>
+              );
+            }}
+          </For>
+        </div>
+      </div>
+    </div>
+  );
+}

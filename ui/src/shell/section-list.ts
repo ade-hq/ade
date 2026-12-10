@@ -6,18 +6,17 @@ import { createSignal, onSettled, type Accessor } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import type { strings } from "../strings";
 import {
-  DatabaseIcon,
+  ChartIcon,
+  CubeIcon,
   FolderIcon,
   GearIcon,
-  InboxIcon,
   LayersIcon,
-  SparkIcon,
-  UsersIcon,
+  ServerIcon,
 } from "./icons";
 
 /**
- * The rail's sections, as docs/product.md lists them, then the app's
- * settings, which the rail pins to its bottom.
+ * The rail's sections, as the chosen layout draws them (ADE-73, the v3
+ * references): Projects, Agents, Overview, Limits, Resources, then Settings.
  */
 export const railRegistry = {
   version: 1,
@@ -30,44 +29,37 @@ export const railRegistry = {
       icon: FolderIcon,
     },
     {
-      id: "waiting",
-      titleKey: "waiting",
+      id: "agents",
+      titleKey: "agents",
       order: 1,
       hideable: true,
-      icon: InboxIcon,
+      icon: CubeIcon,
+    },
+    {
+      id: "overview",
+      titleKey: "overview",
+      order: 2,
+      hideable: true,
+      icon: ChartIcon,
     },
     {
       id: "limits",
       titleKey: "limits",
-      order: 2,
+      order: 3,
       hideable: true,
       icon: LayersIcon,
     },
     {
-      id: "spend",
-      titleKey: "spend",
-      order: 3,
-      hideable: true,
-      icon: DatabaseIcon,
-    },
-    {
-      id: "models",
-      titleKey: "models",
+      id: "resources",
+      titleKey: "resources",
       order: 4,
       hideable: true,
-      icon: SparkIcon,
-    },
-    {
-      id: "teams",
-      titleKey: "teams",
-      order: 5,
-      hideable: true,
-      icon: UsersIcon,
+      icon: ServerIcon,
     },
     {
       id: "settings",
       titleKey: "settings",
-      order: 6,
+      order: 5,
       hideable: false,
       icon: GearIcon,
     },
@@ -83,6 +75,14 @@ export type RailEntry = (typeof railRegistry.entries)[number];
 export type Section = RailEntry["id"];
 
 const sectionParam = "section";
+
+/** Links saved before ADE-73 named the sections the rail had then. */
+const renamed: Readonly<Record<string, Section>> = {
+  waiting: "overview",
+  teams: "agents",
+  spend: "resources",
+  models: "resources",
+};
 
 function sectionUrl(section: Section): URL {
   const url = new URL(location.href);
@@ -103,7 +103,8 @@ export interface Sections {
 export function createSections(): Sections {
   const entries = readRegistry("rail", railRegistry);
   const readSection = (): Section => {
-    const value = new URLSearchParams(location.search).get(sectionParam);
+    const raw = new URLSearchParams(location.search).get(sectionParam) ?? "";
+    const value = renamed[raw] ?? raw;
     return entries.find((entry) => entry.id === value)?.id ?? "projects";
   };
   const [section, setSection] = createSignal<Section>(readSection());

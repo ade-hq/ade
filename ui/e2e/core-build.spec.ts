@@ -274,7 +274,7 @@ test("settings keeps the saved projects folder on refusal and scans the accepted
 }) => {
   await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("./?section=settings");
+  await page.goto("./?section=settings&settings=folder");
   const settings = page.getByRole("region", { name: "Папка проектов" });
   await expect(
     settings.getByText(folders.initial, { exact: true }),

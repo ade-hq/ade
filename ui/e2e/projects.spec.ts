@@ -160,14 +160,19 @@ for (const { width, height } of [
       );
       await expect(projectLink(page, "Синица")).toContainText("нет worktree");
       await expect(projectLink(page, "Бриз")).toContainText("Папка не найдена");
+      // ADE-73: the demo data switch left the top bar for Настройки.
+      await expect(
+        page.getByRole("group", { name: "Демо-данные" }),
+      ).toHaveCount(0);
+      expect(await horizontalOverflow(page)).toEqual([]);
+
+      await capture(page, info, "list");
+      await page.goto("/?section=settings&settings=developer");
       await expect(
         page
           .getByRole("group", { name: "Демо-данные" })
           .getByRole("button", { name: "Демо", exact: true }),
       ).toHaveAttribute("aria-pressed", "true");
-      expect(await horizontalOverflow(page)).toEqual([]);
-
-      await capture(page, info, "list");
       expect(errors, "browser console errors and uncaught exceptions").toEqual(
         [],
       );
@@ -298,6 +303,8 @@ for (const { width, height } of [
       const errors = collectErrors(page);
       await openReady(page, "/");
 
+      // ADE-73: the switch is in Настройки, «Для разработчика».
+      await page.goto("/?section=settings&settings=developer");
       await page
         .getByRole("group", { name: "Демо-данные" })
         .getByRole("button", { name: "Худший случай" })

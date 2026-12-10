@@ -1091,24 +1091,47 @@ export const en = {
     sectionsLabel: "Sections",
     sections: {
       projects: "Projects",
-      waiting: "Waiting for you",
+      agents: "Agents",
+      overview: "Overview",
       limits: "Limits",
-      spend: "Usage",
-      models: "Models",
-      teams: "Teams",
+      resources: "Resources",
       settings: "Settings",
     },
     sectionText: {
       projects: "",
-      waiting:
+      agents:
+        "Agents of every project: what each is doing, their clients and accounts, and team members.",
+      overview:
         "Plans, questions, reviews, and permissions waiting for you across all projects.",
       limits:
         "Usage limits and reset times for each account's 5-hour, weekly, and monthly windows.",
-      spend: "Weekly and monthly token usage by project and account.",
-      models:
-        "Compare models by completed tasks and how often they were sent back.",
-      teams: "See each project team, its members, clients, and accounts.",
+      resources:
+        "Token usage by project and account, a model rating, and the load on this computer.",
       settings: "Change the language for this device.",
+    },
+    settings: {
+      navLabel: "Settings sections",
+      back: "All settings",
+      sections: {
+        general: "General",
+        accounts: "Accounts",
+        notifications: "Notifications",
+        access: "Access",
+        folder: "Projects folder",
+        developer: "Developer",
+      },
+      sectionText: {
+        general: "Language and screen reader",
+        accounts: "Agent clients and their accounts",
+        notifications: "Where agents' questions arrive",
+        access: "A browser on your network and your phone",
+        folder: "Where projects and their worktrees live",
+        developer: "Demo data and the demo terminal",
+      },
+      needsCore:
+        "These settings are in the desktop app while it is connected to its core.",
+      developerMode: "Developer section",
+      developerModeHint: "Shows demo data and the demo terminal in Settings.",
     },
     language: { label: "Language", names: { ru: "Русский", en: "English" } },
     sectionLater: "No data yet",

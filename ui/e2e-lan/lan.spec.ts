@@ -173,7 +173,13 @@ test("a second browser pairs, works with real data and is refused after revoke",
       (saved) => localStorage.setItem("ade.lan.device.v1", saved),
       token ?? "",
     );
-    await demo.goto(new URL("/?data=demo", url).toString());
+    // ADE-73: the demo data switch is in Настройки, «Для разработчика».
+    await demo.goto(
+      new URL(
+        "/?data=demo&section=settings&settings=developer",
+        url,
+      ).toString(),
+    );
     await expect(
       demo
         .getByRole("group", { name: "Демо-данные" })

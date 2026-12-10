@@ -13,7 +13,8 @@ for (const { width, height } of [
       window.ADE_RENDERER = "dom";
     });
     await page.setViewportSize({ width, height });
-    await page.goto("./");
+    // ADE-73: the demo terminal's link is in Настройки, «Для разработчика».
+    await page.goto("./?section=settings&settings=developer");
     await page.getByRole("link", { name: "Демо-терминал" }).click();
     await expect(
       page.getByRole("heading", { name: "Демо-терминал" }),

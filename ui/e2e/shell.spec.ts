@@ -899,11 +899,10 @@ test.describe("Frame keyboard at 1440px", () => {
       "Голосовой ввод",
       "Уведомления: есть новые",
       "Проекты",
-      "Ждёт вас",
+      "Агенты",
+      "Обзор",
       "Лимиты",
-      "Расход",
-      "Модели",
-      "Команды",
+      "Ресурсы",
       "Настройки",
     ];
     const positions = expected.map((name) => names.indexOf(name));
@@ -1046,16 +1045,15 @@ test.describe("Navigation at 1440px", () => {
     const rail = page.getByRole("navigation", { name: "Разделы" });
     const names = [
       "Проекты",
-      "Ждёт вас",
+      "Агенты",
+      "Обзор",
       "Лимиты",
-      "Расход",
-      "Модели",
-      "Команды",
+      "Ресурсы",
       "Настройки",
     ];
     await expect(rail.getByRole("link")).toHaveText(names);
 
-    // Настройки is pinned to the rail's bottom, the rest stack at the top.
+    // ADE-73: as in the chosen layout, Настройки follows Ресурсы in one list.
     const box = async (name: string) => {
       const found = await rail
         .getByRole("link", { name, exact: true })
@@ -1063,9 +1061,9 @@ test.describe("Navigation at 1440px", () => {
       if (!found) throw new Error(`no box for ${name}`);
       return found;
     };
-    const teams = await box("Команды");
+    const resources = await box("Ресурсы");
     const settings = await box("Настройки");
-    expect(settings.y - (teams.y + teams.height)).toBeGreaterThan(200);
+    expect(settings.y - (resources.y + resources.height)).toBeLessThan(24);
 
     // Each page without data yet says what will be there, once.
     for (const name of names.slice(1, -1)) {
@@ -1082,8 +1080,8 @@ test.describe("Navigation at 1440px", () => {
     await expect(
       page.getByRole("heading", { level: 2, name: "Настройки" }),
     ).toBeFocused();
-    await expect(page.getByRole("combobox", { name: "Язык" })).toHaveValue(
-      "ru",
+    await expect(page.getByRole("combobox", { name: "Язык" })).toHaveText(
+      "Русский",
     );
     await capture(page, info, "section-settings");
   });
@@ -1123,10 +1121,10 @@ test.describe("Frame keyboard at 390px", () => {
     await expect(menu).toHaveAttribute("aria-expanded", "false");
 
     await menu.click();
-    await drawer.getByRole("link", { name: "Команды" }).click();
+    await drawer.getByRole("link", { name: "Агенты" }).click();
     await expect(drawer).toBeHidden();
     await expect(
-      page.getByRole("heading", { level: 2, name: "Команды" }),
+      page.getByRole("heading", { level: 2, name: "Агенты" }),
     ).toBeFocused();
     expect(await horizontalOverflow(page)).toEqual([]);
   });
@@ -1237,7 +1235,7 @@ test.describe("Frame at 320px", () => {
         url: projectUrl(payments, "&tab=settings"),
         ready: "Настройки проекта",
       },
-      { url: "/?section=teams", ready: "Команды" },
+      { url: "/?section=agents", ready: "Агенты" },
     ]) {
       await page.goto(url);
       await expect(page.locator("[data-ui-ready]")).toBeVisible();

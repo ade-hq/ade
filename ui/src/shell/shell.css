@@ -816,40 +816,212 @@ article.project-page > .back {
   background: var(--canvas);
 }
 
-.language-setting {
-  display: grid;
-  gap: var(--space-2);
+/* «Настройки» in sections (ADE-73): the list beside the open section from
+   44rem, the list and then the section on a phone. */
+
+.section-page[data-section="settings"] {
+  max-inline-size: 68rem;
 }
 
-.language-setting label {
+.settings {
+  display: grid;
+  align-items: start;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.settings-nav ul {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.settings-link {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-block-size: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: 0.625rem;
+  color: var(--text-muted);
+  text-decoration: none;
+  transition: background-color var(--press);
 }
 
-.language-setting select {
+.settings-link .icon {
+  color: inherit;
+}
+
+.settings-link-text {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.settings-link-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.settings-link-hint {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-link > .icon:last-child {
+  display: none;
+}
+
+.settings-link[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 26%, var(--surface));
+  color: var(--text);
+}
+
+.settings-content {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.settings-back {
+  display: none;
+  align-items: center;
+  gap: var(--space-1);
+  justify-self: start;
   min-block-size: var(--touch-target);
-  padding-inline: var(--space-3);
+  padding-inline-end: var(--space-3);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.settings-back .icon {
+  color: inherit;
+}
+
+.settings-section {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-6) var(--space-6);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 16px;
 }
 
-.terminal-screen-reader {
+.settings-section h3 {
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+/* The blocks drew their own separators on the one long page. */
+.settings-section > .accounts,
+.settings-section > .projects-root-settings,
+.settings-section > .notification-settings,
+.settings-section > .lan:first-of-type {
+  padding: 0;
+  border: 0;
+}
+
+.settings-group {
+  display: grid;
+}
+
+.settings-row,
+.settings-switch {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  min-block-size: var(--touch-target);
+  gap: var(--space-2) var(--space-4);
+  min-block-size: 3.5rem;
+  padding-block: var(--space-2);
+}
+
+.settings-group > * + * {
+  border-block-start: 1px solid var(--border);
+}
+
+.settings-row-text,
+.settings-switch-text {
+  display: grid;
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+}
+
+.settings-row-text .muted,
+.settings-switch-text .muted,
+.settings-needs-core {
+  font-size: var(--text-sm);
+}
+
+.settings-row .dropdown {
+  flex: 0 1 14rem;
+}
+
+.settings-switch {
   cursor: pointer;
 }
 
-.terminal-screen-reader input {
+.settings-switch input {
   flex-shrink: 0;
   inline-size: 1.25rem;
   block-size: 1.25rem;
   accent-color: var(--accent-primary);
+}
+
+.settings-developer {
+  gap: var(--space-3);
+  padding-block-start: var(--space-1);
+}
+
+.settings-developer .demo-switch {
+  flex-wrap: wrap;
+}
+
+@media (min-width: 44rem) {
+  .settings {
+    grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .settings-link {
+    min-block-size: 3.5rem;
+    border-color: var(--border);
+    background: var(--surface);
+  }
+
+  .settings-link[aria-current="page"] {
+    border-color: var(--border);
+    background: var(--surface);
+  }
+
+  .settings-link > .icon:last-child {
+    display: block;
+  }
+
+  .settings:not([data-picked]) .settings-content,
+  .settings[data-picked] .settings-nav {
+    display: none;
+  }
+
+  .settings[data-picked] .settings-back {
+    display: inline-flex;
+  }
+
+  .settings-section {
+    padding: var(--space-4);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .settings-link:not([aria-current="page"]):hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text);
+  }
 }

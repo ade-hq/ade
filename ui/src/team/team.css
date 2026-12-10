@@ -1498,6 +1498,16 @@ textarea.role-input {
   resize: vertical;
 }
 
+.role-dropdown {
+  display: flex;
+}
+
+.role-dropdown .dropdown-button {
+  min-block-size: var(--touch-target);
+  background: var(--canvas);
+  font-weight: 400;
+}
+
 .role-input[aria-invalid="true"],
 [role="radiogroup"][aria-invalid="true"] .choice {
   border-color: var(--danger);

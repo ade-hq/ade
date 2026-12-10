@@ -7,6 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
+import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
 import {
   emptyDraft,
@@ -316,12 +317,24 @@ export function RoleForm(props: {
 
           <div class="role-field">
             <label for={ids.model}>{text.model}</label>
-            <select
+            <Dropdown
               id={ids.model}
-              class="role-input"
-              aria-describedby={ids.modelHint}
-              onChange={(event) => {
-                const [client, model] = event.currentTarget.value.split("|");
+              class="role-dropdown"
+              label={text.model}
+              describedBy={ids.modelHint}
+              value={`${draft().client}|${draft().model}`}
+              options={clients.flatMap((client) =>
+                props.options.models[client].map((model) => ({
+                  value: `${client}|${model}`,
+                  label: strings.team.clientModel(
+                    strings.team.clients[client],
+                    model,
+                  ),
+                  group: strings.team.clients[client],
+                })),
+              )}
+              onChange={(value) => {
+                const [client, model] = value.split("|");
                 const picked = clients.find((item) => item === client);
                 if (!picked || !model) return;
                 change({
@@ -333,32 +346,7 @@ export function RoleForm(props: {
                       : roomiestAccount(props.options, picked, props.planned),
                 });
               }}
-            >
-              <For each={clients}>
-                {(client) => (
-                  <Show when={props.options.models[client].length > 0}>
-                    <optgroup label={strings.team.clients[client]}>
-                      <For each={props.options.models[client]}>
-                        {(model) => (
-                          <option
-                            value={`${client}|${model}`}
-                            selected={
-                              draft().client === client &&
-                              draft().model === model
-                            }
-                          >
-                            {strings.team.clientModel(
-                              strings.team.clients[client],
-                              model,
-                            )}
-                          </option>
-                        )}
-                      </For>
-                    </optgroup>
-                  </Show>
-                )}
-              </For>
-            </select>
+            />
             <p id={ids.modelHint} class="role-hint">
               {text.modelHint}
             </p>

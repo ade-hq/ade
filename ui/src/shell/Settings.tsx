@@ -1,0 +1,308 @@
+// The app's «Настройки» in sections (ADE-73): a list of sections beside the
+// open one on a wide window; on a phone the list first, then the section with
+// a way back. The open section lives in the address (`?settings=<id>`), so a
+// reload and the browser's back keep it.
+import {
+  For,
+  Show,
+  createSignal,
+  onSettled,
+  useContext,
+  type Accessor,
+} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { AccountsSettings } from "../accounts/AccountsSettings";
+import { ChevronLeft } from "../components/icons";
+import { NotificationSettings } from "../core/NotificationSettings";
+import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
+import { ProjectsSourceContext } from "../data/projects-source";
+import { isRendered } from "../format";
+import { LanSettings } from "../lan/LanSettings";
+import { language, languages, setLanguage, strings } from "../strings";
+import { screenReaderMode, setScreenReaderMode } from "../terminal/preferences";
+import { developerMode, setDeveloperMode } from "./developer";
+import { Dropdown } from "./Dropdown";
+import {
+  ChevronRight,
+  CodeIcon,
+  FolderIcon,
+  GearIcon,
+  BellIcon,
+  ShieldIcon,
+  UsersIcon,
+} from "./icons";
+import { opensInPlace } from "./Sections";
+
+const text = strings.shell;
+
+const sectionIds = [
+  "general",
+  "accounts",
+  "notifications",
+  "access",
+  "folder",
+  "developer",
+] as const;
+export type SettingsSection = (typeof sectionIds)[number];
+
+const icons: Record<SettingsSection, () => JSX.Element> = {
+  general: GearIcon,
+  accounts: UsersIcon,
+  notifications: BellIcon,
+  access: ShieldIcon,
+  folder: FolderIcon,
+  developer: CodeIcon,
+};
+
+const param = "settings";
+
+function readPicked(): SettingsSection | null {
+  const value = new URLSearchParams(location.search).get(param);
+  return sectionIds.find((id) => id === value) ?? null;
+}
+
+function pickedUrl(section: SettingsSection | null): URL {
+  const url = new URL(location.href);
+  if (section) url.searchParams.set(param, section);
+  else url.searchParams.delete(param);
+  url.hash = "";
+  return url;
+}
+
+function createPicked(): [
+  Accessor<SettingsSection | null>,
+  (next: SettingsSection | null) => void,
+] {
+  const [picked, setPicked] = createSignal(readPicked());
+  onSettled(() => {
+    const sync = () => setPicked(readPicked());
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  });
+  return [
+    picked,
+    (next) => {
+      if (next === readPicked()) return;
+      history.pushState(null, "", pickedUrl(next));
+      setPicked(next);
+    },
+  ];
+}
+
+/** What a section needs the desktop core for, said once where it is missing. */
+function NeedsCore(props: { section: SettingsSection }) {
+  return (
+    <>
+      <h3>{text.settings.sections[props.section]}</h3>
+      <p class="settings-needs-core muted">{text.settings.needsCore}</p>
+    </>
+  );
+}
+
+function Switch(props: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  class?: string;
+}) {
+  return (
+    <label class={["settings-switch", props.class]}>
+      <span class="settings-switch-text">
+        <span>{props.label}</span>
+        <Show when={props.hint}>
+          {(hint) => <span class="muted">{hint()}</span>}
+        </Show>
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        checked={props.checked}
+        onChange={(event) => props.onChange(event.currentTarget.checked)}
+      />
+    </label>
+  );
+}
+
+function General(props: { offerDeveloper: boolean }) {
+  return (
+    <>
+      <h3>{text.settings.sections.general}</h3>
+      <div class="settings-group">
+        <div class="language-setting settings-row">
+          <span class="settings-row-text">
+            <span id="settings-language-label">{text.language.label}</span>
+            <span class="muted">{text.sectionText.settings}</span>
+          </span>
+          <Dropdown
+            label={text.language.label}
+            value={language()}
+            options={languages.map((code) => ({
+              value: code,
+              label: text.language.names[code],
+              lang: code,
+            }))}
+            onChange={setLanguage}
+          />
+        </div>
+        <Switch
+          class="terminal-screen-reader"
+          label={strings.terminal.screenReader}
+          checked={screenReaderMode()}
+          onChange={setScreenReaderMode}
+        />
+        <Show when={props.offerDeveloper}>
+          <Switch
+            label={text.settings.developerMode}
+            hint={text.settings.developerModeHint}
+            checked={developerMode()}
+            onChange={setDeveloperMode}
+          />
+        </Show>
+      </div>
+    </>
+  );
+}
+
+export function SettingsPage(props: {
+  /** The developer tools: the demo data switch and the demo terminal link. */
+  developer?: JSX.Element;
+  /** Demo data is on screen: the developer section stays, the way back. */
+  developerShown?: boolean;
+}) {
+  const core = useContext(ProjectsSourceContext).core;
+  const [picked, pick] = createPicked();
+  const developer = () =>
+    props.developer !== undefined &&
+    (props.developerShown === true || developerMode());
+  const sections = () =>
+    sectionIds.filter((id) => id !== "developer" || developer());
+  const shown = (): SettingsSection => {
+    const current = picked();
+    return current && sections().includes(current) ? current : "general";
+  };
+  let content: HTMLDivElement | undefined;
+  const focusTitle = () =>
+    requestAnimationFrame(() => {
+      const title = content?.querySelector<HTMLElement>("h3");
+      if (!title) return;
+      title.tabIndex = -1;
+      title.focus();
+    });
+
+  const body = (section: SettingsSection): JSX.Element => {
+    switch (section) {
+      case "general":
+        return (
+          <General
+            offerDeveloper={
+              props.developer !== undefined && props.developerShown !== true
+            }
+          />
+        );
+      case "accounts":
+        return core ? <AccountsSettings /> : <NeedsCore section={section} />;
+      case "notifications":
+        return core ? (
+          <NotificationSettings />
+        ) : (
+          <NeedsCore section={section} />
+        );
+      case "access":
+        return core ? (
+          <>
+            <h3>{text.settings.sections.access}</h3>
+            <LanSettings />
+          </>
+        ) : (
+          <NeedsCore section={section} />
+        );
+      case "folder":
+        return core ? (
+          <ProjectsRootSettings />
+        ) : (
+          <NeedsCore section={section} />
+        );
+      case "developer":
+        return (
+          <>
+            <h3>{text.settings.sections.developer}</h3>
+            <div class="settings-group settings-developer">
+              {props.developer}
+            </div>
+          </>
+        );
+    }
+  };
+
+  return (
+    <div class="settings" data-picked={picked() ? "" : undefined}>
+      <nav class="settings-nav" aria-label={text.settings.navLabel}>
+        <ul>
+          <For each={sections()}>
+            {(section) => {
+              const Icon = icons[section];
+              return (
+                <li>
+                  <a
+                    class="settings-link"
+                    href={
+                      pickedUrl(section).pathname + pickedUrl(section).search
+                    }
+                    aria-current={shown() === section ? "page" : undefined}
+                    data-settings-section={section}
+                    onClick={(event) => {
+                      if (!opensInPlace(event)) return;
+                      event.preventDefault();
+                      pick(section);
+                      focusTitle();
+                    }}
+                  >
+                    <Icon />
+                    <span class="settings-link-text">
+                      <span class="settings-link-title">
+                        {text.settings.sections[section]}
+                      </span>
+                      <span class="settings-link-hint">
+                        {text.settings.sectionText[section]}
+                      </span>
+                    </span>
+                    <ChevronRight />
+                  </a>
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+      </nav>
+      <div
+        class="settings-content"
+        ref={(element) => (content = element)}
+        data-settings-open={shown()}
+      >
+        <a
+          class="settings-back"
+          href={pickedUrl(null).pathname + pickedUrl(null).search}
+          onClick={(event) => {
+            if (!opensInPlace(event)) return;
+            event.preventDefault();
+            const from = shown();
+            pick(null);
+            requestAnimationFrame(() => {
+              const link = document.querySelector<HTMLElement>(
+                `[data-settings-section="${from}"]`,
+              );
+              if (link && isRendered(link)) link.focus();
+            });
+          }}
+        >
+          <ChevronLeft />
+          {text.settings.back}
+        </a>
+        <section class="settings-section" data-settings={shown()}>
+          {body(shown())}
+        </section>
+      </div>
+    </div>
+  );
+}
