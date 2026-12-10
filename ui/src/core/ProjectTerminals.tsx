@@ -202,7 +202,7 @@ export function ProjectTerminals(props: {
   );
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
   const launchBlocked = (program: AgentProgram) =>
-    starts.notInstalled(agents[program].client);
+    starts.notInstalled(program === "claude" ? "codex" : "claude_code");
   const launchError = () => {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
