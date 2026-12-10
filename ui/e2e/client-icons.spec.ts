@@ -424,7 +424,7 @@ for (const width of [390, 1440]) {
     await open(
       page,
       width,
-      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
       { terminals: [terminal] },
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
@@ -530,7 +530,7 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
   await open(
     page,
     1440,
-    `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
     { terminals: [terminal], icons: [ownIcon] },
   );
   const header = page.getByRole("region", { name: "Агент", exact: true });

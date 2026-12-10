@@ -423,7 +423,7 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.addInitScript(coreBridge, { project, terminal, epoch, at });
     await page.goto(
-      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     const resume = header.getByRole("button", { name: "Продолжить" });
