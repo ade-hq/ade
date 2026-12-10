@@ -1158,7 +1158,10 @@
         await until("alpha and beta in the list", () =>
           railNames().join(",") === "alpha,beta" ? true : null,
         );
-        const paths = all("#projects .project-item .path").map(text);
+        // ADE-73 (d): the path is in each card's tooltip.
+        const paths = all("#projects .project-item").map(
+          (item) => item.getAttribute("title") ?? "",
+        );
         if (!paths.some((path) => path.endsWith("/project/alpha")))
           throw new Error(`no alpha path in ${paths.join(", ")}`);
       },

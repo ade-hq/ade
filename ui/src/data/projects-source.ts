@@ -8,6 +8,8 @@ import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
   Common_Account,
+  Common_AccountClient,
+  Common_AdapterState,
   Common_Terminal,
   Common_Worktree,
 } from "../ipc/wire.generated";
@@ -26,6 +28,12 @@ export interface ProjectSummary {
   terminals: { running: number };
 }
 
+/** The agent a project card names: its client and what it is doing. */
+export interface ProjectAgent {
+  client: Common_AccountClient;
+  state: Common_AdapterState;
+}
+
 export interface Project {
   id: string;
   key: string;
@@ -41,6 +49,34 @@ export interface Project {
   default_branch: string | null;
   state: ProjectState;
   summary: ProjectSummary;
+  /**
+   * The demo's agent for the card (ADE-73). A core project's card reads its
+   * live terminals instead (`leadingAgent`).
+   */
+  agent?: ProjectAgent;
+}
+
+/**
+ * The agent a card names, from the project's terminals: the first in tab
+ * order that has not ended, else the first; null with no agent at all.
+ */
+export function leadingAgent(
+  terminals: readonly Common_Terminal[],
+): ProjectAgent | null {
+  const agents = terminals
+    .filter((terminal) => terminal.agent && terminal.state !== "closed")
+    .sort((a, b) => a.position - b.position);
+  const chosen =
+    agents.find(
+      (terminal) =>
+        terminal.state !== "lost" && terminal.agent?.state !== "ended",
+    ) ?? agents[0];
+  const agent = chosen?.agent;
+  if (!chosen || !agent) return null;
+  return {
+    client: agent.client,
+    state: chosen.state === "lost" ? "unknown" : agent.state,
+  };
 }
 
 /**

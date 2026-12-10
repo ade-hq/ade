@@ -346,7 +346,7 @@ select {
 }
 
 .project-item-name,
-.project-item-path,
+.project-item-line,
 .project-item-counts,
 .project-item-root-label {
   min-inline-size: 0;
@@ -373,27 +373,27 @@ select {
   overflow-wrap: anywhere;
 }
 
-.project-item-path {
+/* «main · Claude Code работает»: a long branch gives way first. */
+.project-item-line {
   display: flex;
-  overflow-wrap: normal;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 
-.path-start,
-.path-end {
+.project-item-branch,
+.project-item-agent {
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre;
 }
 
-.path-start {
+.project-item-branch {
+  flex: 0 3 auto;
+}
+
+.project-item-agent {
   flex: 0 1 auto;
-  min-inline-size: 0;
-}
-
-/* The last folder keeps its width unless it alone takes most of the line. */
-.path-end {
-  flex: 0 0 auto;
-  max-inline-size: 75%;
 }
 
 .project-item-counts {

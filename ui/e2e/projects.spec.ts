@@ -153,7 +153,13 @@ for (const { width, height } of [
         "href",
         /[?&]project=demo-lotos(&|$)/,
       );
-      await expect(lotos).toContainText("/home/user/project/lotos");
+      // ADE-73 (d): the branch and the agent on the card, the path in its
+      // tooltip.
+      await expect(lotos).toHaveAttribute(
+        "title",
+        /\/home\/user\/project\/lotos$/,
+      );
+      await expect(lotos).toContainText("main · Claude Code работает");
       await expect(lotos).toContainText("3 worktree · 3 терминала работают");
       await expect(projectLink(page, "Гранит")).toContainText(
         "1 worktree · 1 терминал работает",

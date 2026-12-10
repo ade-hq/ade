@@ -1194,6 +1194,18 @@ export const en = {
         `${worktrees} · ${terminals}`,
       noTerminals: "no running terminals",
       tooltip: (name: string, path: string) => `${name}\n${path}`,
+      noBranch: "no branch",
+      noAgent: "no agent running",
+      agent: (client: string, state: string) => `${client} ${state}`,
+      agentState: {
+        starting: "starting",
+        running: "working",
+        waiting_input: "waiting for you",
+        waiting_approval: "waiting for approval",
+        at_limit: "at its limit",
+        ended: "stopped",
+        unknown: "status unknown",
+      },
     },
     badge: {
       active: "Active",

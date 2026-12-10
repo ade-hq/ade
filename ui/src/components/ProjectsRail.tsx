@@ -3,7 +3,11 @@ import type { JSX } from "@solidjs/web";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
 import { useCore } from "../core/parts";
-import { linkedWorktreeCount, type Project } from "../data/projects-source";
+import {
+  leadingAgent,
+  linkedWorktreeCount,
+  type Project,
+} from "../data/projects-source";
 import { initial } from "../format";
 import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
@@ -63,18 +67,32 @@ export function ProjectStateLine(props: { project: Project }) {
 }
 
 /**
- * A path on one line with the ellipsis in the middle: the start shrinks first,
- * the last folder stays readable (it shrinks too only when it alone is wider).
+ * The card's second line (ADE-73): the default branch and what the project's
+ * agent is doing, «main · Claude Code работает». The path is in the tooltip.
+ * A core project reads its live terminals; the demo carries its agent.
  */
-function MiddlePath(props: { path: string }) {
-  const cut = () => {
-    const at = props.path.replace(/[\\/]+$/, "").search(/[^\\/]+$/);
-    return at > 0 ? at : 0;
+function ProjectLine(props: { project: Project }) {
+  const core = useCore();
+  const agent = () =>
+    core ? leadingAgent(core.terminals(props.project.id)) : props.project.agent;
+  const words = () => {
+    const current = agent();
+    return current
+      ? cardText.agent(
+          strings.accounts.clients[current.client],
+          cardText.agentState[current.state],
+        )
+      : cardText.noAgent;
   };
   return (
-    <span class="project-item-path path" translate="no">
-      <span class="path-start">{props.path.slice(0, cut())}</span>
-      <span class="path-end">{props.path.slice(cut())}</span>
+    <span class="project-item-line">
+      <span class="project-item-branch" translate="no">
+        {props.project.default_branch ?? cardText.noBranch}
+      </span>
+      <span class="project-item-agent">
+        {" · "}
+        {words()}
+      </span>
     </span>
   );
 }
@@ -175,7 +193,7 @@ function ProjectItem(props: {
         <span id={nameId} class="project-item-name">
           {props.project.name}
         </span>
-        <MiddlePath path={props.project.path} />
+        <ProjectLine project={props.project} />
         <ProjectCounts project={props.project} id={detailsId} />
         <Show when={outsideRoot()}>
           <span id={rootLabelId} class="project-item-root-label">

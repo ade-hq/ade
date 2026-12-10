@@ -14,6 +14,7 @@ import type {
 import { strings } from "../strings";
 import type {
   Project,
+  ProjectAgent,
   ProjectState,
   Worktree,
   WorktreeState,
@@ -46,6 +47,8 @@ interface ProjectSpec {
   defaultBranch?: string | null;
   running?: number;
   worktrees?: readonly WorktreeSpec[];
+  /** The agent the card names; none when absent. */
+  agent?: ProjectAgent;
 }
 
 function build(dataset: DemoDataset, specs: readonly ProjectSpec[]): DemoData {
@@ -88,6 +91,7 @@ function build(dataset: DemoDataset, specs: readonly ProjectSpec[]): DemoData {
       path,
       default_branch: defaultBranch,
       state: spec.state ?? "ok",
+      ...(spec.agent ? { agent: spec.agent } : {}),
       summary: {
         worktrees: {
           total: list.length,
@@ -107,6 +111,7 @@ const demo: readonly ProjectSpec[] = [
     name: "Лотос",
     key: "lotos",
     running: 3,
+    agent: { client: "claude_code", state: "running" },
     worktrees: [
       { task: "f-412-payment-screen", branch: "lotos/f-412-payment-screen" },
       { task: "f-415-address-search", branch: "lotos/f-415-address-search" },
@@ -117,11 +122,16 @@ const demo: readonly ProjectSpec[] = [
     name: "Гранит",
     key: "granit",
     running: 1,
+    agent: { client: "codex", state: "running" },
     worktrees: [
       { task: "f-88-rate-limits", branch: "granit/f-88-rate-limits" },
     ],
   },
-  { name: "Синица", key: "sinitsa" },
+  {
+    name: "Синица",
+    key: "sinitsa",
+    agent: { client: "codex", state: "waiting_input" },
+  },
   { name: "Бриз", key: "briz", state: "missing" },
 ];
 
@@ -130,6 +140,7 @@ const one: readonly ProjectSpec[] = [
     name: "Синица",
     key: "sinitsa",
     running: 1,
+    agent: { client: "codex", state: "running" },
     worktrees: [
       { task: "f-57-greeting-text", branch: "sinitsa/f-57-greeting-text" },
     ],
@@ -231,6 +242,7 @@ const worst: readonly ProjectSpec[] = [
     name: "Интеграция платёжного шлюза для маркетплейса фермерских хозяйств Ленинградской области",
     key: "integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv",
     running: 21,
+    agent: { client: "antigravity", state: "waiting_approval" },
     worktrees: [
       {
         task: "pay-2207-otchyot-o-vozvratakh-dlya-buhgalterii-po-regionam",
@@ -248,6 +260,7 @@ const worst: readonly ProjectSpec[] = [
     name: "payments-gateway",
     key: "payments-gateway",
     running: 5,
+    agent: { client: "claude_code", state: "at_limit" },
     worktrees: paymentWorktrees,
   },
   {
@@ -280,6 +293,7 @@ const worst: readonly ProjectSpec[] = [
     name: "Кабинет партнёра — мобильное приложение (iOS и Android)",
     key: "partner-cabinet-mobile",
     running: 4,
+    agent: { client: "qwen_code", state: "running" },
     worktrees: [
       { task: "pc-12-push", branch: "pc-12-push" },
       { task: "pc-13-dark-theme", branch: "pc-13-dark-theme" },

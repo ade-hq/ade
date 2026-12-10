@@ -971,7 +971,8 @@ for (const width of [320, 390, 768, 1440]) {
             name: item.querySelector(".project-item-name")?.textContent ?? "",
             height: Math.round(item.getBoundingClientRect().height * 2) / 2,
             nameLines: line(".project-item-name")?.lines,
-            pathLines: line(".project-item-path")?.lines,
+            // ADE-73 (d): the branch and agent line took the path's place.
+            agentLines: line(".project-item-line")?.lines,
             countLines: line(".project-item-counts")?.lines,
           };
         }),
@@ -984,37 +985,31 @@ for (const width of [320, 390, 768, 1440]) {
       expect(
         rows.filter(
           (row) =>
-            row.nameLines !== 1 || row.pathLines !== 1 || row.countLines !== 1,
+            row.nameLines !== 1 || row.agentLines !== 1 || row.countLines !== 1,
         ),
         "rows with a line that is not exactly one line",
       ).toEqual([]);
 
-      // The long path keeps its start and its last folder: the cut is inside.
+      // ADE-73 (d): the card names the branch and the agent; the whole
+      // path, however long, is in its tooltip.
       const northwind = list.locator(".project-item", {
         hasText: "northwind-industries-holdings-customer-portal-monorepo",
       });
-      const parts = await northwind
-        .locator(".project-item-path")
-        .evaluate((path) => {
-          const part = (selector: string) => {
-            const element = path.querySelector(selector);
-            return element instanceof HTMLElement
-              ? {
-                  shown: element.clientWidth,
-                  whole: element.scrollWidth,
-                }
-              : null;
-          };
-          return { start: part(".path-start"), end: part(".path-end") };
-        });
-      expect(parts.start?.shown ?? 0).toBeGreaterThan(0);
-      expect(parts.start?.whole ?? 0).toBeGreaterThan(parts.start?.shown ?? 0);
-      expect(parts.end?.shown ?? 0).toBeGreaterThan(0);
+      await expect(northwind).toHaveAttribute(
+        "title",
+        /\/clients\/northwind-industries-holdings\/northwind-industries-holdings-customer-portal-monorepo$/,
+      );
+      await expect(northwind.locator(".project-item-line")).toHaveText(
+        "main · агент не запущен",
+      );
 
       // The counts read as words to a screen reader; the figures are hidden.
       const payments = list.locator(".project-item", {
         hasText: "payments-gateway",
       });
+      await expect(payments.locator(".project-item-line")).toHaveText(
+        "main · Claude Code упёрся в лимит",
+      );
       await expect(payments.locator(".project-item-figures")).toHaveText(
         /^\s*30\s*·\s*5\s*$/,
       );
