@@ -1,7 +1,7 @@
 // Where a client has no account and a start cannot use one (accounts.md 2.2):
 // the folders the core found that already hold a sign-in, offered before any
-// new login. Nothing shows until a folder is found, so a machine with none
-// sees the usual «аккаунта нет» line and nothing more.
+// new login, with «Добавить папку» and «Новый аккаунт» always below them: the
+// scan is bounded, so the owner can add a folder it missed.
 import { Show, createSignal, onSettled } from "solid-js";
 import { useCore } from "../core/parts";
 import type { Result } from "../ipc/wire";
@@ -44,7 +44,6 @@ export function StartOffer(props: { client: Common_AccountClient }) {
                     ) ?? []
                   }
                   single={props.client === "antigravity"}
-                  onlyWhenFound
                   onChanged={detect}
                 />
               </div>

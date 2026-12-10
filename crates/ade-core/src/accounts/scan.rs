@@ -77,7 +77,12 @@ pub fn scan(roots: &[PathBuf], skip: &[PathBuf], limits: Limits) -> Scan {
     let (done, finished) = mpsc::channel();
     let walker = Walker {
         roots: roots.to_vec(),
-        skip: skip.to_vec(),
+        // The walk compares on resolved paths, so a skipped folder reached
+        // through a linked parent is still skipped.
+        skip: skip
+            .iter()
+            .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            .collect(),
         limits,
         until: Instant::now() + limits.budget,
         shared: Arc::clone(&shared),
@@ -105,15 +110,23 @@ struct Walker {
 impl Walker {
     fn walk(&self) {
         let mut seen = HashSet::new();
-        // A root follows the rules of a child: not a link, not a skipped
-        // name, not inside a skipped folder.
-        let mut queue: VecDeque<(PathBuf, usize)> = self
-            .roots
-            .iter()
-            .filter(|root| self.admitted_root(root) && seen.insert((*root).clone()))
-            .map(|root| (root.clone(), 0))
-            .collect();
-        while let Some((directory, depth)) = queue.pop_front() {
+        // A root follows the rules of a child: its last component is not a
+        // link, and its resolved path is not a skipped name or inside a
+        // skipped folder. A link higher up (`/home` to `/var/home`) is an
+        // ordinary layout and is allowed. Each root is walked by its resolved
+        // path; a home is reported under the root as it was given.
+        let mut origins: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut queue: VecDeque<(PathBuf, usize, usize)> = VecDeque::new();
+        for root in &self.roots {
+            let Some(resolved) = self.admitted_root(root) else {
+                continue;
+            };
+            if seen.insert(resolved.clone()) {
+                queue.push_back((resolved.clone(), 0, origins.len()));
+                origins.push((root.clone(), resolved));
+            }
+        }
+        while let Some((directory, depth, origin)) = queue.pop_front() {
             if Instant::now() >= self.until {
                 return self.stop();
             }
@@ -149,10 +162,18 @@ impl Walker {
                         shared.partial = true;
                         return;
                     }
-                    shared.homes.push(Found {
-                        client,
-                        path: directory.clone(),
-                    });
+                    let (given, resolved) = &origins[origin];
+                    let path = directory.strip_prefix(resolved).map_or_else(
+                        |_| directory.clone(),
+                        |rest| {
+                            if rest.as_os_str().is_empty() {
+                                given.clone()
+                            } else {
+                                given.join(rest)
+                            }
+                        },
+                    );
+                    shared.homes.push(Found { client, path });
                 }
                 // A client home holds history and plug-ins, not other homes.
                 continue;
@@ -168,18 +189,27 @@ impl Walker {
                 if self.skipped(&name, &path) || !seen.insert(path.clone()) {
                     continue;
                 }
-                queue.push_back((path, depth + 1));
+                queue.push_back((path, depth + 1, origin));
             }
         }
     }
 
-    fn admitted_root(&self, root: &Path) -> bool {
+    /// The resolved path to walk for `root`, or `None` when the root may not
+    /// be walked.
+    fn admitted_root(&self, root: &Path) -> Option<PathBuf> {
         let is_folder = fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_dir());
-        is_folder
-            && root
-                .file_name()
-                .is_none_or(|name| !SKIP_NAMES.iter().any(|skipped| name == OsStr::new(skipped)))
-            && !self.skip.iter().any(|skipped| root.starts_with(skipped))
+        if !is_folder {
+            return None;
+        }
+        let resolved = fs::canonicalize(root).ok()?;
+        let named = resolved
+            .file_name()
+            .is_some_and(|name| SKIP_NAMES.iter().any(|skipped| name == OsStr::new(skipped)));
+        let inside = self
+            .skip
+            .iter()
+            .any(|skipped| resolved.starts_with(skipped));
+        (!named && !inside).then_some(resolved)
     }
 
     fn skipped(&self, name: &OsStr, path: &Path) -> bool {
@@ -332,6 +362,46 @@ mod tests {
 
         assert_eq!(found(&scan), vec![]);
         assert!(!scan.partial);
+    }
+
+    #[test]
+    fn a_root_below_a_linked_parent_is_walked_but_its_exclusions_hold() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path();
+        // `parent-link` stands for `/home` being a link to `/var/home`.
+        claude(&root.join("real/config/tool/work"));
+        claude(&root.join("real/project/app/home"));
+        link_directory(&root.join("real"), &root.join("parent-link")).unwrap();
+
+        // The root sits below the linked parent; the skipped projects folder
+        // is named through the real path and the root through the link.
+        let found_below_link = scan(
+            &[root.join("parent-link/config")],
+            &[root.join("real/project")],
+            Limits::default(),
+        );
+        assert_eq!(
+            found(&found_below_link),
+            vec![(
+                AccountClient::ClaudeCode,
+                root.join("parent-link/config/tool/work")
+            )]
+        );
+
+        // A root that is physically inside the skipped folder is not walked,
+        // however the path to it is written.
+        let inside_skipped = scan(
+            &[root.join("parent-link/project/app")],
+            &[root.join("real/project")],
+            Limits::default(),
+        );
+        assert_eq!(found(&inside_skipped), vec![]);
+        let skipped_through_link = scan(
+            &[root.join("real/project/app")],
+            &[root.join("parent-link/project")],
+            Limits::default(),
+        );
+        assert_eq!(found(&skipped_through_link), vec![]);
     }
 
     #[test]

@@ -26,8 +26,6 @@ export function AddAccount(props: {
   candidates: readonly Common_AccountHomeCandidate[];
   /** Only the single-account clients: no second account, so no new folder. */
   single: boolean;
-  /** Show nothing until a folder is found (the first-start offer). */
-  onlyWhenFound?: boolean;
   onChanged: () => void;
 }) {
   const facts = clientFacts[props.client];
@@ -72,7 +70,7 @@ export function AddAccount(props: {
   }
 
   return (
-    <Show when={!props.onlyWhenFound || found().length > 0}>
+    <>
       <Show when={found().length > 0}>
         <FoundHomes
           actions={props.actions}
@@ -133,6 +131,6 @@ export function AddAccount(props: {
           />
         )}
       </Show>
-    </Show>
+    </>
   );
 }

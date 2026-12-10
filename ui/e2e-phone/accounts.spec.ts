@@ -66,10 +66,19 @@ async function shots(
   info: TestInfo,
   name: string,
 ) {
+  // Each capture sets its own width: a screen opened at phone width must not
+  // be saved as the desktop view.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(screen).toBeVisible();
+  const desktop = await screen.boundingBox();
   await screen.screenshot({ path: info.outputPath(`${name}-1440.png`) });
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(screen).toBeVisible();
+  const phone = await screen.boundingBox();
   await screen.screenshot({ path: info.outputPath(`${name}-390.png`) });
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The two captures are two layouts, not one.
+  expect(desktop?.width ?? 0).toBeGreaterThan(phone?.width ?? Infinity);
 }
 
 /** The project's Worktree tab with its terminals, at phone width. */
@@ -1076,4 +1085,49 @@ test("offers the found sign-ins where a start finds no account", async ({
   await expect(
     terminals.getByText(/^Claude Code: «Claude рабочий»/),
   ).toBeVisible({ timeout: 30_000 });
+});
+
+test("still offers a folder and a new account where the scan found nothing", async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post("/_phone-e2e/accounts/reset")).ok()).toBe(true);
+  // No folder for Claude Code: neither its default nor the scanned one.
+  for (const home of [`${fixture.home}/.claude`, workClaudeHome]) {
+    const removed = await request.post("/_phone-e2e/accounts/change", {
+      data: { home, change: "delete" },
+    });
+    expect(removed.ok()).toBe(true);
+  }
+  const offer = await request.post("/_phone-e2e/offer");
+  const { link } = (await offer.json()) as { link: string };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(link);
+  await expect(page).toHaveURL(`${fixture.origin}/`);
+  await expect(
+    page.getByText(fixture.projectName, { exact: true }).first(),
+  ).toBeVisible({ timeout: 20_000 });
+  const terminals = await openProjectTerminals(page);
+  await expect(
+    terminals.getByText(
+      "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+    ),
+  ).toBeVisible({ timeout: 30_000 });
+  const offerBlock = terminals.locator(".start-offer").first();
+  await expect(
+    offerBlock.getByRole("button", { name: "Добавить папку", exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    offerBlock.getByRole("button", { name: "Новый аккаунт", exact: true }),
+  ).toBeVisible();
+  // No found list, and no «Найдено папок» heading, for this client.
+  await expect(offerBlock.getByRole("heading")).toHaveCount(0);
+  await shots(page, terminals, info, "start-offer-none");
+
+  // The typed path is the fallback in a browser: it takes a folder the scan
+  // missed.
+  await offerBlock
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  await expect(terminals.locator("form.accounts-form")).toBeVisible();
 });
