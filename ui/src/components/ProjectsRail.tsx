@@ -282,7 +282,11 @@ export function ProjectsRail(props: {
                 onClick={() => setFilter(name)}
               >
                 {filterText[name]}{" "}
-                <span class="count">{strings.number(counts()[name])}</span>
+                {/* As in the references, only «Активные» shows its figure;
+                    every filter still says it to a screen reader. */}
+                <span class={name === "active" ? "count" : "visually-hidden"}>
+                  {strings.number(counts()[name])}
+                </span>
               </button>
             )}
           </For>

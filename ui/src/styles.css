@@ -51,7 +51,7 @@
   --space-8: 2rem;
   --radius: 0.75rem;
   --touch-target: 44px;
-  --rail-width: clamp(16rem, 22vw, 20rem);
+  --rail-width: clamp(17rem, 22vw, 22rem);
   --sections-width: 13.5rem;
   --accent-gradient: linear-gradient(
     90deg,
@@ -187,11 +187,16 @@ select {
 .wordmark {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 0.625rem;
   color: var(--text);
-  font-size: 1.25rem;
+  font-size: 1.375rem;
   font-weight: 750;
   letter-spacing: 0.02em;
+}
+
+.wordmark > .ade-mark {
+  inline-size: 2rem;
+  block-size: 2rem;
 }
 
 .sections {
@@ -245,8 +250,7 @@ select {
 }
 
 .rail {
-  padding: var(--space-4) clamp(var(--space-3), 1.4vw, var(--space-4))
-    var(--space-8);
+  padding: var(--space-4) clamp(var(--space-3), 1.4vw, 1.25rem) var(--space-8);
 }
 
 .pane {
@@ -279,7 +283,8 @@ select {
 }
 
 .rail-heading h2 {
-  font-size: var(--text-xl);
+  font-size: 1.625rem;
+  line-height: 1.2;
 }
 
 .project-list {
@@ -296,7 +301,7 @@ select {
   inline-size: 100%;
   min-block-size: var(--touch-target);
   padding: 0.625rem var(--space-3);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, var(--canvas));
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
@@ -316,8 +321,9 @@ select {
 }
 
 .project-item[aria-current="page"] {
-  border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: color-mix(in srgb, var(--accent-primary) 22%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 /* Project rows reserve lines for the name, path, counts and root label. */
@@ -450,12 +456,13 @@ select {
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  inline-size: 2.5rem;
-  block-size: 2.5rem;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
   border: 1px solid var(--border);
-  border-radius: 0.625rem;
-  background: color-mix(in srgb, var(--accent-primary) 18%, var(--canvas));
+  border-radius: 0.75rem;
+  background: var(--surface-raised);
   color: var(--text);
+  font-size: var(--text-lg);
   font-weight: 700;
   line-height: 1;
 }
@@ -518,13 +525,14 @@ select {
 
 /* Project page */
 
+/* The page takes the whole pane: no empty columns beside it (ADE-73). */
 .project-page,
 .no-project {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-4);
-  max-inline-size: 72rem;
-  margin-inline: auto;
+  min-inline-size: 0;
   padding: clamp(var(--space-4), 3vw, var(--space-8));
   padding-block-end: var(--space-8);
 }
