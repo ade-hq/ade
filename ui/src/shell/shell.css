@@ -760,7 +760,7 @@ article.project-page > .back {
 .project-tabs > .project-tab {
   min-block-size: var(--touch-target);
   padding-inline: var(--space-4);
-  font-size: var(--text-nav);
+  font-size: var(--text-tab);
   font-weight: 500;
   -webkit-user-select: none;
   user-select: none;
