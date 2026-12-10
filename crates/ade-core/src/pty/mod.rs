@@ -208,8 +208,9 @@ impl Manager {
             }
         }
         if accepted
+            && verified
             && report.source == AdapterReportSource::ClaudeStatusline
-            && (state.saw_new_api_response(&before) || report.payload.contains_key("rate_limits"))
+            && state.saw_new_api_response(&before)
         {
             service.record_claude_limits(
                 store,
