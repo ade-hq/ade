@@ -107,13 +107,17 @@ export function ProjectPage(props: {
           open={props.active && tabs.selected() === "overview"}
           single={single()}
           agent={
-            terminals && single() ? (
-              <SingleAgent
-                controls={terminals}
-                open={props.active && tabs.selected() === "overview"}
-                onTerminals={() => links.onTab("worktree")}
-              />
-            ) : undefined
+            terminals && single()
+              ? (blocks) => (
+                  <SingleAgent
+                    controls={terminals}
+                    open={props.active && tabs.selected() === "overview"}
+                    onTerminals={() => links.onTab("worktree")}
+                  >
+                    {blocks}
+                  </SingleAgent>
+                )
+              : undefined
           }
           agentLimits={
             terminals && single() ? (

@@ -277,51 +277,58 @@ export function Overview(props: {
   links: OverviewLinks;
   ci?: ProjectCi;
   open: boolean;
-  /** Single-agent mode: no team blocks, and `agent` comes first in their place. */
+  /**
+   * Single-agent mode: no team blocks; `agent` draws the agent's part and
+   * places the blocks it is given in it, under the agent's card.
+   */
   single?: boolean;
-  agent?: JSX.Element;
+  agent?: (blocks: JSX.Element) => JSX.Element;
   agentLimits?: JSX.Element;
 }) {
   const source = useContext(OverviewSourceContext);
   const overview = createMemo(() => source.getOverview(props.project.id));
+  const blocks = () => (
+    <Errored
+      fallback={(_error, reset) => (
+        <div class="ov-error" role="alert">
+          <p>{text.loadFailed}</p>
+          <button
+            type="button"
+            onClick={() => {
+              refresh(overview).catch(() => undefined);
+              reset();
+            }}
+          >
+            {text.retry}
+          </button>
+        </div>
+      )}
+    >
+      <Loading
+        fallback={
+          <p class="muted" role="status">
+            {text.loading}
+          </p>
+        }
+      >
+        <Blocks
+          project={props.project}
+          overview={overview()}
+          ci={props.ci}
+          team={props.team}
+          links={props.links}
+          open={props.open}
+          teamless={props.single}
+          agentLimits={props.agentLimits}
+        />
+      </Loading>
+    </Errored>
+  );
   return (
     <section class="ov" aria-label={text.label}>
-      {props.agent}
-      <Errored
-        fallback={(_error, reset) => (
-          <div class="ov-error" role="alert">
-            <p>{text.loadFailed}</p>
-            <button
-              type="button"
-              onClick={() => {
-                refresh(overview).catch(() => undefined);
-                reset();
-              }}
-            >
-              {text.retry}
-            </button>
-          </div>
-        )}
-      >
-        <Loading
-          fallback={
-            <p class="muted" role="status">
-              {text.loading}
-            </p>
-          }
-        >
-          <Blocks
-            project={props.project}
-            overview={overview()}
-            ci={props.ci}
-            team={props.team}
-            links={props.links}
-            open={props.open}
-            teamless={props.single}
-            agentLimits={props.agentLimits}
-          />
-        </Loading>
-      </Errored>
+      <Show when={props.agent} fallback={blocks()}>
+        {(agent) => agent()(blocks())}
+      </Show>
     </section>
   );
 }

@@ -13,6 +13,7 @@ import {
   createUniqueId,
   lazy,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { StartOffer } from "../accounts/StartOffer";
 import { createStarts } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
@@ -49,6 +50,8 @@ export function SingleAgent(props: {
   open: boolean;
   /** Opens the Worktree tab, where the plain terminals are. */
   onTerminals: () => void;
+  /** The overview's blocks, between the agent's card and its terminal. */
+  children?: JSX.Element;
 }) {
   const heading = createUniqueId();
   const { action, client, roleTab } = props.controls;
@@ -101,6 +104,7 @@ export function SingleAgent(props: {
         </div>
         <AgentWaiting terminal={roleTab()} onOpen={toDialog} />
       </div>
+      {props.children}
       <Show when={roleTab()}>
         <div class="single-agent-screen" ref={(element) => (screen = element)}>
           <AgentScreen controls={props.controls} open={props.open} />

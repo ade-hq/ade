@@ -8,6 +8,7 @@ import {
   linkedWorktreeCount,
   type Project,
 } from "../data/projects-source";
+import { ClientMark } from "../clients/ClientMark";
 import { initial } from "../format";
 import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
@@ -75,15 +76,7 @@ function ProjectLine(props: { project: Project }) {
   const core = useCore();
   const agent = () =>
     core ? leadingAgent(core.terminals(props.project.id)) : props.project.agent;
-  const words = () => {
-    const current = agent();
-    return current
-      ? cardText.agent(
-          strings.accounts.clients[current.client],
-          cardText.agentState[current.state],
-        )
-      : cardText.noAgent;
-  };
+  // The client shows as its mark, its name is read; the state is the words.
   return (
     <span class="project-item-line">
       <span class="project-item-branch" translate="no">
@@ -91,7 +84,22 @@ function ProjectLine(props: { project: Project }) {
       </span>
       <span class="project-item-agent">
         {" · "}
-        {words()}
+        <Show
+          when={agent()}
+          fallback={<span class="project-item-state">{cardText.noAgent}</span>}
+        >
+          {(current) => (
+            <>
+              <ClientMark client={current().client} />
+              <span class="visually-hidden">
+                {`${strings.accounts.clients[current().client]} `}
+              </span>
+              <span class="project-item-state">
+                {cardText.agentState[current().state]}
+              </span>
+            </>
+          )}
+        </Show>
       </span>
     </span>
   );

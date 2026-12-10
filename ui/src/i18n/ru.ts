@@ -1212,7 +1212,6 @@ export const ru = {
       tooltip: (name: string, path: string) => `${name}\n${path}`,
       noBranch: "без ветки",
       noAgent: "агент не запущен",
-      agent: (client: string, state: string) => `${client} ${state}`,
       agentState: {
         starting: "запускается",
         running: "работает",

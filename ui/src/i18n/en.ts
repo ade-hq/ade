@@ -1213,7 +1213,6 @@ export const en = {
       tooltip: (name: string, path: string) => `${name}\n${path}`,
       noBranch: "no branch",
       noAgent: "no agent running",
-      agent: (client: string, state: string) => `${client} ${state}`,
       agentState: {
         starting: "starting",
         running: "working",
