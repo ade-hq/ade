@@ -749,15 +749,22 @@ article.project-page > .back {
 }
 
 @container (max-width: 40rem) {
-  /* A phone: the icon beside the title, the whole subtitle below them, the
-     actions on a row of their own. */
+  /* A phone: the icon, the title, its line and the actions each on a row
+     of their own, so a long title has the whole width and wraps between
+     words. */
   .project-head {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      "icon title"
-      "kind kind"
-      "actions actions";
-    gap: var(--space-2) var(--space-3);
+      "icon"
+      "title"
+      "kind"
+      "actions";
+    gap: 0;
+  }
+
+  .project-head > .project-icon {
+    justify-self: start;
+    margin-block-end: var(--space-2);
   }
 
   .project-head-title h2 {
@@ -790,15 +797,12 @@ article.project-page > .back {
     content: "\a0";
   }
 
-  .project-head-actions {
-    margin-block-start: 0;
-  }
-
   /* One row on a phone: the two actions share it with «⋯». */
   .project-head-actions {
     flex-wrap: nowrap;
     gap: var(--space-2);
     inline-size: 100%;
+    margin-block-start: var(--space-2);
     margin-inline-start: 0;
   }
 
