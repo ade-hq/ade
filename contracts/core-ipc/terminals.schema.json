@@ -135,7 +135,7 @@
       "properties": {
         "result": {
           "type": "object",
-          "required": ["stream", "mode", "mode_used", "generation", "state", "size", "size_owner", "output_epoch", "seq_head"],
+          "required": ["stream", "mode", "mode_used", "generation", "state", "size", "output_epoch", "seq_head"],
           "properties": {
             "stream": { "$ref": "common.schema.json#/$defs/U32" },
             "mode": { "enum": ["control", "view"] },

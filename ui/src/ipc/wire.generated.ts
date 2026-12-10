@@ -182,7 +182,7 @@ export type Wire = {
         generation: number;
         state: Common_TerminalState;
         size: Common_Size;
-        size_owner: boolean;
+        size_owner?: boolean;
         output_epoch: Common_Uuid7;
         seq_head: Common_Seq;
       };
