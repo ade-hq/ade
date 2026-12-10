@@ -290,6 +290,39 @@
       }
     },
     {
+      "name": "invalid account move response with an unknown state",
+      "ref": "accounts.schema.json#/$defs/move_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "move": {
+            "move_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000004",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "to_account_id": "019c0000-0000-7000-8000-000000000005",
+            "trigger": "manual",
+            "evidence": {
+              "signal": "claude_stop_failure_rate_limit",
+              "detail": "five_hour reached 100% until 2026-01-01T05:00:00.000Z",
+              "reading": null
+            },
+            "vendor_session_id": "fixture-session",
+            "state": "paused",
+            "outcome": null,
+            "lost": [],
+            "failure": null,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
       "name": "invalid account move get request with an op_id",
       "ref": "accounts.schema.json#/$defs/move_get_request",
       "message": {
