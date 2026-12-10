@@ -1,7 +1,6 @@
 import {
   For,
   Show,
-  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -20,8 +19,9 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { ClientMark } from "../clients/ClientMark";
-import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { MoreIcon, PlayIcon, PlusIcon } from "../shell/icons";
+import { Dropdown } from "../shell/Dropdown";
+import { MoreMenu } from "../shell/MoreMenu";
+import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -34,10 +34,8 @@ import {
 } from "../terminal/agents";
 import {
   StartAccounts,
-  StartOffers,
   TabAccounts,
   createStarts,
-  startHint,
 } from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -225,80 +223,6 @@ export interface TerminalCommands {
   launch(program: AgentProgram): void;
 }
 
-/** What the one «Запустить» starts: an agent program, or the project's role. */
-type LaunchChoice = AgentProgram | "role";
-
-/**
- * «⋯» beside the launch: where the agent starts (ADE-73: the launch's
- * settings stay out of the way).
- */
-function LaunchOptions(props: {
-  controls: ProjectTerminalActions;
-  busy: boolean;
-}) {
-  const [open, setOpen] = createSignal(false);
-  const panelId = createUniqueId();
-  const checkout = createUniqueId();
-  let box: HTMLDivElement | undefined;
-  let toggle: HTMLButtonElement | undefined;
-  createEffect(open, (shown) => {
-    if (!shown) return;
-    const away = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || !box?.contains(event.target))
-        setOpen(false);
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  });
-  return (
-    <div
-      class="terminal-more"
-      ref={(element) => (box = element)}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !open() || event.defaultPrevented) return;
-        setOpen(false);
-        toggle?.focus();
-      }}
-    >
-      <button
-        type="button"
-        class="icon-button terminal-more-button"
-        ref={(element) => (toggle = element)}
-        aria-label={text.launchOptions}
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={panelId}
-        onClick={() => setOpen(!open())}
-      >
-        <MoreIcon />
-      </button>
-      <div
-        id={panelId}
-        class="terminal-more-panel"
-        role="group"
-        aria-label={text.launchOptions}
-        hidden={!open()}
-      >
-        <label for={checkout}>{text.checkout}</label>
-        <Dropdown
-          id={checkout}
-          class="terminal-checkout"
-          label={text.checkout}
-          value={props.controls.worktreeId()}
-          disabled={props.busy}
-          options={[
-            { value: "", label: text.mainCheckout },
-            ...props.controls.worktrees().map((worktree) => ({
-              value: worktree.id,
-              label: worktree.path,
-            })),
-          ]}
-          onChange={(value) => props.controls.setWorktree(value)}
-        />
-      </div>
-    </div>
-  );
-}
-
 export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
@@ -306,6 +230,7 @@ export function ProjectTerminals(props: {
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
+  const checkout = createUniqueId();
   const accountsId = createUniqueId();
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
@@ -357,61 +282,10 @@ export function ProjectTerminals(props: {
     },
   );
 
-  // ADE-73: one launch control, the client with its account in a dropdown
-  // and one «Запустить»; the account lines stay as its description.
-  const roleOffered = () =>
-    props.controls.roleAvailable() && !props.controls.roleTab();
-  const [chosen, setChosen] = createSignal<LaunchChoice>("claude");
-  const choice = (): LaunchChoice =>
-    chosen() === "role" && !roleOffered() ? "claude" : chosen();
-  const program = (): AgentProgram | null =>
-    choice() === "role" ? null : (choice() as AgentProgram);
-  const programOption = (each: AgentProgram): DropdownOption<LaunchChoice> => {
-    const client = agents[each].client;
-    const name = strings.accounts.clients[client];
-    const start = starts
-      .starts()
-      ?.find((entry) => entry.client === client)?.start;
-    return {
-      value: each,
-      label: start?.kind === "account" ? `${name} · ${start.label}` : name,
-      hint: !start
-        ? undefined
-        : start.kind === "account"
-          ? strings.accounts.start.resolvedBy[start.by]
-          : startHint(client, start),
-      icon: () => <ClientMark client={client} />,
-    };
-  };
-  const launchOptions = (): DropdownOption<LaunchChoice>[] => [
-    ...agentPrograms.map(programOption),
-    ...(roleOffered()
-      ? [
-          {
-            value: "role" as const,
-            label: text.role.option,
-            hint: text.role.optionHint,
-            icon: () => <ClientMark client="claude_code" />,
-          },
-        ]
-      : []),
-  ];
-  const blocked = () => {
-    const current = program();
-    return current !== null && launchBlocked(current);
-  };
-  /** The button reads «Запустить»; its name says what it starts. */
-  const launchName = () => {
-    const current = program();
-    return current
-      ? strings.shell.palette.actions[agents[current].command]
-      : text.role.start;
-  };
-  const launch = () => {
-    const current = program();
-    if (current) props.controls.launch(current);
-    else props.controls.startRole();
-  };
+  // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
+  // or running a client's CLI with the account the line under it names.
+  const launchName = (program: AgentProgram) =>
+    strings.shell.palette.actions[agents[program].command];
   const markOf = (item: Common_Terminal): Common_AccountClient | undefined => {
     const each = terminalAgent(item);
     return item.agent?.client ?? (each ? agents[each].client : undefined);
@@ -449,32 +323,6 @@ export function ProjectTerminals(props: {
       </h4>
       <Show when={!props.sandbox}>
         <div class="terminals-bar">
-          <div class="terminal-launch">
-            <Dropdown
-              class="terminal-launch-choice"
-              label={text.launchWhat}
-              value={choice()}
-              disabled={busy()}
-              options={launchOptions()}
-              onChange={setChosen}
-            />
-            <button
-              type="button"
-              class="primary"
-              aria-label={launchName()}
-              disabled={busy() || blocked()}
-              aria-describedby={(() => {
-                const current = program();
-                return current && blocked()
-                  ? lineId(agents[current].client)
-                  : undefined;
-              })()}
-              onClick={launch}
-            >
-              <PlayIcon />
-              {text.launch}
-            </button>
-          </div>
           <button
             type="button"
             class="quiet terminal-new"
@@ -484,13 +332,46 @@ export function ProjectTerminals(props: {
             <PlusIcon />
             {text.create}
           </button>
-          <LaunchOptions controls={props.controls} busy={busy()} />
+          <MoreMenu label={text.withClient}>
+            <label for={checkout}>{text.checkout}</label>
+            <Dropdown
+              id={checkout}
+              class="terminal-checkout"
+              label={text.checkout}
+              value={props.controls.worktreeId()}
+              disabled={busy()}
+              options={[
+                { value: "", label: text.mainCheckout },
+                ...props.controls.worktrees().map((worktree) => ({
+                  value: worktree.id,
+                  label: worktree.path,
+                })),
+              ]}
+              onChange={(value) => props.controls.setWorktree(value)}
+            />
+            <For each={agentPrograms}>
+              {(program) => (
+                <button
+                  type="button"
+                  disabled={busy() || launchBlocked(program)}
+                  aria-describedby={
+                    launchBlocked(program)
+                      ? lineId(agents[program].client)
+                      : undefined
+                  }
+                  onClick={() => props.controls.launch(program)}
+                >
+                  <ClientMark client={agents[program].client} />
+                  {launchName(program)}
+                </button>
+              )}
+            </For>
+          </MoreMenu>
         </div>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
             <StartAccounts starts={starts.starts()} lineId={lineId} />
           </div>
-          <StartOffers starts={starts.starts()} />
         </Show>
       </Show>
       <Progress action={action} what={text[props.controls.activity()]} />

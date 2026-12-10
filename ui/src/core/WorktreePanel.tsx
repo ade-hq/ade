@@ -23,10 +23,6 @@ import { strings } from "../strings";
 import { TabPanel } from "../overview/TabPanel";
 import { BranchIcon, FolderIcon, PlusIcon } from "../shell/icons";
 import { ErrorMessage, Progress, createAction } from "./parts";
-import {
-  ProjectTerminals,
-  type ProjectTerminalActions,
-} from "./ProjectTerminals";
 
 const text = strings.core.worktrees;
 const states = strings.page.worktrees.state;
@@ -403,7 +399,6 @@ export function CoreWorktreeTab(props: {
   core: CoreActions;
   project: Project;
   open: boolean;
-  terminals: ProjectTerminalActions;
 }) {
   const reconcile = createAction(props.core);
   // ADE-73: the new worktree form opens from one button, out of the way of
@@ -452,11 +447,6 @@ export function CoreWorktreeTab(props: {
           open={creating()}
         />
       </Show>
-      <ProjectTerminals
-        controls={props.terminals}
-        open={props.open}
-        sandbox={props.project.sandbox}
-      />
     </TabPanel>
   );
 }

@@ -63,7 +63,8 @@ test("pairs with the real core, receives terminal output, and returns to pairing
   await menu.click();
   await page.getByRole("link", { name: "Projects", exact: true }).click();
   await project.click();
-  await page.getByRole("tab", { name: "Worktree" }).click();
+  // ADE-73: the terminals have their own tab.
+  await page.getByRole("tab", { name: "Terminals" }).click();
   const terminals = page.locator(".project-terminals");
   await terminals.getByRole("button", { name: "New terminal" }).click();
   await expect(terminals.getByRole("button", { name: "Detach" })).toBeVisible();

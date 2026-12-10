@@ -4,9 +4,10 @@
 // what the launch order picks (accounts.md 3.1), so with one account the
 // owner presses one button. Then, as v3-single (ADE-73): the agent's card
 // beside what waits for you, the agent's terminal under them, and the
-// agent's limits beside CI. Plain terminals stay in the Worktree tab.
+// agent's limits beside CI. Plain terminals are on «Терминалы».
 import {
   For,
+  Loading,
   Show,
   createMemo,
   createSignal,
@@ -252,18 +253,27 @@ export function AgentLimits(props: { controls: ProjectTerminalActions }) {
   );
 }
 
-function StartForm(props: {
+/**
+ * The one «Запустить» of an agent: on the single agent's card, and at the top
+ * of «Агенты» in a team (ADE-73): the client, its account, the model and the
+ * folder the agent works in.
+ */
+export function StartForm(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   onTerminals: () => void;
+  /** After the start is sent, as a team moves to «Терминалы». */
+  onStarted?: () => void;
 }) {
   const [client, setClient] = createSignal<Common_AccountClient>("claude_code");
+  const [folder, setFolder] = createSignal("");
   const ids = {
     title: createUniqueId(),
     lead: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
     model: createUniqueId(),
+    folder: createUniqueId(),
     reason: createUniqueId(),
   };
   const starts = createStarts(
@@ -305,6 +315,7 @@ function StartForm(props: {
           const values = new FormData(event.currentTarget);
           const account = String(values.get("account") ?? "");
           const model = String(values.get("model") ?? "").trim();
+          const folder = String(values.get("folder") ?? "");
           const selected = client();
           props.controls.mutateRole("agent.start", {
             project_id: props.controls.projectId(),
@@ -316,10 +327,13 @@ function StartForm(props: {
                   : strings.terminal.role.title,
             },
             client: selected,
-            cwd: { kind: "project" },
+            cwd: folder
+              ? { kind: "worktree", worktree_id: folder }
+              : { kind: "project" },
             ...(account ? { account_id: account } : {}),
             ...(model ? { model } : {}),
           });
+          props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
@@ -395,6 +409,28 @@ function StartForm(props: {
               );
             }}
           </Show>
+          {/* The worktrees arrive on their own; the field waits for them
+              alone. */}
+          <Loading fallback={null}>
+            <div class="single-agent-field">
+              <label for={ids.folder}>{strings.terminal.checkout}</label>
+              <Dropdown
+                id={ids.folder}
+                label={strings.terminal.checkout}
+                name="folder"
+                value={folder()}
+                disabled={busy()}
+                options={[
+                  { value: "", label: strings.terminal.mainCheckout },
+                  ...props.controls.worktrees().map((worktree) => ({
+                    value: worktree.id,
+                    label: worktree.path,
+                  })),
+                ]}
+                onChange={setFolder}
+              />
+            </div>
+          </Loading>
         </div>
         <div class="core-form-actions">
           <button

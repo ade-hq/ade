@@ -12,6 +12,7 @@ import {
   GridIcon,
   LoopIcon,
   TasksIcon,
+  TerminalIcon,
 } from "./icons";
 import "./team.css";
 
@@ -41,19 +42,27 @@ export const projectTabRegistry = {
       hideable: false,
       icon: AgentsIcon,
     },
-    { id: "code", titleKey: "code", order: 3, hideable: true, icon: CodeIcon },
+    // ADE-73: the project's running agents and shells; only with the core.
+    {
+      id: "terminals",
+      titleKey: "terminals",
+      order: 3,
+      hideable: true,
+      icon: TerminalIcon,
+    },
+    { id: "code", titleKey: "code", order: 4, hideable: true, icon: CodeIcon },
     {
       id: "worktree",
       titleKey: "worktree",
-      order: 4,
+      order: 5,
       hideable: true,
       icon: BranchIcon,
     },
-    { id: "ci", titleKey: "ci", order: 5, hideable: true, icon: LoopIcon },
+    { id: "ci", titleKey: "ci", order: 6, hideable: true, icon: LoopIcon },
     {
       id: "settings",
       titleKey: "settings",
-      order: 6,
+      order: 7,
       hideable: false,
       icon: GearIcon,
     },

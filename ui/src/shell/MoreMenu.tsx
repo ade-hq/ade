@@ -80,7 +80,11 @@ export function MoreMenu(props: {
         aria-label={props.label}
         hidden={!open()}
         onClick={(event) => {
-          if (event.target instanceof Element && event.target.closest("button"))
+          // A choice closes it; a field inside it (a dropdown) does not.
+          if (
+            event.target instanceof Element &&
+            event.target.closest(".more-menu-list > button")
+          )
             setOpen(false);
         }}
       >

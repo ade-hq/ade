@@ -453,8 +453,23 @@
     });
   }
 
-  const terminalPanel = () =>
-    worktreePanel()?.querySelector(".project-terminals");
+  // ADE-73: the terminals have their own tab; reaching for them opens it.
+  const terminalsTab = () =>
+    all('[role="tab"]').find((tab) =>
+      ["Терминалы", "Terminals"].includes(text(tab)),
+    );
+  const terminalPanel = () => {
+    const tab = terminalsTab();
+    if (tab && tab.getAttribute("aria-selected") !== "true") tab.click();
+    return document
+      .getElementById(tab?.getAttribute("aria-controls"))
+      ?.querySelector(".project-terminals");
+  };
+  /** ADE-73: a client's CLI starts from «⋯» beside «Новый терминал». */
+  async function pressLaunch(label) {
+    await press("Терминал с агентом", terminalPanel());
+    await press(label, terminalPanel());
+  }
   /** ADE-73: the terminals are tabs of «Активный терминал». */
   const terminalTabs = () =>
     terminalPanel()?.querySelector(
@@ -1362,7 +1377,7 @@
 
     const shell = activeTerminal();
     await check("start Claude from the project terminal controls", async () => {
-      await press("Запустить Claude", terminalPanel());
+      await pressLaunch("Запустить Claude");
       terminalPanel().scrollIntoView({ block: "start" });
       await shellOutput("ADE18-CLAUDE-alpha-1");
       command(await shellInput(), "remember");
@@ -1394,11 +1409,7 @@
     await check(
       "a failed Codex launch offers the vendor installation link",
       async () => {
-        chooseOption(
-          terminalPanel().querySelector(".terminal-launch-choice"),
-          (label) => label.startsWith("Codex"),
-        );
-        await press("Запустить Codex", terminalPanel());
+        await pressLaunch("Запустить Codex");
         const link = await until("the Codex installation link", () => {
           const alert = terminalPanel().querySelector(
             '.core-error[role="alert"]',
@@ -1490,7 +1501,7 @@
       const panel = terminalPanel();
       const bounds = panel.getBoundingClientRect();
       const controls = all(
-        ".terminals-bar > .terminal-launch button, .terminals-bar > button, .terminals-bar > .terminal-more > button, .terminal-tabs-row button",
+        ".terminals-bar > button, .terminals-bar > .more-menu > button, .terminal-tabs-row button",
         panel,
       );
       for (const control of controls) {

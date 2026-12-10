@@ -125,7 +125,8 @@ test("a second browser pairs, works with real data and is refused after revoke",
       })
       .click();
     await expect(page.locator("#project-title")).toHaveText("alpha");
-    await page.getByRole("tab", { name: "Worktree" }).click();
+    // ADE-73: the terminals have their own tab.
+    await page.getByRole("tab", { name: "Терминалы" }).click();
     const terminals = page.locator(".project-terminals");
     // ADE-73: the terminals are tabs; each names its terminal.
     const choices = terminals.getByRole("tablist", {

@@ -252,6 +252,8 @@ export function TeamPanels(props: {
   onTab: (tab: TeamTab) => void;
   /** Receives the way to open a task or an agent from outside the tabs. */
   onLink?: (open: (target: TeamTarget) => void) => void;
+  /** ADE-73: the launch, at the top of «Агенты». */
+  agentsLaunch?: JSX.Element;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -364,6 +366,7 @@ export function TeamPanels(props: {
           hidden={props.selected !== tab}
           ref={(element) => (panels[tab] = element)}
         >
+          {tab === "agents" ? props.agentsLaunch : null}
           <TeamLoad team={props.team}>
             {(session) => <TabArea tab={tab} session={session} nav={nav} />}
           </TeamLoad>

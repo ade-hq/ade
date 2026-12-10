@@ -242,8 +242,8 @@
   border-block-end: 1px solid var(--border);
 }
 
-/* ADE-73: the new worktree form opens from
-   one button; the terminals have one launch control, their tabs, and the
+/* ADE-73: the new worktree form opens from one button; the terminals have
+   «Новый терминал» with a «⋯» for a client's CLI, their tabs, and the
    terminal under them as tall as the window allows. */
 .wt-create-bar {
   display: flex;
@@ -251,8 +251,7 @@
 }
 
 .wt-create-bar > button,
-.terminals-bar .terminal-new,
-.terminal-launch > button {
+.terminals-bar .terminal-new {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -267,65 +266,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-}
-
-.terminal-launch {
-  display: flex;
-  flex: 1 1 18rem;
-  gap: var(--space-2);
-  min-inline-size: 0;
-}
-
-.terminal-launch > .dropdown {
-  flex: 0 1 24rem;
-  min-inline-size: 0;
-}
-
-.terminal-launch > button {
-  flex: none;
-}
-
-.terminal-more {
-  position: relative;
-}
-
-.terminal-more > .icon-button.terminal-more-button {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-}
-
-.terminal-more > .terminal-more-button[aria-expanded="true"] {
-  border-color: var(--accent);
-}
-
-.terminal-more-panel {
-  position: absolute;
-  z-index: 30;
-  inset-block-start: calc(100% + var(--space-1));
-  inset-inline-end: 0;
-  display: grid;
-  gap: var(--space-1);
-  inline-size: min(24rem, calc(100vw - 2rem));
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-menu);
-}
-
-.terminal-more-panel[hidden] {
-  display: none;
-}
-
-.terminal-more-panel > label {
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-}
-
-.terminal-more-panel > .dropdown {
-  display: flex;
 }
 
 .terminal-tabs-row {
