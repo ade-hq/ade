@@ -482,7 +482,7 @@ impl Manager {
                 Change::PutClaudeLaunch(&prepared),
             ];
             if let Some(account) = &account
-                && account.resolved_by == ResolvedBy::Role
+                && account.resolved_by == ResolvedBy::Explicit
             {
                 changes.push(Change::PutRoleAccount {
                     role: &role.id,
