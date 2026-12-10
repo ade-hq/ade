@@ -538,7 +538,8 @@ impl Fixture {
 }
 
 /// A control attachment that types into a role tab, on its own connection.
-/// The fake Codex role writes no output, so no output frame reaches it.
+/// The fake Codex role writes no output, so no output frame reaches it after
+/// the empty snapshot.
 struct Typist {
     connection: Box<dyn IpcStream>,
     stream: Value,
@@ -554,6 +555,11 @@ impl Typist {
             "terminal.attach",
             json!({"terminal_id":result["terminal"]["id"],"mode":"control"}),
         ));
+        // The snapshot event follows the response; an empty screen sends no
+        // chunks after it.
+        let snapshot = fixture.core.read(&mut *connection);
+        assert_eq!(snapshot["name"], "stream.snapshot", "{snapshot}");
+        assert_eq!(snapshot["data"]["bytes"], 0, "{snapshot}");
         Self {
             connection,
             stream: attached["stream"].clone(),
