@@ -341,7 +341,7 @@ export const en = {
       unavailable:
         "This adehq core cannot start agents. Update adehq on the computer.",
       lead: "One agent works in the project folder, without a team.",
-      client: "Agent",
+      client: "Client",
       account: "Account",
       model: "Model",
       modelDefault: "The agent's default model",

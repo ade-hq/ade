@@ -333,9 +333,7 @@ function StartForm(props: {
         </p>
         <div class="single-agent-fields">
           <div class="single-agent-field">
-            <label for={ids.client} class="visually-hidden">
-              {text.client}
-            </label>
+            <label for={ids.client}>{text.client}</label>
             <div class="client-select">
               <Dropdown
                 id={ids.client}

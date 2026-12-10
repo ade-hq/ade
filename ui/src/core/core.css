@@ -807,6 +807,11 @@
   display: flex;
 }
 
+.single-agent-field > input {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
 .single-agent-field > label {
   color: var(--text-muted);
   font-size: var(--text-sm);
