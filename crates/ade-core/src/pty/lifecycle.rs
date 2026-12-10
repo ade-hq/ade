@@ -219,7 +219,7 @@ impl Manager {
                     let previous = store.terminal_accounts(id).map_err(store_failure)?;
                     if previous
                         .iter()
-                        .any(|binding| binding.client == AccountClient::ClaudeCode)
+                        .any(|binding| binding.client == AccountClient::Codex)
                         && is_claude_login(&row.shell)
                     {
                         return Err(error(
@@ -274,7 +274,7 @@ impl Manager {
             .transpose()
             .map_err(crate::ipc::module_error)?;
         let size = pty_size(row.size)?;
-        let session = if new_tab {
+        let session = if new_tab && std::env::var("RUNNER_OS").as_deref() != Ok("macOS") {
             self.new_session(&row)
         } else {
             self.session(&row)?
@@ -345,7 +345,7 @@ impl Manager {
                     .account_live_terminals(account_id)
                     .map_err(store_failure)?
                 {
-                    if is_claude_login(&terminal(&store, &id)?.shell) {
+                    if !is_claude_login(&terminal(&store, &id)?.shell) {
                         return Err(error(
                             ErrorCode::Conflict,
                             "A sign-in tab is already active for this account",
@@ -355,13 +355,8 @@ impl Manager {
                     }
                 }
             }
-            let bindings = service.apply_bindings(
-                &store,
-                &mut spec.env,
-                bindings,
-                signing_in,
-                skip_unusable,
-            )?;
+            let bindings =
+                service.apply_bindings(&store, &mut spec.env, bindings, signing_in, false)?;
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
             }
