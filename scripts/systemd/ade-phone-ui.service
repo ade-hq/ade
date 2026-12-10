@@ -1,0 +1,16 @@
+[Unit]
+Description=Publish the phone UI for successful ADE RPM builds
+
+[Service]
+Type=oneshot
+StateDirectory=ade-phone-ui
+StateDirectoryMode=0700
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin
+EnvironmentFile=%h/.config/ade-phone-ui/publisher.env
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/bin/bash %h/.local/lib/ade-phone-ui/publish-rpm-phone-ui.sh
+ExecStopPost=/usr/bin/bash %h/.local/lib/ade-phone-ui/publish-rpm-phone-ui.sh --record-status

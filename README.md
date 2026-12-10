@@ -21,6 +21,7 @@ Code, packages and binaries still use the earlier name `ade`. The UI bundle is i
 commands are `--version` and `--health`.
 
 From the source tree matching a released core, run `bash scripts/publish-phone-ui.sh <core-build-id> <ssh-destination>` to publish its phone UI to the static host.
+Release operators can also [publish phone UIs automatically](docs/phone-ui-publisher.md) for successful `main` RPM builds.
 
 ## Checks
 
