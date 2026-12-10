@@ -7,7 +7,7 @@
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -555,8 +555,8 @@ impl Fixture {
 }
 
 /// A control attachment that types into a role tab, on its own connection.
-/// The fake Codex role writes no output, so no output frame reaches it after
-/// the empty snapshot.
+/// The fake Codex role writes no output until its server prints, so no
+/// output frame reaches it after the empty snapshot while it types.
 struct Typist {
     connection: Box<dyn IpcStream>,
     stream: Value,
@@ -597,11 +597,13 @@ impl Typist {
 
 /// What the fake Codex app-server answers: the signed-in identity, `None`
 /// when the home is signed out, and the used percent of its five-hour window,
-/// and how many limit reads it served.
+/// and how many limit reads it served. While `printing` holds, the fake role
+/// draws a dot every 100 ms, as a running turn draws its progress.
 struct CodexServer {
     identity: Mutex<Option<String>>,
     used: Mutex<u32>,
     reads: AtomicUsize,
+    printing: AtomicBool,
 }
 
 impl CodexServer {
@@ -670,6 +672,7 @@ fn codex_account_every(
         identity: Mutex::new(Some("fixture-one".into())),
         used: Mutex::new(used),
         reads: AtomicUsize::new(0),
+        printing: AtomicBool::new(false),
     });
     let program = fixture.bin.join("codex");
     fs::create_dir_all(&fixture.bin).unwrap();
@@ -683,7 +686,15 @@ fn codex_account_every(
             } else if args == ["app-server"] {
                 served.serve(&ctx);
             } else {
-                let _ = ctx.sleep(Duration::from_secs(60));
+                let end = Instant::now() + Duration::from_secs(60);
+                while Instant::now() < end {
+                    if served.printing.load(Ordering::SeqCst) && ctx.write_out(b".").is_err() {
+                        return;
+                    }
+                    if !matches!(ctx.sleep(Duration::from_millis(100)), Ok(None)) {
+                        return;
+                    }
+                }
             }
         }),
     );
@@ -847,33 +858,6 @@ fn another_identity_in_the_codex_home_drops_the_stored_reading() {
 }
 
 #[test]
-fn a_late_codex_completion_never_stops_the_turn_typed_after_it() {
-    let (mut fixture, gates, _, account, started) = codex_role(95);
-    let terminal = started["terminal"]["id"].clone();
-    fixture.reading(&account, 95, unix_seconds() + 3_600);
-    fixture.ceiling(&account, json!(90));
-    gates.wait("account.gate_pending", &terminal, 1);
-    // The owner sends the next prompt before the first turn's completion
-    // arrives: that completion may be either turn's.
-    let mut typist = Typist::attach(&fixture, &started);
-    typist.type_text(&fixture, "Fixture second turn\r");
-    fixture.codex_turn_end(&started);
-    let pending = gates.wait("account.gate_pending", &terminal, 2);
-    assert_eq!(pending["reason"], "ceiling_reached");
-    assert_eq!(gates.count("account.gate_stop"), 0);
-    assert_eq!(fixture.tab_state(&started), "running", "stopped mid-turn");
-    // The second turn's completion closes the prompt the first one left
-    // owed: the role stops once the tab is quiet.
-    fixture.codex_turn_end(&started);
-    gates.wait("account.gate_stop", &terminal, 1);
-    fixture.wait_exited(&started);
-    assert_eq!(
-        fixture.tab(&started)["agent"]["gate_stop"]["gate"],
-        "ceiling"
-    );
-}
-
-#[test]
 fn each_codex_turn_end_reads_the_limits_within_the_reading_interval() {
     let (mut fixture, gates, server, account, started) = codex_role(89);
     let terminal = started["terminal"]["id"].clone();
@@ -957,36 +941,6 @@ impl Gates {
 }
 
 #[test]
-fn a_prompt_queued_with_tab_is_never_stopped_mid_turn() {
-    let (mut fixture, gates, _, account, started) = codex_role(95);
-    let terminal = started["terminal"]["id"].clone();
-    fixture.reading(&account, 95, unix_seconds() + 3_600);
-    fixture.ceiling(&account, json!(90));
-    gates.wait("account.gate_pending", &terminal, 1);
-    // Codex queues the next prompt with Tab while the first turn runs; the
-    // first turn's completion then follows two prompts.
-    let mut typist = Typist::attach(&fixture, &started);
-    typist.type_text(&fixture, "Fixture queued turn\t");
-    fixture.codex_turn_end(&started);
-    assert!(
-        !gates.pending_or_stop(&terminal, 2),
-        "stopped while the queued turn runs"
-    );
-    // Past the quiet period, a check still holds the queued turn.
-    std::thread::sleep(Duration::from_millis(2_500));
-    assert_eq!(gates.count("account.gate_stop"), 0, "stopped mid-turn");
-    assert_eq!(fixture.tab_state(&started), "running", "stopped mid-turn");
-    fixture.ceiling(&account, json!(91));
-    gates.wait("account.gate_pending", &terminal, 3);
-    assert_eq!(fixture.tab_state(&started), "running");
-    // The queued turn's completion closes both prompts on a quiet tab.
-    fixture.codex_turn_end(&started);
-    let stop = gates.wait("account.gate_stop", &terminal, 1);
-    assert_eq!(stop["reason"], "ceiling_reached");
-    fixture.wait_exited(&started);
-}
-
-#[test]
 fn a_role_left_idle_past_its_ceiling_stops_at_the_next_periodic_check() {
     let (mut fixture, gates, server, account, started) = codex_role_every(89, Some(1_500));
     let terminal = started["terminal"]["id"].clone();
@@ -1065,4 +1019,62 @@ fn a_turn_that_ends_right_after_its_input_stops_only_once_the_tab_is_quiet() {
         typed.elapsed()
     );
     fixture.wait_exited(&started);
+}
+
+#[test]
+fn a_file_picked_with_tab_then_sent_stops_the_idle_role_at_its_ceiling() {
+    let (mut fixture, gates, _, account, started) = codex_role(95);
+    let terminal = started["terminal"]["id"].clone();
+    // The launch prompt's turn ends before any gate applies.
+    fixture.codex_turn_end(&started);
+    // The owner picks a file suggestion with Tab and sends the prompt with Enter.
+    let mut typist = Typist::attach(&fixture, &started);
+    typist.type_text(&fixture, "Fixture turn on @src/ma");
+    typist.type_text(&fixture, "\t");
+    typist.type_text(&fixture, "\r");
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_pending", &terminal, 1);
+    // One completion ends that turn, and the tab then stays quiet.
+    fixture.codex_turn_end(&started);
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    fixture.wait_exited(&started);
+}
+
+#[test]
+fn a_late_completion_never_stops_the_next_turn_while_it_prints() {
+    let (mut fixture, gates, server, account, started) = codex_role(95);
+    let terminal = started["terminal"]["id"].clone();
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_pending", &terminal, 1);
+    // The owner sends the next prompt before the launch turn's completion
+    // arrives, and the next turn draws its progress.
+    let mut typist = Typist::attach(&fixture, &started);
+    typist.type_text(&fixture, "Fixture next turn\r");
+    server.printing.store(true, Ordering::SeqCst);
+    fixture.codex_turn_end(&started);
+    assert!(
+        !gates.pending_or_stop(&terminal, 2),
+        "stopped while the next turn prints"
+    );
+    // Well past the quiet period after the input, the turn still prints.
+    std::thread::sleep(Duration::from_millis(3_000));
+    assert_eq!(
+        gates.count("account.gate_stop"),
+        0,
+        "stopped while the next turn prints"
+    );
+    assert_eq!(fixture.tab_state(&started), "running");
+    // The next turn finishes: its output stops and its completion comes.
+    server.printing.store(false, Ordering::SeqCst);
+    fixture.codex_turn_end(&started);
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    fixture.wait_exited(&started);
+    assert_eq!(
+        fixture.tab(&started)["agent"]["gate_stop"]["gate"],
+        "ceiling"
+    );
 }
