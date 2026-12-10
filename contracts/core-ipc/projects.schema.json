@@ -31,24 +31,30 @@
         "duration_seconds": { "type": ["integer", "null"], "minimum": 0 }
       }
     },
+    "ci_status": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["state"],
+          "properties": { "state": { "enum": ["not_github", "connect_github", "unavailable"] } }
+        },
+        {
+          "type": "object",
+          "required": ["state", "runs"],
+          "properties": {
+            "state": { "const": "ready" },
+            "runs": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/ci_run" } }
+          }
+        }
+      ]
+    },
     "ci_response": {
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": {
         "result": {
           "oneOf": [
-            {
-              "type": "object",
-              "required": ["state"],
-              "properties": { "state": { "enum": ["loading", "not_github", "connect_github", "unavailable"] } }
-            },
-            {
-              "type": "object",
-              "required": ["state", "runs"],
-              "properties": {
-                "state": { "const": "ready" },
-                "runs": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/ci_run" } }
-              }
-            }
+            { "type": "object", "required": ["state"], "properties": { "state": { "const": "loading" } } },
+            { "$ref": "#/$defs/ci_status" }
           ]
         }
       }

@@ -240,12 +240,42 @@
         "data": { "$ref": "common.schema.json#/$defs/account_move_blocked_data" }
       }
     },
+    "project_ci_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "project.ci.updated" },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "ci"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "ci": { "$ref": "projects.schema.json#/$defs/ci_status" }
+          }
+        }
+      }
+    },
+    "account_client_version_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "account.client_version.updated" },
+        "data": {
+          "type": "object",
+          "required": ["client", "program", "version"],
+          "properties": {
+            "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+            "program": { "$ref": "common.schema.json#/$defs/DisplayPath" },
+            "version": { "type": ["string", "null"], "maxLength": 64 }
+          }
+        }
+      }
+    },
     "subscription_event": {
       "oneOf": [
         { "$ref": "#/$defs/core_updated" },
         { "$ref": "#/$defs/machine_load_updated" },
         { "$ref": "#/$defs/project_upserted" },
         { "$ref": "#/$defs/project_removed" },
+        { "$ref": "#/$defs/project_ci_updated" },
         { "$ref": "#/$defs/worktree_upserted" },
         { "$ref": "#/$defs/worktree_removed" },
         { "$ref": "#/$defs/terminal_upserted" },
@@ -258,6 +288,7 @@
         { "$ref": "#/$defs/account_added" },
         { "$ref": "#/$defs/account_updated" },
         { "$ref": "#/$defs/account_removed" },
+        { "$ref": "#/$defs/account_client_version_updated" },
         { "$ref": "#/$defs/account_project_updated" },
         { "$ref": "#/$defs/account_move_updated" },
         { "$ref": "#/$defs/account_move_blocked" }

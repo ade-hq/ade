@@ -129,7 +129,9 @@ A second `account.sign_in` for the same account while its tab is starting or run
 
 ### 2.1 Installed clients
 
-`account.detect` resolves `claude`, `codex`, `qwen` and `agy` with `Shells::resolve_program` in `Shells::base_environment(false)` (platform 5.1, 5.3) and runs `<program> --version` (bounded as in 1.5) for the version string. Each client gives an `AccountClientInfo`: `installed`, `program` (the absolute path, which launches then use, platform 5.3 "S10's detector stores each client's absolute path"), `version`, `home_variable`, `default_home`, `multi_account`. Installing a missing client is card S10-l (`docs/product.md` item 14); it runs the vendor's own installer and the vendor's own checks only (decision 45).
+`account.detect` resolves `claude`, `codex`, `qwen` and `agy` with `Shells::resolve_program` in `Shells::base_environment(false)` (platform 5.1, 5.3). Each client gives an `AccountClientInfo`: `installed`, `program` (the absolute path, which launches then use, platform 5.3 "S10's detector stores each client's absolute path"), `version`, `home_variable`, `default_home`, `multi_account`. Installing a missing client is card S10-l (`docs/product.md` item 14); it runs the vendor's own installer and the vendor's own checks only (decision 45).
+
+The core caches the last version in memory by client and resolved path. Detection returns the last known version for that path, or `null` before the first result. The first detection, a change to the executable's identity or modification metadata, or `rescan: true` schedules a bounded `<program> --version` probe in the background (1.5). When the reported version changes, the core publishes `account.client_version.updated` on the existing `accounts` topic, including when the client has no registered accounts. The event identifies the client and resolved program path so the UI can apply it to the matching detection result.
 
 ### 2.2 Existing homes
 
@@ -514,6 +516,7 @@ Topic `accounts` (`AccountTopic`), added to `events.subscribe`'s topics by S10-a
 | --- | --- | --- |
 | `account.added`, `account.updated` | `account_data` | register, create, update, default change (both accounts), sign-in check, new reading, home state change |
 | `account.removed` | `account_removed_data` | remove |
+| `account.client_version.updated` | client, program, version | version probe reported a different result (2.1) |
 | `account.project.updated` | `account_project_data` | project settings set or changed by a removal |
 | `account.move.updated` | `account_move_data` | every state change of a move |
 | `account.move.blocked` | `account_move_blocked_data` | an automatic move found no target (5.3); no move exists, so there is no target account and no `AccountMove` |

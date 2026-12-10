@@ -72,12 +72,9 @@ export type Wire = {
       };
       result:
         | {
-            state: "loading" | "not_github" | "connect_github" | "unavailable";
+            state: "loading";
           }
-        | {
-            state: "ready";
-            runs: Projects_ci_run[];
-          };
+        | Projects_ci_status;
       idempotent: false;
     };
     "project.list": {
@@ -545,23 +542,14 @@ export type Session_notification_channels = {
   telegram: boolean;
 };
 
-export type Projects_ci_run = {
-  number: number;
-  workflow: string;
-  branch: string;
-  head_sha: string;
-  status:
-    | "queued"
-    | "running"
-    | "passed"
-    | "failed"
-    | "skipped"
-    | "cancelled"
-    | "neutral"
-    | "unknown";
-  started_at: string;
-  duration_seconds: number | null;
-};
+export type Projects_ci_status =
+  | {
+      state: "not_github" | "connect_github" | "unavailable";
+    }
+  | {
+      state: "ready";
+      runs: Projects_ci_run[];
+    };
 
 export type Common_Project = {
   id: Common_Uuid7;
@@ -1153,6 +1141,7 @@ export type Events_subscription_event =
   | Events_machine_load_updated
   | Events_project_upserted
   | Events_project_removed
+  | Events_project_ci_updated
   | Events_worktree_upserted
   | Events_worktree_removed
   | Events_terminal_upserted
@@ -1165,6 +1154,7 @@ export type Events_subscription_event =
   | Events_account_added
   | Events_account_updated
   | Events_account_removed
+  | Events_account_client_version_updated
   | Events_account_project_updated
   | Events_account_move_updated
   | Events_account_move_blocked;
@@ -1262,6 +1252,24 @@ export type Common_Account = {
 };
 
 export type Common_OpNameSyntax = string;
+
+export type Projects_ci_run = {
+  number: number;
+  workflow: string;
+  branch: string;
+  head_sha: string;
+  status:
+    | "queued"
+    | "running"
+    | "passed"
+    | "failed"
+    | "skipped"
+    | "cancelled"
+    | "neutral"
+    | "unknown";
+  started_at: string;
+  duration_seconds: number | null;
+};
 
 export type Common_BranchName = string;
 
@@ -1707,6 +1715,14 @@ export type Events_project_removed = Envelope_sub_event_base & {
   };
 };
 
+export type Events_project_ci_updated = Envelope_sub_event_base & {
+  name?: "project.ci.updated";
+  data?: {
+    project_id: Common_Uuid7;
+    ci: Projects_ci_status;
+  };
+};
+
 export type Events_worktree_upserted = Envelope_sub_event_base & {
   name?: "worktree.added" | "worktree.updated";
   data?: {
@@ -1781,6 +1797,15 @@ export type Events_account_updated = Envelope_sub_event_base & {
 export type Events_account_removed = Envelope_sub_event_base & {
   name?: "account.removed";
   data?: Common_account_removed_data;
+};
+
+export type Events_account_client_version_updated = Envelope_sub_event_base & {
+  name?: "account.client_version.updated";
+  data?: {
+    client: Common_AccountClient;
+    program: Common_DisplayPath;
+    version: string | null;
+  };
 };
 
 export type Events_account_project_updated = Envelope_sub_event_base & {
