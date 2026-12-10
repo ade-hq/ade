@@ -44,6 +44,13 @@ pub fn create_worktree(
         ));
     }
     let initial = project(context, &args.project_id)?;
+    if initial.origin.sandbox().is_some() {
+        return Err(error(
+            "unsupported",
+            "This sandbox only supports its two seeded worktrees",
+            json!({"what": "sandbox_worktree_create"}),
+        ));
+    }
     let target = context
         .projects_root
         .as_path()

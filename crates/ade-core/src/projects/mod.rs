@@ -105,6 +105,9 @@ fn register_as(
         }
     };
     repository.recheck(context, paths, &args.path)?;
+    if sandbox_id.is_some() {
+        sandbox::verify_registration(paths, &project)?;
+    }
     let committed = {
         let mut store = lock(context.store)?;
         if let Some(result) = replay(&store, request)? {

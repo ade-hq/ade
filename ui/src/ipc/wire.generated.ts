@@ -1979,8 +1979,6 @@ export type Common_OpName =
   | "project.ci"
   | "project.register"
   | "project.remove"
-  | "project.create_sandbox"
-  | "project.remove_sandbox"
   | "worktree.list"
   | "worktree.create"
   | "worktree.remove"

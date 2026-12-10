@@ -145,6 +145,8 @@ export const en = {
         `Stop the role sessions and delete ${path} and its worktrees?`,
       confirmRemove: "Yes, remove the sandbox",
       removing: "Removing the sandbox",
+      inspectPaths: (paths: string) =>
+        `ADE could not verify these sandbox paths. Inspect ${paths}.`,
       roles: "Sandbox roles",
       client: "ade-replay",
     },

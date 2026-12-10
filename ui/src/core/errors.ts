@@ -34,9 +34,20 @@ export function describeError(error: unknown, plain = false): ErrorText {
     };
   }
   if (error instanceof CoreError) {
-    const named = what(error.payload.details);
+    const details = error.payload.details;
+    const paths = details.paths;
+    const sandboxPaths =
+      details.reason === "sandbox_identity" &&
+      Array.isArray(paths) &&
+      paths.length > 0 &&
+      paths.every((path: unknown) => typeof path === "string")
+        ? paths.join(", ")
+        : null;
+    const named = sandboxPaths ? null : what(details);
     return {
-      text: byCode(error.code),
+      text: sandboxPaths
+        ? text.sandbox.inspectPaths(sandboxPaths)
+        : byCode(error.code),
       detail: [text.errorCode(error.code), error.message, named]
         .filter(Boolean)
         .join(" · "),
