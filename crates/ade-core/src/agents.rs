@@ -55,7 +55,7 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
                 send_report(terminal_id, generation, source, None, &bytes);
             }
             if let Some(command) = std::env::var_os("ADE_CHAIN_STATUSLINE") {
-                chain_statusline(command, bytes.as_slice().chain(remaining));
+                chain_statusline(command, bytes.as_slice().chain(remaining).chain(&b" "[..]));
             }
         }
         return;

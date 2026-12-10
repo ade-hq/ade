@@ -140,7 +140,7 @@ impl Generation {
                     AdapterSessionMode::New => StartSource::Startup,
                     AdapterSessionMode::Resume => StartSource::Resume,
                 };
-                if seen != self.binding.session.id.as_deref() || evidence.source != expected_source
+                if seen != self.binding.session.id.as_deref() && evidence.source != expected_source
                 {
                     self.confirmation = Some(Confirmation::Mismatch(evidence));
                     self.unverify(at);
@@ -175,7 +175,7 @@ impl Generation {
                         if self.clear_pending && seen != self.binding.session.id.as_deref() =>
                     {
                         if let Some(id) = seen.filter(|id| Uuid::parse_str(id).is_ok()) {
-                            self.bind(id, AdapterBoundBy::Transition, at);
+                            self.bind(id, AdapterBoundBy::Launch, at);
                             self.last_status = None;
                             self.binding.limit = None;
                             self.binding.last_error = None;
@@ -222,7 +222,7 @@ impl Generation {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
             Some("UserPromptSubmit") => Running,
-            Some("PermissionRequest") => WaitingApproval,
+            Some("PermissionRequest") => WaitingInput,
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") => WaitingInput,
             Some("StopFailure") => {
@@ -271,11 +271,7 @@ impl Generation {
             body.get("cost")
                 .and_then(|cost| cost["total_api_duration_ms"].as_u64()),
         );
-        if self
-            .last_status
-            .as_ref()
-            .is_some_and(|last| last != &fields)
-        {
+        if self.last_status.is_some() {
             self.binding.idle_confirmed_at = None;
         }
         self.last_status = Some(fields);
@@ -322,7 +318,7 @@ impl Generation {
             } else if let Some(previous) = self.previous.take() {
                 self.binding.session = previous;
                 self.binding.notes.clear();
-                self.binding.notes.push(AdapterNote::ResumeFailed);
+                self.binding.notes.push(AdapterNote::ResumeUnconfirmed);
             }
         }
         self.binding.idle_confirmed_at = None;
