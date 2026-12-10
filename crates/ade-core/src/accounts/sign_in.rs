@@ -184,7 +184,6 @@ impl Service {
         let mut env = self.platform.shells.base_environment(false).ok()?.env;
         let program = detection::program(&self.platform, AccountClient::ClaudeCode, &env)?;
         super::launch::apply_environment(&mut env, row);
-        env.set("ANTHROPIC_PROFILE", "synthetic-value");
         let (code, bytes) = vendor_output(
             &self.platform,
             &LaunchSpec {
