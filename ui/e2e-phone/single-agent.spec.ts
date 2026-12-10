@@ -131,9 +131,17 @@ async function typeLine(agent: Locator, line: string) {
   ).toBeVisible({
     timeout: 20_000,
   });
+  const state = terminals.locator(".role-tab-header .role-tab-state");
+  const before = await state.getAttribute("data-state");
   await terminals.locator("textarea.xterm-helper-textarea").focus();
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");
+  // Leaving «Терминалы» detaches the terminal and drops input still queued
+  // for the core: stay until the agent has taken the line, which each line
+  // typed here changes its state.
+  await expect(state).not.toHaveAttribute("data-state", before ?? "", {
+    timeout: 20_000,
+  });
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
 }
 
