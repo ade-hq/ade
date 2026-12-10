@@ -46,7 +46,7 @@ CREATE INDEX usage_buckets_project_hour ON usage_buckets(project_id, hour);
 -- before this step no role exists, so the table must be empty (below).
 DROP TABLE role_accounts;
 CREATE TABLE role_accounts (
-  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
   client TEXT NOT NULL,
   account_id TEXT NOT NULL REFERENCES accounts(id),
   PRIMARY KEY (role_id, client)
