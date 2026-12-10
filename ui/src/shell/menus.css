@@ -13,12 +13,13 @@
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
+/* Fixed, placed under the button inside the window by MoreMenu.tsx. */
 .more-menu-list,
 .info-tip-panel {
-  position: absolute;
-  z-index: 30;
-  inset-block-start: calc(100% + var(--space-1));
-  inset-inline-end: 0;
+  position: fixed;
+  z-index: 35;
+  inset-block-start: 0;
+  inset-inline-start: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-raised);

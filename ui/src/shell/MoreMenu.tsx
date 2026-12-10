@@ -6,6 +6,50 @@ import type { JSX } from "@solidjs/web";
 import { InfoIcon, MoreIcon } from "./icons";
 import "./menus.css";
 
+/**
+ * Places an open panel under its button, inside the window: fixed, so no
+ * column's edge or scroll cuts it, and moved along when a column scrolls.
+ */
+function placeUnder(
+  open: () => boolean,
+  toggle: () => HTMLElement | undefined,
+  panel: () => HTMLElement | undefined,
+) {
+  createEffect(open, (shown) => {
+    if (!shown) return;
+    const place = () => {
+      const button = toggle();
+      const box = panel();
+      if (!button || !box) return;
+      const margin = 8;
+      const at = button.getBoundingClientRect();
+      const width = box.offsetWidth;
+      const height = box.offsetHeight;
+      const left = Math.min(
+        Math.max(margin, at.right - width),
+        window.innerWidth - margin - width,
+      );
+      const below = at.bottom + 4;
+      const above = at.top - 4 - height;
+      box.style.left = `${Math.max(margin, left)}px`;
+      box.style.top = `${
+        below + height > window.innerHeight - margin && above > margin
+          ? above
+          : below
+      }px`;
+    };
+    place();
+    const frame = requestAnimationFrame(place);
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  });
+}
+
 /** Closes `open` on a press outside `root` while it is open. */
 function closeOutside(
   open: () => boolean,
@@ -39,10 +83,16 @@ export function MoreMenu(props: {
   const [open, setOpen] = createSignal(false);
   let root: HTMLDivElement | undefined;
   let toggle: HTMLButtonElement | undefined;
+  let list: HTMLDivElement | undefined;
   closeOutside(
     open,
     () => setOpen(false),
     () => root,
+  );
+  placeUnder(
+    open,
+    () => toggle,
+    () => list,
   );
   return (
     <div
@@ -76,6 +126,7 @@ export function MoreMenu(props: {
       <div
         id={id}
         class="more-menu-list"
+        ref={(element) => (list = element)}
         role="group"
         aria-label={props.label}
         hidden={!open()}
@@ -109,10 +160,16 @@ export function InfoTip(props: {
   const [open, setOpen] = createSignal(false);
   let root: HTMLSpanElement | undefined;
   let toggle: HTMLButtonElement | undefined;
+  let panel: HTMLDivElement | undefined;
   closeOutside(
     open,
     () => setOpen(false),
     () => root,
+  );
+  placeUnder(
+    open,
+    () => toggle,
+    () => panel,
   );
   return (
     <span
@@ -142,7 +199,12 @@ export function InfoTip(props: {
       <span id={described} hidden>
         {props.summary}
       </span>
-      <div id={id} class="info-tip-panel" hidden={!open()}>
+      <div
+        id={id}
+        class="info-tip-panel"
+        ref={(element) => (panel = element)}
+        hidden={!open()}
+      >
         {props.children}
       </div>
     </span>
