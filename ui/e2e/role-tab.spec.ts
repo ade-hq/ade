@@ -362,9 +362,11 @@ for (const width of [390, 1440]) {
     await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible();
     await block.getByRole("button", { name: "Изменить" }).click();
     await block.getByLabel("Доля проекта (%)").fill("50");
+    // ADE-73: the app's dropdown took the native select's place.
+    await block.getByRole("combobox", { name: "Добавить аккаунт" }).click();
     await block
-      .getByRole("combobox", { name: "Добавить аккаунт" })
-      .selectOption(secondAccountId);
+      .getByRole("option", { name: "Claude Code · Резервная подписка" })
+      .click();
     await block.getByRole("button", { name: "Добавить аккаунт" }).click();
     await block
       .getByRole("button", { name: /Поднять .*Резервная подписка/ })

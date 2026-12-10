@@ -366,6 +366,16 @@
   gap: 8px;
 }
 
+.project-account-field {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.project-account-field > .dropdown {
+  display: flex;
+}
+
 .project-account-cap :is(select, input),
 .project-account-fields label > input {
   width: 100%;

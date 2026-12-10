@@ -6,6 +6,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { Dropdown } from "../shell/Dropdown";
 import { ErrorMessage, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
@@ -75,6 +76,7 @@ export function ProjectAccounts(props: {
     share: string;
   }>();
   const [candidate, setCandidate] = createSignal("");
+  const addId = createUniqueId();
 
   createEffect(
     () =>
@@ -366,6 +368,7 @@ export function ProjectAccounts(props: {
                 <ol class="project-account-list">
                   <For each={draft()?.entries.map((entry) => entry.account_id)}>
                     {(id, index) => {
+                      const periodId = createUniqueId();
                       const cap = () =>
                         draft()?.entries.find(
                           (entry) => entry.account_id === id,
@@ -476,31 +479,26 @@ export function ProjectAccounts(props: {
                                     }}
                                   />
                                 </label>
-                                <label>
-                                  {text.period}
-                                  <select
+                                {/* ADE-73: the app's dropdown; a label
+                                    around it would reopen it on a choice. */}
+                                <div class="project-account-field">
+                                  <span id={periodId}>{text.period}</span>
+                                  <Dropdown
+                                    label={text.period}
+                                    labelledBy={periodId}
                                     value={value().period}
-                                    onChange={(event) => {
-                                      const next = event.currentTarget.value;
-                                      const period = periods.find(
-                                        (option) => option === next,
-                                      );
-                                      if (period)
-                                        changeCap(
-                                          id,
-                                          (cap) => cap && { ...cap, period },
-                                        );
-                                    }}
-                                  >
-                                    <For each={periods}>
-                                      {(period) => (
-                                        <option value={period}>
-                                          {text.periods[period]}
-                                        </option>
-                                      )}
-                                    </For>
-                                  </select>
-                                </label>
+                                    options={periods.map((period) => ({
+                                      value: period,
+                                      label: text.periods[period],
+                                    }))}
+                                    onChange={(period) =>
+                                      changeCap(
+                                        id,
+                                        (cap) => cap && { ...cap, period },
+                                      )
+                                    }
+                                  />
+                                </div>
                               </div>
                             )}
                           </Show>
@@ -516,24 +514,22 @@ export function ProjectAccounts(props: {
                   }
                 >
                   <div class="project-account-cap">
-                    <label>
-                      {text.add}
-                      <select
+                    <div class="project-account-field">
+                      <span id={addId}>{text.add}</span>
+                      <Dropdown
+                        label={text.add}
+                        labelledBy={addId}
                         value={candidate()}
-                        onChange={(event) =>
-                          setCandidate(event.currentTarget.value)
-                        }
-                      >
-                        <option value="">{text.choose}</option>
-                        <For each={available()}>
-                          {(account) => (
-                            <option value={account.id}>
-                              {accountName(account.id)}
-                            </option>
-                          )}
-                        </For>
-                      </select>
-                    </label>
+                        options={[
+                          { value: "", label: text.choose },
+                          ...available().map((account) => ({
+                            value: account.id,
+                            label: accountName(account.id),
+                          })),
+                        ]}
+                        onChange={setCandidate}
+                      />
+                    </div>
                     <button
                       type="button"
                       class="quiet"
