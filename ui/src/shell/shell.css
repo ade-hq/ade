@@ -903,11 +903,10 @@ article.project-page > .back {
   font-weight: 600;
 }
 
+/* The hint wraps rather than losing its end in a narrow list. */
 .settings-link-hint {
-  overflow: hidden;
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
 }
 
 .settings-link > .icon:last-child {
