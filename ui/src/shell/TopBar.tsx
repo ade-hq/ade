@@ -8,12 +8,12 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { desktopWindow } from "../desktop";
 import { strings } from "../strings";
+import { measureSticky } from "./sticky";
 import {
   AdeMark,
   BellIcon,
@@ -58,27 +58,10 @@ export function TopBar(props: {
     });
   };
 
-  /**
-   * ADE-73 review B3: on a phone the bar and the project's header stay at the
-   * top; the project's header sits under the bar, whose height a search row
-   * can change.
-   */
+  /** ADE-73 review B3: on a phone the bar stays at the top (sticky.ts). */
   let header: HTMLElement | undefined;
   onSettled(() => {
-    if (!header) return;
-    const bar = header;
-    const root = document.documentElement;
-    const observer = new ResizeObserver(() =>
-      root.style.setProperty(
-        "--app-header-block-size",
-        `${bar.getBoundingClientRect().height}px`,
-      ),
-    );
-    observer.observe(bar);
-    onCleanup(() => {
-      observer.disconnect();
-      root.style.removeProperty("--app-header-block-size");
-    });
+    if (header) measureSticky(header, "--app-header-block-size");
   });
 
   createEffect(

@@ -1,6 +1,6 @@
 // The project page's header: icon, name with its state, where it lives, and
 // the project's actions. The actions do nothing yet and say so when pressed.
-import { Show } from "solid-js";
+import { Show, onSettled } from "solid-js";
 import {
   isActiveProject,
   ProjectIcon,
@@ -11,6 +11,7 @@ import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
 import { MoreIcon, OpenIcon, PlayIcon } from "./icons";
 import { useNotice } from "./notice";
+import { measureSticky } from "./sticky";
 
 const text = strings.shell;
 
@@ -43,8 +44,13 @@ export function ProjectHeader(props: { project: Project }) {
   // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>
     [props.project.path, projectStateText(props.project), branch()].join(" · ");
+  // ADE-73 review B3: on a phone the header stays under the bar (sticky.ts).
+  let head: HTMLDivElement | undefined;
+  onSettled(() => {
+    if (head) measureSticky(head, "--project-head-block-size");
+  });
   return (
-    <div class="project-head">
+    <div class="project-head" ref={(element) => (head = element)}>
       <ProjectIcon name={props.project.name} large />
       <div class="project-head-text">
         <div class="project-head-title">

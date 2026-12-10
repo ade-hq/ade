@@ -498,6 +498,11 @@ for (const width of [390, 1440]) {
     page,
   }, info) => {
     await open(page, width, `/?project=${projectId}`);
+    // ADE-73: before its start the agent is one row; «Запустить» opens the form.
+    await page
+      .locator(".single-agent")
+      .getByRole("button", { name: "Запустить", exact: true })
+      .click();
     await expect(
       page.locator(".single-agent-start").getByRole("button", {
         name: "Запустить Claude Code",

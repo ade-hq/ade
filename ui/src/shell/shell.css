@@ -596,8 +596,15 @@ article.project-page > .back {
 }
 
 /* Below 44rem the document scrolls: the bar and the project's header stay at
-   the top, the header under the bar (TopBar.tsx measures it). */
+   the top, the header under the bar. Both are measured (sticky.ts), so what
+   a scroll brings into view lands under them, not behind them. */
 @media (max-width: 43.99rem) {
+  html {
+    scroll-padding-block-start: calc(
+      var(--app-header-block-size, 3.5rem) + var(--project-head-block-size, 0px)
+    );
+  }
+
   .app-header {
     position: sticky;
     z-index: 22;
@@ -666,7 +673,7 @@ article.project-page > .back {
 
 /* One line. A part that does not fit moves to a second line, which is cut
    off, so the line ends at a separator rather than mid-word; the paragraph's
-   tooltip holds all of it. Only the path, when alone, ends in an ellipsis. */
+   tooltip holds all of it, the path too (ADE-73). */
 .project-head-kind {
   grid-area: kind;
   display: flex;
@@ -791,32 +798,42 @@ article.project-page > .back {
 }
 
 @container (max-width: 40rem) {
-  /* A phone: the icon, the title, its line and the actions each on a row
-     of their own, so a long title has the whole width and wraps between
-     words. */
+  /* A phone. The header stays at the top (ADE-73 review B3), so it is
+     compact: a smaller icon beside the title, the title and its line at most
+     two lines each, wrapping between words; their tooltips hold all of
+     them. The actions keep a row of their own. */
   .project-head {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
-      "icon"
-      "title"
-      "kind"
-      "actions";
-    gap: 0;
+      "icon title"
+      "icon kind"
+      "actions actions";
+    gap: 0 var(--space-3);
   }
 
-  .project-head > .project-icon {
-    justify-self: start;
-    margin-block-end: var(--space-2);
+  .project-head .project-icon.large {
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+    border-radius: 0.625rem;
+    font-size: var(--text-lg);
   }
 
   .project-head-title h2 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 1.25rem;
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   /* Plain wrapping text: a line breaks after a separator, never before. */
   .project-head-kind {
-    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     max-block-size: none;
+    font-size: var(--text-sm);
   }
 
   .project-head-kind > *,
