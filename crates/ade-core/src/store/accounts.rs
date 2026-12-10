@@ -139,8 +139,14 @@ impl Store {
     pub(crate) fn account_live_terminals(&self, id: &str) -> Result<Vec<String>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT t.id FROM terminals t JOIN terminal_accounts b ON t.id = b.terminal_id
-             WHERE b.account_id = ?1 AND t.state IN ('starting', 'running')
+            "SELECT t.id FROM terminals t
+             WHERE t.state IN ('starting', 'running')
+               AND (EXISTS (
+                 SELECT 1 FROM terminal_accounts b WHERE b.terminal_id = t.id AND b.account_id = ?1
+               ) OR EXISTS (
+                 SELECT 1 FROM generations g WHERE g.terminal_id = t.id AND g.n = t.generation
+                   AND json_extract(g.launch, '$.account_id') = ?1
+               ))
              ORDER BY t.id",
             [id],
             |row| Ok(row.get(0)?),
