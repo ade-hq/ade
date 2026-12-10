@@ -40,8 +40,6 @@ struct Queue {
     bytes: usize,
     end: Option<Failure>,
     unsettled: bool,
-    // Deliberate break (reverted next): a Tab reached the tab.
-    tab: bool,
 }
 
 struct Item {
@@ -72,7 +70,6 @@ impl Writer {
         {
             let mut queue = self.state.lock().expect("PTY input poisoned");
             self.reserve(&mut queue, data.len())?;
-            queue.tab |= data.contains(&b'\t');
             queue.input.push_back(Item {
                 data,
                 response: Some(response),
@@ -111,11 +108,6 @@ impl Writer {
 
     pub fn unsettled(&self) -> bool {
         self.state.lock().expect("PTY input poisoned").unsettled
-    }
-
-    /// Deliberate break (reverted next).
-    pub fn take_tab(&self) -> bool {
-        std::mem::take(&mut self.state.lock().expect("PTY input poisoned").tab)
     }
 
     pub fn last_write(&self) -> Option<i64> {
