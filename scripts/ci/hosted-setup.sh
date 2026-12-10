@@ -92,7 +92,7 @@ install_bun() {
       ;;
   esac
   fetch "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$name.zip" "$sum" "$tools/bun.zip"
-  if false; then
+  if [[ $os != MINGW* && $os != MSYS* ]] && command -v unzip >/dev/null; then
     unzip -q -o "$tools/bun.zip" -d "$tools"
   else
     local zip_win dir_win
