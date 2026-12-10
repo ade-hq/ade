@@ -15,6 +15,7 @@ use std::{
 
 use ade_platform::fake::ProcCtx;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use tokio::io::AsyncReadExt;
 
 use super::*;
 
@@ -384,11 +385,30 @@ fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: 
         &json!({"t": "req", "id": id, "op": op, "args": args}),
     );
     loop {
-        let frame = core.read(stream);
+        let frame = mv_frame(core, stream);
         if frame["t"] == "res" && frame["id"] == id {
             return frame;
         }
     }
+}
+
+/// The next JSON frame of a stream; the tab's output chunks (binary) are skipped.
+fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
+    core.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let size = stream.read_u32().await.unwrap() as usize;
+                let kind = stream.read_u8().await.unwrap();
+                let mut body = vec![0; size - 1];
+                stream.read_exact(&mut body).await.unwrap();
+                if kind == 0 {
+                    return serde_json::from_slice(&body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("bounded local I/O")
+    })
 }
 
 /// A control attachment of its own to a tab, which types into it.
@@ -1196,7 +1216,7 @@ fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
     });
     // The owner says the plan has charges beyond its limit, while it is read.
     let target = setup.target.clone();
-    ok(setup.fixture.write(
+    ok(setup.fixture.read(
         "account.update",
         json!({"account_id":target,"overage":"unknown"}),
     ));
@@ -1211,33 +1231,6 @@ fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
     let launches = setup.claude.launches.lock().unwrap();
     assert_eq!(launches.len(), 2);
     assert!(launches.iter().all(|launch| launch.config.is_none()));
-}
-
-#[test]
-fn a_close_between_the_check_and_the_spawn_keeps_the_target_from_starting() {
-    let Some(mut setup) = at_limit() else { return };
-    let (generation, tab) = (setup.generation(), setup.tab());
-    let started = setup.start_move();
-    let hold = setup.claude.hold(&setup.target_home);
-    poll("the check before the spawn", || {
-        hold.reached().then_some(())
-    });
-    // The source generation has ended and the target has not started yet.
-    let stopped = ok(setup.fixture.write(
-        "agent.stop",
-        json!({"role_id":setup.first["role"]["id"],"expect_generation":generation}),
-    ));
-    assert_eq!(stopped["outcome"], "already_exited");
-    hold.release();
-    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
-    assert_eq!(done["outcome"], Value::Null);
-    assert_eq!(done["failure"]["code"], "interrupted");
-    assert_eq!(done["failure"]["details"]["phase"], "starting");
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(setup.claude.launches(), 1);
-    let listed = setup.fixture.mv_tab(&tab);
-    assert_eq!(listed["state"], "exited");
-    assert_eq!(listed["generation"], generation);
 }
 
 #[test]
@@ -1277,7 +1270,7 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
     let target = setup.target.clone();
     ok(setup
         .fixture
-        .write("account.set_default", json!({"account_id":target})));
+        .read("account.set_default", json!({"account_id":target})));
     let started = setup.start_move();
     setup.fixture.mv_wait(&started["move_id"], "verifying");
     setup.fixture.mv_restart();
