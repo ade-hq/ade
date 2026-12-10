@@ -127,27 +127,31 @@ test("a second browser pairs, works with real data and is refused after revoke",
     await expect(page.locator("#project-title")).toHaveText("alpha");
     await page.getByRole("tab", { name: "Worktree" }).click();
     const terminals = page.locator(".project-terminals");
-    const choices = terminals.getByRole("combobox", {
+    // ADE-73: the terminals are tabs; each names its terminal.
+    const choices = terminals.getByRole("tablist", {
       name: "Активный терминал",
     });
     // count() does not wait: count once the panel is drawn, with the terminals the core reported.
     await expect(
       terminals.getByRole("heading", { name: "Терминалы проекта" }),
     ).toBeVisible();
-    const before = await choices.locator("option").count();
+    const before = await choices.getByRole("tab").count();
     const listed = () =>
       choices
-        .locator("option")
-        .evaluateAll((options) =>
-          options.map((option) => option.getAttribute("value")),
+        .getByRole("tab")
+        .evaluateAll((tabs) =>
+          tabs.map((tab) => tab.getAttribute("data-terminal")),
         );
     const earlier = await listed();
     await terminals.getByRole("button", { name: "Новый терминал" }).click();
-    await expect(choices.locator("option")).toHaveCount(before + 1);
+    await expect(choices.getByRole("tab")).toHaveCount(before + 1);
     // A terminal the desktop runs left may be attached already: type only once the panel has
     // switched to the new one and attached it.
     const created = (await listed()).find((id) => !earlier.includes(id));
-    await expect(choices).toHaveValue(created ?? "");
+    await expect(choices.getByRole("tab", { selected: true })).toHaveAttribute(
+      "data-terminal",
+      created ?? "",
+    );
     await expect(
       terminals.getByRole("button", { name: "Отключить" }),
     ).toBeVisible();
