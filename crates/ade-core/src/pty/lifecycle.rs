@@ -353,14 +353,7 @@ impl Manager {
                     }
                 }
             }
-            let bindings = service.apply_bindings(
-                &store,
-                &mut spec.env,
-                bindings,
-                signing_in,
-                new_tab && matches!(start.accounts, Accounts::Shell(None)),
-                !new_tab,
-            )?;
+            let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
             }
