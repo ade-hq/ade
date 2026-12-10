@@ -1,6 +1,6 @@
 import { readRegistry, type Registry } from "../registry";
 import { strings } from "../strings";
-import { railRegistry, type Section } from "./section-list";
+import { railRegistry, renamedSections, type Section } from "./section-list";
 
 type ActionKey = keyof typeof strings.shell.palette.actions;
 
@@ -23,6 +23,13 @@ type CommandEntry =
 
 export const commandRegistry: Registry<CommandEntry> = {
   version: 1,
+  // A saved palette layout names sections by their ids before ADE-73.
+  renamed: Object.fromEntries(
+    Object.entries(renamedSections).map(([from, to]) => [
+      `section:${from}`,
+      `section:${to}` as const,
+    ]),
+  ),
   entries: [
     {
       id: "searchProjects",

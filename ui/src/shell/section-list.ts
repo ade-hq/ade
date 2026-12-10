@@ -15,11 +15,23 @@ import {
 } from "./icons";
 
 /**
+ * Ids of the rail before ADE-73, by the section that replaced each. Old links
+ * and saved rail layouts both go through this.
+ */
+export const renamedSections = {
+  waiting: "overview",
+  teams: "agents",
+  spend: "resources",
+  models: "resources",
+} as const;
+
+/**
  * The rail's sections, as the chosen layout draws them (ADE-73, the v3
  * references): Projects, Agents, Overview, Limits, Resources, then Settings.
  */
 export const railRegistry = {
   version: 1,
+  renamed: renamedSections,
   entries: [
     {
       id: "projects",
@@ -76,13 +88,7 @@ export type Section = RailEntry["id"];
 
 const sectionParam = "section";
 
-/** Links saved before ADE-73 named the sections the rail had then. */
-const renamed: Readonly<Record<string, Section>> = {
-  waiting: "overview",
-  teams: "agents",
-  spend: "resources",
-  models: "resources",
-};
+const renamed: Readonly<Record<string, Section>> = renamedSections;
 
 function sectionUrl(section: Section): URL {
   const url = new URL(location.href);

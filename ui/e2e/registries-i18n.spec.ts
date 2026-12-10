@@ -159,6 +159,44 @@ test.describe("command navigation and saved registries", () => {
     ).toBeFocused();
   });
 
+  test("a layout saved before ADE-73 keeps its order and hidden sections", async ({
+    page,
+  }) => {
+    // ADE-73 review B2: the rail's ids then were waiting, limits, spend,
+    // models, teams and settings. «Ждёт вас» hidden becomes Overview hidden;
+    // Resources took both Usage and Models, so it stays while one was shown.
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "ade.ui.rail.v1",
+        JSON.stringify({
+          order: ["settings", "teams", "projects"],
+          hidden: ["waiting", "models"],
+        }),
+      );
+      localStorage.setItem(
+        "ade.ui.commands.v1",
+        JSON.stringify({
+          order: ["section:teams", "searchProjects"],
+          hidden: ["newProject", "section:spend", "section:models"],
+        }),
+      );
+    });
+
+    await page.goto("/?project=demo-lotos&tab=ci");
+    await expect(
+      page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
+    ).toHaveText(["Settings", "Agents", "Limits", "Resources", "Projects"]);
+
+    await page.keyboard.press("Control+K");
+    await expect(page.getByRole("option")).toHaveText([
+      "Agents",
+      "Limits",
+      "Settings",
+      "Search projects",
+      "Projects",
+    ]);
+  });
+
   test("the UI applies saved registry order and ignores missing entries", async ({
     page,
   }) => {

@@ -53,3 +53,32 @@ test("a layout can hide optional entries and keeps required entries available", 
     "last",
   ]);
 });
+
+test("a layout saved with renamed IDs keeps its order and hidden entries", () => {
+  const renamed = {
+    ...registry,
+    renamed: { old: "middle", oneOfTwo: "new", otherOfTwo: "new" },
+  };
+  // The old ID's place in the order and its hiding go to its successor.
+  expect(
+    resolveRegistry(renamed, { order: ["last", "old", "first"] }).map(
+      (entry) => entry.id,
+    ),
+  ).toEqual(["last", "middle", "new", "first"]);
+  expect(
+    resolveRegistry(renamed, { hidden: ["old"] }).map((entry) => entry.id),
+  ).toEqual(["first", "new", "last"]);
+  // An entry that replaced two stays while either of them was shown.
+  expect(
+    resolveRegistry(renamed, { hidden: ["oneOfTwo"] }).map((entry) => entry.id),
+  ).toEqual(["first", "middle", "new", "last"]);
+  expect(
+    resolveRegistry(renamed, { hidden: ["oneOfTwo", "otherOfTwo"] }).map(
+      (entry) => entry.id,
+    ),
+  ).toEqual(["first", "middle", "last"]);
+  // A layout saved after the rename reads as it is.
+  expect(
+    resolveRegistry(renamed, { hidden: ["new"] }).map((entry) => entry.id),
+  ).toEqual(["first", "middle", "last"]);
+});

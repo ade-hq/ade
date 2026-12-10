@@ -10,6 +10,37 @@ export interface RegistryEntry {
 export interface Registry<Entry extends RegistryEntry> {
   version: number;
   entries: readonly Entry[];
+  /**
+   * Ids an earlier release saved, by the id that replaced them. A saved
+   * layout is read through this, so its order and hidden entries survive the
+   * rename. Several old ids may share one new id: it is hidden only when all
+   * of them were.
+   */
+  renamed?: Readonly<Record<string, Entry["id"]>>;
+}
+
+function savedIds(saved: object, key: "order" | "hidden"): unknown[] {
+  const value: unknown = Reflect.get(saved, key);
+  return Array.isArray(value) ? value : [];
+}
+
+/** The saved order and hidden ids, with renamed ids read as their new ones. */
+function translateSaved(
+  saved: object,
+  renamed: Readonly<Record<string, string>>,
+): { order: unknown[]; hidden: unknown[] } {
+  const order = savedIds(saved, "order").map((id) =>
+    typeof id === "string" ? (renamed[id] ?? id) : id,
+  );
+  const hiddenSaved = savedIds(saved, "hidden");
+  const hidden = hiddenSaved.filter(
+    (id) => typeof id !== "string" || !Object.hasOwn(renamed, id),
+  );
+  for (const target of new Set(Object.values(renamed))) {
+    const sources = Object.keys(renamed).filter((id) => renamed[id] === target);
+    if (sources.every((id) => hiddenSaved.includes(id))) hidden.push(target);
+  }
+  return { order, hidden };
 }
 
 export function resolveRegistry<Entry extends RegistryEntry>(
@@ -18,10 +49,10 @@ export function resolveRegistry<Entry extends RegistryEntry>(
 ): Entry[] {
   const defaults = [...registry.entries].sort((a, b) => a.order - b.order);
   if (!saved || typeof saved !== "object") return defaults;
-  const listed =
-    "order" in saved && Array.isArray(saved.order) ? saved.order : [];
-  const hidden =
-    "hidden" in saved && Array.isArray(saved.hidden) ? saved.hidden : [];
+  const { order: listed, hidden } = translateSaved(
+    saved,
+    registry.renamed ?? {},
+  );
   const entries = new Map<string, Entry>(
     defaults.map((entry) => [entry.id, entry]),
   );
