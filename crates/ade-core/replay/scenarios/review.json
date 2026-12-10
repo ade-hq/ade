@@ -19,7 +19,7 @@
     { "kind": "commit", "path": "export.csv", "message": "Add export header" },
     {
       "kind": "reply",
-      "text": "Second review: the header matches the sample row. Approved.",
+      "text": "The header matches the sample row.",
       "usage": {
         "input_tokens": 26,
         "cache_read_input_tokens": 16,

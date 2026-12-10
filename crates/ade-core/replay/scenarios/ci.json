@@ -6,7 +6,7 @@
     { "kind": "output", "text": "Mock CI: FAIL (greeting lacks punctuation)" },
     { "kind": "edit", "path": "greeting.txt", "text": "Hello!\n" },
     { "kind": "commit", "path": "greeting.txt", "message": "Fix greeting punctuation" },
-    { "kind": "output", "text": "Mock CI: PASS (greeting ends with an exclamation mark)" },
+    { "kind": "output", "text": "Mock check complete" },
     {
       "kind": "reply",
       "text": "The greeting check is green.",

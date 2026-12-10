@@ -3,7 +3,7 @@
   "pace_ms": 750,
   "steps": [
     { "kind": "prompt", "text": "Document the sandbox greeting." },
-    { "kind": "approval", "path": "greeting.txt" },
+    { "kind": "output", "text": "Skipped tool approval" },
     { "kind": "edit", "path": "greeting.txt", "text": "Hello from the sandbox.\n" },
     { "kind": "commit", "path": "greeting.txt", "message": "Document sandbox greeting" },
     {
