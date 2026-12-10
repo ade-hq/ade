@@ -2604,6 +2604,19 @@ fn project_settings_keep_order_share_and_caps_across_core_restart() {
         ok(fx.read("account.project.get", get.clone()))["settings"],
         settings
     );
+    // ADE-75: a start with the project's share refuses while the share is
+    // unknown (accounts.md 4.4), so the preferred account gets a low reading.
+    let reading = json!({
+        "source":"codex_app_server","read_at":"2026-01-01T00:00:00.000Z","verdict":"room",
+        "windows":[{"name":"primary","used_percent":10,"resets_at":"2100-01-01T00:00:00.000Z",
+                    "window_minutes":300,"reached":false}],
+    });
+    fx.db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, 1)",
+            params![preferred["id"].as_str().unwrap(), reading.to_string()],
+        )
+        .unwrap();
     let selected = ok(fx.read(
         "account.resolve",
         json!({"client":"codex","project_id":project}),

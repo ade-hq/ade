@@ -322,6 +322,34 @@ fn an_unknown_reading_refuses_new_starts_but_never_stops_a_running_role() {
 }
 
 #[test]
+fn an_unknown_share_refuses_new_starts_but_never_stops_a_running_role() {
+    let (mut fixture, gates) = gated();
+    let account = fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let terminal = first["terminal"]["id"].clone();
+    let project = fixture.project.clone();
+    // No ceiling and no reading yet: the share cannot be told.
+    fixture.share(&project, json!(50));
+    let unknown = gates.wait("account.gate_unknown", &terminal, 1);
+    assert_eq!(unknown["reason"], "share_unknown");
+    assert_eq!(fixture.tab_state(&first), "running");
+
+    let refused = fixture.relaunch(&first, "new", json!({}));
+    let details = failed(refused, "account_unusable", false);
+    assert_eq!(
+        (
+            &details["reason"],
+            &details["limit_percent"],
+            &details["account_id"]
+        ),
+        (&json!("share_unknown"), &json!(50), &account)
+    );
+    assert_eq!(fixture.tab_state(&first), "running");
+    assert_eq!(gates.count("account.gate_stop"), 0);
+}
+
+#[test]
 fn raising_the_ceiling_cancels_the_pending_stop_and_admits_starts() {
     let (mut fixture, gates) = gated();
     let account = fixture.account();
