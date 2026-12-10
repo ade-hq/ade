@@ -51,6 +51,7 @@
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
+  container-type: inline-size;
   padding-block-start: var(--space-3);
   border-block-start: 1px solid var(--border);
 }
@@ -127,6 +128,29 @@
 
 .account-line > .ov-badge {
   flex: none;
+}
+
+/* A narrow card (a phone): the client's «⋯» stays beside its name with the
+   version under them, and an account's name has a line of its own above
+   the default, the chip and «⋯», so none of them hides the name. */
+@container (max-width: 30rem) {
+  .accounts-client-head > .accounts-install {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .account-line {
+    flex-wrap: wrap;
+  }
+
+  .account-toggle {
+    flex: 1 1 100%;
+    margin-inline-end: 0;
+  }
+
+  .account-line > .more-menu {
+    margin-inline-start: auto;
+  }
 }
 
 /* The sign-in as one chip, coloured by the state the core reports. */
@@ -548,6 +572,23 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-weight: 400;
+}
+
+/* Once the sign-in is known, who is signed in and the chip share the first
+   line and the path is the small second one, still no taller than the
+   row's buttons, so neither cuts the other. */
+.accounts-found .candidate-text[data-signed] {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.candidate-text[data-signed] > .candidate-identity {
+  flex: 1 1 0;
+}
+
+.candidate-text[data-signed] > .mid-path {
+  flex-basis: 100%;
+  order: 1;
 }
 
 .mid-path-head,

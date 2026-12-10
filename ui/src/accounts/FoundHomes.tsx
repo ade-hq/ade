@@ -122,7 +122,10 @@ function FoundHome(props: {
   };
   return (
     <li class="candidate" title={`${candidate.path}\n${description()}`}>
-      <span class="candidate-text">
+      <span
+        class="candidate-text"
+        data-signed={whoName(who()) ? "" : undefined}
+      >
         <Show
           when={whoName(who())}
           fallback={<FoundPath path={candidate.path} home={props.home} />}
