@@ -34,6 +34,16 @@ export function ProjectIcon(props: { name: string; large?: boolean }) {
 }
 
 /** The line under a project's name: a problem if there is one, else its worktrees and live terminals. */
+/** The state line's words: the worktrees and live terminals, or the problem. */
+export function projectStateText(project: Project): string {
+  if (project.state !== "ok") return text.state[project.state];
+  const worktrees = text.worktreeCount(linkedWorktreeCount(project));
+  const running = project.summary.terminals.running;
+  return running > 0
+    ? `${worktrees} · ${text.runningTerminals(running)}`
+    : worktrees;
+}
+
 export function ProjectStateLine(props: { project: Project }) {
   return (
     <span
@@ -47,18 +57,7 @@ export function ProjectStateLine(props: { project: Project }) {
       }
     >
       <span class="state-dot" aria-hidden="true" />
-      <span>
-        <Show
-          when={props.project.state === "ok"}
-          fallback={text.state[props.project.state]}
-        >
-          {text.worktreeCount(linkedWorktreeCount(props.project))}
-          <Show when={props.project.summary.terminals.running > 0}>
-            {" · "}
-            {text.runningTerminals(props.project.summary.terminals.running)}
-          </Show>
-        </Show>
-      </span>
+      <span>{projectStateText(props.project)}</span>
     </span>
   );
 }

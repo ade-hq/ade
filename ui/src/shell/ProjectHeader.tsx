@@ -5,6 +5,7 @@ import {
   isActiveProject,
   ProjectIcon,
   ProjectStateLine,
+  projectStateText,
 } from "../components/ProjectsRail";
 import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
@@ -37,6 +38,10 @@ function StateBadge(props: { project: Project }) {
 
 export function ProjectHeader(props: { project: Project }) {
   const notice = useNotice();
+  const branch = () => text.header.defaultBranch(props.project.default_branch);
+  // The line drops whole parts that do not fit; the tooltip has all of it.
+  const subtitle = () =>
+    [props.project.path, projectStateText(props.project), branch()].join(" · ");
   return (
     <div class="project-head">
       <ProjectIcon name={props.project.name} large />
@@ -47,19 +52,21 @@ export function ProjectHeader(props: { project: Project }) {
           </h2>
           <StateBadge project={props.project} />
         </div>
-        <p class="project-head-kind">
-          <span class="path" translate="no" title={props.project.path}>
+        <p class="project-head-kind" title={subtitle()}>
+          <span class="path" translate="no">
             {props.project.path}
           </span>
-          <span class="project-head-sep" aria-hidden="true">
-            ·
+          <span class="project-head-part">
+            <span class="project-head-sep" aria-hidden="true">
+              ·
+            </span>
+            <ProjectStateLine project={props.project} />
           </span>
-          <ProjectStateLine project={props.project} />
-          <span class="project-head-sep" aria-hidden="true">
-            ·
-          </span>
-          <span translate="no">
-            {text.header.defaultBranch(props.project.default_branch)}
+          <span class="project-head-part" translate="no">
+            <span class="project-head-sep" aria-hidden="true">
+              ·
+            </span>
+            {branch()}
           </span>
         </p>
       </div>

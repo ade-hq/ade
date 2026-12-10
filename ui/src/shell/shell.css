@@ -556,18 +556,28 @@ article.project-page {
   flex-direction: column;
   gap: var(--space-2);
   min-block-size: 100%;
-  padding: var(--space-3) clamp(var(--space-4), 1.6vw, var(--space-6));
+  padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6))
+    var(--space-3);
 }
 
 article.project-page > .back {
   align-self: flex-start;
 }
 
+/* The title and the actions share the first row; the subtitle has the whole
+   second row, under the actions too, so it gets all the free width. */
 .project-head {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon title actions"
+    "icon kind kind";
   align-items: center;
-  gap: var(--space-2) var(--space-4);
+  gap: 0 var(--space-4);
+}
+
+.project-head > .project-icon {
+  grid-area: icon;
 }
 
 /* As tall as the title and its line beside it: «Обзор» still fits a
@@ -582,12 +592,11 @@ article.project-page > .back {
 }
 
 .project-head-text {
-  display: grid;
-  flex: 1 1 18rem;
-  min-inline-size: 0;
+  display: contents;
 }
 
 .project-head-title {
+  grid-area: title;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -603,12 +612,36 @@ article.project-page > .back {
   white-space: nowrap;
 }
 
+/* One line. A part that does not fit moves to a second line, which is cut
+   off, so the line ends at a separator rather than mid-word; the paragraph's
+   tooltip holds all of it. Only the path, when alone, ends in an ellipsis. */
 .project-head-kind {
+  grid-area: kind;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-block-size: 1.35em;
   overflow: hidden;
   color: var(--text-muted);
   font-size: var(--text-md);
-  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+.project-head-kind > * {
+  flex: none;
   white-space: nowrap;
+}
+
+.project-head-kind > .path {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-head-part {
+  display: inline-flex;
+  align-items: center;
 }
 
 .project-head-kind .state-line {
@@ -628,10 +661,10 @@ article.project-page > .back {
 }
 
 .project-head-actions {
+  grid-area: actions;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
-  margin-inline-start: auto;
 }
 
 .project-head-actions .ov-button {
@@ -700,10 +733,54 @@ article.project-page > .back {
   min-block-size: 0;
 }
 
+/* A narrower pane: the actions move under the title and its line, as the
+   title would otherwise get only a sliver beside them. */
+@container (max-width: 50rem) {
+  .project-head {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "icon title"
+      "icon kind"
+      "actions actions";
+  }
+
+  .project-head-actions {
+    margin-block-start: var(--space-2);
+  }
+}
+
 @container (max-width: 40rem) {
-  .project-head-title h2,
-  .project-head-kind {
+  /* A phone: the icon beside the title, the whole subtitle below them, the
+     actions on a row of their own. */
+  .project-head {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "icon title"
+      "kind kind"
+      "actions actions";
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .project-head-title h2 {
     white-space: normal;
+  }
+
+  .project-head-kind {
+    max-block-size: none;
+  }
+
+  .project-head-kind > * {
+    flex-shrink: 1;
+    min-inline-size: 0;
+    white-space: normal;
+  }
+
+  .project-head-kind > .path {
+    overflow-wrap: anywhere;
+  }
+
+  .project-head-actions {
+    margin-block-start: 0;
   }
 
   /* One row on a phone: the two actions share it with «⋯». */
