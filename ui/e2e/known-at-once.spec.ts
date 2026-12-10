@@ -1,0 +1,587 @@
+// ADE-82: a screen shows what is already known at once and refreshes it in
+// the background. The Worktree tab shows the list the core published while Git
+// is still being read; «Агенты» lists the core's live roles; a sign-in that
+// cannot run names the reason. The core here is a bridge in the page: no real
+// core, client or account is involved.
+import { expect, test, type Page } from "@playwright/test";
+import type {
+  Common_Account,
+  Common_Project,
+  Common_Terminal,
+  Common_Worktree,
+} from "../src/ipc/wire.generated";
+
+const projectId = "01a254bc-f780-7001-8001-82000000001a";
+const leadId = "01a254bc-f780-7002-8002-82000000002a";
+const workerId = "01a254bc-f780-7002-8002-82000000002b";
+const leadRole = "01a254bc-f780-7003-8003-82000000003a";
+const workerRole = "01a254bc-f780-7003-8003-82000000003b";
+const claudeId = "01a254bc-f780-7004-8004-82000000004a";
+const codexId = "01a254bc-f780-7004-8004-82000000004b";
+const mainTree = "01a254bc-f780-7005-8005-82000000005a";
+const linkedTree = "01a254bc-f780-7005-8005-82000000005b";
+const addedTree = "01a254bc-f780-7005-8005-82000000005c";
+const epoch = "01a254bc-f780-7000-8000-820000000000";
+const at = "2026-12-11T04:00:00.000Z";
+
+const project: Common_Project = {
+  id: projectId,
+  key: "fixture",
+  name: "Рабочий проект",
+  path: "/projects/fixture",
+  canonical_path: "/projects/fixture",
+  common_dir: "/projects/fixture/.git",
+  default_branch: "main",
+  agent_mode: "team",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 2,
+      sibling: 1,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 2 },
+  },
+  added_at: at,
+};
+
+function tree(
+  id: string,
+  location: Common_Worktree["location"],
+  path: string,
+  task: string | null,
+  branch: string,
+): Common_Worktree {
+  return {
+    id,
+    project_id: projectId,
+    path,
+    canonical_path: path,
+    location,
+    origin: "ade",
+    task,
+    branch,
+    head: "a".repeat(40),
+    base_commit: "a".repeat(40),
+    state: "ready",
+    locked: null,
+    prunable: null,
+    path_issue: null,
+    holders: [],
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+const worktrees = [
+  tree(mainTree, "main", "/projects/fixture", null, "main"),
+  tree(
+    linkedTree,
+    "sibling",
+    "/projects/.worktrees/fixture/known-list",
+    "known-list",
+    "known-list",
+  ),
+];
+const addedByGit = tree(
+  addedTree,
+  "sibling",
+  "/projects/.worktrees/fixture/found-by-git",
+  "found-by-git",
+  "found-by-git",
+);
+
+function account(
+  id: string,
+  client: Common_Account["client"],
+  label: string,
+  home: string,
+): Common_Account {
+  return {
+    id,
+    client,
+    label,
+    kind: "subscription",
+    overage: "none",
+    home: {
+      path: home,
+      canonical_path: home,
+      location: "client_default",
+      origin: "adopted",
+      state: "ok",
+    },
+    is_default: true,
+    sign_in: {
+      state: "signed_in",
+      source: "vendor_status",
+      method: "claude.ai",
+      identity: null,
+      plan: null,
+      expires_at: null,
+      checked_at: at,
+    },
+    limits: null,
+    projection: "none",
+    created_at: at,
+    updated_at: at,
+  };
+}
+
+const accounts = [
+  account(claudeId, "claude_code", "Claude рабочий", "/fixture/.claude"),
+  account(codexId, "codex", "Codex рабочий", "/fixture/.codex"),
+];
+
+function role(
+  id: string,
+  roleId: string,
+  title: string,
+  client: "claude_code" | "codex",
+  accountId: string,
+  model: string,
+  position: number,
+): Common_Terminal {
+  return {
+    id,
+    project_id: projectId,
+    worktree_id: null,
+    cwd: project.path,
+    shell: {
+      program: client === "codex" ? "/usr/bin/codex" : "/usr/bin/claude",
+      args: [],
+    },
+    title,
+    title_user: title,
+    title_program: null,
+    size: { cols: 80, rows: 24 },
+    state: "running",
+    generation: 1,
+    process: null,
+    exit: null,
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 0,
+    attached: 0,
+    position,
+    created_at: at,
+    accounts: [{ client, account_id: accountId, resolved_by: "role" }],
+    agent: {
+      role_id: roleId,
+      client,
+      session_mode: "new",
+      model,
+      effort: "high",
+      state: "running",
+      state_since: at,
+      session: {
+        client,
+        id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        bound_by: "launch",
+        verification: "verified",
+        resumable: true,
+      },
+      last_error: null,
+      idle_confirmed_at: null,
+      limit: null,
+      usage: null,
+      notes: [],
+    },
+  };
+}
+
+const roles = [
+  role(leadId, leadRole, "Лид разработки", "claude_code", claudeId, "opus", 0),
+  role(workerId, workerRole, "Воркер 1", "codex", codexId, "gpt-5", 1),
+];
+
+type Setup = {
+  project: Common_Project;
+  terminals: Common_Terminal[];
+  worktrees: Common_Worktree[];
+  /** What `worktree.list` answers once its delay is over. */
+  listed: Common_Worktree[];
+  accounts: Common_Account[];
+  /** How long Git takes to answer `worktree.list`. */
+  listDelayMs: number;
+  /** The reason `account.sign_in` refuses with, when it does. */
+  signInRefusal: string | null;
+  epoch: string;
+  at: string;
+};
+
+/** The core's side of the desktop bridge, in the page before the app loads. */
+function coreBridge(setup: Setup) {
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: setup.at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const clients = ["claude_code", "codex", "qwen_code", "antigravity"].map(
+    (client) => ({
+      client,
+      installed: client === "claude_code" || client === "codex",
+      program:
+        client === "claude_code" || client === "codex"
+          ? `/usr/bin/${client === "codex" ? "codex" : "claude"}`
+          : null,
+      version: null,
+      home_variable: null,
+      default_home: null,
+      multi_account: client !== "antigravity",
+      checked_at: setup.at,
+    }),
+  );
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const state = { listAsked: 0, listAnswered: 0 };
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, code: string, details: object) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code,
+        message: code,
+        retryable: false,
+        admitted: false,
+        details,
+      },
+    });
+  Object.assign(window, {
+    isTauri: true,
+    ADE_BRIDGE: state,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return { own: "0.1.0", development: false, sibling: null };
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Record<string, unknown>;
+            };
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["agents", "accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t !== "req") return null;
+            switch (frame.op) {
+              case "core.status":
+                reply(frame.id, { ...status, limits });
+                break;
+              case "events.subscribe":
+                reply(frame.id, {
+                  sub: 1,
+                  cursor: { epoch: setup.epoch, ev },
+                  snapshot: {
+                    core: status,
+                    projects: [setup.project],
+                    terminals: setup.terminals,
+                    operations: [],
+                    worktrees: setup.worktrees,
+                    accounts: setup.accounts,
+                  },
+                });
+                break;
+              case "terminal.list":
+                reply(frame.id, { terminals: setup.terminals });
+                break;
+              case "worktree.list": {
+                state.listAsked++;
+                setTimeout(() => {
+                  for (const worktree of setup.listed)
+                    if (
+                      !setup.worktrees.some((known) => known.id === worktree.id)
+                    )
+                      send({
+                        t: "evt",
+                        sub: 1,
+                        ev: ++ev,
+                        name: "worktree.added",
+                        data: { worktree },
+                      });
+                  state.listAnswered++;
+                  reply(frame.id, { worktrees: setup.listed });
+                }, setup.listDelayMs);
+                break;
+              }
+              case "account.list":
+                reply(frame.id, { accounts: setup.accounts });
+                break;
+              case "account.detect":
+                reply(frame.id, { clients, candidates: [] });
+                break;
+              case "account.client_icons":
+                reply(frame.id, { icons: [] });
+                break;
+              case "account.resolve": {
+                const found = setup.accounts.find(
+                  (item) => item.client === frame.args.client,
+                );
+                if (found)
+                  reply(frame.id, {
+                    account: found,
+                    binding: {
+                      client: found.client,
+                      account_id: found.id,
+                      resolved_by: "client_default",
+                    },
+                  });
+                else
+                  refuse(frame.id, "no_account", { client: frame.args.client });
+                break;
+              }
+              case "account.project.get":
+                reply(frame.id, {
+                  settings: {
+                    project_id: setup.project.id,
+                    auto_move: false,
+                    allowed: [],
+                  },
+                });
+                break;
+              case "account.sign_in":
+                refuse(frame.id, "account_unusable", {
+                  account_id: setup.accounts[0]?.id,
+                  reason: setup.signInRefusal,
+                });
+                break;
+              default:
+                refuse(frame.id, "unsupported", {});
+            }
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function open(
+  page: Page,
+  width: number,
+  url: string,
+  setup: Partial<Setup> = {},
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await page.addInitScript(coreBridge, {
+    project,
+    terminals: roles,
+    worktrees,
+    listed: [...worktrees, addedByGit],
+    accounts,
+    listDelayMs: 0,
+    signInRefusal: null,
+    epoch,
+    at,
+    ...setup,
+  });
+  await page.goto(url);
+}
+
+for (const width of [390, 1440]) {
+  test(`Worktree shows the known list while Git is read at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${projectId}&tab=worktree`, {
+      listDelayMs: 2500,
+    });
+    const panel = page.getByRole("tabpanel", { name: "Worktree" });
+    const known = panel.getByText("known-list", { exact: true });
+    // The list the core published is on screen while Git is still being read.
+    await expect(known).toBeVisible({ timeout: 1500 });
+    expect(
+      await page.evaluate(() => {
+        const bridge = (
+          window as unknown as {
+            ADE_BRIDGE: { listAsked: number; listAnswered: number };
+          }
+        ).ADE_BRIDGE;
+        return bridge.listAsked - bridge.listAnswered;
+      }),
+    ).toBe(1);
+    // No loading line, no «Сверяем список с Git», no error for the reading.
+    await expect(page.getByText("Загружаем worktree…")).toHaveCount(0);
+    await expect(page.getByText("Сверяем список с Git")).toHaveCount(0);
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+    await page.evaluate(() => document.fonts.ready);
+    await panel.screenshot({
+      path: info.outputPath(`worktree-known-${width}.png`),
+      animations: "disabled",
+    });
+    // What Git found arrives in the same list, in place.
+    await expect(panel.getByText("found-by-git", { exact: true })).toBeVisible({
+      timeout: 5000,
+    });
+    await expect(known).toBeVisible();
+  });
+
+  test(`a repeat visit to Worktree has no loading state at ${width}px`, async ({
+    page,
+  }) => {
+    await open(page, width, `/?project=${projectId}`, { listDelayMs: 800 });
+    const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
+    const panel = page.getByRole("tabpanel", { name: "Worktree" });
+    const loading = page.getByText(/Загружаем worktree…|Сверяем список с Git/);
+    for (let visit = 0; visit < 3; visit++) {
+      await tabs.getByRole("tab", { name: "Worktree", exact: true }).click();
+      await expect(panel.getByText("known-list", { exact: true })).toBeVisible({
+        timeout: 1000,
+      });
+      await expect(loading).toHaveCount(0);
+      await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
+    }
+  });
+
+  test(`«Агенты» lists the core's running roles at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${projectId}&tab=agents`);
+    const panel = page.getByRole("tabpanel", { name: "Агенты" });
+    const list = panel.getByRole("list", { name: "Агенты", exact: true });
+    const lead = list.getByRole("button", { name: /Лид разработки/ });
+    await expect(lead).toBeVisible();
+    // Name, client and model, account, state: from the role's terminal.
+    await expect(lead).toContainText("Claude Code · opus");
+    await expect(lead).toContainText("Claude рабочий");
+    await expect(lead).toContainText("Работает");
+    const worker = list.getByRole("button", { name: /Воркер 1/ });
+    await expect(worker).toContainText("Codex · gpt-5");
+    await expect(worker).toContainText("Codex рабочий");
+    // Nothing of the demo teams stands in for the core's roles.
+    await expect(panel.getByText("Пока пусто")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({
+      path: info.outputPath(`agents-live-${width}.png`),
+      animations: "disabled",
+    });
+    // A row leads to the role's own terminal tab.
+    await lead.click();
+    await expect(
+      page
+        .getByRole("tab", { name: /Лид разработки/ })
+        .and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+  });
+}
+
+test("«Агенты» says so when no role runs", async ({ page }) => {
+  await open(page, 1440, `/?project=${projectId}&tab=agents`, {
+    terminals: [],
+  });
+  await expect(page.getByText("Работающих ролей нет")).toBeVisible();
+});
+
+const unusable = [
+  {
+    reason: "home_missing",
+    text: "Папки аккаунта нет: её удалили, переместили или это не папка",
+    fix: "Изменить папку аккаунта",
+  },
+  {
+    reason: "client_not_installed",
+    text: "Клиент этого аккаунта не установлен на компьютере",
+    fix: "Как установить клиент",
+  },
+  { reason: "signed_out", text: "В аккаунте не выполнен вход", fix: null },
+  { reason: "expired", text: "Вход в аккаунт истёк", fix: null },
+] as const;
+
+for (const { reason, text, fix } of unusable) {
+  test(`a sign-in that cannot run says why: ${reason}`, async ({ page }) => {
+    await open(page, 1440, "/?section=settings&settings=accounts", {
+      signInRefusal: reason,
+    });
+    const row = page.locator("li.account").first();
+    await row.getByRole("button", { name: /^Действия: / }).click();
+    await row.getByRole("button", { name: "Войти", exact: true }).click();
+    const problem = row.getByRole("alert");
+    await expect(problem).toContainText(text);
+    await expect(problem).not.toContainText("Аккаунт сейчас недоступен");
+    if (!fix) {
+      await expect(row.locator(".account-fix")).toHaveCount(0);
+    } else if (reason === "client_not_installed") {
+      const link = row.getByRole("link", { name: fix });
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute(
+        "href",
+        "https://code.claude.com/docs/en/setup",
+      );
+    } else {
+      await row.getByRole("button", { name: fix }).click();
+      await expect(row.locator("form")).toBeVisible();
+    }
+  });
+}
