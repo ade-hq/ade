@@ -24,11 +24,6 @@ const OP: &str = "core.set_projects_root";
 
 impl Service {
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
-        if !path.is_empty() {
-            return Ok(SetProjectsRootResult {
-                projects_root: self.projects_root().to_string(),
-            });
-        }
         let _change = self.projects_root_change.lock().map_err(|_| internal())?;
         let root = self.validate_projects_root(Path::new(path))?;
         if root != self.projects_root() {
