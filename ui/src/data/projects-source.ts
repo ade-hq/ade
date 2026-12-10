@@ -246,9 +246,8 @@ export interface AccountActions {
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
   projectRevision(projectId: string): number | undefined;
-  getProject(
-    projectId: string,
-  ): Promise<Result<"account.project.get">["settings"]>;
+  /** The project's settings and its current shares (accounts.md 4.4). */
+  getProject(projectId: string): Promise<Result<"account.project.get">>;
   setProject(
     args: Args<"account.project.set">,
   ): Promise<Result<"account.project.set">["settings"]>;

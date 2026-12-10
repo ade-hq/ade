@@ -28,6 +28,7 @@ import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { AddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText } from "./errors";
+import { ceilingText } from "./gates";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -382,11 +383,7 @@ function AccountItem(props: {
         <Show when={account().kind === "subscription"}>
           <div>
             <dt>{text.ceiling.title}</dt>
-            <dd>
-              {account().limit_ceiling_percent == null
-                ? text.ceiling.none
-                : `${account().limit_ceiling_percent}%`}
-            </dd>
+            <dd aria-live="polite">{ceilingText(account())}</dd>
           </div>
         </Show>
         <div>

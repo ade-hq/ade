@@ -333,7 +333,7 @@ export function AccountForm(props: {
             />
           </label>
           <p class="muted">
-            {text.ceiling.hint} {text.project.accountingNote}
+            {text.ceiling.hint} {text.ceiling.note}
           </p>
         </Show>
         <Show

@@ -12,10 +12,12 @@ import type {
   Common_AccountClient,
   Common_AccountProjectEntry,
   Common_AccountProjectSettings,
+  Common_AccountProjectShare,
   Common_AccountSpendCap,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { accountErrorText } from "./errors";
+import { shareText } from "./gates";
 import "./accounts.css";
 
 const accountsText = strings.accounts;
@@ -64,6 +66,7 @@ export function ProjectAccounts(props: {
   const heading = createUniqueId();
   const action = createAction(props.core);
   const [saved, setSaved] = createSignal<Common_AccountProjectSettings>();
+  const [shares, setShares] = createSignal<Common_AccountProjectShare[]>([]);
   const [loadError, setLoadError] = createSignal<unknown>();
   const [retry, setRetry] = createSignal(0);
   const [draft, setDraft] = createSignal<{
@@ -79,14 +82,18 @@ export function ProjectAccounts(props: {
         props.actions,
         props.projectId,
         props.actions.projectRevision(props.projectId),
+        // Shares follow the accounts' readings (accounts.md 4.4).
+        props.actions.list(),
         retry(),
       ] as const,
     ([actions, id]) => {
       let current = true;
       setLoadError(undefined);
       void actions.getProject(id).then(
-        (settings) => {
-          if (current) setSaved(settings);
+        (result) => {
+          if (!current) return;
+          setSaved(result.settings);
+          setShares(result.shares ?? []);
         },
         (error: unknown) => {
           if (current) setLoadError(error);
@@ -258,6 +265,21 @@ export function ProjectAccounts(props: {
                   </div>
                 </dl>
                 <p class="muted">{text.accountingNote}</p>
+                <Show when={shares().length > 0}>
+                  <dl class="account-facts" aria-label={text.shares}>
+                    <For each={shares()}>
+                      {(share) => (
+                        <div>
+                          <dt>{accountName(share.account_id)}</dt>
+                          <dd>
+                            {shareText(settings().limit_share_percent, share)}
+                          </dd>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
+                  <p class="muted">{text.sharesNote}</p>
+                </Show>
                 <Show
                   when={settings().allowed.length > 0}
                   fallback={<p>{text.empty}</p>}

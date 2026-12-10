@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
+  Common_AccountProjectShare,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -98,6 +99,7 @@ function coreBridge({
   at,
   accounts,
   projectSettings,
+  shares,
 }: {
   project: Common_Project;
   terminal: Common_Terminal;
@@ -105,6 +107,7 @@ function coreBridge({
   at: string;
   accounts?: Common_Account[];
   projectSettings?: Common_AccountProjectSettings;
+  shares?: Common_AccountProjectShare[];
 }) {
   const core = {
     version: "0.1.0",
@@ -232,7 +235,10 @@ function coreBridge({
                 });
                 break;
               case "account.project.get":
-                reply(frame.id, { settings: projectSettings });
+                reply(frame.id, {
+                  settings: projectSettings,
+                  ...(shares ? { shares } : {}),
+                });
                 break;
               case "account.project.set": {
                 const draft = frame.args as Common_AccountProjectSettings;
@@ -396,7 +402,7 @@ for (const width of [390, 1440]) {
       "1250 в младших единицах USD в месяц",
     );
     await expect(
-      block.getByText(/когда появится учёт использования/),
+      block.getByText(/работающие останавливаются в конце хода/),
     ).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
@@ -465,3 +471,143 @@ for (const width of [390, 1440]) {
     ).toHaveValue(terminalId);
   });
 }
+
+// ADE-75: a subscription ceiling and a project share that hold a role
+// (accounts.md 4.4). The reset reads the local clock, so both are fixed.
+test.describe("limit gates", () => {
+  test.use({ timezoneId: "UTC" });
+  const now = new Date("2026-12-10T10:00:00.000Z");
+  const reset = "2026-12-10T14:00:00.000Z";
+  const projectSettings = {
+    project_id: projectId,
+    auto_move: false,
+    allowed: [
+      { account_id: accountId, client: "claude_code", spend_cap: null },
+      { account_id: secondAccountId, client: "claude_code", spend_cap: null },
+    ],
+    limit_share_percent: 50,
+  } satisfies Common_AccountProjectSettings;
+  const accounts: Common_Account[] = [
+    {
+      ...subscription,
+      ceiling: {
+        state: "at",
+        percent: 95,
+        window: "five_hour",
+        resets_at: reset,
+      },
+    },
+    {
+      ...subscription,
+      id: secondAccountId,
+      label: "Резервная подписка",
+      is_default: false,
+      limit_ceiling_percent: 80,
+      ceiling: {
+        state: "under",
+        percent: 40,
+        window: "seven_day",
+        resets_at: "2026-12-14T09:00:00.000Z",
+      },
+    },
+  ];
+
+  // The share of the stopped role's project, under its limit.
+  const underShares: Common_AccountProjectShare[] = [
+    {
+      account_id: accountId,
+      state: "under",
+      percent: 30,
+      window: "five_hour",
+      resets_at: reset,
+    },
+  ];
+  const reachedShares: Common_AccountProjectShare[] = [
+    {
+      account_id: accountId,
+      state: "at",
+      percent: 52,
+      window: "five_hour",
+      resets_at: reset,
+    },
+    {
+      account_id: secondAccountId,
+      state: "under",
+      percent: 12,
+      window: "seven_day",
+      resets_at: "2026-12-14T09:00:00.000Z",
+    },
+  ];
+
+  for (const width of [390, 1440]) {
+    test(`a role stopped at its ceiling says why at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal,
+        epoch,
+        at,
+        accounts,
+        projectSettings,
+        shares: underShares,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await expect(header.getByRole("status")).toHaveText(
+        "Потолок 90% достигнут, сброс в 14:00",
+      );
+      await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await header.screenshot({
+        path: info.outputPath(`role-tab-ceiling-${width}.png`),
+        animations: "disabled",
+      });
+    });
+
+    test(`settings show the project's share at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(now);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal,
+        epoch,
+        at,
+        accounts,
+        projectSettings,
+        shares: reachedShares,
+      });
+      await page.goto(`/?project=${projectId}&tab=settings`);
+      const block = page.getByRole("region", { name: "Аккаунты проекта" });
+      const shares = block.getByRole("definition");
+      await expect(block.getByText("50%", { exact: true })).toBeVisible();
+      await expect(
+        block.getByText("Доля проекта 50% достигнута, сброс в 14:00"),
+      ).toBeVisible();
+      await expect(
+        block.getByText("12% из 50%", { exact: true }),
+      ).toBeVisible();
+      await expect(shares).toHaveCount(3);
+      await expect(
+        block.getByText(/Доля включает и расход этого аккаунта вне ADE/),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.evaluate(() => document.fonts.ready);
+      await block.screenshot({
+        path: info.outputPath(`project-share-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+});

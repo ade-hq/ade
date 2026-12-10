@@ -31,6 +31,7 @@ const {
   dollars,
   percentOf,
   clock,
+  moment,
   ago,
   when,
   counted,
@@ -1589,6 +1590,29 @@ export const en = {
       percent: "Subscription ceiling (%)",
       none: "No ceiling",
       hint: "Leave empty for no ceiling.",
+      note: "When the subscription's use in any limit window reaches the ceiling, ADE starts no new sessions on it and stops running ones at the end of their turn. Raise or clear the ceiling to lift it.",
+    },
+    /** ADE-75: the gates' state (accounts.md 4.4). */
+    gate: {
+      ceilingReached: (limit: number, reset: string | null) =>
+        reset
+          ? `${limit}% ceiling reached, resets at ${moment(reset)}`
+          : `${limit}% ceiling reached`,
+      ceilingUnknown: (limit: number) =>
+        `${limit}% ceiling: use unknown, no new sessions start`,
+      ceilingUsed: (limit: number, used: number) =>
+        `${limit}% ceiling, ${used}% used`,
+      shareReached: (limit: number, reset: string | null) =>
+        reset
+          ? `${limit}% project share reached, resets at ${moment(reset)}`
+          : `${limit}% project share reached`,
+      shareUnknown: (limit: number) =>
+        `${limit}% project share: use unknown, no new sessions start`,
+      used: (percent: number, limit: number | null) =>
+        limit == null
+          ? `${percent}% of the account's limits`
+          : `${percent}% of ${limit}%`,
+      unknown: "use unknown",
     },
     project: {
       title: "Project accounts",
@@ -1600,7 +1624,10 @@ export const en = {
       sharePercent: "Project share (%)",
       shareHint: "Leave empty to use all limits.",
       accountingNote:
-        "ADE will enforce subscription ceilings and project shares when usage accounting is available.",
+        "At its share, the project starts no new sessions on the account and its running ones stop at the end of their turn. Other projects keep running.",
+      shares: "Current project share",
+      sharesNote:
+        "A share includes use of the account outside ADE, divided between projects in proportion to their use in ADE.",
       allLimits: "All limits",
       empty: "No preferred accounts.",
       loading: "Loading project accounts…",

@@ -6,6 +6,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { gateLine } from "../accounts/gates";
 import { ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -119,6 +120,38 @@ export function RoleTabHeader(props: {
       .catch(() => null);
     return result?.account.label ?? null;
   });
+  // The account as the core last published it, with its ceiling's state.
+  const liveAccount = () =>
+    props.controls
+      .accounts()
+      ?.list()
+      .find((account) => account.id === currentAccount());
+  // The project's share of the role's account, read again when the account's
+  // reading or the project's settings change (accounts.md 4.4).
+  const projectShare = createMemo(async () => {
+    const actions = props.controls.accounts();
+    const project = props.terminal.project_id;
+    const id = currentAccount();
+    if (props.sandbox || !actions || !project || !id) return null;
+    liveAccount();
+    actions.projectRevision(project);
+    const result = await actions.getProject(project).catch(() => null);
+    const gate = result?.shares?.find((share) => share.account_id === id);
+    return gate ? { limit: result?.settings.limit_share_percent, gate } : null;
+  });
+  // Why the role stops or cannot start: the ceiling first, then the share.
+  const gateReason = () => {
+    const account = liveAccount();
+    const share = projectShare();
+    for (const [kind, limit, gate] of [
+      ["ceiling", account?.limit_ceiling_percent, account?.ceiling],
+      ["share", share?.limit, share?.gate],
+    ] as const) {
+      if (gate?.state === "at" || gate?.state === "unknown")
+        return gateLine(kind, limit, gate);
+    }
+    return null;
+  };
   const accountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
     text.unknown;
@@ -200,6 +233,13 @@ export function RoleTabHeader(props: {
           <dd>{total()}</dd>
         </div>
       </dl>
+      <Show when={gateReason()}>
+        {(reason) => (
+          <p class="role-tab-gate" role="status">
+            {reason()}
+          </p>
+        )}
+      </Show>
       <div class="role-tab-actions">
         {/* ADE-23b N8: Resume is not promised for the sandbox. */}
         <Show when={!props.sandbox}>

@@ -317,11 +317,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     resolve: (args) => live().request("account.resolve", args),
     projectRevision: (projectId) =>
       store.projectAccountChanges().get(projectId),
-    async getProject(projectId) {
-      return (
-        await live().request("account.project.get", { project_id: projectId })
-      ).settings;
-    },
+    getProject: (projectId) =>
+      live().request("account.project.get", { project_id: projectId }),
     async setProject(args) {
       return (await live().request("account.project.set", args)).settings;
     },

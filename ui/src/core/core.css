@@ -401,6 +401,17 @@
   overflow-wrap: anywhere;
 }
 
+/* ADE-75: a subscription ceiling or project share that holds the role. */
+.role-tab-gate {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 /* Single-agent mode (ADE-65): the project's one agent heads «Обзор», in the
    place a team project gives its team; the blocks follow below it. */
 .single-agent {
