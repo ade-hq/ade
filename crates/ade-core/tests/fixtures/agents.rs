@@ -21,6 +21,7 @@ use super::service_helpers::{Core, hello};
 const PROJECT: &str = "01a254bc-f780-7001-8001-5eed00000001";
 const INSTALLATION: &str = "01a254bc-f780-7000-8000-5eed00000000";
 const ACCOUNT: &str = "01a254bc-f780-7002-8002-5eed00000002";
+const ROLE: &str = "01a254bc-f780-7003-8003-5eed00000003";
 
 fn store_fixture(root: &Path) -> (Platform, FakeHandle) {
     let (platform, machine) = fake::platform(FakeConfig::new(root)).unwrap();
@@ -127,7 +128,14 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
 #[test]
 fn populated_v3_role_accounts_refuses_the_upgrade_without_losing_rows() {
     let root = tempfile::tempdir().unwrap();
-    let (platform, _) = store_fixture(root.path());
+    let reports = Arc::new(Reports::default());
+    let mut config = FakeConfig::new(root.path());
+    config.trace_sinks.push(reports.clone());
+    let (platform, machine) = fake::platform(config).unwrap();
+    platform
+        .paths
+        .ensure_private_dir(&platform.paths.dirs().state)
+        .unwrap();
     let db = seed_v2(&platform);
     db.execute_batch(include_str!("../../src/store/schema-v3.sql"))
         .unwrap();
@@ -175,6 +183,23 @@ fn populated_v3_role_accounts_refuses_the_upgrade_without_losing_rows() {
         .unwrap();
     assert_eq!(stored, ACCOUNT);
     assert!(db.prepare("SELECT * FROM roles").is_err());
+
+    drop(db);
+    drop(guard);
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut connection = core.connect();
+    greet_agents(&core, &mut *connection);
+    let status = core.wait_initialized(&mut *connection);
+    assert_eq!(status["result"]["store"]["state"], "migration_failed");
+    core.write(
+        &mut *connection,
+        &json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":ACCOUNT,"generation":1,"source":"claude_hook","event":"Stop",
+            "payload":{},"truncated":false,"payload_bytes":2
+        }}),
+    );
+    reports.wait_for(ACCOUNT, "adapter.report.refused.store_unavailable");
+    assert_eq!(core.stop(&mut *connection)["t"], "bye");
 }
 
 #[derive(Default)]
@@ -210,6 +235,13 @@ impl Reports {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+fn greet_agents(core: &Core, stream: &mut dyn ade_platform::IpcStream) {
+    let mut offer = hello();
+    offer["features"] = json!(["agents"]);
+    core.write(stream, &offer);
+    assert_eq!(core.read(stream)["features"], json!(["agents"]));
 }
 
 fn mutate(
@@ -250,6 +282,7 @@ fn forwarder_records_the_live_generation_and_routes_the_episode() {
         ..PlatformConfig::default()
     })
     .unwrap();
+    machine.set_user(native.processes.current_user());
     platform.ipc = native.ipc.clone();
     client.ipc = native.ipc;
 
@@ -283,14 +316,17 @@ fn forwarder_records_the_live_generation_and_routes_the_episode() {
         let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
         let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
         add_project(&db, home);
+        db.execute(
+            "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+             VALUES (?1, ?2, 'agent', 'Agent', 'claude_code', 'never_started', 1, 1)",
+            [ROLE, PROJECT],
+        )
+        .unwrap();
     }
 
     let mut core = Core::start(platform, client);
     let mut negotiated = core.connect();
-    let mut offer = hello();
-    offer["features"] = json!(["agents"]);
-    core.write(&mut *negotiated, &offer);
-    assert_eq!(core.read(&mut *negotiated)["features"], json!(["agents"]));
+    greet_agents(&core, &mut *negotiated);
     let initialized = core.wait_initialized(&mut *negotiated);
     assert_eq!(
         initialized["result"]["core"]["state"], "ready",
@@ -303,8 +339,8 @@ fn forwarder_records_the_live_generation_and_routes_the_episode() {
         "unknown_op"
     );
     assert_eq!(
-        core.request(&mut *negotiated, 2, "role.list", json!({}))["result"]["roles"],
-        json!([])
+        core.request(&mut *negotiated, 2, "role.list", json!({}))["result"]["roles"][0]["id"],
+        ROLE
     );
 
     let launch = |stream: &mut dyn ade_platform::IpcStream, id, program: &Path| {
@@ -323,6 +359,18 @@ fn forwarder_records_the_live_generation_and_routes_the_episode() {
     let id = terminal["terminal"]["id"].as_str().unwrap();
     let without_hook = launch(&mut *negotiated, 4, &shell);
     let shell_id = without_hook["terminal"]["id"].as_str().unwrap();
+    let remove = |id| {
+        json!({
+            "t":"req", "id":id, "op":"project.remove", "op_id":Uuid::now_v7(),
+            "args":{"project_id":PROJECT}
+        })
+    };
+    core.write(&mut *old, &remove(3));
+    let refused = core.read(&mut *old);
+    assert_eq!(
+        refused["error"]["code"], "project_has_live_terminals",
+        "{refused}"
+    );
 
     // Give the forwarder an empty JSON object on stdin, as a Claude hook does.
     let input = root_path.join("hook-input.json");
@@ -419,5 +467,36 @@ fn forwarder_records_the_live_generation_and_routes_the_episode() {
             .count(),
         1
     );
+    mutate(
+        &core,
+        &mut *negotiated,
+        7,
+        "terminal.close",
+        json!({"terminal_id":shell_id, "grace_ms":0}),
+    );
+    let subscription = core.request(
+        &mut *negotiated,
+        8,
+        "events.subscribe",
+        json!({"topics":["roles"], "project_id":PROJECT}),
+    );
+    assert_eq!(subscription["ok"], true, "{subscription}");
+    core.write(&mut *old, &remove(4));
+    let removed = core.read(&mut *old);
+    assert_eq!(removed["ok"], true, "{removed}");
+    let event = core.read(&mut *negotiated);
+    assert_eq!(event["name"], "role.removed");
+    assert_eq!(event["data"], json!({"role_id":ROLE, "project_id":PROJECT}));
+    assert_eq!(
+        core.request(&mut *negotiated, 9, "role.list", json!({}))["result"]["roles"],
+        json!([])
+    );
+    let history = core.request(
+        &mut *negotiated,
+        10,
+        "role.list",
+        json!({"include_removed":true}),
+    );
+    assert!(history["result"]["roles"][0]["removed_at"].is_string());
     assert_eq!(core.stop(&mut *negotiated)["t"], "bye");
 }

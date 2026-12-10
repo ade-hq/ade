@@ -315,6 +315,11 @@ impl FakeHandle {
         change(&mut faults);
     }
 
+    /// Match the host user before starting a fixture that also uses native IPC.
+    pub fn set_user(&self, user: UserId) {
+        self.world.lock().user = user;
+    }
+
     /// Another process on the same machine (the app beside the core, or a second core): its own
     /// platform instance sharing processes, the core lock, the endpoint and the secret store.
     pub fn another_instance(&self) -> Platform {

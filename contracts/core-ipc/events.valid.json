@@ -61,9 +61,6 @@
     {"name": "stream event via the union", "ref": "events.schema.json#/$defs/stream_event",
      "message": { "t": "evt", "stream": 1, "name": "stream.resized", "data": { "seq": 1, "cols": 80, "rows": 24 } }},
     {"name": "stream event at envelope level", "ref": "envelope.schema.json",
-     "message": { "t": "evt", "stream": 1, "name": "stream.resync", "data": { "reason": "lagged" } }},
-    {"name":"role.added","ref":"events.schema.json#/$defs/role_added","message":{"t":"evt","sub":1,"ev":90,"name":"role.added","data":{"role":{"id":"01a254bc-f780-7009-8009-5eed00000009","project_id":"01a254bc-f780-7001-8001-5eed00000001","key":"agent","title":"Agent","client":"claude_code","model":null,"effort":null,"worktree_id":null,"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","session":{"client":"claude_code","id":"test-session-1","bound_by":"launch","verification":"verified","resumable":true,"bound_at":null},"history":[],"state":"running","created_at":"2026-12-08T08:25:00.000Z","updated_at":"2026-12-08T08:25:00.000Z","removed_at":null}}}},
-    {"name":"role.updated","ref":"events.schema.json#/$defs/role_updated","message":{"t":"evt","sub":1,"ev":91,"name":"role.updated","data":{"role":{"id":"01a254bc-f780-7009-8009-5eed00000009","project_id":"01a254bc-f780-7001-8001-5eed00000001","key":"agent","title":"Agent","client":"claude_code","model":null,"effort":null,"worktree_id":null,"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","session":{"client":"claude_code","id":"test-session-1","bound_by":"launch","verification":"verified","resumable":true,"bound_at":null},"history":[],"state":"running","created_at":"2026-12-08T08:25:00.000Z","updated_at":"2026-12-08T08:25:00.000Z","removed_at":null}}}},
-    {"name":"role.removed","ref":"events.schema.json#/$defs/role_removed","message":{"t":"evt","sub":1,"ev":92,"name":"role.removed","data":{"role_id":"01a254bc-f780-7009-8009-5eed00000009","project_id":"01a254bc-f780-7001-8001-5eed00000001"}}}
+     "message": { "t": "evt", "stream": 1, "name": "stream.resync", "data": { "reason": "lagged" } }}
   ]
 }
