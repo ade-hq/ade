@@ -346,11 +346,11 @@ impl Seat {
                 "t": "hello",
                 "protocol": {"versions": [1]},
                 "client": {"name": "size-owner-test", "version": "1"},
-                "features": ["size_owner"]
+                "features": ["size-owner"]
             }),
         );
         let welcome = core.read(&mut *socket);
-        assert_eq!(welcome["features"], json!(["size_owner"]), "{welcome}");
+        assert_eq!(welcome["features"], json!(["size-owner"]), "{welcome}");
         core.wait_initialized(&mut *socket);
         let (stream, _, _, _, owner) = attach_as(core, &mut *socket, 2, terminal, CREDIT, mode);
         Self {
@@ -453,7 +453,7 @@ fn native_terminal_size_first_control_attachment_owns_it() {
         assert!(desktop.owner);
         assert_eq!(desktop.resize(core, 120, 40, false), size(120, 40));
         assert_eq!(published_size(core, probe, 3, project), size(120, 40));
-        // A connection that did not negotiate `size_owner` is told nothing of it.
+        // A connection that did not negotiate `size-owner` is told nothing of it.
         let mut plain = ready(core);
         let (_, _, _, _, owner) = attach_as(core, &mut *plain, 2, id, CREDIT, "control");
         assert_eq!(owner, None);

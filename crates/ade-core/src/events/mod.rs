@@ -78,7 +78,7 @@ impl Subscription {
 struct Outbox {
     agents: bool,
     accounts: bool,
-    /// The connection negotiated feature `size_owner` (core-ipc 4.5.6).
+    /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
     abort_write: Arc<Notify>,
@@ -180,7 +180,7 @@ impl Hub {
         (id, outbox.notify.clone())
     }
 
-    /// Marks the connection as one that negotiated `size_owner`.
+    /// Marks the connection as one that negotiated `size-owner`.
     pub(crate) fn enable_size_owner(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.size_owner = true;
