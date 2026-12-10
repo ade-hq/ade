@@ -32,7 +32,7 @@ const CLAUDE_OVERRIDES: [&str; 7] = [
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
-const CODEX_OVERRIDES: [&str; 3] = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"];
+const CODEX_OVERRIDES: [&str; 2] = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 
 struct FixtureShells {
     delegate: Arc<dyn Shells>,
@@ -149,6 +149,7 @@ impl Fixture {
         for name in CODEX_OVERRIDES {
             environment.set(name, "synthetic-value");
         }
+        environment.set("OPENAI_API_KEY", "synthetic-openai-value");
         environment.set("PATH", bin.as_os_str());
         if claude_sign_in {
             environment.set("CLAUDE_CONFIG_DIR", home.join("unrelated").as_os_str());
@@ -1207,11 +1208,17 @@ fn codex_sign_in_and_bound_shell_use_the_selected_home() {
                 launch.env.get(OsStr::new("CODEX_HOME")),
                 Some(canonical.as_path().as_os_str())
             );
+        }
+        assert!(launches[2].env.get(OsStr::new("CODEX_HOME")).is_none());
+        for launch in launches.iter() {
             for variable in CODEX_OVERRIDES {
                 assert!(launch.env.get(OsStr::new(variable)).is_none(), "{variable}");
             }
+            assert_eq!(
+                launch.env.get(OsStr::new("OPENAI_API_KEY")),
+                Some(OsStr::new("synthetic-openai-value")),
+            );
         }
-        assert!(launches[2].env.get(OsStr::new("CODEX_HOME")).is_none());
     }
     assert_eq!(
         refusal(
@@ -1222,6 +1229,71 @@ fn codex_sign_in_and_bound_shell_use_the_selected_home() {
             "conflict"
         )["state"],
         "sign_in_tab"
+    );
+}
+
+#[test]
+fn codex_api_key_launches_keep_owner_overrides_for_both_home_locations() {
+    let mut fx = Fixture::new();
+    for path in ["keyed-codex", ".codex"] {
+        let home = fx.dir(path);
+        let canonical = fx.core.client.paths.canonicalize(&home).unwrap();
+        let mut args = register_args("codex", &home);
+        args["kind"] = json!("api_key");
+        let account = ok(fx.write("account.register", args))["account"].clone();
+        let binding = json!({
+            "client":"codex","account_id":account["id"],"resolved_by":"explicit"
+        });
+        let launch = ok(fx.write(
+            "terminal.create",
+            json!({"cwd":{"kind":"path","path":home},"accounts":[binding]}),
+        ));
+        assert_eq!(launch["terminal"]["accounts"], json!([binding]));
+        let launches = fx.launches.lock().unwrap();
+        let env = &launches.last().unwrap().env;
+        assert_eq!(
+            env.get(OsStr::new("CODEX_HOME")),
+            (path != ".codex").then_some(canonical.as_path().as_os_str()),
+        );
+        for variable in CODEX_OVERRIDES {
+            assert_eq!(
+                env.get(OsStr::new(variable)),
+                Some(OsStr::new("synthetic-value")),
+                "{variable}",
+            );
+        }
+    }
+}
+
+#[test]
+fn terminal_env_refuses_caller_codex_overrides() {
+    let mut fx = Fixture::new();
+    let cwd = json!({"kind":"path","path":fx.home});
+    let replies = ["CODEX_API_KEY", "codex_access_token"].map(|name| {
+        fx.write(
+            "terminal.create",
+            json!({"cwd":cwd,"env":[{"name":name,"value":"synthetic-value"}]}),
+        )
+    });
+    for reply in replies {
+        assert_eq!(
+            refusal(reply, "invalid_argument"),
+            json!({"pointer":"/args/env","reason":"account_variable"}),
+        );
+    }
+    assert!(fx.launches.lock().unwrap().is_empty());
+    ok(fx.write(
+        "terminal.create",
+        json!({"cwd":cwd,"env":[{"name":"OPENAI_API_KEY","value":"synthetic-caller-value"}]}),
+    ));
+    let launches = fx.launches.lock().unwrap();
+    assert_eq!(
+        launches
+            .last()
+            .unwrap()
+            .env
+            .get(OsStr::new("OPENAI_API_KEY")),
+        Some(OsStr::new("synthetic-caller-value")),
     );
 }
 
@@ -1247,6 +1319,10 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
         for variable in CODEX_OVERRIDES {
             assert!(ctx.environment().get(OsStr::new(variable)).is_none(), "{variable}");
         }
+        assert_eq!(
+            ctx.environment().get(OsStr::new("OPENAI_API_KEY")),
+            Some(OsStr::new("synthetic-openai-value")),
+        );
         assert_eq!(codex_request(&ctx), json!({"id":1,"method":"account/rateLimits/read"}));
         let primary = json!({
             "limitId":"codex", "primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":1893456000},
