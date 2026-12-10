@@ -99,14 +99,6 @@ fn open(
 ) -> Result<Connection, StoreError> {
     paths.ensure_private_dir(state_dir)?;
     restoration::repair_state_modes(paths, state_dir)?;
-    let backups = state_dir.join(BACKUPS);
-    paths.ensure_private_dir(&backups)?;
-    for entry in fs::read_dir(&backups)? {
-        let path = entry?.path();
-        if backup_version(&path).is_some() {
-            paths.repair_private_file(&path)?;
-        }
-    }
     if restoration::restore_pending(state_dir)? {
         return Err(StoreError::InvalidData(
             "an offline restore must finish before opening the store",
@@ -164,6 +156,14 @@ fn open(
     };
     status.schema_version = version;
 
+    let backups = state_dir.join(BACKUPS);
+    paths.ensure_private_dir(&backups)?;
+    for entry in fs::read_dir(&backups)? {
+        let path = entry?.path();
+        if backup_version(&path).is_some() {
+            paths.repair_private_file(&path)?;
+        }
+    }
     let mut made_this_run = Vec::new();
     let connection = match version {
         None => initialize(paths, path)?,
