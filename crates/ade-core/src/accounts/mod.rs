@@ -128,8 +128,15 @@ impl Service {
             return Err(invalid("/args/auto_move", "auto_move_unavailable"));
         }
         let mut settings = settings.clone();
+        let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
             let account = get(store, &entry.account_id)?.account;
+            if !seen.insert(account.id) {
+                return Err(invalid(
+                    &format!("/args/allowed/{index}/account_id"),
+                    "duplicate_account",
+                ));
+            }
             if entry.client.is_some_and(|client| client != account.client) {
                 return Err(invalid(
                     &format!("/args/allowed/{index}/client"),
