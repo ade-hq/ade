@@ -1,6 +1,6 @@
 //! Registry and terminal metadata (core IPC §4.3–§4.6, §6.3).
 
-use rusqlite::{Connection, Params, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, ToSql, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
@@ -9,6 +9,83 @@ use super::{
 };
 
 impl Store {
+    pub(crate) fn roles(
+        &self,
+        project: Option<&str>,
+        include_removed: bool,
+    ) -> Result<Vec<crate::wire::agents::AdapterRole>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT r.*, t.id AS terminal_id FROM roles r
+             LEFT JOIN terminals t ON t.role_id = r.id
+             WHERE (?1 IS NULL OR r.project_id = ?1) AND (?2 OR r.removed_at IS NULL)
+             ORDER BY r.created_at, r.id",
+        )?;
+        let mut rows = statement.query(params![project, include_removed])?;
+        let mut roles = Vec::new();
+        while let Some(row) = rows.next()? {
+            use crate::supervisor::timestamp;
+            roles.push(crate::wire::agents::AdapterRole {
+                id: row.get("id")?,
+                project_id: row.get("project_id")?,
+                key: row.get("key")?,
+                title: row.get("title")?,
+                client: from_string(row.get("client")?)?,
+                model: row.get("model")?,
+                effort: row.get("effort")?,
+                worktree_id: row.get("worktree_id")?,
+                terminal_id: row.get("terminal_id")?,
+                session: row
+                    .get::<_, Option<String>>("session")?
+                    .map(|session| serde_json::from_str(&session))
+                    .transpose()?,
+                history: from_json(row, "history")?,
+                state: from_string(row.get("state")?)?,
+                created_at: timestamp(row.get("created_at")?),
+                updated_at: timestamp(row.get("updated_at")?),
+                removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),
+            });
+        }
+        Ok(roles)
+    }
+
+    pub(crate) fn role_generation_client(
+        &self,
+        terminal_id: &str,
+        generation: u64,
+    ) -> Result<Option<Option<crate::wire::agents::AccountClient>>, StoreError> {
+        let launch = self
+            .connection
+            .query_row(
+                "SELECT CASE WHEN r.removed_at IS NULL THEN g.launch END FROM terminals t
+             JOIN roles r ON t.role_id = r.id
+             JOIN generations g ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.id = ?1 AND t.generation = ?2",
+                params![terminal_id, sqlite_integer(generation)?],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        #[derive(serde::Deserialize)]
+        struct LaunchClient {
+            client: crate::wire::agents::AccountClient,
+        }
+        launch
+            .map(|launch| {
+                launch
+                    .map(|json| Ok(serde_json::from_str::<LaunchClient>(&json)?.client))
+                    .transpose()
+            })
+            .transpose()
+    }
+
+    pub(crate) fn live_role_ids(&self, project: &str) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM roles WHERE project_id = ?1 AND removed_at IS NULL ORDER BY id",
+        )?;
+        Ok(statement
+            .query_map([project], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Read a project by id, including a removed project (§4.3).
     pub fn project(&self, id: &str) -> Result<Option<ProjectRecord>, StoreError> {
         read_one(
@@ -135,6 +212,13 @@ pub(super) fn apply_changes(
     for change in changes {
         match change {
             Change::PutProject(record) => put_project(connection, record)?,
+            Change::RemoveProjectRoles { project_id, at } => {
+                connection.execute(
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2
+                     WHERE project_id = ?1 AND removed_at IS NULL",
+                    params![project_id, at],
+                )?;
+            }
             Change::PutWorktree(record) => put_worktree(connection, record)?,
             Change::RemoveWorktree(id) => {
                 connection.execute("DELETE FROM worktrees WHERE id = ?1", [id])?;

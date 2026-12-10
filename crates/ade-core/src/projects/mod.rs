@@ -189,7 +189,7 @@ pub fn remove(
         live_project(&store, &project_id)?.common_dir
     };
     let _turn = context.queue.enter(&common_dir)?;
-    let (committed, closed) = {
+    let (committed, closed, roles) = {
         let mut store = lock(context.store)?;
         if let Some(result) = replay(&store, request)? {
             return Ok(result);
@@ -232,6 +232,11 @@ pub fn remove(
         }
         let mut changes = vec![Change::PutProject(&project)];
         changes.extend(terminals.iter().map(Change::PutTerminal));
+        let roles = store.live_role_ids(&project_id).map_err(store_error)?;
+        changes.push(Change::RemoveProjectRoles {
+            project_id: &project_id,
+            at: now,
+        });
         let committed = commit(
             &mut store,
             request,
@@ -241,13 +246,19 @@ pub fn remove(
             },
             &changes,
         )?;
-        (committed, terminals)
+        (committed, terminals, roles)
     };
     if let Some(operation) = committed.updated {
         if committed.result.is_ok() {
             for terminal in closed {
                 (context.publish)(SubscriptionData::TerminalRemoved {
                     terminal_id: terminal.id,
+                });
+            }
+            for role_id in roles {
+                (context.publish)(SubscriptionData::RoleRemoved {
+                    role_id,
+                    project_id: project_id.clone(),
                 });
             }
             (context.publish)(SubscriptionData::ProjectRemoved { project_id });
@@ -414,6 +425,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         default_branch: row.default_branch,
         state: row.state,
         origin: Some(row.origin),
+        agent_mode: None,
         summary: ProjectSummary {
             worktrees: counts,
             terminals: TerminalCounts { running },

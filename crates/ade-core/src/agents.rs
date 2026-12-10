@@ -1,0 +1,241 @@
+//! The agent CLI forwarder and the core's local report intake.
+
+use std::{
+    ffi::OsString,
+    io::{Read, stdin},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use ade_platform::{PlatformConfig, Stage};
+use serde_json::{Value, json};
+
+use crate::{
+    ipc::{Carrier, HELLO_BYTES, Local, Receive},
+    supervisor::Service,
+    wire::{
+        JsonObject,
+        agents::{
+            AdapterReportSource, FEATURE, MAX_REPORT_BYTES, ReportArgs, ReportNotification,
+            ReportOp,
+        },
+        envelope::NotificationTag,
+        session::Welcome,
+    },
+};
+
+const FORWARD_BOUND: Duration = Duration::from_secs(2);
+
+pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
+    let (Ok(terminal_id), Ok(generation)) = (
+        std::env::var("ADE_TERMINAL_ID"),
+        std::env::var("ADE_GENERATION"),
+    ) else {
+        return;
+    };
+    let Ok(generation) = generation.parse::<u64>() else {
+        return;
+    };
+    if generation == 0
+        || !uuid::Uuid::parse_str(&terminal_id).is_ok_and(|id| id.get_version_num() == 7)
+    {
+        return;
+    }
+    let Some(source) = args.next().and_then(|source| {
+        serde_json::from_value::<AdapterReportSource>(Value::String(source.into_string().ok()?))
+            .ok()
+    }) else {
+        return;
+    };
+    let mut extra = args.collect::<Vec<_>>();
+    let (event, bytes, codex_payload) = if source == AdapterReportSource::CodexNotify {
+        let Some(payload) = extra.pop() else { return };
+        let Some(text) = payload.to_str() else { return };
+        (
+            None,
+            text.as_bytes()
+                .iter()
+                .copied()
+                .take(MAX_REPORT_BYTES + 1)
+                .collect(),
+            Some(payload),
+        )
+    } else {
+        let event = match extra.as_slice() {
+            [] => None,
+            [event] => {
+                let Some(event) = event.to_str() else { return };
+                Some(event.to_owned())
+            }
+            _ => return,
+        };
+        let mut bytes = Vec::new();
+        if stdin()
+            .take((MAX_REPORT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            return;
+        }
+        (event, bytes, None)
+    };
+    let truncated = bytes.len() > MAX_REPORT_BYTES;
+    let payload = if truncated {
+        JsonObject::new()
+    } else {
+        let Ok(payload) = serde_json::from_slice::<JsonObject>(&bytes) else {
+            return;
+        };
+        payload
+    };
+    let report = ReportNotification {
+        t: NotificationTag::Ntf,
+        op: ReportOp::Report,
+        args: ReportArgs {
+            terminal_id,
+            generation,
+            source,
+            event,
+            payload,
+            truncated,
+            payload_bytes: bytes.len() as u64,
+        },
+    };
+    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(FORWARD_BOUND, forward(&report)).await;
+        });
+    }
+
+    // Preserve the notification command configured by the user in Codex.
+    if let (Some(payload), Some((program, args))) = (codex_payload, extra.split_first())
+        && !truncated
+    {
+        let _ = Command::new(program)
+            .args(args)
+            .arg(payload)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+async fn forward(report: &ReportNotification) -> Option<()> {
+    let platform = ade_platform::native(PlatformConfig::default()).ok()?;
+    let connection = platform.ipc.connect(FORWARD_BOUND).await.ok()?;
+    let mut wire = Local::new(connection.stream);
+    wire.send(
+        &json!({
+            "t": "hello",
+            "protocol": {"versions": [1]},
+            "client": {"name": "ade-hook", "version": env!("CARGO_PKG_VERSION")},
+            "features": [FEATURE],
+            "auth": {"scheme": "peer"},
+        })
+        .to_string(),
+    )
+    .await
+    .ok()?;
+    let Receive::Text(welcome) = wire.receive(HELLO_BYTES).await else {
+        return None;
+    };
+    let welcome: Welcome = serde_json::from_str(&welcome).ok()?;
+    if !welcome.features.iter().any(|feature| feature == FEATURE) {
+        return None;
+    }
+    wire.send(&serde_json::to_string(report).ok()?).await.ok()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReportOutcome {
+    Accepted,
+    FeatureAbsent,
+    Malformed,
+    Oversized,
+    UnknownTerminal,
+    ForeignGeneration,
+    Ended,
+    HookNotInstalled,
+    WrongClient,
+    StoreUnavailable,
+}
+
+impl ReportOutcome {
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Accepted => "adapter.report.accepted",
+            Self::FeatureAbsent => "adapter.report.refused.feature_absent",
+            Self::Malformed => "adapter.report.refused.malformed",
+            Self::Oversized => "adapter.report.refused.oversized",
+            Self::UnknownTerminal => "adapter.report.refused.unknown_terminal",
+            Self::ForeignGeneration => "adapter.report.refused.foreign_generation",
+            Self::Ended => "adapter.report.refused.ended",
+            Self::HookNotInstalled => "adapter.report.refused.hook_not_installed",
+            Self::WrongClient => "adapter.report.refused.wrong_client",
+            Self::StoreUnavailable => "adapter.report.refused.store_unavailable",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ReportDiagnostics {
+    counts: [AtomicU64; ReportOutcome::StoreUnavailable as usize + 1],
+}
+
+impl ReportDiagnostics {
+    pub(crate) fn record(&self, outcome: ReportOutcome) {
+        self.counts[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Service {
+    pub(crate) fn adapter_report(self: &Arc<Self>, message: Value, agents: bool) {
+        if !agents {
+            self.record_adapter_report(None, ReportOutcome::FeatureAbsent);
+            return;
+        }
+        let Some(report) = self.decoder.requests.decode_report(message) else {
+            self.record_adapter_report(None, ReportOutcome::Malformed);
+            return;
+        };
+        let args = report.args;
+        let outcome = match validate_size(&args) {
+            Some(outcome) => outcome,
+            None => self.pty.adapter_report(self, &args),
+        };
+        self.record_adapter_report(Some(&args.terminal_id), outcome);
+    }
+
+    fn record_adapter_report(&self, terminal: Option<&str>, outcome: ReportOutcome) {
+        self.adapter_reports.record(outcome);
+        self.platform.trace.emit(
+            terminal.unwrap_or("ade-core"),
+            None,
+            Stage::Core(outcome.marker()),
+        );
+    }
+}
+
+fn validate_size(args: &ReportArgs) -> Option<ReportOutcome> {
+    let limit = MAX_REPORT_BYTES as u64;
+    if args.truncated {
+        if args.payload_bytes != limit + 1 || !args.payload.is_empty() {
+            return Some(ReportOutcome::Malformed);
+        }
+    } else if args.payload_bytes > limit
+        || serde_json::to_vec(&args.payload).is_ok_and(|payload| payload.len() > MAX_REPORT_BYTES)
+    {
+        return Some(ReportOutcome::Oversized);
+    } else if args.payload_bytes < 2 {
+        return Some(ReportOutcome::Malformed);
+    }
+    None
+}

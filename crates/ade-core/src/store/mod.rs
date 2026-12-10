@@ -316,6 +316,7 @@ pub enum Admission {
 #[derive(Debug, Clone, Copy)]
 pub enum Change<'a> {
     PutProject(&'a ProjectRecord),
+    RemoveProjectRoles { project_id: &'a str, at: Millis },
     PutWorktree(&'a WorktreeRecord),
     RemoveWorktree(&'a str),
     PutTerminal(&'a TerminalRecord),

@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
-        Some("--ade-notify-hook") => ade_core::notification_hook_main(args),
+        Some("--ade-hook") => ade_core::hook_main(args),
         Some("--version") => println!("ade-core {}", ade_platform::build_id()),
         Some("--health") => println!(r#"{{"status":"ok"}}"#),
         Some("--service") if args.len() == 0 => {

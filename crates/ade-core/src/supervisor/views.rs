@@ -121,6 +121,7 @@ pub(crate) fn project(
         default_branch: row.default_branch,
         state: row.state,
         origin: Some(row.origin),
+        agent_mode: None,
         summary: ProjectSummary {
             worktrees: counts,
             terminals: TerminalCounts { running },
@@ -280,5 +281,6 @@ pub(crate) fn terminal(
         attached: 0,
         position: row.position,
         created_at: timestamp(row.created_at),
+        agent: None,
     })
 }

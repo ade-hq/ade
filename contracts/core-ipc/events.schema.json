@@ -176,6 +176,27 @@
         }
       }
     },
+    "role_added": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "role.added" },
+        "data": { "$ref": "common.schema.json#/$defs/adapter_role_data" }
+      }
+    },
+    "role_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "role.updated" },
+        "data": { "$ref": "common.schema.json#/$defs/adapter_role_data" }
+      }
+    },
+    "role_removed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "role.removed" },
+        "data": { "$ref": "common.schema.json#/$defs/adapter_role_removed_data" }
+      }
+    },
     "subscription_event": {
       "oneOf": [
         { "$ref": "#/$defs/core_updated" },
@@ -187,7 +208,10 @@
         { "$ref": "#/$defs/terminal_upserted" },
         { "$ref": "#/$defs/terminal_exited" },
         { "$ref": "#/$defs/terminal_removed" },
-        { "$ref": "#/$defs/operation_updated" }
+        { "$ref": "#/$defs/operation_updated" },
+        { "$ref": "#/$defs/role_added" },
+        { "$ref": "#/$defs/role_updated" },
+        { "$ref": "#/$defs/role_removed" }
       ]
     },
     "events_lagged": {

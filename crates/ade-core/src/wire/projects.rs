@@ -35,6 +35,8 @@ pub struct Project {
     /// Absent in operation results recorded before schema v2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<ProjectOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_mode: Option<super::agents::AdapterAgentMode>,
     pub summary: ProjectSummary,
     pub added_at: String,
 }

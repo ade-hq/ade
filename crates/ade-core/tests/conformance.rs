@@ -6,7 +6,7 @@ use std::{
 };
 
 use ade_core::wire::{
-    DecodeError, RequestDecoder,
+    DecodeError, RequestDecoder, agents,
     common::ErrorCode,
     envelope::{Failure, Frame},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 const ROOT: &str = "https://ade.invalid/core-ipc/v1/";
 const ENVELOPE: &str = "envelope.schema.json";
 const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
+const AGENTS: &str = "agents.schema.json#/$defs/";
 
 #[derive(Deserialize)]
 struct Cases {
@@ -163,6 +164,18 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
+        "agents.schema.json#/$defs/relaunch_response" => {
+            round_trip::<agents::RelaunchResponse>(example)
+        }
+        "agents.schema.json#/$defs/stop_response" => round_trip::<agents::StopResponse>(example),
+        "agents.schema.json#/$defs/usage_response" => round_trip::<agents::UsageResponse>(example),
+        "agents.schema.json#/$defs/role_list_response" => {
+            round_trip::<agents::RoleListResponse>(example)
+        }
+        "agents.schema.json#/$defs/role_remove_response" => {
+            round_trip::<agents::RoleRemoveResponse>(example)
+        }
         "session.schema.json#/$defs/status_response" => {
             round_trip::<session::StatusResponse>(example)
         }
@@ -265,11 +278,20 @@ fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
     match example.message["t"].as_str().unwrap() {
         "req" if example.reference.ends_with("_request") => {
             let request = decoder
-                .decode(example.message.clone())
+                .decode_with_agents(
+                    example.message.clone(),
+                    example.reference.starts_with(AGENTS),
+                )
                 .unwrap_or_else(|error| {
                     panic!("{} failed strict Rust dispatch: {error:?}", example.name)
                 });
             serde_json::to_value(request).unwrap()
+        }
+        "ntf" if example.reference.starts_with(AGENTS) => {
+            let report = decoder
+                .decode_report(example.message.clone())
+                .unwrap_or_else(|| panic!("{} failed strict Rust report decoding", example.name));
+            serde_json::to_value(report).unwrap()
         }
         "ntf" => {
             let notification = decoder
@@ -352,12 +374,14 @@ fn check_optional_args(
             continue;
         }
 
-        let request = decoder.decode(shortened.clone()).unwrap_or_else(|error| {
-            panic!(
-                "{} failed strict Rust dispatch without args.{property}: {error:?}",
-                example.name
-            )
-        });
+        let request = decoder
+            .decode_with_agents(shortened.clone(), example.reference.starts_with(AGENTS))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{} failed strict Rust dispatch without args.{property}: {error:?}",
+                    example.name
+                )
+            });
         assert_eq!(
             serde_json::to_value(request).unwrap(),
             shortened,
@@ -388,14 +412,15 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 9);
-    assert_eq!(examples.len(), 14);
+    assert_eq!(schemas.len(), 10);
+    assert_eq!(examples.len(), 16);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
     let envelope = open_registry.compile(ENVELOPE);
     let decoder = RequestDecoder::new().unwrap();
     let mut covered = HashSet::new();
+    let mut covered_invalid = HashSet::new();
     let (mut valid, mut invalid) = (0, 0);
     let mut optional_variants = 0;
     for (file, cases) in &examples {
@@ -413,20 +438,30 @@ fn core_ipc_conformance() {
                 );
                 if example.reference.ends_with("_request") {
                     assert!(
-                        decoder.decode(example.message.clone()).is_err(),
+                        decoder
+                            .decode_with_agents(
+                                example.message.clone(),
+                                example.reference.starts_with(AGENTS)
+                            )
+                            .is_err(),
                         "Rust accepted {}",
                         example.name
                     );
                 }
                 if example.message["t"] == "ntf" {
                     assert!(
-                        decoder
-                            .decode_notification(example.message.clone())
-                            .is_none(),
+                        if example.reference.starts_with(AGENTS) {
+                            decoder.decode_report(example.message.clone()).is_none()
+                        } else {
+                            decoder
+                                .decode_notification(example.message.clone())
+                                .is_none()
+                        },
                         "Rust accepted {}",
                         example.name
                     );
                 }
+                covered_invalid.insert(example.reference.as_str());
                 invalid += 1;
                 continue;
             }
@@ -490,6 +525,12 @@ fn core_ipc_conformance() {
                     covered.contains(reference.as_str()),
                     "no valid example for {reference}"
                 );
+                if file == "agents.schema.json" || (event && name.starts_with("role_")) {
+                    assert!(
+                        covered_invalid.contains(reference.as_str()),
+                        "no invalid example for {reference}"
+                    );
+                }
             }
         }
     }
@@ -581,6 +622,8 @@ fn schema_valid_request_rejected_by_rust_returns_internal() {
     );
 }
 
+#[path = "fixtures/agents.rs"]
+mod agents_integration;
 mod service_helpers;
 
 #[test]

@@ -1,25 +1,24 @@
-//! Only the launched CLI's hook reports enter this generation's state. The
-//! hook records one byte, so prompts, assistant messages and vendor errors
-//! never enter the notification pipeline.
+//! ADE-44 notification episodes consume reports admitted for the live generation.
 
 use std::{
-    ffi::{OsStr, OsString},
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use ade_platform::{LaunchSpec, quote_hook_argument};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{Episode, Message, Signal};
-use crate::{lan::records, store::TerminalRecord, supervisor::Service};
+use crate::{
+    lan::records,
+    store::TerminalRecord,
+    supervisor::Service,
+    wire::agents::{AccountClient, AdapterReportSource, ReportArgs},
+};
 
 const QUIET_AFTER: Duration = Duration::from_secs(300);
-const MAX_REPORT_BYTES: u64 = 65_536;
-const MAX_SIGNALS: u64 = 65_536;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Client {
@@ -37,6 +36,13 @@ impl Client {
         }
     }
 
+    fn account_client(self) -> AccountClient {
+        match self {
+            Self::Claude => AccountClient::ClaudeCode,
+            Self::Codex => AccountClient::Codex,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
@@ -50,19 +56,17 @@ pub(crate) struct Agent {
     project_name: String,
     name: String,
     terminal: String,
-    signal_file: Option<SignalFile>,
+    client: AccountClient,
+    hook: Option<InstalledHook>,
     activity: Mutex<Activity>,
 }
 
-struct SignalFile {
-    path: PathBuf,
-    file: File,
+struct InstalledHook {
     settings: Option<PathBuf>,
 }
 
-impl Drop for SignalFile {
+impl Drop for InstalledHook {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
         if let Some(settings) = &self.settings {
             let _ = std::fs::remove_file(settings);
         }
@@ -73,10 +77,16 @@ struct Activity {
     episode: Episode,
     head: u64,
     since: Instant,
-    offset: u64,
-    // Input may arrive concurrently with the watcher. Order it after the
-    // hook events already written and before subsequent events.
-    input_at: Option<u64>,
+}
+
+impl Activity {
+    fn observe_output(&mut self, head: u64, time: Instant) {
+        if head > self.head {
+            self.head = head;
+            self.since = time;
+            self.episode.record(Signal::Output);
+        }
+    }
 }
 
 impl Agent {
@@ -91,8 +101,8 @@ impl Agent {
         let project_id = row.project_id.clone()?;
         let name = row.title_user.as_deref().unwrap_or(client.name()).into();
         let terminal = row.id.clone();
-        let signal_file = install_hook(service, spec, client);
-        if signal_file.is_none() {
+        let hook = install_hook(service, spec, client);
+        if hook.is_none() {
             service.trace("notifications.hook_unavailable");
         }
         Some(Self {
@@ -100,53 +110,51 @@ impl Agent {
             project_name,
             name,
             terminal,
-            signal_file,
+            client: client.account_client(),
+            hook,
             activity: Mutex::new(Activity {
                 episode: Episode::default(),
                 head,
                 since: Instant::now(),
-                offset: 0,
-                input_at: None,
             }),
         })
     }
 
     pub(crate) fn input(&self) {
         let mut activity = self.activity.lock().expect("agent activity poisoned");
-        let written = self
-            .signal_file
-            .as_ref()
-            .and_then(|report| report.file.metadata().ok())
-            .map_or(0, |meta| meta.len());
-        activity.input_at = Some(written.min(MAX_SIGNALS));
+        activity.episode.record(Signal::Active);
         activity.since = Instant::now();
     }
 
     pub(crate) fn observe(&self, service: &Arc<Service>, head: u64, time: Instant) {
         let mut activity = self.activity.lock().expect("agent activity poisoned");
-        if head != activity.head {
-            activity.head = head;
-            activity.since = time;
-            activity.episode.record(Signal::Output);
-        }
-        let mut bytes = [0_u8; 256];
-        let read = self
-            .signal_file
-            .as_ref()
-            .map_or(0, |report| (&report.file).read(&mut bytes).unwrap_or(0));
-        for byte in &bytes[..read] {
-            clear_on_input(&mut activity);
-            activity.offset += 1;
-            if let Some(signal) = decode(*byte) {
-                if matches!(signal, Signal::Active) {
-                    activity.since = time;
-                }
-                self.record(service, &mut activity.episode, signal);
-            }
-        }
-        clear_on_input(&mut activity);
+        activity.observe_output(head, time);
         if time.saturating_duration_since(activity.since) >= QUIET_AFTER {
             self.record(service, &mut activity.episode, Signal::Quiet);
+        }
+    }
+
+    pub(crate) fn installed_client(&self) -> Option<AccountClient> {
+        self.hook.as_ref().map(|_| self.client)
+    }
+
+    pub(crate) fn report(&self, service: &Arc<Service>, report: &ReportArgs, head: u64) {
+        if report.truncated {
+            return;
+        }
+        if let Some(signal) = classify(report) {
+            let mut activity = self.activity.lock().expect("agent activity poisoned");
+            let time = Instant::now();
+            activity.observe_output(head, time);
+            if matches!(signal, Signal::Active) {
+                activity.since = time;
+            }
+            self.record(service, &mut activity.episode, signal);
+            service.platform.trace.emit(
+                &self.terminal,
+                None,
+                ade_platform::Stage::Core("notifications.report_consumed"),
+            );
         }
     }
 
@@ -167,39 +175,10 @@ impl Agent {
     }
 }
 
-fn clear_on_input(activity: &mut Activity) {
-    if activity
-        .input_at
-        .is_some_and(|offset| activity.offset >= offset)
-    {
-        activity.input_at = None;
-        activity.episode.record(Signal::Active);
-    }
-}
-
-fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Option<SignalFile> {
+fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Option<InstalledHook> {
     let executable = std::env::current_exe().ok()?;
-    let dir = service.platform.paths.dirs().runtime.join("agent-signals");
-    service.platform.paths.ensure_private_dir(&dir).ok()?;
-    let path = dir.join(uuid::Uuid::now_v7().to_string());
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .ok()?;
-    let mut report = SignalFile {
-        path,
-        file,
-        settings: None,
-    };
-    service
-        .platform
-        .paths
-        .ensure_private_file(&report.file)
-        .ok()?;
     let executable = executable.to_str()?;
-    let path = report.path.to_str()?;
+    let mut hook = InstalledHook { settings: None };
     match client {
         Client::Claude => {
             // Claude already accepts a launch-specific settings file. Keep
@@ -223,9 +202,8 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                 .into_iter()
                 .map(|event| {
                     let command = format!(
-                        "{} --ade-notify-hook claude {} {event}",
-                        quote_hook_argument(executable),
-                        quote_hook_argument(path)
+                        "{} --ade-hook claude_hook {event}",
+                        quote_hook_argument(executable)
                     );
                     (
                         event.to_owned(),
@@ -233,7 +211,9 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                     )
                 })
                 .collect::<serde_json::Map<_, _>>();
-            let settings = report.path.with_extension("json");
+            let dir = service.platform.paths.dirs().runtime.join("agent-hooks");
+            service.platform.paths.ensure_private_dir(&dir).ok()?;
+            let settings = dir.join(format!("{}.json", uuid::Uuid::now_v7()));
             records::save_json(
                 service.platform.paths.as_ref(),
                 &settings,
@@ -242,7 +222,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
             .ok()?;
             spec.args
                 .extend(["--settings".into(), settings.as_os_str().into()]);
-            report.settings = Some(settings);
+            hook.settings = Some(settings);
         }
         Client::Codex => {
             if spec.args.iter().any(|arg| {
@@ -251,7 +231,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
             }) {
                 return None;
             }
-            let mut command: Vec<_> = [executable, "--ade-notify-hook", "codex", path]
+            let mut command: Vec<_> = [executable, "--ade-hook", "codex_notify"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
@@ -264,7 +244,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
                 .splice(0..0, ["-c".into(), format!("notify={quoted_array}").into()]);
         }
     }
-    Some(report)
+    Some(hook)
 }
 
 fn codex_notify(spec: &LaunchSpec, home: &Path) -> Option<Vec<String>> {
@@ -281,33 +261,17 @@ fn codex_notify(spec: &LaunchSpec, home: &Path) -> Option<Vec<String>> {
     toml::from_str::<Config>(&source).ok()?.notify
 }
 
-fn encode(signal: Signal) -> u8 {
-    match signal {
-        Signal::Active => b'A',
-        Signal::Ready => b'R',
-        Signal::Approval => b'P',
-        Signal::Limit => b'L',
-        Signal::Output | Signal::Quiet => unreachable!(),
-    }
-}
-
-fn decode(byte: u8) -> Option<Signal> {
-    match byte {
-        b'A' => Some(Signal::Active),
-        b'R' => Some(Signal::Ready),
-        b'P' => Some(Signal::Approval),
-        b'L' => Some(Signal::Limit),
-        _ => None,
-    }
-}
-
-fn classify(client: &str, event: &str, body: &Value) -> Option<Signal> {
-    match (client, event) {
-        ("claude", "UserPromptSubmit" | "PostToolUse") => Some(Signal::Active),
-        ("claude", "PermissionRequest") => Some(Signal::Approval),
-        ("claude", "Stop") => Some(Signal::Ready),
-        ("claude", "StopFailure") if body["error"] == "rate_limit" => Some(Signal::Limit),
-        ("claude", "Notification") => match body["notification_type"].as_str()? {
+fn classify(report: &ReportArgs) -> Option<Signal> {
+    use AdapterReportSource::{ClaudeHook, CodexNotify};
+    let body = &report.payload;
+    match (report.source, report.event.as_deref()) {
+        (ClaudeHook, Some("UserPromptSubmit" | "PostToolUse")) => Some(Signal::Active),
+        (ClaudeHook, Some("PermissionRequest")) => Some(Signal::Approval),
+        (ClaudeHook, Some("Stop")) => Some(Signal::Ready),
+        (ClaudeHook, Some("StopFailure")) if body.get("error")? == "rate_limit" => {
+            Some(Signal::Limit)
+        }
+        (ClaudeHook, Some("Notification")) => match body.get("notification_type")?.as_str()? {
             "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" => {
                 Some(Signal::Approval)
             }
@@ -316,80 +280,7 @@ fn classify(client: &str, event: &str, body: &Value) -> Option<Signal> {
             "quota_auto_resume_fired" => Some(Signal::Active),
             _ => None,
         },
-        ("codex", "") if body["type"] == "agent-turn-complete" => Some(Signal::Ready),
+        (CodexNotify, None) if body.get("type")? == "agent-turn-complete" => Some(Signal::Ready),
         _ => None,
-    }
-}
-
-/// The CLI executes this mode without starting a second core. Always return
-/// silently, even if the original generation has already exited.
-pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
-    let (Some(client), Some(path)) = (args.next(), args.next()) else {
-        return;
-    };
-    let Some(client) = client.to_str() else {
-        return;
-    };
-    let path = PathBuf::from(path);
-    if !path.is_absolute()
-        || path
-            .parent()
-            .and_then(Path::file_name)
-            .is_none_or(|dir| dir != "agent-signals")
-        || path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_none_or(|name| uuid::Uuid::parse_str(name).is_err())
-    {
-        return;
-    }
-    let mut tail: Vec<_> = args.collect();
-    let Some(payload) = tail.pop() else { return };
-    let (event, body): (&str, Value) = match client {
-        "claude" => {
-            let Some(event) = payload.to_str() else {
-                return;
-            };
-            let mut json = Vec::new();
-            if std::io::stdin()
-                .take(MAX_REPORT_BYTES + 1)
-                .read_to_end(&mut json)
-                .is_err()
-                || json.len() as u64 > MAX_REPORT_BYTES
-            {
-                return;
-            }
-            let Ok(body) = serde_json::from_slice(&json) else {
-                return;
-            };
-            (event, body)
-        }
-        "codex" => {
-            let Some(json) = payload
-                .to_str()
-                .filter(|payload| payload.len() as u64 <= MAX_REPORT_BYTES)
-            else {
-                return;
-            };
-            let Ok(body) = serde_json::from_str(json) else {
-                return;
-            };
-            ("", body)
-        }
-        _ => return,
-    };
-    if let Some(signal) = classify(client, event, &body)
-        && let Ok(mut file) = OpenOptions::new().append(true).open(path)
-        && file.metadata().is_ok_and(|meta| meta.len() < MAX_SIGNALS)
-    {
-        let _ = file.write_all(&[encode(signal)]);
-    }
-    if client == "codex"
-        && let Some((program, args)) = tail.split_first()
-    {
-        let _ = std::process::Command::new(program)
-            .args(args)
-            .arg(payload)
-            .status();
     }
 }

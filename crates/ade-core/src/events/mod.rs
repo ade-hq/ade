@@ -327,6 +327,10 @@ impl Hub {
             }
             TerminalExited { .. } | TerminalRemoved { .. } => (Topic::Terminals, project),
             OperationUpdated { .. } => (Topic::Operations, None),
+            RoleAdded { role } | RoleUpdated { role } => {
+                (Topic::Roles, Some(role.project_id.clone()))
+            }
+            RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
         };
         let mut state = self.lock();
         state.head += 1;

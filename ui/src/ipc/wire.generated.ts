@@ -308,6 +308,36 @@ export type Wire = {
       };
       idempotent: false;
     };
+    "agent.start": {
+      args: Common_adapter_start_args;
+      result: Common_adapter_start_result;
+      idempotent: true;
+    };
+    "agent.relaunch": {
+      args: Common_adapter_relaunch_args;
+      result: Common_adapter_relaunch_result;
+      idempotent: true;
+    };
+    "agent.stop": {
+      args: Common_adapter_stop_args;
+      result: Common_adapter_stop_result;
+      idempotent: true;
+    };
+    "agent.usage": {
+      args: Common_adapter_usage_args;
+      result: Common_adapter_usage_result;
+      idempotent: false;
+    };
+    "role.list": {
+      args: Common_adapter_role_list_args;
+      result: Common_adapter_role_list_result;
+      idempotent: false;
+    };
+    "role.remove": {
+      args: Common_adapter_role_remove_args;
+      result: Common_adapter_role_remove_result;
+      idempotent: true;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -317,6 +347,7 @@ export type Wire = {
     snap: Common_U32;
     seq: Common_Seq;
   };
+  adapterReport: Common_adapter_report_args;
   error: Common_Error;
   errorCode: Common_ErrorCode;
   cursor: Common_Cursor;
@@ -633,6 +664,86 @@ export type Remote_Offer = {
 
 export type Remote_Secret = string;
 
+export type Common_adapter_start_args = {
+  project_id: Common_Uuid7;
+  role: {
+    key: Common_Slug;
+    title: string;
+  };
+  cwd?: Common_AdapterCwd;
+  client: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  prompt?: Common_AdapterPrompt;
+  size?: Common_SizeArgs;
+};
+
+export type Common_adapter_start_result = {
+  role: Common_AdapterRole;
+  terminal: Common_Terminal;
+};
+
+export type Common_adapter_relaunch_args = {
+  role_id: Common_Uuid7;
+  expect_generation: number;
+  session: Common_AdapterSessionMode;
+  client?: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  prompt?: Common_AdapterPrompt;
+  wait_ms?: number;
+  grace_ms?: number;
+};
+
+export type Common_adapter_relaunch_result = {
+  role: Common_AdapterRole;
+  terminal: Common_Terminal;
+};
+
+export type Common_adapter_stop_args = {
+  role_id: Common_Uuid7;
+  expect_generation: number;
+  grace_ms?: number;
+};
+
+export type Common_adapter_stop_result = {
+  role: Common_AdapterRole;
+  terminal: Common_Terminal;
+  outcome: "graceful" | "forced" | "already_exited";
+};
+
+export type Common_adapter_usage_args = {
+  project_id?: Common_Uuid7;
+  role_id?: Common_Uuid7;
+  from: Common_Timestamp;
+  to?: Common_Timestamp;
+  after?: Common_AdapterUsageKey;
+};
+
+export type Common_adapter_usage_result = {
+  buckets: Common_AdapterUsageBucket[];
+  next: Common_AdapterUsageKey | null;
+};
+
+export type Common_adapter_role_list_args = {
+  project_id?: Common_Uuid7;
+  include_removed?: boolean;
+};
+
+export type Common_adapter_role_list_result = {
+  roles: Common_AdapterRole[];
+};
+
+export type Common_adapter_role_remove_args = {
+  role_id: Common_Uuid7;
+};
+
+export type Common_adapter_role_remove_result = {
+  role_id: Common_Uuid7;
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -671,6 +782,16 @@ export type Session_bye = {
   reconnect_after_ms: number | null;
   details?: Record<string, unknown>;
 } & Common_DetailsByCode;
+
+export type Common_adapter_report_args = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  source: Common_AdapterReportSource;
+  event: string | null;
+  payload: Record<string, unknown>;
+  truncated: boolean;
+  payload_bytes: number;
+};
 
 export type Common_Error = {
   code: Common_ErrorCodeSyntax;
@@ -756,7 +877,8 @@ export type Common_Cursor = {
 };
 
 export type Common_Topic =
-  "core" | "projects" | "worktrees" | "terminals" | "operations" | "machine";
+  | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
+  | Common_AdapterTopic;
 
 export type Events_stream_event =
   | Events_stream_snapshot
@@ -775,7 +897,10 @@ export type Events_subscription_event =
   | Events_terminal_upserted
   | Events_terminal_exited
   | Events_terminal_removed
-  | Events_operation_updated;
+  | Events_operation_updated
+  | Events_role_added
+  | Events_role_updated
+  | Events_role_removed;
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
   name?: "events.lagged";
@@ -959,6 +1084,67 @@ export type Common_SizeArgs = Common_Size;
 
 export type Remote_EndpointId = string;
 
+export type Common_AdapterCwd =
+  | {
+      kind: "worktree";
+      worktree_id: Common_Uuid7;
+    }
+  | {
+      kind: "project";
+    };
+
+export type Common_AccountClient =
+  "claude_code" | "codex" | "qwen_code" | "antigravity";
+
+export type Common_AdapterModel = string;
+
+export type Common_AdapterEffort = string;
+
+export type Common_AdapterPrompt = string;
+
+export type Common_AdapterRole = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7;
+  key: Common_Slug;
+  title: string;
+  client: Common_AccountClient;
+  model: Common_AdapterModel | null;
+  effort: Common_AdapterEffort | null;
+  worktree_id: Common_Uuid7 | null;
+  terminal_id: Common_Uuid7 | null;
+  session: Common_AdapterSession | null;
+  history: Common_AdapterSession[];
+  state: Common_AdapterState | "never_started";
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+  removed_at: Common_Timestamp | null;
+};
+
+export type Common_AdapterSessionMode = "new" | "resume";
+
+export type Common_AdapterUsageKey = {
+  hour: Common_Timestamp;
+  terminal_id: Common_Uuid7;
+  generation: number;
+  session_id: string;
+  model: string;
+};
+
+export type Common_AdapterUsageBucket = {
+  project_id: Common_Uuid7;
+  role_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  generation: number;
+  client: Common_AccountClient;
+  account_id: Common_Uuid7 | null;
+  session_id: Common_AdapterVendorSessionId | null;
+  model: string | null;
+  hour: Common_Timestamp;
+  tokens: Common_AdapterTokens;
+  cost_usd_estimate: number | null;
+  source: Common_AdapterUsageSource;
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -1069,6 +1255,15 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown;
+
+export type Common_AdapterReportSource =
+  | "claude_hook"
+  | "claude_statusline"
+  | "codex_notify"
+  | "qwen_hook"
+  | "antigravity_hook";
+
+export type Common_AdapterTopic = "roles";
 
 export type Events_stream_snapshot = Envelope_stream_event_base & {
   name?: "stream.snapshot";
@@ -1185,6 +1380,21 @@ export type Events_operation_updated = Envelope_sub_event_base & {
   };
 };
 
+export type Events_role_added = Envelope_sub_event_base & {
+  name?: "role.added";
+  data?: Common_adapter_role_data;
+};
+
+export type Events_role_updated = Envelope_sub_event_base & {
+  name?: "role.updated";
+  data?: Common_adapter_role_data;
+};
+
+export type Events_role_removed = Envelope_sub_event_base & {
+  name?: "role.removed";
+  data?: Common_adapter_role_removed_data;
+};
+
 export type Envelope_sub_notice_base = {
   t: "evt";
   sub: Common_U32;
@@ -1222,15 +1432,6 @@ export type Common_ExitStatus =
 
 export type Common_EndReason =
   "exited" | "closed" | "core_stop" | "core_crash" | "reboot" | "spawn_failed";
-
-export type Common_AccountClient =
-  "claude_code" | "codex" | "qwen_code" | "antigravity";
-
-export type Common_AdapterSessionMode = "new" | "resume";
-
-export type Common_AdapterModel = string;
-
-export type Common_AdapterEffort = string;
 
 export type Common_AdapterSession = {
   client: Common_AccountClient;
@@ -1280,6 +1481,11 @@ export type Common_AdapterNote =
   | "lease_held"
   | "usage_unreadable";
 
+export type Common_AdapterVendorSessionId = string;
+
+export type Common_AdapterUsageSource =
+  "transcript" | "session_file" | "statusline" | "hook";
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -1314,6 +1520,15 @@ export type Envelope_sub_event_base = {
   data: Record<string, unknown>;
 };
 
+export type Common_adapter_role_data = {
+  role: Common_AdapterRole;
+};
+
+export type Common_adapter_role_removed_data = {
+  role_id: Common_Uuid7;
+  project_id: Common_Uuid7;
+};
+
 export type Events_project_load = {
   project_id: Common_Uuid7;
   name: string;
@@ -1325,8 +1540,6 @@ export type Events_process_load = {
   cpu_hundredths: number | null;
   rss_bytes: number;
 };
-
-export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
@@ -1375,68 +1588,6 @@ export type Common_ErrorV1 = Common_Error & {
   unknown &
   Common_DetailsByCode;
 
-export type Common_AdapterPrompt = string;
-
-export type Common_AdapterUsageSource =
-  "transcript" | "session_file" | "statusline" | "hook";
-
-export type Common_AdapterRole = {
-  id: Common_Uuid7;
-  project_id: Common_Uuid7;
-  key: Common_Slug;
-  title: string;
-  client: Common_AccountClient;
-  model: Common_AdapterModel | null;
-  effort: Common_AdapterEffort | null;
-  worktree_id: Common_Uuid7 | null;
-  terminal_id: Common_Uuid7 | null;
-  session: Common_AdapterSession | null;
-  history: Common_AdapterSession[];
-  state: Common_AdapterState | "never_started";
-  created_at: Common_Timestamp;
-  updated_at: Common_Timestamp;
-  removed_at: Common_Timestamp | null;
-};
-
-export type Common_AdapterCwd =
-  | {
-      kind: "worktree";
-      worktree_id: Common_Uuid7;
-    }
-  | {
-      kind: "project";
-    };
-
-export type Common_AdapterReportSource =
-  | "claude_hook"
-  | "claude_statusline"
-  | "codex_notify"
-  | "qwen_hook"
-  | "antigravity_hook";
-
-export type Common_AdapterUsageKey = {
-  hour: Common_Timestamp;
-  terminal_id: Common_Uuid7;
-  generation: number;
-  session_id: string;
-  model: string;
-};
-
-export type Common_AdapterUsageBucket = {
-  project_id: Common_Uuid7;
-  role_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  generation: number;
-  client: Common_AccountClient;
-  account_id: Common_Uuid7 | null;
-  session_id: Common_AdapterVendorSessionId | null;
-  model: string | null;
-  hour: Common_Timestamp;
-  tokens: Common_AdapterTokens;
-  cost_usd_estimate: number | null;
-  source: Common_AdapterUsageSource;
-};
-
 export type Common_AdapterErrorCode =
   | "role_running"
   | "single_agent_project"
@@ -1444,107 +1595,6 @@ export type Common_AdapterErrorCode =
   | "session_busy"
   | "role_tab"
   | "not_idle";
-
-export type Common_AdapterTopic = "roles";
-
-export type Common_adapter_role_data = {
-  role: Common_AdapterRole;
-};
-
-export type Common_adapter_role_removed_data = {
-  role_id: Common_Uuid7;
-  project_id: Common_Uuid7;
-};
-
-export type Common_adapter_start_args = {
-  project_id: Common_Uuid7;
-  role: {
-    key: Common_Slug;
-    title: string;
-  };
-  cwd?: Common_AdapterCwd;
-  client: Common_AccountClient;
-  account_id?: Common_Uuid7;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  prompt?: Common_AdapterPrompt;
-  size?: Common_SizeArgs;
-};
-
-export type Common_adapter_start_result = {
-  role: Common_AdapterRole;
-  terminal: Common_Terminal;
-};
-
-export type Common_adapter_relaunch_args = {
-  role_id: Common_Uuid7;
-  expect_generation: number;
-  session: Common_AdapterSessionMode;
-  client?: Common_AccountClient;
-  account_id?: Common_Uuid7;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  prompt?: Common_AdapterPrompt;
-  wait_ms?: number;
-  grace_ms?: number;
-};
-
-export type Common_adapter_relaunch_result = {
-  role: Common_AdapterRole;
-  terminal: Common_Terminal;
-};
-
-export type Common_adapter_stop_args = {
-  role_id: Common_Uuid7;
-  expect_generation: number;
-  grace_ms?: number;
-};
-
-export type Common_adapter_stop_result = {
-  role: Common_AdapterRole;
-  terminal: Common_Terminal;
-  outcome: "graceful" | "forced" | "already_exited";
-};
-
-export type Common_adapter_role_list_args = {
-  project_id?: Common_Uuid7;
-  include_removed?: boolean;
-};
-
-export type Common_adapter_role_list_result = {
-  roles: Common_AdapterRole[];
-};
-
-export type Common_adapter_role_remove_args = {
-  role_id: Common_Uuid7;
-};
-
-export type Common_adapter_role_remove_result = {
-  role_id: Common_Uuid7;
-};
-
-export type Common_adapter_report_args = {
-  terminal_id: Common_Uuid7;
-  generation: number;
-  source: Common_AdapterReportSource;
-  event: string | null;
-  payload: Record<string, unknown>;
-  truncated: boolean;
-  payload_bytes: number;
-};
-
-export type Common_adapter_usage_args = {
-  project_id?: Common_Uuid7;
-  role_id?: Common_Uuid7;
-  from: Common_Timestamp;
-  to?: Common_Timestamp;
-  after?: Common_AdapterUsageKey;
-};
-
-export type Common_adapter_usage_result = {
-  buckets: Common_AdapterUsageBucket[];
-  next: Common_AdapterUsageKey | null;
-};
 
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 

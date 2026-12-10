@@ -66,6 +66,8 @@ pub struct Terminal {
     pub attached: u64,
     pub position: u64,
     pub created_at: Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<super::agents::AdapterBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

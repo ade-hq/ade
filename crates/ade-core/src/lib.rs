@@ -1,3 +1,4 @@
+mod agents;
 mod ci;
 pub mod events;
 pub mod git;
@@ -23,4 +24,4 @@ impl std::error::Error for NotImplemented {}
 
 mod notifications;
 
-pub use notifications::hook_main as notification_hook_main;
+pub use agents::hook_main;

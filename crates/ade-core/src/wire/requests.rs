@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common::Uuid7, envelope::RequestTag, lan, projects, remote, session, telemetry, terminals,
-    worktrees,
+    agents, common::Uuid7, envelope::RequestTag, lan, projects, remote, session, telemetry,
+    terminals, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +42,12 @@ macro_rules! requests {
 }
 
 requests! {
+    AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
+    AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
+    AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
+    AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
+    RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
+    RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";
     EventsSubscribe(Call<session::SubscribeArgs>) => "events.subscribe", "session", "subscribe_request";

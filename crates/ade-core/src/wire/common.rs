@@ -18,7 +18,8 @@ wire_enum!(Topic {
     Worktrees,
     Terminals,
     Operations,
-    Machine
+    Machine,
+    Roles
 });
 
 wire_enum!(ErrorCode {

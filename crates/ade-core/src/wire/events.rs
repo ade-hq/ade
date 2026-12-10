@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
+    agents::AdapterRole,
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::Project,
@@ -63,6 +64,12 @@ pub enum SubscriptionData {
     TerminalRemoved { terminal_id: Uuid7 },
     #[serde(rename = "operation.updated")]
     OperationUpdated { operation: Operation },
+    #[serde(rename = "role.added")]
+    RoleAdded { role: AdapterRole },
+    #[serde(rename = "role.updated")]
+    RoleUpdated { role: AdapterRole },
+    #[serde(rename = "role.removed")]
+    RoleRemoved { role_id: Uuid7, project_id: Uuid7 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,7 +14,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 2;
+pub(super) const SCHEMA_VERSION: u64 = 4;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -157,7 +157,7 @@ fn open(
 
     let backups = state_dir.join(BACKUPS);
     paths.ensure_private_dir(&backups)?;
-    let mut made_this_run = None;
+    let mut made_this_run = Vec::new();
     let connection = match version {
         None => initialize(path)?,
         Some(version) => {
@@ -176,11 +176,13 @@ fn open(
                         status,
                         unconfirmed,
                     ) {
-                        Ok(backup) => made_this_run = Some(backup),
+                        Ok(backup) => made_this_run.push(backup),
                         Err(error) => {
-                            let current_backup = status.last_backup.as_deref().map(Path::new);
+                            if let Some(current) = &status.last_backup {
+                                made_this_run.push(PathBuf::from(current));
+                            }
                             // Keep the migration error if pruning also fails.
-                            let _ = prune_backups(&backups, current_backup, unconfirmed);
+                            let _ = prune_backups(&backups, &made_this_run, unconfirmed);
                             return Err(error);
                         }
                     }
@@ -192,7 +194,7 @@ fn open(
     };
     status.state = StoreState::Unavailable;
     let last_backup = latest_backup(&connection, &backups)?;
-    prune_backups(&backups, made_this_run.as_deref(), unconfirmed)?;
+    prune_backups(&backups, &made_this_run, unconfirmed)?;
     if let Some(last_backup) = last_backup {
         status.last_backup_missing = !file_exists(&last_backup)?;
         status.last_backup = Some(last_backup.to_string_lossy().into_owned());
@@ -248,6 +250,8 @@ fn initialize(path: &Path) -> Result<Connection, StoreError> {
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.execute_batch(SCHEMA_V1)?;
     install_v2(&transaction)?;
+    install_v3(&transaction)?;
+    install_v4(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -299,10 +303,30 @@ fn migrate(
 
     status.last_backup = Some(final_path.to_string_lossy().into_owned());
     enable_wal(connection)?;
+    let rebuild = version == 3;
+    if rebuild {
+        connection.pragma_update(None, "foreign_keys", false)?;
+    }
+    let result = migrate_transaction(connection, version, &final_path, now.timestamp_millis());
+    if rebuild {
+        connection.pragma_update(None, "foreign_keys", true)?;
+    }
+    result?;
+    Ok(final_path)
+}
+
+fn migrate_transaction(
+    connection: &mut Connection,
+    version: u64,
+    backup: &Path,
+    at: i64,
+) -> Result<(), StoreError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match version {
         0 => install_v1(&transaction)?,
         1 => install_v2(&transaction)?,
+        2 => install_v3(&transaction)?,
+        3 => install_v4(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -312,11 +336,11 @@ fn migrate(
     transaction.execute(
         "INSERT INTO backups (path, from_version, to_version, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![
-            filename(&final_path)?,
+            filename(backup)?,
             i64::try_from(version)
                 .map_err(|_| StoreError::InvalidData("invalid stored schema version"))?,
             (version + 1) as i64,
-            now.timestamp_millis()
+            at
         ],
     )?;
     let mut check = transaction.prepare("PRAGMA foreign_key_check")?;
@@ -328,7 +352,7 @@ fn migrate(
     drop(check);
     transaction.pragma_update(None, "user_version", (version + 1) as i64)?;
     transaction.commit()?;
-    Ok(final_path)
+    Ok(())
 }
 
 fn install_v1(connection: &Connection) -> Result<(), StoreError> {
@@ -362,6 +386,25 @@ fn install_v2(connection: &Connection) -> Result<(), StoreError> {
         "INSERT INTO installation (singleton, id) VALUES (1, ?1)",
         [Uuid::now_v7().to_string()],
     )?;
+    Ok(())
+}
+
+fn install_v3(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v3.sql"))?;
+    Ok(())
+}
+
+fn install_v4(connection: &Connection) -> Result<(), StoreError> {
+    let populated: bool =
+        connection.query_row("SELECT EXISTS (SELECT 1 FROM role_accounts)", [], |row| {
+            row.get(0)
+        })?;
+    if populated {
+        return Err(StoreError::InvalidData(
+            "schema v3 role_accounts must be empty",
+        ));
+    }
+    connection.execute_batch(include_str!("schema-v4.sql"))?;
     Ok(())
 }
 
@@ -430,7 +473,7 @@ fn check_backup(path: &Path, version: u64) -> Result<bool, StoreError> {
 fn latest_backup(connection: &Connection, backups: &Path) -> Result<Option<PathBuf>, StoreError> {
     let name: Option<String> = connection
         .query_row(
-            "SELECT path FROM backups ORDER BY created_at DESC, path DESC LIMIT 1",
+            "SELECT path FROM backups ORDER BY created_at DESC, from_version DESC, path DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -447,7 +490,7 @@ fn latest_backup(connection: &Connection, backups: &Path) -> Result<Option<PathB
 
 fn prune_backups(
     directory: &Path,
-    made_this_run: Option<&Path>,
+    made_this_run: &[PathBuf],
     unconfirmed: &[PathBuf],
 ) -> Result<(), StoreError> {
     let mut backups = Vec::new();
@@ -474,7 +517,7 @@ fn prune_backups(
     }
     backups.sort_unstable_by(|left, right| right.cmp(left));
     for (_, path) in backups.into_iter().skip(BACKUPS_TO_KEEP) {
-        if Some(path.as_path()) != made_this_run && !unconfirmed.contains(&path) {
+        if !made_this_run.contains(&path) && !unconfirmed.contains(&path) {
             remove_if_exists(&path)?;
         }
     }

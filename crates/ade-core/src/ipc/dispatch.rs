@@ -18,6 +18,7 @@ use crate::{
     supervisor::{Service, snapshot},
     wire::{
         DecodeError, JsonObject,
+        agents::{REPORT_OP, RoleListResult},
         common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
         envelope::{Failure, Success},
         events::CoreData,
@@ -84,7 +85,7 @@ impl Service {
         })
     }
 
-    pub(super) fn decode_call(&self, message: Value) -> Result<Call, Fault> {
+    pub(super) fn decode_call(&self, message: Value, agents: bool) -> Result<Call, Fault> {
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
         let id = fields
@@ -105,7 +106,26 @@ impl Service {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let decoded = self.decoder.requests.decode(message);
+        let decoded = self
+            .decoder
+            .requests
+            .decode_with_agents(message, agents)
+            .and_then(|request| {
+                if let Request::EventsSubscribe(call) = &request
+                    && !agents
+                    && let Some(index) = call
+                        .args
+                        .topics
+                        .iter()
+                        .position(|topic| *topic == Topic::Roles)
+                {
+                    return Err(DecodeError::InvalidArgument {
+                        id,
+                        pointer: format!("/args/topics/{index}"),
+                    });
+                }
+                Ok(request)
+            });
         if matches!(decoded, Err(DecodeError::BadFrame)) {
             return Err(Fault::BadFrame("syntax"));
         }
@@ -382,6 +402,29 @@ impl Service {
                 Request::RemotePair(call) => {
                     object(self.lan.pair_remote(self, connection, &call.args)?)
                 }
+                Request::RoleList(call) => {
+                    let store = self.store_handle().ok_or_else(internal)?;
+                    let store = store.lock().expect("store poisoned");
+                    let roles = store
+                        .roles(
+                            call.args.project_id.as_deref(),
+                            call.args.include_removed.unwrap_or(false),
+                        )
+                        .map_err(|_| internal())?;
+                    object(RoleListResult { roles })
+                }
+                Request::AgentStart(_)
+                | Request::AgentRelaunch(_)
+                | Request::AgentStop(_)
+                | Request::AgentUsage(_)
+                | Request::RoleRemove(_) => {
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        "This core does not implement the agent operation yet",
+                        false,
+                        json!({"what": op}),
+                    ));
+                }
                 request => {
                     let store = self.store_handle().ok_or_else(internal)?;
                     let receipt = if let Some(op_id) = op_id {
@@ -417,7 +460,16 @@ impl Service {
             .emit(self, call.id, Some(ErrorCode::TooManyRequests), too_large);
     }
 
-    pub(super) fn notification(&self, connection: ConnectionId, message: Value) {
+    pub(super) fn notification(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        message: Value,
+        agents: bool,
+    ) {
+        if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
+            self.adapter_report(message, agents);
+            return;
+        }
         match self.decoder.requests.decode_notification(message) {
             Some(ack) => self.pty.ack(self, connection, &ack.args),
             None => self.platform.trace.emit(

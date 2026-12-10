@@ -52,6 +52,9 @@
     {"name": "unknown event name via the union", "ref": "events.schema.json#/$defs/subscription_event", "why": "no such event in protocol 1",
      "message": { "t": "evt", "sub": 1, "ev": 44, "name": "agent.started", "data": { "agent": {} } }},
     {"name": "event name outside the syntax at envelope level", "ref": "envelope.schema.json", "why": "names follow the op name syntax",
-     "message": { "t": "evt", "sub": 1, "ev": 44, "name": "Project Updated", "data": {} }}
+     "message": { "t": "evt", "sub": 1, "ev": 44, "name": "Project Updated", "data": {} }},
+    {"name":"role.added invalid: missing project or role","ref":"events.schema.json#/$defs/role_added","message":{"t":"evt","sub":1,"ev":90,"name":"role.added","data":{}},"why":"missing project or role"},
+    {"name":"role.updated invalid: missing project or role","ref":"events.schema.json#/$defs/role_updated","message":{"t":"evt","sub":1,"ev":91,"name":"role.updated","data":{}},"why":"missing project or role"},
+    {"name":"role.removed invalid: missing project or role","ref":"events.schema.json#/$defs/role_removed","message":{"t":"evt","sub":1,"ev":92,"name":"role.removed","data":{"role_id":"01a254bc-f780-7009-8009-5eed00000009"}},"why":"missing project or role"}
   ]
 }

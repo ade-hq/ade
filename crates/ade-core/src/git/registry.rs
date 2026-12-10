@@ -398,6 +398,7 @@ fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), 
             default_branch: row.default_branch.clone(),
             state: row.state,
             origin: Some(row.origin.clone()),
+            agent_mode: None,
             summary: ProjectSummary {
                 worktrees: WorktreeCounts {
                     total: trees.len() as u64,

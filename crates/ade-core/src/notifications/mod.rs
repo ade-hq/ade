@@ -29,7 +29,6 @@ use crate::{
 };
 
 pub(crate) use agent::Agent;
-pub use agent::hook_main;
 
 const TOKEN_ACCOUNT: &str = "notifications:telegram";
 const PAIR_LIFETIME: Duration = Duration::from_secs(300);

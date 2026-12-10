@@ -16,6 +16,7 @@ const families = [
   "terminals",
   "lan",
   "remote",
+  "agents",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -173,6 +174,7 @@ for (const family of [
   "terminals",
   "lan",
   "remote",
+  "agents",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
     if (!name.endsWith("_request")) continue;
@@ -193,6 +195,7 @@ const wire = declaration(
     welcome: named("session", "welcome"),
     bye: named("session", "bye"),
     ack: toType(schemas.terminals.ack_ntf.properties.args, "terminals"),
+    adapterReport: toType(schemas.agents.report_ntf.properties.args, "agents"),
     error: named("common", "Error"),
     errorCode: named("common", "ErrorCode"),
     cursor: named("common", "Cursor"),

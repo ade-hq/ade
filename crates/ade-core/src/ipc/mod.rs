@@ -444,8 +444,16 @@ pub(crate) async fn connection(
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
-    let principal = match hello.and_then(|hello| auth.principal(&service, &hello)) {
-        Ok(principal) => principal,
+    let (principal, agents) = match hello.and_then(|hello| {
+        let agents = matches!(auth, Authentication::Peer)
+            && hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::agents::FEATURE);
+        auth.principal(&service, &hello)
+            .map(|principal| (principal, agents))
+    }) {
+        Ok(negotiated) => negotiated,
         Err(fault) => {
             let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
             return;
@@ -483,7 +491,10 @@ pub(crate) async fn connection(
         t: WelcomeTag::Welcome,
         protocol: 1,
         core: service.status_data().core,
-        features: vec![],
+        features: agents
+            .then(|| crate::wire::agents::FEATURE.to_owned())
+            .into_iter()
+            .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
         grants: grants(&principal),
@@ -579,7 +590,7 @@ pub(crate) async fn connection(
                 // Acknowledgement can wait for the terminal's renderer and pump
                 // a new window. Keep that work off the shared runtime thread.
                 let worker = service.clone();
-                if tokio::task::spawn_blocking(move || worker.notification(id, message))
+                if tokio::task::spawn_blocking(move || worker.notification(id, message, agents))
                     .await
                     .is_err()
                 {
@@ -587,7 +598,7 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message) {
+                let call = match service.decode_call(message, agents) {
                     Ok(call) => call,
                     Err(fault) => {
                         service.hub.close(id, fault);

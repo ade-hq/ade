@@ -63,7 +63,7 @@
         "device.pair"
       ]
     },
-    "Topic": { "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] },
+    "Topic": { "oneOf": [{ "enum": ["core", "projects", "worktrees", "terminals", "operations", "machine"] }, { "$ref": "#/$defs/AdapterTopic" }] },
     "ErrorCodeSyntax": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
     "ErrorCode": {
       "description": "The closed v1 vocabulary (section 2.9). approval_required, approval_invalid and session_expired are reserved for S7 and S12; capability_revoked and pairing_code_invalid come with the LAN access of section 4.7.",

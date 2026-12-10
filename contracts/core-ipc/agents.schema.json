@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/agents.schema.json",
+  "title": "Agents operations (optional agents feature)",
+  "$defs": {
+    "start_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "agent.start"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_start_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "start_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_start_result"
+        }
+      }
+    },
+    "relaunch_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "agent.relaunch"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_relaunch_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "relaunch_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_relaunch_result"
+        }
+      }
+    },
+    "stop_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "agent.stop"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_stop_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "stop_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_stop_result"
+        }
+      }
+    },
+    "usage_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "agent.usage"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_usage_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "usage_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_usage_result"
+        }
+      }
+    },
+    "role_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "role.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_role_list_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "role_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_role_list_result"
+        }
+      }
+    },
+    "role_remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "role.remove"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_role_remove_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "role_remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/adapter_role_remove_result"
+        }
+      }
+    },
+    "report_ntf": {
+      "$ref": "envelope.schema.json#/$defs/ntf_base",
+      "properties": {
+        "op": {
+          "const": "adapter.report"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/adapter_report_args"
+        }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

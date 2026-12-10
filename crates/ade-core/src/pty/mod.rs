@@ -19,12 +19,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
 use crate::{
+    agents::ReportOutcome,
     events::ConnectionId,
     ipc::{Fault, error, internal, not_found},
     lan::{Fence, Pass},
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
+        agents::ReportArgs,
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
         events::SubscriptionData,
@@ -86,6 +88,60 @@ impl Session {
 }
 
 impl Manager {
+    pub(crate) fn adapter_report(
+        &self,
+        service: &Arc<Service>,
+        report: &ReportArgs,
+    ) -> ReportOutcome {
+        let id = &report.terminal_id;
+        let Some(store) = service.store_handle() else {
+            return ReportOutcome::StoreUnavailable;
+        };
+        let session = self.get(id);
+        let _lifecycle = session
+            .as_ref()
+            .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
+        let running = session.as_ref().and_then(|session| session.running());
+        let agent = running.as_ref().and_then(|running| running.agent.as_ref());
+        {
+            let store = store.lock().expect("store poisoned");
+            let terminal = match store.terminal(id) {
+                Ok(Some(terminal)) => terminal,
+                Ok(None) => return ReportOutcome::UnknownTerminal,
+                Err(_) => return ReportOutcome::StoreUnavailable,
+            };
+            if terminal.generation != report.generation {
+                return ReportOutcome::ForeignGeneration;
+            }
+            if terminal.state != State::Running
+                || running
+                    .as_ref()
+                    .is_none_or(|running| running.generation != report.generation)
+            {
+                return ReportOutcome::Ended;
+            }
+            let client = match store.role_generation_client(id, report.generation) {
+                Ok(Some(client)) => client,
+                Ok(None) => agent.and_then(crate::notifications::Agent::installed_client),
+                Err(_) => return ReportOutcome::StoreUnavailable,
+            };
+            match client {
+                None => return ReportOutcome::HookNotInstalled,
+                Some(client) if client != report.source.client() => {
+                    return ReportOutcome::WrongClient;
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(agent) = agent
+            && agent.installed_client() == Some(report.source.client())
+            && let Some(session) = &session
+        {
+            agent.report(service, report, session.ring.head());
+        }
+        ReportOutcome::Accepted
+    }
+
     pub(crate) fn new(ring_bytes: usize, snapshot_lines: usize, grace: Duration) -> Self {
         Self {
             ring_bytes,

@@ -151,7 +151,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
     let (_guard, store) = fixture.open().unwrap();
     let status = store.status().unwrap();
     assert_eq!(status.state, StoreState::Ok);
-    assert_eq!(status.schema_version, Some(2));
+    assert_eq!(status.schema_version, Some(4));
     assert_eq!(Path::new(&status.path), fixture.db());
     assert_eq!(status.last_backup, None);
     assert!(!status.last_backup_missing);
@@ -176,7 +176,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(strict, TABLES.len() as i64 + 1);
+    assert_eq!(strict, TABLES.len() as i64 + 1 + 9 + 4);
     assert_eq!(store.installation_id().get_version_num(), 7);
     assert_eq!(counts(&fixture.db()), [0; 6]);
 }
@@ -203,7 +203,7 @@ fn interrupted_first_transaction_is_reinitialized() {
     assert!(fixture.state().join(FILES[1]).metadata().unwrap().len() > 32);
     {
         let (_guard, store) = fixture.open().unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(2));
+        assert_eq!(store.status().unwrap().schema_version, Some(4));
         assert_eq!(counts(&fixture.db()), [0; 6]);
         let has_interrupted: bool = read(&fixture.db())
             .query_row(
@@ -228,7 +228,7 @@ fn foreign_newer_and_orphaned_files_are_preserved() {
         connection
             .pragma_update(None, "application_id", id)
             .unwrap();
-        connection.execute_batch("PRAGMA user_version = 4; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
+        connection.execute_batch("PRAGMA user_version = 5; CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('kept');").unwrap();
         drop(connection);
         let before = fs::read(fixture.db()).unwrap();
         open_failure(&fixture, expected);
@@ -251,16 +251,21 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     let original = counts(&fixture.db());
     let (guard, store) = fixture.open().unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(2));
+    assert_eq!(status.schema_version, Some(4));
     assert!(!status.last_backup_missing);
     let backup = PathBuf::from(status.last_backup.unwrap());
     assert_eq!(backup.parent(), Some(fixture.backups().as_path()));
-    assert_eq!(version(&backup), 1);
-    assert_eq!(counts(&backup), original);
-    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 1]);
+    assert_eq!(version(&backup), 3);
+    let first_backup = fixture
+        .backup_files()
+        .into_iter()
+        .find(|path| version(path) == 1)
+        .unwrap();
+    assert_eq!(counts(&first_backup), original);
+    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 3]);
     let backup_row: (String, i64, i64) = read(&fixture.db())
         .query_row(
-            "SELECT path, from_version, to_version FROM backups",
+            "SELECT path, from_version, to_version FROM backups WHERE from_version = 3",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -269,8 +274,8 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
         backup_row,
         (
             backup.file_name().unwrap().to_str().unwrap().to_owned(),
-            1,
-            2
+            3,
+            4
         )
     );
     let migrated = store.project("p").unwrap().unwrap();
@@ -300,7 +305,7 @@ fn migration_installs_missing_tables_without_replacing_existing_rows() {
         .unwrap();
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
-    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 2]);
+    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 4]);
     let backup = fixture
         .backup_files()
         .into_iter()
@@ -363,7 +368,7 @@ fn failed_publication_never_changes_the_old_database() {
             .set_faults(|settings| settings.paths = PathsFaults::default());
         let (_guard, store) = fixture.open().unwrap();
         let status = store.status().unwrap();
-        assert_eq!(status.schema_version, Some(2));
+        assert_eq!(status.schema_version, Some(4));
         assert!(!files.contains(&PathBuf::from(status.last_backup.unwrap())));
     }
 }
@@ -396,7 +401,7 @@ fn recovered_unconfirmed_backup_is_reported_and_does_not_stand_in_for_new_backup
     let actual = PathBuf::from(store.status().unwrap().last_backup.unwrap());
     assert_ne!(actual, old);
     assert_eq!(version(&old), 1);
-    assert_eq!(version(&actual), 1);
+    assert_eq!(version(&actual), 3);
 }
 
 #[test]
@@ -460,7 +465,7 @@ fn migration_foreign_key_failure_keeps_the_backup_and_old_schema() {
 }
 
 #[test]
-fn retention_keeps_the_five_newest_and_the_backup_made_this_run() {
+fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     let fixture = Fixture::new();
     fixture.seed_older_store();
     fs::create_dir(fixture.backups()).unwrap();
@@ -477,8 +482,20 @@ fn retention_keeps_the_five_newest_and_the_backup_made_this_run() {
     let unrelated = fixture.backups().join("other.sqlite3");
     fs::write(&unrelated, b"keep").unwrap();
     let mut expected = snapshots[1..].to_vec();
-    let (_guard, store) = fixture.open().unwrap();
-    expected.push(PathBuf::from(store.status().unwrap().last_backup.unwrap()));
+    let (_guard, _store) = fixture.open().unwrap();
+    for version_before in 1..=3 {
+        let prefix = format!("ade-v{version_before}-");
+        let backup = fixture
+            .backup_files()
+            .into_iter()
+            .find(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                name.starts_with(&prefix) && !name.contains("9999")
+            })
+            .unwrap();
+        assert_eq!(version(&backup), version_before);
+        expected.push(backup);
+    }
     expected.push(unrelated);
     expected.sort();
     let mut actual = fixture.backup_files();
@@ -492,8 +509,12 @@ fn restore_archives_the_committed_wal_and_migrates_the_restored_snapshot() {
     fixture.seed_older_store();
     let original_counts = counts(&fixture.db());
     let backup = {
-        let (_guard, store) = fixture.open().unwrap();
-        PathBuf::from(store.status().unwrap().last_backup.unwrap())
+        let (_guard, _store) = fixture.open().unwrap();
+        fixture
+            .backup_files()
+            .into_iter()
+            .find(|path| version(path) == 1)
+            .unwrap()
     };
     let image = fixture.root.path().join("old-core");
     fs::create_dir(&image).unwrap();
@@ -516,9 +537,9 @@ fn restore_archives_the_committed_wal_and_migrates_the_restored_snapshot() {
     assert_eq!(counts(&fixture.db()), original_counts);
 
     let (_guard, store) = fixture.open().unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(2));
+    assert_eq!(store.status().unwrap().schema_version, Some(4));
     let mut migrated_counts = original_counts;
-    migrated_counts[5] += 1;
+    migrated_counts[5] += 3;
     assert_eq!(counts(&fixture.db()), migrated_counts);
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
     let archived_name: String = read(&archive.join(FILES[0]))
@@ -534,8 +555,12 @@ fn interrupted_restore_fences_startup_and_can_resume() {
     let fixture = Fixture::new();
     fixture.seed_older_store();
     let backup = {
-        let (_guard, store) = fixture.open().unwrap();
-        PathBuf::from(store.status().unwrap().last_backup.unwrap())
+        let (_guard, _store) = fixture.open().unwrap();
+        fixture
+            .backup_files()
+            .into_iter()
+            .find(|path| version(path) == 1)
+            .unwrap()
     };
     let old = fs::read(fixture.db()).unwrap();
     fixture.faults.set_faults(|settings| {
@@ -583,6 +608,6 @@ fn interrupted_restore_fences_startup_and_can_resume() {
     assert_eq!(version(&fixture.db()), 1);
     assert_eq!(
         fixture.open().unwrap().1.status().unwrap().schema_version,
-        Some(2)
+        Some(4)
     );
 }

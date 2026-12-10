@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::{
     JsonObject,
+    agents::ReportNotification,
     common::{Error, ErrorCode, Seq},
     envelope::Failure,
     requests::{REQUEST_SCHEMAS, Request},
@@ -15,6 +16,7 @@ use super::{
 
 const SCHEMA_ROOT: &str = "https://ade.invalid/core-ipc/v1/";
 const SCHEMAS: &[&str] = &[
+    include_str!("../../../../contracts/core-ipc/agents.schema.json"),
     include_str!("../../../../contracts/core-ipc/common.schema.json"),
     include_str!("../../../../contracts/core-ipc/envelope.schema.json"),
     include_str!("../../../../contracts/core-ipc/events.schema.json"),
@@ -78,8 +80,9 @@ impl DecodeError {
 pub struct RequestDecoder {
     schemas: Schemas,
     base: SchemaIndex,
-    requests: HashMap<&'static str, SchemaIndex>,
+    requests: HashMap<&'static str, (SchemaIndex, bool)>,
     notification: SchemaIndex,
+    report: SchemaIndex,
 }
 
 #[derive(Deserialize)]
@@ -130,25 +133,33 @@ impl RequestDecoder {
 
         let requests = REQUEST_SCHEMAS
             .iter()
-            .map(|&(op, reference)| compile(reference).map(|index| (op, index)))
+            .map(|&(op, reference)| {
+                compile(reference).map(|index| (op, (index, reference.starts_with("agents."))))
+            })
             .collect::<Result<_, _>>()?;
         let base = compile("envelope.schema.json#/$defs/request_base")?;
         let notification = compile("terminals.schema.json#/$defs/ack_ntf")?;
+        let report = compile("agents.schema.json#/$defs/report_ntf")?;
         Ok(Self {
             schemas,
             base,
             requests,
             notification,
+            report,
         })
     }
 
     pub fn decode(&self, message: Value) -> Result<Request, DecodeError> {
+        self.decode_with_agents(message, false)
+    }
+
+    pub fn decode_with_agents(&self, message: Value, agents: bool) -> Result<Request, DecodeError> {
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
         }
         let RequestHeader { id, op } =
             RequestHeader::deserialize(&message).map_err(|_| DecodeError::BadFrame)?;
-        let Some(&schema) = self.requests.get(op) else {
+        let Some(&(schema, _)) = self.requests.get(op).filter(|(_, gated)| agents || !gated) else {
             return Err(DecodeError::UnknownOp {
                 id,
                 op: op.to_owned(),
@@ -178,6 +189,11 @@ impl RequestDecoder {
         if self.schemas.validate(&message, self.notification).is_err() {
             return None;
         }
+        serde_json::from_value(message).ok()
+    }
+
+    pub fn decode_report(&self, message: Value) -> Option<ReportNotification> {
+        self.schemas.validate(&message, self.report).ok()?;
         serde_json::from_value(message).ok()
     }
 }

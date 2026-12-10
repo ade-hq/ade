@@ -146,6 +146,8 @@ Hooks and notification programs of the agent CLIs run a command and pass it JSON
    - Until the generation's first `SessionStart`, the binding is `pending` with the expected id, the one ADE passed with `--session-id` or `--resume`. That first `SessionStart` is checked against the expectation (the `Confirmation` of 5.3): the expected id with the launch's source makes the binding `verified`; another id or another source makes it `unverified`. Reports that come before it count for the display and the limit readings only.
    - After it, a report whose session id is not the verified binding is accepted only as a verified transition of 5.2; otherwise it marks the binding `unverified` and changes nothing else.
 
+   A live plain terminal with an ADE-installed hook also accepts reports for its current generation and client, solely for its notification episode (ADE-44, ADE-52 lead decision 2).
+
    Dropped reports are counted in the terminal's diagnostics. A truncated hook report clears confirmed idle (6.1) and changes nothing else; a truncated status line report changes nothing.
 
 Why the provenance holds for Claude Code: ADE's hooks and status line are only in the per-launch `--settings` file, which only the launched process reads. A `claude -p` that the agent runs from its shell inherits `ADE_TERMINAL_ID` but reads the owner's settings, not ADE's file, so it sends no ADE reports (my inference from cc-settings "Settings precedence", where `--settings` is the command line level of one session). The session check of 5.2 covers what that inference misses. Nothing more is checked: any process of the owner can reach the endpoint anyway (core-ipc 3.1), so a secret token would stop no event that happens in ordinary use.
