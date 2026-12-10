@@ -55,12 +55,16 @@ impl Generation {
         if !reported.is_absolute() {
             return Err(invalid_transcript_path());
         }
-        let projects = self.home.canonicalize()?.join("projects");
+        let configured = self.home.join("projects");
+        let projects = match configured.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => configured.clone(),
+            Err(error) => return Err(error),
+        };
         let name = format!("{id}.jsonl");
         let path = match reported.canonicalize() {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let configured = self.home.join("projects");
                 if session_relative(reported, &projects, &name).is_some()
                     || session_relative(reported, &configured, &name).is_some()
                 {
@@ -77,7 +81,7 @@ impl Generation {
         }
         // Keep the key identical to the one used by the pre-spawn resume boundary.
         Ok(Some(Transcript {
-            path: self.home.join("projects").join(relative),
+            path: configured.join(relative),
             session_id: id.clone(),
         }))
     }

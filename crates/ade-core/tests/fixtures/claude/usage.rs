@@ -71,6 +71,16 @@ impl Fixture {
         )
     }
 
+    #[cfg(unix)]
+    fn with_symlinked_projects() -> Self {
+        let fixture = Self::new();
+        let projects = fixture.transcripts.parent().unwrap();
+        let shared_projects = fixture.root.join("shared-projects");
+        fs::rename(projects, &shared_projects).unwrap();
+        std::os::unix::fs::symlink(shared_projects, projects).unwrap();
+        fixture
+    }
+
     fn launch(
         &self,
         store: &mut Store,
@@ -148,18 +158,7 @@ impl Fixture {
     fn verify_path(&self, state: &mut Generation, resume: bool, transcript: &Path) {
         let id = state.binding.session.id.as_deref().unwrap();
         let payload = json!({"session_id":id,"transcript_path":transcript,"source":if resume {"resume"} else {"startup"}});
-        assert!(state.report(
-            &ReportArgs {
-                terminal_id: TERMINAL.into(),
-                generation: state.generation,
-                source: AdapterReportSource::ClaudeHook,
-                event: Some("SessionStart".into()),
-                payload: payload.as_object().unwrap().clone(),
-                truncated: false,
-                payload_bytes: payload.to_string().len() as u64,
-            },
-            12
-        ));
+        report(state, "SessionStart", payload, 12);
     }
 
     fn end(&self, mut state: Generation) {
@@ -172,6 +171,102 @@ impl Fixture {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))).unwrap()
             .collect::<rusqlite::Result<_>>().unwrap()
     }
+}
+
+fn report(state: &mut Generation, event: &str, payload: Value, at: i64) {
+    assert!(state.report(
+        &ReportArgs {
+            terminal_id: TERMINAL.into(),
+            generation: state.generation,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some(event.into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: payload.as_object().unwrap().clone(),
+            truncated: false,
+        },
+        at,
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_projects_count_startup_and_subagent_usage_across_resume() {
+    let fixture = Fixture::with_symlinked_projects();
+    let (mut store, _guard) = fixture.store();
+    let mut first = fixture.launch(&mut store, 1, None);
+    let transcript = fixture.verify(&mut first, false);
+    let subagents = transcript.with_extension("").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let subagent = subagents.join("agent-fixture.jsonl");
+    append(&transcript, row("before-resume", 11));
+    append(&subagent, row("subagent-before-resume", 7));
+    store.sync_claude_usage(TERMINAL, &mut first, true).unwrap();
+    assert_eq!(
+        fixture.totals(),
+        [(1, 18, 8, 6, 10)],
+        "startup did not read the linked main and subagent paths"
+    );
+    assert!(first.binding.session.resumable);
+    assert!(!first.binding.notes.contains(&AdapterNote::UsageUnreadable));
+    let session = first.binding.session.clone();
+    fixture.end(first);
+
+    let mut resumed = fixture.launch(&mut store, 2, Some(&session));
+    fixture.verify_path(&mut resumed, true, &transcript.canonicalize().unwrap());
+    for path in [&transcript, &subagent] {
+        let boundary = fixture.db.query_row(
+            "SELECT boundary FROM adapter_cursors WHERE terminal_id=?1 AND generation=2 AND path=?2",
+            params![TERMINAL, path.to_str().unwrap()],
+            |row| row.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(
+            u64::try_from(boundary).unwrap(),
+            fs::metadata(path).unwrap().len()
+        );
+    }
+    append(&transcript, row("after-resume", 19));
+    append(&subagent, row("subagent-after-resume", 13));
+    store
+        .sync_claude_usage(TERMINAL, &mut resumed, true)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 18, 8, 6, 10), (2, 32, 8, 6, 10)]);
+    assert!(resumed.binding.session.resumable);
+    assert!(
+        !resumed
+            .binding
+            .notes
+            .contains(&AdapterNote::UsageUnreadable)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_reads_the_new_transcript_under_the_linked_projects_directory() {
+    let fixture = Fixture::with_symlinked_projects();
+    let (mut store, _guard) = fixture.store();
+    let mut state = fixture.launch(&mut store, 1, None);
+    fixture.verify(&mut state, false);
+    let end = json!({"session_id":state.binding.session.id,"reason":"clear"});
+    report(&mut state, "SessionEnd", end, 12);
+    let id = uuid::Uuid::now_v7().to_string();
+    let transcript = fixture.transcripts.join(format!("{id}.jsonl"));
+    let subagents = transcript.with_extension("").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    append(&transcript, row("after-clear", 11));
+    append(
+        &subagents.join("agent-after-clear.jsonl"),
+        row("subagent-after-clear", 7),
+    );
+    let start = json!({"session_id":id,"source":"clear","transcript_path":transcript});
+    report(&mut state, "SessionStart", start, 13);
+    store.sync_claude_usage(TERMINAL, &mut state, true).unwrap();
+    assert_eq!(
+        fixture.totals(),
+        [(1, 18, 8, 6, 10)],
+        "clear did not read the linked main and subagent paths"
+    );
+    assert!(state.binding.session.resumable);
+    assert!(!state.binding.notes.contains(&AdapterNote::UsageUnreadable));
 }
 
 pub(super) fn row(id: &str, input: u32) -> Value {
