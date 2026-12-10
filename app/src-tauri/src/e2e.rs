@@ -12,8 +12,8 @@
 //! request is recorded and refused, so the run goes on and ends with `e2e_finish`.
 
 use std::fs::File;
-use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Seek};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -100,11 +100,15 @@ pub fn e2e_finish(app: tauri::AppHandle, failures: u32) {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PaintRegion {
     left: usize,
     top: usize,
     right: usize,
     bottom: usize,
+    background: [u8; 3],
+    cell_width: usize,
+    marker_width: usize,
 }
 
 fn checked_name(name: &str) -> Result<(), String> {
@@ -175,7 +179,8 @@ pub async fn e2e_shot(name: String, paint_region: Option<PaintRegion>) -> Result
             return Err(format!("the screenshot program failed ({status})"));
         }
         if let Some(region) = paint_region {
-            check_terminal_paint(&path, region)?;
+            let file = File::open(&path).map_err(|error| error.to_string())?;
+            check_terminal_paint(BufReader::new(file), region)?;
         }
         Ok(true)
     })
@@ -183,9 +188,8 @@ pub async fn e2e_shot(name: String, paint_region: Option<PaintRegion>) -> Result
     .map_err(|error| error.to_string())?
 }
 
-fn check_terminal_paint(path: &Path, region: PaintRegion) -> Result<(), String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut decoder = png::Decoder::new(BufReader::new(file));
+fn check_terminal_paint(image: impl BufRead + Seek, region: PaintRegion) -> Result<(), String> {
+    let mut decoder = png::Decoder::new(image);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
     let channels = match reader.output_color_type().0 {
@@ -200,27 +204,52 @@ fn check_terminal_paint(path: &Path, region: PaintRegion) -> Result<(), String> 
     {
         return Err("terminal paint region is outside the screenshot".into());
     }
+    let height = region.bottom - region.top;
+    let width = region.right - region.left;
+    if region.cell_width == 0
+        || region.marker_width < region.cell_width
+        || region.marker_width >= width
+    {
+        return Err("fixture marker does not fit inside the terminal paint region".into());
+    }
+
     let mut pixels = 0;
-    let mut corner = [0_u8; 3];
+    let mut first_row = height;
+    let mut last_row = 0;
+    let mut first_column = width;
+    let mut last_column = 0;
+    let differs_from_background = |pixel: &[u8], threshold| {
+        region
+            .background
+            .iter()
+            .zip(pixel)
+            .any(|(&background, &value)| background.abs_diff(value) > threshold)
+    };
     for y in 0..region.bottom {
         let row = reader
             .next_row()
             .map_err(|error| error.to_string())?
             .ok_or("the screenshot ended inside the terminal paint region")?;
-        if y >= region.top {
-            let sample = &row.data()[region.left * channels..region.right * channels];
-            if y == region.top {
-                corner.copy_from_slice(&sample[..3]);
+        if y < region.top {
+            continue;
+        }
+        let sample = &row.data()[region.left * channels..region.right * channels];
+        let (marker, blank) = sample.split_at(region.marker_width * channels);
+        // The fixture's first row contains only the marker, with blank terminal cells after it.
+        if blank
+            .chunks_exact(channels)
+            .any(|pixel| differs_from_background(pixel, 4))
+        {
+            return Err("terminal paint region has unexpected pixels after the marker".into());
+        }
+        for (x, pixel) in marker.chunks_exact(channels).enumerate() {
+            if differs_from_background(pixel, 40) {
+                pixels += 1;
+                first_row = first_row.min(y - region.top);
+                last_row = y - region.top;
+                first_column = first_column.min(x);
+                last_column = last_column.max(x);
             }
-            pixels += sample
-                .chunks_exact(channels)
-                .filter(|pixel| {
-                    corner
-                        .iter()
-                        .zip(pixel.iter())
-                        .any(|(&start, &value)| start.abs_diff(value) > 40)
-                })
-                .count();
         }
     }
     if pixels < 10 {
@@ -228,6 +257,80 @@ fn check_terminal_paint(path: &Path, region: PaintRegion) -> Result<(), String> 
             "fixture text did not paint ({pixels} contrasting pixels)"
         ));
     }
+    // The glyphs span the first and last marker cells and the middle of the row,
+    // with vertical padding at both edges. A clipped glyph band can still exceed 10 pixels.
+    if first_column >= region.cell_width
+        || last_column < region.marker_width - region.cell_width
+        || first_row == 0
+        || first_row > height / 3
+        || last_row < height * 2 / 3
+        || last_row == height - 1
+    {
+        return Err(format!(
+            "fixture marker is misaligned ({pixels} contrasting pixels, rows {first_row}..={last_row}, columns {first_column}..={last_column})"
+        ));
+    }
     println!("ADE_E2E terminal paint: {pixels} contrasting pixels");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::{PaintRegion, check_terminal_paint};
+
+    fn check_crop(image: &[u8], width: usize) -> Result<(), String> {
+        check_terminal_paint(
+            Cursor::new(image),
+            PaintRegion {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: 17,
+                background: [17, 21, 33],
+                cell_width: 7,
+                marker_width: 140,
+            },
+        )
+    }
+
+    #[test]
+    fn accepts_marker_rows_from_ade_50_proof() {
+        // Artifact 16345831585: the 20 launch crops are pixel-identical, as are the
+        // 20 switch crops. Keep one lossless representative of each logged rectangle.
+        check_crop(
+            include_bytes!("fixtures/terminal-paint/proof-1440.png"),
+            769,
+        )
+        .unwrap();
+        check_crop(include_bytes!("fixtures/terminal-paint/proof-390.png"), 280).unwrap();
+    }
+
+    #[test]
+    fn rejects_both_archived_rows_outside_the_terminal() {
+        // The launch rectangle (594,407)..(1363,424) reproduces the old counts of
+        // 12042 and 95 respectively in the archived 1440 px captures.
+        for crop in [
+            &include_bytes!("fixtures/terminal-paint/run-48419336572.png")[..],
+            &include_bytes!("fixtures/terminal-paint/run-48422794057.png")[..],
+        ] {
+            assert_eq!(
+                check_crop(crop, 769).unwrap_err(),
+                "terminal paint region has unexpected pixels after the marker"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_clipped_marker_on_the_terminal_background() {
+        // The second archive also contains the marker lower in the image. Starting
+        // at y=753 catches just the first two glyph scanlines over a valid background.
+        let error = check_crop(
+            include_bytes!("fixtures/terminal-paint/clipped-marker.png"),
+            769,
+        )
+        .unwrap_err();
+        assert!(error.starts_with("fixture marker is misaligned"), "{error}");
+    }
 }

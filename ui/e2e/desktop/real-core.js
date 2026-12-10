@@ -369,7 +369,13 @@
     await log(
       `${name}: renderer=${renderer} grid=${terminal.dataset.cols}x${terminal.dataset.rows} screen=${bounds.width}x${bounds.height} rows=${rows?.offsetWidth ?? 0}x${rows?.offsetHeight ?? 0} canvases=${canvases.join(",")}`,
     );
-    return { renderer, screen, rows, gridRows: Number(terminal.dataset.rows) };
+    return {
+      renderer,
+      screen,
+      rows,
+      gridRows: Number(terminal.dataset.rows),
+      gridCols: Number(terminal.dataset.cols),
+    };
   }
 
   async function terminalRowInView(screen, gridRows) {
@@ -406,7 +412,8 @@
 
   async function agentShot(name, marker) {
     await document.fonts.ready;
-    const { renderer, screen, rows, gridRows } = await terminalLayout(name);
+    const { renderer, screen, rows, gridRows, gridCols } =
+      await terminalLayout(name);
     if (renderer === "dom") {
       await until(
         `visible terminal rows containing ${marker}`,
@@ -416,7 +423,24 @@
       return;
     }
     // The fixture starts with its marker on row one. Sample that row to exclude the cursor.
-    const paintRegion = await terminalRowInView(screen, gridRows);
+    const region = await terminalRowInView(screen, gridRows);
+    const cellWidth = screen.getBoundingClientRect().width / gridCols;
+    const backgroundColor = getComputedStyle(screen)
+      .getPropertyValue("--terminal-background")
+      .trim();
+    const channels = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(
+      backgroundColor,
+    );
+    if (!channels)
+      throw new Error("expected the terminal background in #RRGGBB");
+    const paintRegion = {
+      ...region,
+      background: channels
+        .slice(1)
+        .map((channel) => Number.parseInt(channel, 16)),
+      cellWidth: Math.ceil(cellWidth),
+      markerWidth: Math.ceil(cellWidth * marker.length),
+    };
     if (!(await call("e2e_shot", { name, paintRegion }))) {
       throw new Error("a WebGL terminal needs a display capture");
     }
