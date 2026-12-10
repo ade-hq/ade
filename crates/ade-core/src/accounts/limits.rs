@@ -103,7 +103,11 @@ impl Service {
                     if store.has_live_claude_account(id).map_err(store_error)? {
                         return Ok(self.limit_result(id, row.account.limits, at));
                     }
-                    if !claude_usage::eligible(&row) {
+                    if store
+                        .claude_usage_probe_blocked(id, claude_usage::VERSION)
+                        .map_err(store_error)?
+                        || !claude_usage::eligible(&row)
+                    {
                         if store
                             .save_account_limits(&mut row, None, at)
                             .map_err(store_error)?
@@ -129,19 +133,34 @@ impl Service {
         };
 
         let timeout = self.accounts.vendor_timeout;
-        let windows = if source == LimitSource::ClaudeUsageCommand {
-            claude_usage::read_limits(&self.platform, &row, timeout)
+        let (windows, model_call) = if source == LimitSource::ClaudeUsageCommand {
+            match claude_usage::read_limits(&self.platform, &row, timeout) {
+                Some(claude_usage::Outcome::Reading(windows)) => (Some(windows), false),
+                Some(claude_usage::Outcome::ModelCall) => (None, true),
+                None => (None, false),
+            }
         } else {
-            Some(
-                codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
-                    windows.len() <= 32
-                        && windows.iter().all(|window| {
-                            window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                        })
-                }),
+            (
+                Some(
+                    codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
+                        windows.len() <= 32
+                            && windows.iter().all(|window| {
+                                window.name.chars().count() <= 64
+                                    && window.window_minutes != Some(0)
+                            })
+                    }),
+                ),
+                false,
             )
         };
         let mut store = handle.lock().expect("store poisoned");
+        // An intervening statusline update can supersede a reading without
+        // invalidating the evidence that this account's probe reached the model.
+        if model_call {
+            store
+                .block_claude_usage_probe(id, claude_usage::VERSION)
+                .map_err(store_error)?;
+        }
         let mut current = get(&store, id)?;
         let at = now();
         let same_home = current.file_id == row.file_id && current.canonical == row.canonical;

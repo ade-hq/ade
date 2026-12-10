@@ -1810,6 +1810,88 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
+    let mut fx = Fixture::start("", true);
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        "reading_min_interval_ms = 1\n",
+    )
+    .unwrap();
+    fx.restart();
+    let first_home = fx.dir("claude-usage-model-call");
+    let second_home = fx.dir("claude-usage-other-account");
+    let first_probes = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&first_probes);
+    let first_config = first_home.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            let env = ctx.environment();
+            let config = Path::new(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                ctx.write_out(
+                    json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": "pro"})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            } else {
+                assert_eq!(args.last().unwrap(), "/usage");
+                if config == first_config {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    ctx.write_out(b"{\"type\":\"assistant\",\"message\":{\"model\":\"fixture-model\"}}\n")
+                        .unwrap();
+                    ctx.exit(1);
+                } else {
+                    ctx.write_out(include_bytes!("../fixtures/claude/idle-usage.jsonl"))
+                        .unwrap();
+                }
+            }
+        }),
+    );
+    let first = fx.register("claude_code", &first_home);
+    let second = fx.register("claude_code", &second_home);
+    let first_args = json!({"account_id": first["id"]});
+    let unknown = json!({"account_id": first["id"], "reading": null});
+    let initial = ok(fx.read("account.read_limits", first_args.clone()));
+    let attempted_at = Instant::now();
+    assert_eq!(initial, unknown);
+    assert_eq!(first_probes.load(Ordering::SeqCst), 1);
+
+    fx.restart();
+    std::thread::sleep(Duration::from_millis(1).saturating_sub(attempted_at.elapsed()));
+    assert_eq!(
+        ok(fx.read("account.read_limits", first_args.clone())),
+        unknown
+    );
+    assert_eq!(
+        first_probes.load(Ordering::SeqCst),
+        1,
+        "replay launched /usage after model-call evidence"
+    );
+    let other = ok(fx.read("account.read_limits", json!({"account_id": second["id"]})));
+    assert_eq!(other["reading"]["verdict"], "room");
+
+    // Simulate a block from an earlier qualified version without changing the CLI.
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(
+        fx.db()
+            .execute(
+                "UPDATE claude_usage_probe_blocks SET cli_version = '2.1.340'
+             WHERE account_id = ?1 AND cli_version = '2.1.341'",
+                [id],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(ok(fx.read("account.read_limits", first_args)), unknown);
+    assert_eq!(first_probes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
     let mut fx = Fixture::new();
     let home = fx.dir("codex-first-limits");

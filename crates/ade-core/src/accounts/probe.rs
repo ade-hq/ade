@@ -2,7 +2,7 @@
 
 use std::{
     io::Read,
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +17,18 @@ pub(super) fn vendor_output(
     timeout: Duration,
     max_bytes: u64,
 ) -> Option<(u32, Vec<u8>)> {
+    let (code, bytes) = capture_vendor_output(platform, spec, timeout, max_bytes)?;
+    Some((code?, bytes))
+}
+
+// Keep any observed stdout for callers that need to recognize evidence even
+// when the child fails, times out, or exceeds the output cap.
+pub(super) fn capture_vendor_output(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    timeout: Duration,
+    max_bytes: u64,
+) -> Option<(Option<u32>, Vec<u8>)> {
     let until = Instant::now() + timeout;
     let mut child = platform
         .processes
@@ -29,28 +41,42 @@ pub(super) fn vendor_output(
             },
         )
         .ok()?;
-    let output = child.stdout.take();
+    let Some(output) = child.stdout.take() else {
+        let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+        return None;
+    };
     let (tx, rx) = mpsc::sync_channel(1);
-    if let Some(output) = output {
-        thread::spawn(move || {
-            let mut data = Vec::new();
-            let result = output
-                .take(max_bytes + 1)
-                .read_to_end(&mut data)
-                .map(|_| data);
-            let _ = tx.send(result);
-        });
-    }
+    let data = Arc::new(Mutex::new(Vec::new()));
+    let reader_data = Arc::clone(&data);
+    thread::spawn(move || {
+        let mut output = output.take(max_bytes + 1);
+        let mut buffer = [0; 8192];
+        let complete = loop {
+            match output.read(&mut buffer) {
+                Ok(0) => break true,
+                Ok(count) => reader_data
+                    .lock()
+                    .expect("vendor output poisoned")
+                    .extend_from_slice(&buffer[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break false,
+            }
+        };
+        let _ = tx.send(complete);
+    });
     let status = child
         .tree
         .wait(until.saturating_duration_since(Instant::now()));
-    let bytes = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
+    let complete = rx
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .unwrap_or(false);
     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
-    let status = match status.ok()?? {
-        ExitStatus::UnixCode { code } => u32::from(code),
-        ExitStatus::WindowsCode { code } => code,
-        _ => return None,
+    let bytes = std::mem::take(&mut *data.lock().expect("vendor output poisoned"));
+    let code = match status.ok().flatten() {
+        Some(ExitStatus::UnixCode { code }) => Some(u32::from(code)),
+        Some(ExitStatus::WindowsCode { code }) => Some(code),
+        _ => None,
     };
-    let bytes = bytes.ok()?.ok()?;
-    (bytes.len() as u64 <= max_bytes).then_some((status, bytes))
+    let code = code.filter(|_| complete && bytes.len() as u64 <= max_bytes);
+    Some((code, bytes))
 }

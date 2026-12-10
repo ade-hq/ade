@@ -55,6 +55,32 @@ impl Store {
         )
     }
 
+    pub(crate) fn claude_usage_probe_blocked(
+        &self,
+        id: &str,
+        cli_version: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claude_usage_probe_blocks
+                            WHERE account_id = ?1 AND cli_version = ?2)",
+            params![id, cli_version],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn block_claude_usage_probe(
+        &mut self,
+        id: &str,
+        cli_version: &str,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO claude_usage_probe_blocks (account_id, cli_version) VALUES (?1, ?2)
+             ON CONFLICT (account_id, cli_version) DO NOTHING",
+            params![id, cli_version],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn save_account_limits(
         &mut self,
         row: &mut AccountRecord,

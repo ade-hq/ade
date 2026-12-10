@@ -9,19 +9,26 @@ use std::{
 use ade_platform::{Environment, LaunchSpec, Platform};
 use chrono::DateTime;
 use serde::Deserialize;
-use serde_json::Number;
+use serde_json::{Number, Value};
 
-use super::{detection, home_state, launch::apply_environment, vendor_output};
+use super::{
+    detection, home_state, launch::apply_environment, probe::capture_vendor_output, vendor_output,
+};
 use crate::{
     store::AccountRecord,
     supervisor::timestamp,
     wire::accounts::{AccountClient, AccountKind, AccountLimitWindow, HomeState, SignInState},
 };
 
-const VERSION: &str = "2.1.341";
+pub(super) const VERSION: &str = "2.1.341";
 const OUTPUT_BYTES: u64 = 1024 * 1024;
 const STATUS_BYTES: u64 = 64 * 1024;
 const MAX_WINDOWS: usize = 32;
+
+pub(super) enum Outcome {
+    Reading(Option<Vec<AccountLimitWindow>>),
+    ModelCall,
+}
 
 pub(super) fn eligible(row: &AccountRecord) -> bool {
     let home = row.canonical.as_path();
@@ -46,9 +53,10 @@ pub(super) fn read_limits(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
-) -> Option<Option<Vec<AccountLimitWindow>>> {
+) -> Option<Outcome> {
     let base = platform.shells.base_environment(false).ok()?.env;
     let program = detection::program(platform, AccountClient::ClaudeCode, &base)?;
+    let program = platform.paths.canonicalize(&program).ok()?;
     let mut env = Environment::new();
     if let Some(path) = base.get(OsStr::new("PATH")) {
         env.set("PATH", path);
@@ -63,11 +71,11 @@ pub(super) fn read_limits(
 
     let cwd = platform.paths.empty_dir().ok()?;
     let until = Instant::now() + timeout;
-    if detection::version(platform, &env, &program, timeout)?.as_str() != VERSION {
+    if detection::version(platform, &env, program.as_path(), timeout)?.as_str() != VERSION {
         return None;
     }
     let mut spec = LaunchSpec {
-        program,
+        program: program.as_path().to_owned(),
         args: ["--safe-mode", "auth", "status"].map(Into::into).to_vec(),
         cwd,
         env,
@@ -114,14 +122,13 @@ pub(super) fn read_limits(
     // A qualified command that fails still produces an unknown reading so the
     // existing per-account interval applies to retries as well as successes.
     Some(
-        vendor_output(
+        capture_vendor_output(
             platform,
             &spec,
             until.checked_duration_since(Instant::now())?,
             OUTPUT_BYTES,
         )
-        .filter(|(code, _)| *code == 0)
-        .and_then(|(_, bytes)| parse(&bytes)),
+        .map_or(Outcome::Reading(None), |(code, bytes)| parse(code, &bytes)),
     )
 }
 
@@ -205,7 +212,50 @@ enum Kind {
     WeeklyScoped,
 }
 
-fn parse(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+fn parse(code: Option<u32>, bytes: &[u8]) -> Outcome {
+    // Inspect every decodable record before enforcing the quota report shape.
+    // An error exit or a malformed neighboring line cannot erase spend evidence.
+    if bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .any(|event| model_call(&event))
+    {
+        return Outcome::ModelCall;
+    }
+    Outcome::Reading((code == Some(0)).then(|| parse_windows(bytes)).flatten())
+}
+
+fn model_call(event: &Value) -> bool {
+    const TOKEN_FIELDS: [&str; 4] = [
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ];
+    let nonzero = |value: &Value| value.as_f64().is_some_and(|number| number != 0.0);
+    let tokens = |usage: &Value| TOKEN_FIELDS.iter().any(|field| nonzero(&usage[*field]));
+    match event["type"].as_str() {
+        Some("assistant") => {
+            let message = &event["message"];
+            let session = &event["usage_report"]["session"];
+            message["model"]
+                .as_str()
+                .is_some_and(|model| model != "<synthetic>")
+                || tokens(&message["usage"])
+                || nonzero(&session["total_cost_usd"])
+                || nonzero(&session["total_api_duration_ms"])
+        }
+        Some("result") => {
+            event["num_turns"].as_f64().is_some_and(|turns| turns > 0.0)
+                || nonzero(&event["duration_api_ms"])
+                || nonzero(&event["total_cost_usd"])
+                || tokens(&event["usage"])
+        }
+        _ => false,
+    }
+}
+
+fn parse_windows(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
     let mut report = None;
     let mut complete = false;
     for line in std::str::from_utf8(bytes)
@@ -290,7 +340,7 @@ fn parse(bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{Outcome, parse};
 
     const CAPTURE: &str = include_str!("../../tests/fixtures/claude/idle-usage.jsonl");
 
@@ -299,17 +349,20 @@ mod tests {
         let (without_result, _) = CAPTURE.trim_end().rsplit_once('\n').unwrap();
         for output in [
             without_result.to_owned(),
-            CAPTURE.replace("\"num_turns\":0", "\"num_turns\":1"),
-            CAPTURE.replace("\"input_tokens\":0", "\"input_tokens\":1"),
             CAPTURE.replace("\"percent\":25", "\"percent\":101"),
             CAPTURE.replace("2030-01-01T00:00:00Z", "unrecognized"),
             CAPTURE.replace("\"kind\":\"weekly_scoped\"", "\"kind\":\"unrecognized\""),
         ] {
             assert_ne!(output, CAPTURE);
-            assert!(parse(output.as_bytes()).is_none());
+            assert!(matches!(
+                parse(Some(0), output.as_bytes()),
+                Outcome::Reading(None)
+            ));
         }
 
-        let windows = parse(CAPTURE.as_bytes()).unwrap();
+        let Outcome::Reading(Some(windows)) = parse(Some(0), CAPTURE.as_bytes()) else {
+            panic!("the complete zero-use report must yield quota windows");
+        };
         assert_eq!(windows.len(), 3);
         assert_eq!(windows[0].name, "five_hour");
         assert_eq!(windows[1].name, "seven_day");
@@ -319,5 +372,29 @@ mod tests {
             windows[2].resets_at.as_deref(),
             Some("2030-01-01T00:00:00.000Z")
         );
+    }
+
+    #[test]
+    fn model_evidence_survives_a_failed_or_incomplete_report() {
+        for output in [
+            r#"{"type":"assistant","message":{"model":"fixture-model"}}"#.to_owned(),
+            CAPTURE.replace("\"num_turns\":0", "\"num_turns\":1"),
+            CAPTURE.replace("\"input_tokens\":0", "\"input_tokens\":1"),
+            CAPTURE.replace("\"duration_api_ms\":0", "\"duration_api_ms\":1"),
+            CAPTURE.replacen("\"total_cost_usd\":0", "\"total_cost_usd\":0.01", 1),
+            CAPTURE.replace("\"total_api_duration_ms\":0", "\"total_api_duration_ms\":1"),
+            r#"{"type":"result","total_cost_usd":0.01}"#.to_owned(),
+        ] {
+            assert_ne!(output, CAPTURE);
+            let malformed = format!("invalid JSON\n{output}\n{{");
+            assert!(matches!(
+                parse(Some(1), malformed.as_bytes()),
+                Outcome::ModelCall
+            ));
+        }
+        assert!(matches!(
+            parse(Some(1), CAPTURE.as_bytes()),
+            Outcome::Reading(None)
+        ));
     }
 }
