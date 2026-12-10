@@ -642,9 +642,10 @@ impl Manager {
                 args.claim == Some(true),
             )
         };
-        if !owner {
-            let size = session.lock_streams().size;
-            return Ok(ResizeResult { size });
+        let current = session.lock_streams().size;
+        if !owner || current == size {
+            // Not the owner, or nothing to change: the PTY gets no signal.
+            return Ok(ResizeResult { size: current });
         }
         self.set_size(service, store, &session, &process, size, Some(principal))?;
         Ok(ResizeResult { size })

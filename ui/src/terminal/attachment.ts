@@ -29,6 +29,8 @@ type Attachment = {
   server: Attach;
   generation: number;
   segment: Segment;
+  /** This attachment decides the PTY's size (core-ipc 4.5.6). */
+  owner: boolean;
   started?: true;
   ended?: true;
 };
@@ -54,7 +56,13 @@ export class TerminalAttachment {
     private readonly display: TerminalDisplay,
     private readonly status: (state: Status, error?: unknown) => void,
     private readonly mode?: Mode,
+    private readonly sizeOwner?: (owner: boolean) => void,
   ) {}
+
+  /** Whether the PTY takes this view's size. A core without size owners always does. */
+  get ownsSize(): boolean {
+    return this.active?.owner ?? true;
+  }
 
   async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
     if (this.active || this.unlisten.length) await this.detach();
@@ -109,8 +117,10 @@ export class TerminalAttachment {
             server,
             segment,
             generation: server.generation,
+            owner: server.size_owner ?? true,
           };
           this.active = active;
+          this.sizeOwner?.(active.owner);
           if (!replay) this.resume = undefined;
           this.unlisten = [
             client.onEvent((event) => {
@@ -159,6 +169,12 @@ export class TerminalAttachment {
       // Disconnect can clear the attachment before queued writes finish.
       active.ended = true;
       this.resume = undefined;
+    }
+    if ("name" in packet && packet.name === "stream.size_owner") {
+      // Not positional: it holds for whatever the view shows next.
+      active.owner = packet.data.owner;
+      this.sizeOwner?.(active.owner);
+      return;
     }
     if ("name" in packet && packet.name === "stream.resync") {
       active.segment = { snap: active.segment.snap, creditUsed: 0 };
@@ -221,6 +237,7 @@ export class TerminalAttachment {
           this.status("ended");
           return;
         case "stream.resync":
+        case "stream.size_owner":
           return;
       }
     }
@@ -393,7 +410,8 @@ export class TerminalAttachment {
     );
   }
 
-  async resize(size: Wire["size"]): Promise<void> {
+  /** Tell the core the size this view wants. `claim` also makes it the size owner. */
+  async resize(size: Wire["size"], claim = false): Promise<void> {
     const active = this.writable();
     if (!active) return;
     const { generation } = active;
@@ -402,6 +420,7 @@ export class TerminalAttachment {
       stream,
       expect_generation: generation,
       ...size,
+      ...(claim ? { claim: true } : {}),
     });
   }
 

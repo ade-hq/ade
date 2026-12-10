@@ -56,3 +56,10 @@
   inline-size: 100%;
   block-size: 100%;
 }
+
+/* A view that does not own the size draws the PTY's columns as they are. */
+.terminal-screen[data-size-owner="false"] .terminal-mount {
+  background: var(--terminal-background);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
