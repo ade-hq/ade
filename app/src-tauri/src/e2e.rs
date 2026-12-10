@@ -208,7 +208,7 @@ fn check_terminal_paint(image: impl BufRead + Seek, region: PaintRegion) -> Resu
     let width = region.right - region.left;
     if region.cell_width == 0
         || region.marker_width < region.cell_width
-        || region.marker_width >= width
+        || region.marker_width >= width - 1
     {
         return Err("fixture marker does not fit inside the terminal paint region".into());
     }
@@ -235,12 +235,19 @@ fn check_terminal_paint(image: impl BufRead + Seek, region: PaintRegion) -> Resu
         }
         let sample = &row.data()[region.left * channels..region.right * channels];
         let (marker, blank) = sample.split_at(region.marker_width * channels);
-        // The fixture's first row contains only the marker, with blank terminal cells after it.
-        if blank
+        // Allow one column of glyph bleed before checking the blank terminal cells.
+        if let Some((offset, pixel)) = blank
             .chunks_exact(channels)
-            .any(|pixel| differs_from_background(pixel, 4))
+            .enumerate()
+            .skip(1)
+            .find(|(_, pixel)| differs_from_background(pixel, 4))
         {
-            return Err("terminal paint region has unexpected pixels after the marker".into());
+            let row = y - region.top;
+            let column = region.marker_width + offset;
+            return Err(format!(
+                "terminal paint region has unexpected pixels after the marker (row {row}, column {column}, RGB {:?})",
+                &pixel[..3]
+            ));
         }
         for (x, pixel) in marker.chunks_exact(channels).enumerate() {
             if differs_from_background(pixel, 40) {
@@ -280,7 +287,7 @@ mod tests {
 
     use super::{PaintRegion, check_terminal_paint};
 
-    fn check_crop(image: &[u8], width: usize) -> Result<(), String> {
+    fn check_crop(image: &[u8], width: usize, marker_width: usize) -> Result<(), String> {
         check_terminal_paint(
             Cursor::new(image),
             PaintRegion {
@@ -290,7 +297,7 @@ mod tests {
                 bottom: 17,
                 background: [17, 21, 33],
                 cell_width: 7,
-                marker_width: 140,
+                marker_width,
             },
         )
     }
@@ -302,9 +309,18 @@ mod tests {
         check_crop(
             include_bytes!("fixtures/terminal-paint/proof-1440.png"),
             769,
+            140,
         )
         .unwrap();
-        check_crop(include_bytes!("fixtures/terminal-paint/proof-390.png"), 280).unwrap();
+        let phone = include_bytes!("fixtures/terminal-paint/proof-390.png");
+        check_crop(phone, 280, 140).unwrap();
+
+        // The last glyph reaches column 139. Count it as bleed from a narrower marker band.
+        check_crop(phone, 280, 139).unwrap();
+        assert_eq!(
+            check_crop(phone, 280, 138).unwrap_err(),
+            "terminal paint region has unexpected pixels after the marker (row 12, column 139, RGB [243, 244, 248])"
+        );
     }
 
     #[test]
@@ -316,8 +332,8 @@ mod tests {
             &include_bytes!("fixtures/terminal-paint/run-48422794057.png")[..],
         ] {
             assert_eq!(
-                check_crop(crop, 769).unwrap_err(),
-                "terminal paint region has unexpected pixels after the marker"
+                check_crop(crop, 769, 140).unwrap_err(),
+                "terminal paint region has unexpected pixels after the marker (row 0, column 141, RGB [25, 30, 42])"
             );
         }
     }
@@ -329,6 +345,7 @@ mod tests {
         let error = check_crop(
             include_bytes!("fixtures/terminal-paint/clipped-marker.png"),
             769,
+            140,
         )
         .unwrap_err();
         assert!(error.starts_with("fixture marker is misaligned"), "{error}");
