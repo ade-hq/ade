@@ -119,7 +119,7 @@ impl Running {
         let last_write = self.writer.last_write();
         let submissions = i64::try_from(self.writer.submissions()).unwrap_or(i64::MAX);
         let mut turn = self.turn.lock().expect("PTY turn poisoned");
-        turn.ended = (submissions - turn.counted == 1).then_some(last_write);
+        turn.ended = Some(last_write);
         turn.counted = submissions;
     }
 

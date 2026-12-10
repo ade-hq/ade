@@ -309,10 +309,10 @@ pub(crate) fn share(
         // and not at all for the others, so the share errs high: a project
         // may stop early, never late.
         let hour = start.div_euclid(HOUR_MS) * HOUR_MS;
-        let others_from = if hour == start { hour } else { hour + HOUR_MS };
+        let others_from = hour;
         let (project, others) = usage(hour, others_from)?;
         let (project, all) = match project.saturating_add(others) {
-            0 => (1.0, 1.0),
+            0 => (0.0, 1.0),
             all => (project as f64, all as f64),
         };
         let value = used * project / all;
