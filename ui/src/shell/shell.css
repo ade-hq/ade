@@ -706,8 +706,22 @@ article.project-page > .back {
     white-space: normal;
   }
 
+  /* One row on a phone: the two actions share it with «⋯». */
   .project-head-actions {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    inline-size: 100%;
     margin-inline-start: 0;
+  }
+
+  .project-head-actions .ov-button {
+    flex: 1 1 auto;
+    padding-inline: var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .project-head-actions .icon-button {
+    flex: none;
   }
 }
 
