@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::Duration;
 
 use crate::error::PlatformError;
@@ -18,6 +19,23 @@ pub fn quote_hook_argument(value: &str) -> String {
         format!("\"{value}\"")
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// Build a shell invocation for a configured agent hook command.
+pub fn hook_shell_command(command: OsString) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut shell = Command::new("cmd.exe");
+        shell.args(["/D", "/S", "/C"]).raw_arg(command);
+        shell
+    }
+    #[cfg(not(windows))]
+    {
+        let mut shell = Command::new("/bin/sh");
+        shell.arg("-c").arg(command);
+        shell
     }
 }
 

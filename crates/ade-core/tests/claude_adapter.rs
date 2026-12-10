@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::{ffi::OsStr, fs, path::Path};
 
@@ -422,10 +421,12 @@ fn confirmed_idle_uses_activity_and_ignores_timer_refreshes() {
     assert!(state.binding.idle_confirmed_at.is_none());
 }
 
-#[cfg(unix)]
 #[test]
 fn statusline_fallback_keeps_its_exact_stdin_without_a_core() {
     use std::io::Write;
+    if std::env::consts::OS == "windows" {
+        return;
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
         .args(["--ade-hook", "claude_statusline"])
         .env_remove("ADE_TERMINAL_ID")
@@ -444,7 +445,6 @@ fn statusline_fallback_keeps_its_exact_stdin_without_a_core() {
     );
 }
 
-#[cfg(target_os = "linux")]
 mod local_forwarder {
     use std::{
         io::Write,
@@ -466,6 +466,9 @@ mod local_forwarder {
 
     #[test]
     fn fake_cli_reports_reach_the_live_role_and_the_statusline_chain() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
@@ -483,8 +486,15 @@ mod local_forwarder {
         client.ipc = native.ipc;
         let xdg = root.join("xdg");
         platform.paths.ensure_private_dir(&xdg).unwrap();
-        std::os::unix::fs::symlink(&platform.paths.dirs().runtime, xdg.join(PRODUCT_DIR_LOWER))
-            .unwrap();
+        assert!(
+            Command::new("ln")
+                .arg("-s")
+                .arg(&platform.paths.dirs().runtime)
+                .arg(xdg.join(PRODUCT_DIR_LOWER))
+                .status()
+                .unwrap()
+                .success()
+        );
         let home = platform.paths.home().to_owned();
         let claude = home.join("bin/claude");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
@@ -619,7 +629,6 @@ mod local_forwarder {
     }
 }
 
-#[cfg(target_os = "linux")]
 mod service_helpers;
 
 #[path = "fixtures/claude/usage.rs"]

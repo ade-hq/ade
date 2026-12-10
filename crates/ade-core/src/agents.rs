@@ -13,7 +13,7 @@ use std::{
 
 pub mod claude;
 
-use ade_platform::{PlatformConfig, Stage};
+use ade_platform::{PlatformConfig, Stage, hook_shell_command};
 use serde_json::{Value, json};
 
 use crate::{
@@ -163,20 +163,11 @@ fn send_report(
 }
 
 fn chain_statusline(command: OsString, mut payload: impl Read) {
-    #[cfg(windows)]
-    let mut child = {
-        use std::os::windows::process::CommandExt;
-        let mut child = Command::new("cmd.exe");
-        child.args(["/D", "/S", "/C"]).raw_arg(command);
-        child
-    };
-    #[cfg(not(windows))]
-    let mut child = {
-        let mut child = Command::new("/bin/sh");
-        child.arg("-c").arg(command);
-        child
-    };
-    if let Ok(mut child) = child.stdin(Stdio::piped()).stderr(Stdio::null()).spawn() {
+    if let Ok(mut child) = hook_shell_command(command)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = io::copy(&mut payload, &mut stdin);
         }
