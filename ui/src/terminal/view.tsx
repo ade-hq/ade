@@ -28,8 +28,12 @@ declare global {
 }
 
 type Status = "detached" | "attaching" | "attached" | "ended" | "error";
-const fontFamily = '"JetBrains Mono", monospace';
-const fontSize = 13;
+// The bundled JetBrains Mono first; a glyph it lacks (a few agent TUI
+// symbols) comes from a common Linux mono or symbol font before any other.
+const fontFamily =
+  '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Noto Sans Symbols 2", monospace';
+const fontSize = 14;
+const lineHeight = 1.2;
 
 export function TerminalView(props: {
   terminalId: string;
@@ -67,6 +71,9 @@ export function TerminalView(props: {
       rows: 14,
       fontFamily,
       fontSize,
+      lineHeight,
+      fontWeight: "400",
+      fontWeightBold: "700",
       scrollback: 1000,
       disableStdin: true,
       // xterm draws on a canvas, so it takes the theme's colours as values,
