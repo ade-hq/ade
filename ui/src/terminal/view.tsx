@@ -44,6 +44,7 @@ export function TerminalView(props: {
   const [status, setStatus] = createSignal<Status>(
     props.initiallyDetached ? "detached" : "attaching",
   );
+  const ended = () => props.ended || status() === "ended";
   const [inputError, setInputError] = createSignal(false);
   const [size, setSize] = createSignal({ cols: 32, rows: 14 });
   const [renderer, setRenderer] = createSignal<TerminalRenderer>();
@@ -163,7 +164,7 @@ export function TerminalView(props: {
         const proposed = fit.proposeDimensions();
         if (
           disposed ||
-          status() !== "attached" ||
+          (status() !== "attached" && !ended()) ||
           !proposed ||
           !attachment ||
           !Number.isFinite(proposed.cols) ||
@@ -173,6 +174,11 @@ export function TerminalView(props: {
         const cols = Math.min(500, Math.max(2, proposed.cols));
         const rows = Math.min(500, Math.max(1, proposed.rows));
         if (cols === terminal.cols && rows === terminal.rows) return;
+        // An ended stream has no PTY to resize. Fit its last screen locally.
+        if (ended()) {
+          terminal.resize(cols, rows);
+          return;
+        }
         resizing = true;
         void attachment
           .resize({ cols, rows })
@@ -251,7 +257,7 @@ export function TerminalView(props: {
         setStatus(state);
         terminal.options.disableStdin =
           state !== "attaching" && state !== "attached";
-        if (state === "attached") scheduleFit();
+        if (state === "attached" || state === "ended") scheduleFit();
       });
       attachment = next;
       setInputError(false);
@@ -312,7 +318,7 @@ export function TerminalView(props: {
           tabindex="-1"
           ref={(element) => (statusText = element)}
         >
-          {strings.terminal.state[props.ended ? "ended" : status()]}
+          {strings.terminal.state[ended() ? "ended" : status()]}
         </p>
         <button
           ref={(element) => {
@@ -345,7 +351,7 @@ export function TerminalView(props: {
           }}
         />
       </div>
-      {inputError() && (
+      {inputError() && !ended() && (
         <p role="alert" class="terminal-error">
           {strings.terminal.inputError}
         </p>
