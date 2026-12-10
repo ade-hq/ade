@@ -5,10 +5,14 @@
 // waiting for you, working, waiting again with the run's tokens. A second
 // role is refused with its reason, and the actions that stop a working agent
 // ask first (ADE-58 N2). Screens at 1440 and 390 px.
+//
+// The tests run in order on one core and one agent: each pairs this browser
+// anew, and each later one needs the agent the start left running.
 import { readFileSync } from "node:fs";
 import {
   expect,
   test,
+  type APIRequestContext,
   type Locator,
   type Page,
   type TestInfo,
@@ -16,13 +20,39 @@ import {
 
 const fixture = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;
-  offer: string;
   projectName: string;
   claudeAccount: string;
 };
 
 test.use({ locale: "ru-RU" });
-test.describe.configure({ timeout: 120_000 });
+test.describe.configure({ timeout: 90_000 });
+
+/** Pairs anew and opens the project's «Обзор»; returns the agent's region. */
+async function openAgent(
+  page: Page,
+  request: APIRequestContext,
+): Promise<Locator> {
+  const offer = await request.post("/_phone-e2e/offer");
+  expect(offer.ok()).toBe(true);
+  const { link } = (await offer.json()) as { link: string };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(link);
+  await expect(page).toHaveURL(`${fixture.origin}/`);
+  await page
+    .locator("#projects .project-item")
+    .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
+    .click({ timeout: 20_000 });
+  const agent = page.getByRole("region", { name: "Агент проекта" });
+  await expect(agent).toBeVisible({ timeout: 20_000 });
+  return agent;
+}
+
+/** The role tab's header inside the agent's region. */
+const roleHeader = (agent: Locator) =>
+  agent.getByRole("region", { name: "Агент", exact: true });
+
+const roleState = (agent: Locator) =>
+  roleHeader(agent).locator(".role-tab-state");
 
 /** The area at desktop and phone widths, with nothing wider than the window. */
 async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
@@ -45,23 +75,19 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
 
 /** A line typed into the agent's terminal, as the owner types it. */
 async function typeLine(agent: Locator, line: string) {
+  await expect(agent.getByRole("button", { name: "Отключить" })).toBeVisible({
+    timeout: 20_000,
+  });
   await agent.locator("textarea.xterm-helper-textarea").focus();
   await agent.page().keyboard.type(line);
   await agent.page().keyboard.press("Enter");
 }
 
-test("starts Claude Code with one button and shows its state", async ({
+test("the project shows its one agent and nothing of a team", async ({
   page,
+  request,
 }, info) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(fixture.offer);
-  await expect(page).toHaveURL(`${fixture.origin}/`);
-  await page
-    .locator("#projects .project-item")
-    .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
-    .click({ timeout: 20_000 });
-
-  // Nothing of a team: no «Задачи», no «Агенты», no team blocks.
+  const agent = await openAgent(page, request);
   await expect(page.getByRole("tab", { name: "Обзор" })).toHaveAttribute(
     "aria-selected",
     "true",
@@ -72,8 +98,6 @@ test("starts Claude Code with one button and shows its state", async ({
   for (const block of ["pm", "waiting", "limits"])
     await expect(page.locator(`.ov [data-block="${block}"]`)).toHaveCount(0);
 
-  const agent = page.getByRole("region", { name: "Агент проекта" });
-  await expect(agent).toBeVisible({ timeout: 20_000 });
   await expect(agent.getByLabel("Агент", { exact: true })).toHaveValue(
     "claude_code",
   );
@@ -82,45 +106,66 @@ test("starts Claude Code with one button and shows its state", async ({
   await expect(account.locator("option").first()).toHaveText(
     `По порядку запуска: «${fixture.claudeAccount}»`,
   );
-  const start = agent.getByRole("button", {
-    name: "Запустить Claude Code",
-    exact: true,
-  });
-  await expect(start).toBeEnabled();
+  await expect(
+    agent.getByRole("button", { name: "Запустить Claude Code", exact: true }),
+  ).toBeEnabled();
   await shots(page, agent, info, "single-agent-start");
+});
 
-  await start.click();
-  const header = agent.getByRole("region", { name: "Агент", exact: true });
-  const state = header.locator(".role-tab-state");
-  await expect(state).toHaveText("Ждёт вас", { timeout: 20_000 });
-  await expect(header).toContainText(fixture.claudeAccount);
+test("one button starts Claude Code, whose fresh session is not written yet", async ({
+  page,
+  request,
+}) => {
+  const agent = await openAgent(page, request);
+  await agent
+    .getByRole("button", { name: "Запустить Claude Code", exact: true })
+    .click();
+  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
+  await expect(roleHeader(agent)).toContainText(fixture.claudeAccount);
   // ADE-58 N4: before the first message the session is not written yet.
   await expect(
-    header.getByRole("button", { name: "Продолжить" }),
+    roleHeader(agent).getByRole("button", { name: "Продолжить" }),
   ).toHaveAccessibleDescription(
     "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
   );
-  const second = header.getByRole("button", { name: "Добавить агента" });
+});
+
+test("the agent works, then waits for you, with this run's tokens", async ({
+  page,
+  request,
+}, info) => {
+  const agent = await openAgent(page, request);
+  await typeLine(agent, "hello");
+  await expect(roleState(agent)).toHaveText("Работает");
+  await shots(page, agent, info, "single-agent-working");
+  await typeLine(agent, "done");
+  await expect(roleState(agent)).toHaveText("Ждёт вас");
+  // The stand-in's one response: 1,200 tokens in and 34 out.
+  await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
+});
+
+test("a second role is refused with its reason", async ({ page, request }) => {
+  const agent = await openAgent(page, request);
+  const second = roleHeader(agent).getByRole("button", {
+    name: "Добавить агента",
+  });
   await expect(second).toBeDisabled();
   await expect(second).toHaveAccessibleDescription(
     "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
   );
-  await expect(agent.getByRole("button", { name: "Отключить" })).toBeVisible({
-    timeout: 20_000,
-  });
+});
 
-  await typeLine(agent, "hello");
-  await expect(state).toHaveText("Работает");
-  await shots(page, agent, info, "single-agent-working");
-  await typeLine(agent, "done");
-  await expect(state).toHaveText("Ждёт вас");
-  // This run's tokens: the stand-in's one response, 1,200 in and 34 out.
-  await expect(header.getByText(/^1\s234$/)).toBeVisible();
-
-  // ADE-58 N2: an action that stops the working agent asks first.
+test("actions that stop the working agent ask first", async ({
+  page,
+  request,
+}, info) => {
+  const agent = await openAgent(page, request);
+  const header = roleHeader(agent);
   const question = header.getByRole("group", {
     name: "Прервать работу агента?",
   });
+  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
+
   await header.getByRole("button", { name: "Остановить", exact: true }).click();
   await expect(question).toContainText(
     "«Остановить» остановит агента, и его текущий ответ прервётся.",
@@ -131,7 +176,7 @@ test("starts Claude Code with one button and shows its state", async ({
   await shots(page, agent, info, "single-agent-confirm");
   await question.getByRole("button", { name: "Отмена" }).click();
   await expect(question).toHaveCount(0);
-  await expect(state).toHaveText("Ждёт вас");
+  await expect(roleState(agent)).toHaveText("Ждёт вас");
 
   await header.getByRole("button", { name: "Новый сеанс" }).click();
   await expect(
@@ -146,15 +191,15 @@ test("starts Claude Code with one button and shows its state", async ({
   ).toBeFocused();
   await question.getByRole("button", { name: "Отмена" }).click();
   await expect(question).toHaveCount(0);
-  await expect(state).toHaveText("Ждёт вас");
+  await expect(roleState(agent)).toHaveText("Ждёт вас");
 
   await header.getByRole("button", { name: "Остановить", exact: true }).click();
   await question.getByRole("button", { name: "Да, остановить" }).click();
-  await expect(state).toHaveText("Остановлен", { timeout: 20_000 });
+  await expect(roleState(agent)).toHaveText("Остановлен", { timeout: 20_000 });
 
   // A stopped agent starts again at once, in the same tab.
   await header.getByRole("button", { name: "Новый сеанс" }).click();
   await expect(question).toHaveCount(0);
-  await expect(state).toHaveText("Ждёт вас", { timeout: 20_000 });
+  await expect(roleState(agent)).toHaveText("Ждёт вас", { timeout: 20_000 });
   await shots(page, agent, info, "single-agent-waiting");
 });

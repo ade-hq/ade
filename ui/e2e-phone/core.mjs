@@ -40,8 +40,9 @@ function uuidv7() {
  * launch used. On designated test homes the vendor probes report signed out
  * until a synthetic browser callback writes `signed-in` and lets the login
  * command exit. The other homes still report unknown. No real client or
- * account is involved. Launched as a role, with ADE's `--settings`, `claude`
- * hands over to fake-claude.mjs, which reports through ADE's hooks (ADE-65).
+ * account is involved. Launched as a role, with a session flag (adapters.md
+ * 4), `claude` hands over to fake-claude.mjs, which reports through ADE's
+ * hooks (ADE-65).
  */
 async function writeClientHomes(home) {
   await mkdir(resolve(home, ".claude"), { recursive: true, mode: 0o700 });
@@ -89,7 +90,7 @@ async function writeClientHomes(home) {
       '  variable="CLAUDE_CONFIG_DIR"',
       ...browserCallback,
       "fi",
-      `for arg do [ "$arg" = --settings ] && exec ${JSON.stringify(process.execPath)} ${JSON.stringify(ROLE_CLAUDE)} "$@"; done`,
+      `for arg do case "$arg" in --session-id|--resume) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(ROLE_CLAUDE)} "$@";; esac; done`,
       `printf 'ADE57 CLAUDE_CONFIG_DIR=%s\\n' "\${CLAUDE_CONFIG_DIR-(unset)}"`,
       "read -r _",
       "",

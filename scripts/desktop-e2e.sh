@@ -160,13 +160,13 @@ export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$work/cache"
 install -d -m 0700 "$XDG_RUNTIME_DIR"
 
 # Keep the agent fixture on the scratch core's PATH without using a real account.
-# ADE-65: it answers the version and sign-in probes, and a role launch (ADE's --settings) hands
+# ADE-65: it answers the version and sign-in probes, and a role launch (its session flag) hands
 # over to the stand-in that reports through ADE's hooks.
 cat >"$home/bin/claude" <<EOF
 #!/bin/sh
 [ "\$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }
 [ "\$1 \$2" = "auth status" ] && exit 0
-for arg do [ "\$arg" = --settings ] && exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@"; done
+for arg do case "\$arg" in --session-id|--resume) exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@";; esac; done
 EOF
 cat >>"$home/bin/claude" <<'EOF'
 printf 'ADE18-CLAUDE-%s-%s\n' "${PWD##*/}" "$ADE_GENERATION"
