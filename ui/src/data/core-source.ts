@@ -278,6 +278,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async setDefault(accountId) {
       await live().request("account.set_default", { account_id: accountId });
     },
+    async signIn(accountId, track) {
+      const { terminal_id } = await perform(
+        "account.sign_in",
+        { account_id: accountId },
+        track,
+      );
+      return terminal_id;
+    },
+    async checkSignIn(accountId) {
+      await live().request("account.check_sign_in", { account_id: accountId });
+    },
     async remove(accountId, track) {
       await perform("account.remove", { account_id: accountId }, track);
     },
@@ -433,6 +444,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return worktrees;
     },
     terminalClient: () => (connection().state === "live" ? client : undefined),
+    terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
     terminals: (projectId) =>
       store
         .terminals()

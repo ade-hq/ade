@@ -189,6 +189,7 @@ export interface CoreActions {
    */
   reconcileWorktrees(projectId: string): Promise<readonly Common_Worktree[]>;
   terminalClient(): CoreClient | undefined;
+  terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];
   createTerminal(
     input: Args<"terminal.create">,
@@ -222,6 +223,8 @@ export interface AccountActions {
   ): Promise<Common_Account>;
   update(args: Args<"account.update">): Promise<Common_Account>;
   setDefault(accountId: string): Promise<void>;
+  signIn(accountId: string, track?: (opId: string) => void): Promise<string>;
+  checkSignIn(accountId: string): Promise<void>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
 }

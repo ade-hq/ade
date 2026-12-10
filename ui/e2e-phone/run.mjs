@@ -73,7 +73,7 @@ const server = createServer(async (request, response) => {
       if (change.removeClient) await core.removeClient(change.removeClient);
       else if (change.restoreClient)
         await core.removeClient(change.restoreClient, true);
-      else await core.breakHome(change.home, change.change);
+      else await core.changeHome(change.home, change.change);
       response.writeHead(204).end();
       return;
     }

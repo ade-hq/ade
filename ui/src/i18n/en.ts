@@ -1598,6 +1598,13 @@ export const en = {
     cancel: "Cancel",
     removing: "Removing the account",
     settingDefault: "Changing the default account",
+    signInButton: "Sign in",
+    checkSignIn: "Check sign-in",
+    openingSignIn: "Opening the sign-in terminal",
+    checkingSignIn: "Checking sign-in",
+    signInOnHost: "Sign-in runs on the computer where adehq is running.",
+    signInTerminal: (label: string) => `Sign-in terminal: ${label}`,
+    finishSignIn: "Finish signing in in your browser.",
     found: {
       title: "Folders found",
       client_default: "the client's standard folder",

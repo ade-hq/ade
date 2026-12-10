@@ -732,3 +732,112 @@ test("opens the tab without a signed-out account it picked itself", async ({
   await expect(terminals.locator(".tab-accounts")).toHaveCount(0);
   await terminals.screenshot({ path: info.outputPath("project-skip-390.png") });
 });
+
+const signInClients = [
+  {
+    name: "Claude Code",
+    program: "claude",
+    variable: "CLAUDE_CONFIG_DIR",
+    command: "claude auth login",
+  },
+  {
+    name: "Codex",
+    program: "codex",
+    variable: "CODEX_HOME",
+    command: "codex login",
+  },
+] as const;
+
+async function addSignedOutHome(section: Locator, home: string, label: string) {
+  await section
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  const form = section.locator("form");
+  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel("Название", { exact: true }).fill(label);
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  const item = account(section, label);
+  await expect(
+    item.getByText("Вход не выполнен", { exact: true }),
+  ).toBeVisible();
+  return item;
+}
+
+for (const { name, program, variable, command } of signInClients) {
+  const home = `${fixture.home}/${program}-signed-out`;
+  const label = `${name} рабочий`;
+
+  test(`${name} opens and refocuses sign-in, then shows the result on exit`, async ({
+    page,
+    request,
+    browserName,
+  }, info) => {
+    // Headless WebKit's screenshot has a blank WebGL canvas (ADE-57).
+    if (browserName === "webkit") {
+      await page.addInitScript(() => (window.ADE_RENDERER = "dom"));
+    }
+    const screen = await openAccounts(page, request);
+    await readTerminals(page);
+    const item = await addSignedOutHome(client(screen, name), home, label);
+    await expect
+      .soft(
+        item.getByText("Вход выполняется на компьютере, где работает adehq.", {
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    const steps = item.getByText("Как войти", { exact: true });
+    await steps.click();
+    await expect
+      .soft(item.locator(".accounts-command"))
+      .toContainText(`${variable}=${home} ${command}`);
+    await steps.click();
+
+    const signIn = item.getByRole("button", { name: "Войти", exact: true });
+    await signIn.click();
+    const terminalName = `Терминал входа: ${label}`;
+    const tab = item.getByRole("region", { name: terminalName });
+    await expect(tab).toBeVisible();
+    const output = tab.locator(".xterm-accessibility-tree");
+    await expect.soft(output).toContainText("Complete sign-in in the browser");
+    await expect.soft(output).toContainText(`${variable}=${home}`);
+    await shots(page, tab, info, `${program}-sign-in-terminal`);
+
+    // A second press goes through the core's sign_in_running conflict reply.
+    await signIn.focus();
+    await signIn.click();
+    await expect
+      .soft(tab.getByRole("heading", { name: terminalName }))
+      .toBeFocused();
+    await expect.soft(item.getByRole("alert")).toHaveCount(0);
+
+    // Finish outside adehq, as the owner would in a vendor browser flow.
+    const callback = await request.post("/_phone-e2e/accounts/change", {
+      data: { home, change: "complete-sign-in" },
+    });
+    expect(callback.ok()).toBe(true);
+    await expect(tab.locator(".terminal-status")).toHaveText("Сеанс завершён");
+    await expect(
+      item.getByText("Вход выполнен", { exact: true }),
+    ).toBeVisible();
+    await shots(page, item, info, `${program}-sign-in-result`);
+  });
+
+  test(`${name} checks sign-in after a change outside adehq`, async ({
+    page,
+    request,
+  }) => {
+    const screen = await openAccounts(page, request);
+    const item = await addSignedOutHome(client(screen, name), home, label);
+    await setClient(request, program, false);
+    await expect(
+      item.getByText("Вход не выполнен", { exact: true }),
+    ).toBeVisible();
+    await item
+      .getByRole("button", { name: "Проверить вход", exact: true })
+      .click();
+    await expect(
+      item.getByText("Вход не проверен", { exact: true }),
+    ).toBeVisible();
+  });
+}

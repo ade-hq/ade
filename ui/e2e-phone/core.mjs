@@ -32,9 +32,9 @@ function uuidv7() {
  * (accounts.md 2.5); Qwen Code and Antigravity have none. Fake `claude` and
  * `codex` answer `--version` for detection, and started in a tab print the
  * home variable they got (3.2) and wait, so a test reads which account a
- * launch used. `claude auth status` reports signed out for a home holding a
- * `signed-out` file, such as `~/claude-signed-out` (1.5), and nothing
- * parsable otherwise, which leaves the sign-in unknown. No real client or
+ * launch used. On designated test homes the vendor probes report signed out
+ * until a synthetic browser callback writes `signed-in` and lets the login
+ * command exit. The other homes still report unknown. No real client or
  * account is involved.
  */
 async function writeClientHomes(home) {
@@ -45,13 +45,24 @@ async function writeClientHomes(home) {
   );
   await mkdir(resolve(home, ".codex"), { recursive: true, mode: 0o700 });
   await writeFile(resolve(home, ".codex/AGENTS.md"), "# Rules\n");
-  await mkdir(resolve(home, "claude-signed-out"), {
-    recursive: true,
-    mode: 0o700,
-  });
-  await writeFile(resolve(home, "claude-signed-out/signed-out"), "");
+  for (const program of ["claude", "codex"]) {
+    const signedOut = resolve(home, `${program}-signed-out`);
+    await mkdir(signedOut, { recursive: true, mode: 0o700 });
+    await rm(resolve(signedOut, "signed-in"), { force: true });
+    await writeFile(resolve(signedOut, "signed-out"), "");
+  }
   const bin = resolve(home, "bin");
   await mkdir(bin, { recursive: true, mode: 0o700 });
+  const browserCallback = [
+    '  [ "$PWD" = "$home" ] || exit 1',
+    '  echo "Complete sign-in in the browser"',
+    '  printf "%s=%s\\n" "$variable" "$home"',
+    "  for attempt in $(seq 1 600); do",
+    '    [ ! -e "$home/signed-in" ] || exit 0',
+    "    sleep 0.1",
+    "  done",
+    "  exit 1",
+  ];
   await writeFile(
     resolve(bin, "claude"),
     [
@@ -59,9 +70,18 @@ async function writeClientHomes(home) {
       `[ "$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }`,
       'if [ "$1 $2" = "auth status" ]; then',
       '  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"',
+      '  if [ -e "$home/signed-in" ]; then',
+      `    printf '{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"%s"}\\n' "$home"`,
+      "    exit 0",
+      "  fi",
       '  [ -e "$home/signed-out" ] || exit 0',
       `  printf '{"loggedIn":false,"authMethod":"none","configDirectory":"%s"}\\n' "$home"`,
       "  exit 1",
+      "fi",
+      'if [ "$*" = "auth login" ]; then',
+      '  home="$CLAUDE_CONFIG_DIR"',
+      '  variable="CLAUDE_CONFIG_DIR"',
+      ...browserCallback,
       "fi",
       `printf 'ADE57 CLAUDE_CONFIG_DIR=%s\\n' "\${CLAUDE_CONFIG_DIR-(unset)}"`,
       "read -r _",
@@ -74,6 +94,27 @@ async function writeClientHomes(home) {
     [
       "#!/bin/sh",
       `[ "$1" = --version ] && { echo 'codex-cli 0.175.0'; exit 0; }`,
+      'if [ "$1" = "app-server" ]; then',
+      '  home="$CODEX_HOME"',
+      '  [ -e "$home/signed-out" ] || exit 0',
+      "  while IFS= read -r message; do",
+      '    case "$message" in',
+      `      *'"method":"initialize"'*) echo '{"id":0,"result":{}}' ;;`,
+      `      *'"method":"account/read"'*)`,
+      '        if [ -e "$home/signed-in" ]; then',
+      `          echo '{"id":1,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'`,
+      "        else",
+      `          echo '{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}'`,
+      "        fi ;;",
+      "    esac",
+      "  done",
+      "  exit 0",
+      "fi",
+      'if [ "$*" = "login" ]; then',
+      '  home="$CODEX_HOME"',
+      '  variable="CODEX_HOME"',
+      ...browserCallback,
+      "fi",
       `printf 'ADE57 CODEX_HOME=%s\\n' "\${CODEX_HOME-(unset)}"`,
       "read -r _",
       "",
@@ -298,13 +339,18 @@ process.stdin.resume();
     }
 
     /**
-     * Deletes a registered home behind the core's back, or puts a file in its
-     * place (1.3 `home.state`). Only folders inside this run's own work tree.
+     * Updates a home inside this run's work tree. The sign-in marker stands in
+     * for the vendor's browser callback. The other changes simulate a home
+     * removed or replaced with a file.
      */
-    async function breakHome(path, change) {
+    async function changeHome(path, change) {
       const target = resolve(path);
       if (!accounts || !target.startsWith(work + sep))
         throw new Error("Not a home of this run");
+      if (change === "complete-sign-in") {
+        await writeFile(resolve(target, "signed-in"), "");
+        return;
+      }
       await rm(target, { recursive: true, force: true });
       if (change === "file") await writeFile(target, "not a folder\n");
       else if (change !== "delete") throw new Error("Unknown home change");
@@ -366,7 +412,7 @@ process.stdin.resume();
       newOffer,
       resetAccounts,
       removeClient,
-      breakHome,
+      changeHome,
       close,
     };
   } catch (error) {

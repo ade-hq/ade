@@ -1,17 +1,19 @@
 // The accounts screen (S10-c, accounts.md): per client its accounts with the
 // default and the sign-in the core reports, the homes it found to add, a new
-// account in ADE's folder, the default and removal. Sign-in itself is S10-b's
-// (`account.sign_in`); until a core offers it, the vendor's own steps show.
+// account in ADE's folder, sign-in, the default and removal.
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
+  lazy,
   onSettled,
   type Accessor,
 } from "solid-js";
 import type { AccountActions, CoreActions } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
   Common_Account,
@@ -32,6 +34,9 @@ import { accountErrorText } from "./errors";
 import "./accounts.css";
 
 const text = strings.accounts;
+const TerminalView = lazy(async () => ({
+  default: (await import("../terminal/view")).TerminalView,
+}));
 type Detected = Result<"account.detect">;
 
 export function AccountsSettings() {
@@ -359,7 +364,36 @@ function AccountItem(props: {
   const action = createAction(props.core);
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
-  const [removing, setRemoving] = createSignal(false);
+  const [activity, setActivity] = createSignal<
+    "settingDefault" | "removing" | "openingSignIn" | "checkingSignIn"
+  >("settingDefault");
+  const [signInTab, setSignInTab] = createSignal<{ id: string }>();
+  const terminalHeading = createUniqueId();
+  let heading: HTMLHeadingElement | undefined;
+  const terminal = () => {
+    const tab = signInTab();
+    return tab ? props.core.terminal(tab.id) : undefined;
+  };
+  const remote = () =>
+    props.core.terminalClient()?.welcome.principal.kind !== "owner";
+  const canCheckSignIn = () =>
+    account().client === "claude_code" || account().client === "codex";
+  const canSignIn = () =>
+    canCheckSignIn() &&
+    account().kind === "subscription" &&
+    !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
+      account().sign_in.method ?? "",
+    );
+
+  // Focus after the terminal has rendered, including when the core returns
+  // the same tab on a second request.
+  createEffect(
+    () => (terminal() ? signInTab() : undefined),
+    (tab) => {
+      if (tab) heading?.focus();
+    },
+  );
+
   const generator = () =>
     props.candidates.find(
       (candidate) =>
@@ -368,15 +402,38 @@ function AccountItem(props: {
     )?.generator ?? null;
 
   async function makeDefault() {
-    setRemoving(false);
+    setActivity("settingDefault");
     await action.run(() => props.actions.setDefault(account().id));
   }
 
   async function remove() {
     setConfirming(false);
-    setRemoving(true);
+    setActivity("removing");
     if (await action.run((track) => props.actions.remove(account().id, track)))
       props.onChanged();
+  }
+
+  function signIn() {
+    setActivity("openingSignIn");
+    void action.run(async (track) => {
+      try {
+        setSignInTab({ id: await props.actions.signIn(account().id, track) });
+      } catch (error) {
+        if (error instanceof CoreError && error.code === "conflict") {
+          const { state, terminal_id } = error.payload.details;
+          if (state === "sign_in_running" && typeof terminal_id === "string") {
+            setSignInTab({ id: terminal_id });
+            return;
+          }
+        }
+        throw error;
+      }
+    });
+  }
+
+  function checkSignIn() {
+    setActivity("checkingSignIn");
+    void action.run(() => props.actions.checkSignIn(account().id));
   }
 
   return (
@@ -399,7 +456,7 @@ function AccountItem(props: {
         </div>
         <div>
           <dt>{text.facts.signIn}</dt>
-          <dd>{signInText(account())}</dd>
+          <dd aria-live="polite">{signInText(account())}</dd>
         </div>
         <div>
           <dt>{text.facts.billing}</dt>
@@ -421,9 +478,33 @@ function AccountItem(props: {
       </Show>
       <AccountSteps
         account={account()}
-        remote={props.core.terminalClient()?.welcome.principal.kind !== "owner"}
+        remote={remote()}
+        signInAvailable={canSignIn()}
       />
+      <Show when={canSignIn() && remote()}>
+        <p class="muted">{text.signInOnHost}</p>
+      </Show>
       <div class="account-actions">
+        <Show when={canSignIn()}>
+          <button
+            type="button"
+            class="primary"
+            disabled={action.running()}
+            onClick={signIn}
+          >
+            {text.signInButton}
+          </button>
+        </Show>
+        <Show when={canCheckSignIn()}>
+          <button
+            type="button"
+            class="quiet"
+            disabled={action.running()}
+            onClick={checkSignIn}
+          >
+            {text.checkSignIn}
+          </button>
+        </Show>
         <Show when={!account().is_default}>
           <button
             type="button"
@@ -479,12 +560,41 @@ function AccountItem(props: {
           </button>
         </div>
       </Show>
-      <Progress
-        action={action}
-        what={removing() ? text.removing : text.settingDefault}
-      />
+      <Progress action={action} what={text[activity()]} />
       <Show when={action.error()}>
         {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
+      <Show when={props.core.terminalClient()} keyed>
+        {(connected) => (
+          <Show when={terminal()}>
+            {(current) => (
+              <section
+                class="account-sign-in"
+                aria-labelledby={terminalHeading}
+              >
+                <h5
+                  id={terminalHeading}
+                  tabindex="-1"
+                  ref={(element) => (heading = element)}
+                >
+                  {text.signInTerminal(account().label)}
+                </h5>
+                <Show when={current().state === "running"}>
+                  <p class="muted">{text.finishSignIn}</p>
+                </Show>
+                <TerminalView
+                  client={connected}
+                  terminalId={current().id}
+                  generation={current().generation}
+                  label={strings.terminal.screen}
+                  ended={
+                    current().state === "exited" || current().state === "lost"
+                  }
+                />
+              </section>
+            )}
+          </Show>
+        )}
       </Show>
       <Show when={editing()}>
         <AccountForm
@@ -510,12 +620,14 @@ function AccountSteps(props: {
   account: Common_Account;
   /** The screen is on a device other than the computer running adehq. */
   remote: boolean;
+  signInAvailable: boolean;
 }) {
   const account = () => props.account;
   const facts = () => clientFacts[account().client];
   const subscription = () => account().kind === "subscription";
   const shown = () =>
     !subscription() ||
+    props.signInAvailable ||
     (account().sign_in.state !== "signed_in" &&
       account().sign_in.state !== "configured");
   const command = () => (subscription() ? facts().signIn : facts().keyCommand);

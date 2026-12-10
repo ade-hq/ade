@@ -1595,6 +1595,13 @@ export const ru = {
     cancel: "Отмена",
     removing: "Убираем аккаунт",
     settingDefault: "Меняем аккаунт по умолчанию",
+    signInButton: "Войти",
+    checkSignIn: "Проверить вход",
+    openingSignIn: "Открываем терминал для входа",
+    checkingSignIn: "Проверяем вход",
+    signInOnHost: "Вход выполняется на компьютере, где работает adehq.",
+    signInTerminal: (label: string) => `Терминал входа: ${label}`,
+    finishSignIn: "Завершите вход в браузере.",
     found: {
       title: "Найденные папки",
       client_default: "стандартная папка клиента",
