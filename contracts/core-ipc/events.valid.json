@@ -1,8 +1,6 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family events. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
-    {"name": "account.client_version.updated with a discovered version", "ref": "events.schema.json#/$defs/account_client_version_updated",
-     "message": { "t": "evt", "sub": 4, "ev": 50, "name": "account.client_version.updated", "data": { "client": "codex", "program": "/usr/local/bin/codex", "version": "1.2.3" } }},
     {"name": "project.ci.updated with a CI result", "ref": "events.schema.json#/$defs/project_ci_updated",
      "message": { "t": "evt", "sub": 1, "ev": 51, "name": "project.ci.updated", "data": { "project_id": "01a254bc-f780-7001-8001-5eed00000001", "ci": { "state": "not_github" } } }},
     {"name": "machine.load_updated with a CPU sample", "ref": "events.schema.json#/$defs/machine_load_updated",

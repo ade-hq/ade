@@ -501,6 +501,21 @@
       }
     },
     {
+      "name": "account.client_version.updated with a discovered version",
+      "ref": "events.schema.json#/$defs/account_client_version_updated",
+      "message": {
+        "t": "evt",
+        "sub": 4,
+        "ev": 50,
+        "name": "account.client_version.updated",
+        "data": {
+          "client": "codex",
+          "program": "/usr/local/bin/codex",
+          "version": "1.2.3"
+        }
+      }
+    },
+    {
       "name": "account.added event",
       "ref": "events.schema.json#/$defs/account_added",
       "message": {

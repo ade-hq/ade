@@ -294,6 +294,21 @@
       }
     },
     {
+      "name": "account.client_version.updated without version",
+      "ref": "events.schema.json#/$defs/account_client_version_updated",
+      "why": "unknown version is expressed as null",
+      "message": {
+        "t": "evt",
+        "sub": 4,
+        "ev": 50,
+        "name": "account.client_version.updated",
+        "data": {
+          "client": "codex",
+          "program": "/usr/local/bin/codex"
+        }
+      }
+    },
+    {
       "name": "invalid account.added event",
       "ref": "events.schema.json#/$defs/account_added",
       "message": {
