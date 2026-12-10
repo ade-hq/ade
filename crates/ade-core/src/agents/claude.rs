@@ -390,9 +390,7 @@ impl Generation {
         }
         self.binding.idle_confirmed_at = None;
         self.binding.limit = None;
-        if self.binding.client != AccountClient::Codex {
-            self.state(AdapterState::Ended, at);
-        }
+        self.state(AdapterState::Ended, at);
     }
 
     fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
