@@ -1100,6 +1100,8 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
     codexRow.getByText("Вход выполнен", { exact: true }),
   ).toBeVisible();
   await shots(page, screen, info, "accounts-scan-found");
+  // ADE-73: the whole window beside the owner's screenshot of this screen.
+  await page.screenshot({ path: info.outputPath("accounts-window-1440.png") });
 
   await work.click();
   const form = claude.locator("form");
@@ -1179,6 +1181,24 @@ test("links a start with no account to the accounts, where the found folders are
   await expect(back.getByText(/^Claude Code: «Claude рабочий»/)).toBeVisible({
     timeout: 30_000,
   });
+  // ADE-73: the project's tabs as whole windows, beside the owner's
+  // screenshot of the Worktree tab (1952 wide) and on a phone.
+  for (const [width, height] of [
+    [1952, 1381],
+    [390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    for (const [tab, name] of [
+      ["Обзор", "overview"],
+      ["Терминалы", "terminals"],
+      ["Worktree", "worktree"],
+    ] as const) {
+      await page.getByRole("tab", { name: tab, exact: true }).click();
+      await page.screenshot({
+        path: info.outputPath(`tab-${name}-window-${width}.png`),
+      });
+    }
+  }
 });
 
 test("links to the accounts where the scan found nothing for a start", async ({

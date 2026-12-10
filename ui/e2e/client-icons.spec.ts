@@ -463,12 +463,18 @@ for (const width of [390, 1440]) {
     const codex = await mark(heading("Codex"));
     expect(codex).toMatchObject({ kind: "image", loaded: true });
     expect(codex.size).toEqual({ width: 16, height: 16 });
-    // The sign-in button carries its client's mark too.
+    // The sign-in button carries its client's mark too; ADE-73: it is in
+    // the account's «⋯».
+    const more = section("Codex")
+      .getByRole("button", { name: /^Действия: / })
+      .first();
+    await more.click();
     const signIn = section("Codex").getByRole("button", {
       name: "Войти",
       exact: true,
     });
     expect(await mark(signIn)).toMatchObject({ kind: "image", loaded: true });
+    await more.click();
     // ADE's own mark stays larger than any client's.
     const ade = page.locator(".topbar .ade-mark");
     if (await ade.isVisible()) {
