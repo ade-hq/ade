@@ -1810,8 +1810,10 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let mut fx = Fixture::start("", true);
     fs::write(
         fx.core.client.paths.dirs().config.join("config.toml"),
