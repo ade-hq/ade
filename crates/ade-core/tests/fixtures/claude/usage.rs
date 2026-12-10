@@ -2,6 +2,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use ade_core::{
@@ -71,14 +72,24 @@ impl Fixture {
         )
     }
 
-    #[cfg(unix)]
-    fn with_symlinked_projects() -> Self {
+    fn with_symlinked_projects() -> Option<Self> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
         let fixture = Self::new();
         let projects = fixture.transcripts.parent().unwrap();
         let shared_projects = fixture.root.join("shared-projects");
         fs::rename(projects, &shared_projects).unwrap();
-        std::os::unix::fs::symlink(shared_projects, projects).unwrap();
-        fixture
+        assert!(
+            Command::new("ln")
+                .arg("-s")
+                .arg(shared_projects)
+                .arg(projects)
+                .status()
+                .unwrap()
+                .success()
+        );
+        Some(fixture)
     }
 
     fn launch(
@@ -188,10 +199,11 @@ fn report(state: &mut Generation, event: &str, payload: Value, at: i64) {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn symlinked_projects_count_startup_and_subagent_usage_across_resume() {
-    let fixture = Fixture::with_symlinked_projects();
+    let Some(fixture) = Fixture::with_symlinked_projects() else {
+        return;
+    };
     let (mut store, _guard) = fixture.store();
     let mut first = fixture.launch(&mut store, 1, None);
     let transcript = fixture.verify(&mut first, false);
@@ -239,10 +251,11 @@ fn symlinked_projects_count_startup_and_subagent_usage_across_resume() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn clear_reads_the_new_transcript_under_the_linked_projects_directory() {
-    let fixture = Fixture::with_symlinked_projects();
+    let Some(fixture) = Fixture::with_symlinked_projects() else {
+        return;
+    };
     let (mut store, _guard) = fixture.store();
     let mut state = fixture.launch(&mut store, 1, None);
     fixture.verify(&mut state, false);
