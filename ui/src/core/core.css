@@ -522,6 +522,15 @@
   }
 }
 
+.role-tab-field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.role-tab-field > .dropdown {
+  display: flex;
+}
+
 /* ADE-65 B1: a confirmed action that was not sent, because the agent was
    restarted while the question was open. */
 .role-tab-notice {

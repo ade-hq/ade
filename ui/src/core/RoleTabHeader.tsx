@@ -1,5 +1,4 @@
 import {
-  For,
   Match,
   Show,
   Switch,
@@ -12,6 +11,7 @@ import {
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -63,6 +63,9 @@ export function RoleTabHeader(props: {
 }) {
   const heading = createUniqueId();
   const [settings, setSettings] = createSignal(false);
+  /** The account «Перезапустить» asks for; empty keeps the role's own. */
+  const [restartTo, setRestartTo] = createSignal("");
+  const restartToId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
@@ -404,7 +407,10 @@ export function RoleTabHeader(props: {
               <RoleAction
                 label={text.restart}
                 reason={busyReason()}
-                run={from("menu", () => setSettings(!settings()))}
+                run={from("menu", () => {
+                  setRestartTo("");
+                  setSettings(!settings());
+                })}
                 expanded={settings()}
               />
               <RoleAction
@@ -461,21 +467,28 @@ export function RoleTabHeader(props: {
             <input name="effort" value={agent().effort ?? ""} maxlength={200} />
           </label>
           <Show when={accounts().length > 0}>
-            <label>
-              {text.account}
-              <select name="account">
-                <option value="">
-                  {restartAccount()
-                    ? `${text.keepAccount} · ${restartAccount()}`
-                    : text.keepAccount}
-                </option>
-                <For each={accounts()}>
-                  {(account) => (
-                    <option value={account.id}>{account.label}</option>
-                  )}
-                </For>
-              </select>
-            </label>
+            <div class="role-tab-field">
+              <label for={restartToId}>{text.account}</label>
+              <Dropdown
+                id={restartToId}
+                label={text.account}
+                name="account"
+                value={restartTo()}
+                options={[
+                  {
+                    value: "",
+                    label: restartAccount()
+                      ? `${text.keepAccount} · ${restartAccount()}`
+                      : text.keepAccount,
+                  },
+                  ...accounts().map((account) => ({
+                    value: account.id,
+                    label: account.label,
+                  })),
+                ]}
+                onChange={setRestartTo}
+              />
+            </div>
           </Show>
           <button
             type="submit"
