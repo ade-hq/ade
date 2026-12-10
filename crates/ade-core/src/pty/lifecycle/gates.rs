@@ -158,7 +158,7 @@ impl Manager {
     /// session change or at the end of a generation. Its gates are checked
     /// now, since the batch moves the project's share.
     pub(crate) fn usage_committed(&self, account: &str) {
-        let _ = account;
+        self.gates_due(account, now());
     }
 
     /// One periodic check of an account's gates: the limits are read through
@@ -208,11 +208,7 @@ impl Manager {
         let wait = age
             .filter(|age| (0..interval).contains(age))
             .map_or(interval, |age| interval - age);
-        Some(
-            at.saturating_add(wait)
-                .saturating_add(SLACK_MS)
-                .max(CHECKING - 1),
-        )
+        Some(at.saturating_add(wait).saturating_add(SLACK_MS))
     }
 
     /// Check the gates on a thread of its own: a stop takes the tab's
@@ -357,7 +353,7 @@ impl Manager {
                     let quiet_at = last_write
                         .max(session.ring.last_output())
                         .map(|at| at.saturating_add(QUIET_MS))
-                        .filter(|_| false);
+                        .filter(|quiet_at| *quiet_at > now());
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
