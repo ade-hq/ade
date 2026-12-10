@@ -112,7 +112,11 @@ impl Service {
         self.probe_sign_in(row, principal)
     }
 
-    pub(super) fn refresh_before_launch(&self, row: AccountRecord) -> Result<()> {
+    pub(super) fn refresh_before_launch(
+        &self,
+        row: AccountRecord,
+        principal: &Principal,
+    ) -> Result<()> {
         if row.account.client != AccountClient::ClaudeCode
             || row
                 .account
@@ -126,7 +130,7 @@ impl Service {
         {
             return Ok(());
         }
-        self.probe_sign_in(row, None).map(|_| ())
+        self.probe_sign_in(row, Some(principal)).map(|_| ())
     }
 
     fn probe_sign_in(
@@ -148,11 +152,15 @@ impl Service {
             .transpose()
             .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut row = get(&store, &snapshot.account.id)?;
-        // A check can overlap account edits, removal/restoration, or a newer check.
-        if row.updated_at != snapshot.updated_at
-            || row.account.sign_in != snapshot.account.sign_in
-            || row.account.kind != snapshot.account.kind
+        // Keep observations from the current home and auth kind, in probe-start order.
+        // A restoration resets the observation before starting its own check.
+        if row.account.kind != snapshot.account.kind
+            || row.canonical != snapshot.canonical
             || row.file_id != snapshot.file_id
+            || match &row.account.sign_in.checked_at {
+                Some(checked) => sign_in.checked_at.as_ref().is_some_and(|at| checked >= at),
+                None => row.updated_at != snapshot.updated_at,
+            }
         {
             return Ok(AccountResult {
                 account: self.account_view(row),

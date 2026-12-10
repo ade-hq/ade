@@ -6,9 +6,12 @@ use super::{Result, detection, get, home_state, invalid, select, store_error, un
 use crate::{
     store::{AccountRecord, Store},
     supervisor::Service,
-    wire::accounts::{
-        AccountBinding, AccountClient, AccountKind, HomeLocation, HomeState, ResolveArgs,
-        ResolvedBy, SignInState,
+    wire::{
+        accounts::{
+            AccountBinding, AccountClient, AccountKind, HomeLocation, HomeState, ResolveArgs,
+            ResolvedBy, SignInState,
+        },
+        common::Principal,
     },
 };
 use ade_platform::Environment;
@@ -123,6 +126,7 @@ impl Service {
         store: &Mutex<Store>,
         env: &Environment,
         bindings: &[AccountBinding],
+        principal: &Principal,
     ) -> Result<()> {
         let rows = {
             let store = store.lock().expect("store poisoned");
@@ -135,7 +139,7 @@ impl Service {
             if home_state(row.canonical.as_path()) != HomeState::Ok {
                 return Err(unusable(&row.account.id, "home_missing"));
             }
-            self.refresh_before_launch(row)?;
+            self.refresh_before_launch(row, principal)?;
         }
         Ok(())
     }

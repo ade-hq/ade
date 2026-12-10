@@ -185,63 +185,34 @@ impl Manager {
             _ => None,
         };
         let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
-        let requested = {
-            let store = store.lock().expect("store poisoned");
-            resolve_location(service, &store, &start.cwd)?
-        };
-        let turn = requested
-            .common_dir
-            .as_ref()
-            .map(|dir| service.repositories.enter(dir))
-            .transpose()
-            .map_err(crate::ipc::module_error)?;
-
-        let row = {
+        let (mut row, task, bindings, common_dir) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
             let location = resolve_location(service, &store, &start.cwd)?;
-            if location.common_dir != requested.common_dir {
-                return Err(error(
-                    ErrorCode::Conflict,
-                    "The terminal checkout changed while waiting",
-                    true,
-                    json!({}),
-                ));
-            }
             let at = now();
             let (mut row, prior_bindings) = match start.target {
-                Target::New { title, size } => {
-                    let position = store
-                        .terminals(location.project.as_deref(), false)
-                        .map_err(store_failure)?
-                        .iter()
-                        .filter(|row| row.project_id == location.project)
-                        .map(|row| row.position)
-                        .max()
-                        .map_or(0, |position| position + 1);
-                    (
-                        TerminalRecord {
-                            id: Uuid::now_v7().to_string(),
-                            project_id: None,
-                            worktree_id: None,
-                            cwd: String::new(),
-                            cwd_canonical: location.cwd.clone(),
-                            shell,
-                            env_names: Vec::new(),
-                            title_user: title,
-                            size,
-                            state: State::Starting,
-                            generation: 1,
-                            position,
-                            created_at: at,
-                            updated_at: at,
-                            closed_at: None,
-                        },
-                        None,
-                    )
-                }
+                Target::New { title, size } => (
+                    TerminalRecord {
+                        id: Uuid::now_v7().to_string(),
+                        project_id: None,
+                        worktree_id: None,
+                        cwd: String::new(),
+                        cwd_canonical: location.cwd.clone(),
+                        shell,
+                        env_names: Vec::new(),
+                        title_user: title,
+                        size,
+                        state: State::Starting,
+                        generation: 1,
+                        position: 0,
+                        created_at: at,
+                        updated_at: at,
+                        closed_at: None,
+                    },
+                    None,
+                ),
                 Target::Respawn { ref id, generation } => {
                     let mut row = terminal(&store, id)?;
                     check_respawn(&row, generation)?;
@@ -283,18 +254,33 @@ impl Manager {
                     resolved_by: ResolvedBy::Explicit,
                 }],
             };
-            (row, location.task, bindings)
+            (row, location.task, bindings, location.common_dir)
         };
-        let (mut row, task, bindings) = row;
-        let signing_in = matches!(start.accounts, Accounts::SignIn(_));
+        let signing_in = sign_in.is_some();
         if !signing_in {
-            service.refresh_shell_bindings(store, &spec.env, &bindings)?;
+            service.refresh_shell_bindings(
+                store,
+                &spec.env,
+                &bindings,
+                &receipt.request.principal,
+            )?;
         }
+        let turn = common_dir
+            .as_ref()
+            .map(|dir| service.repositories.enter(dir))
+            .transpose()
+            .map_err(crate::ipc::module_error)?;
         let size = pty_size(row.size)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.check_stopping()?;
-        let receipt = scoped_receipt(receipt, &row, task);
+        let mut receipt = scoped_receipt(receipt, &row, task);
+        if let Some(account_id) = sign_in {
+            receipt.request.target = Some(OperationTarget {
+                kind: "account".into(),
+                id: account_id.into(),
+            });
+        }
         let progress = progress("spawning");
         let mut generation = GenerationRecord {
             terminal_id: row.id.clone(),
@@ -320,10 +306,32 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
+            let location = resolve_location(service, &store, &start.cwd)?;
+            if location.common_dir != common_dir
+                || location.project != row.project_id
+                || location.worktree != row.worktree_id
+                || location.cwd != row.cwd_canonical
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "The terminal checkout changed while waiting",
+                    true,
+                    json!({}),
+                ));
+            }
             if row.generation > 1 {
                 let latest = terminal(&store, &row.id)?;
                 check_respawn(&latest, row.generation - 1)?;
                 row.title_user = latest.title_user;
+            } else {
+                row.position = store
+                    .terminals(row.project_id.as_deref(), false)
+                    .map_err(store_failure)?
+                    .iter()
+                    .filter(|other| other.project_id == row.project_id)
+                    .map(|other| other.position)
+                    .max()
+                    .map_or(0, |position| position + 1);
             }
             service.apply_bindings(&store, &mut spec.env, &bindings, signing_in)?;
             for entry in &start.env {
