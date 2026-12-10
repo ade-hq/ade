@@ -457,17 +457,10 @@
   overflow-wrap: break-word;
 }
 
+/* Where it was found, then who is signed in: a short line each. */
 .candidate-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-2);
+  display: grid;
   font-size: var(--text-xs);
-}
-
-.candidate-meta > * + *::before {
-  content: "·";
-  margin-inline-end: var(--space-2);
-  color: var(--text-muted);
 }
 
 .candidate-actions {
