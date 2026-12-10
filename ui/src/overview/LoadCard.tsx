@@ -11,7 +11,7 @@ import {
 import { strings } from "../strings";
 import { MachineBreakdown, ProjectBreakdown } from "./LoadBreakdown";
 import { OverviewSourceContext, type LoadSample } from "./overview-source";
-import { Bar, Card, NoData, usageTone } from "./parts";
+import { Bar, NoData, RowBlock, noValue, usageTone } from "./parts";
 
 const text = strings.overview.load;
 
@@ -104,6 +104,16 @@ function MachineMeters(props: { machine?: Events_machine_load }) {
   );
 }
 
+/** The row's line in the demo: «CPU 34 % · RAM 5,1 / 16 ГБ · GPU 8 %». */
+function sampleSummary(load: LoadSample | null): string {
+  if (!load) return noValue;
+  return [
+    `${text.cpu} ${strings.overview.percent(load.cpu)}`,
+    `${text.ram} ${text.ramValue(load.ramUsedGb, load.ramTotalGb)}`,
+    `${text.gpu} ${load.gpu === null ? text.noGpu : strings.overview.percent(load.gpu)}`,
+  ].join(" · ");
+}
+
 export function LoadCard(props: {
   projectId: string;
   load: LoadSample | null;
@@ -112,6 +122,7 @@ export function LoadCard(props: {
   let dialog: HTMLDialogElement | undefined;
   const dialogTitle = createUniqueId();
   const [dialogOpen, setDialogOpen] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
   const machine = useContext(OverviewSourceContext).watchMachine?.(
     () => props.open || dialogOpen(),
   );
@@ -123,13 +134,52 @@ export function LoadCard(props: {
     ready()?.attribution?.projects.find(
       (row) => row.project_id === props.projectId,
     );
+  /** With a core: the project's own processes, «CPU 3 % · RAM 412 МиБ». */
+  const summary = () => {
+    if (!machine) return sampleSummary(props.load);
+    const row = project();
+    if (!row) return noValue;
+    const cpu = row.load.cpu_hundredths;
+    return [
+      `${text.cpu} ${cpu === null ? text.pendingCpu : text.processCpu(cpu)}`,
+      `${text.ram} ${text.processRam(row.load.rss_bytes)}`,
+    ].join(" · ");
+  };
   return (
-    <Card
+    <RowBlock
       area="load"
       icon={<ChipIcon />}
       title={text.title}
       qualifier={machine ? text.project : text.qualifier}
-      head={
+      summary={summary()}
+      expanded={expanded()}
+      onToggle={() => setExpanded((open) => !open)}
+      outside={
+        machine && (
+          <dialog
+            class="core-dialog ov-machine-dialog"
+            aria-labelledby={dialogTitle}
+            ref={(element) => (dialog = element)}
+            onClose={() => setDialogOpen(false)}
+          >
+            <div class="ov-machine-head">
+              <h2 id={dialogTitle}>{text.machine}</h2>
+              <form method="dialog">
+                <button type="submit" class="ov-button quiet">
+                  {text.close}
+                </button>
+              </form>
+            </div>
+            <MachineMeters machine={machine()} />
+            <Show when={ready()}>
+              {(machine) => (
+                <MachineBreakdown attribution={machine().attribution} />
+              )}
+            </Show>
+          </dialog>
+        )
+      }
+      end={
         machine && (
           <button
             type="button"
@@ -166,27 +216,6 @@ export function LoadCard(props: {
           >
             {(row) => <ProjectBreakdown project={row()} />}
           </Show>
-          <dialog
-            class="core-dialog ov-machine-dialog"
-            aria-labelledby={dialogTitle}
-            ref={(element) => (dialog = element)}
-            onClose={() => setDialogOpen(false)}
-          >
-            <div class="ov-machine-head">
-              <h2 id={dialogTitle}>{text.machine}</h2>
-              <form method="dialog">
-                <button type="submit" class="ov-button quiet">
-                  {text.close}
-                </button>
-              </form>
-            </div>
-            <MachineMeters machine={machine()} />
-            <Show when={ready()}>
-              {(machine) => (
-                <MachineBreakdown attribution={machine().attribution} />
-              )}
-            </Show>
-          </dialog>
         </>
       ) : (
         <Show
@@ -222,6 +251,6 @@ export function LoadCard(props: {
           )}
         </Show>
       )}
-    </Card>
+    </RowBlock>
   );
 }

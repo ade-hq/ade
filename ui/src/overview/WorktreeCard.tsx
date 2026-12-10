@@ -1,6 +1,14 @@
-// «Worktree»: the main checkout and the two linked worktrees with the most
-// changes, each with its branch and change count. «Все N» opens the tab.
-import { For, Loading, Show, createMemo, useContext } from "solid-js";
+// «Worktree»: a row with the number of linked worktrees; opened, the main
+// checkout and the two linked worktrees with the most changes, each with its
+// branch and change count. «Все N» opens the tab.
+import {
+  For,
+  Loading,
+  Show,
+  createMemo,
+  createSignal,
+  useContext,
+} from "solid-js";
 import {
   ProjectsSourceContext,
   linkedWorktreeCount,
@@ -10,7 +18,7 @@ import {
 import { BranchIcon, ChevronRight, FolderIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { changeCount, type WorktreeStatus } from "./overview-source";
-import { Card, PlaceLink } from "./parts";
+import { PlaceLink, RowBlock } from "./parts";
 
 const text = strings.overview.worktree;
 
@@ -104,13 +112,16 @@ export function WorktreeCard(props: {
   onOpen: () => void;
 }) {
   const linked = () => linkedWorktreeCount(props.project);
+  const [expanded, setExpanded] = createSignal(false);
   return (
-    <Card
+    <RowBlock
       area="worktree"
       icon={<FolderIcon />}
       title={text.title}
-      count={linked()}
-      head={
+      summary={strings.projects.worktreeCount(linked())}
+      expanded={expanded()}
+      onToggle={() => setExpanded((open) => !open)}
+      end={
         <PlaceLink
           class="ov-link"
           href={props.worktreeHref}
@@ -131,6 +142,6 @@ export function WorktreeCard(props: {
       >
         <WorktreeRows projectId={props.project.id} statuses={props.statuses} />
       </Loading>
-    </Card>
+    </RowBlock>
   );
 }

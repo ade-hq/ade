@@ -994,8 +994,9 @@
   pointer-events: auto;
 }
 
-/* The open part scrolls, so it takes the pointer itself. */
-.ov-disclosure > .ov-ci-panel {
+/* The open part scrolls, so it takes the pointer itself; so does a dialog
+   the block opens. */
+.ov-disclosure > :is(.ov-ci-panel, .ov-row-panel, dialog) {
   pointer-events: auto;
 }
 
@@ -1035,51 +1036,89 @@
   transform: rotate(180deg);
 }
 
-/* Деплой */
+/* Rows that open in place (ADE-73): Нагрузка, Деплой, Worktree, Модели,
+   Расход. One line each: icon, title, summary, the row's links, chevron. */
 
-.ov-deploy {
+.ov-row-block {
   gap: 0.25rem;
 }
 
-.ov-deploy-row {
+.ov-row-head {
   display: flex;
   align-items: center;
   gap: 0.625rem;
   min-block-size: 1.75rem;
 }
 
-.ov-deploy-row > .icon {
+.ov-row-head > .icon {
   flex-shrink: 0;
 }
 
-.ov-deploy-title {
+.ov-row-title {
   font-size: var(--text-md);
   font-weight: 650;
   white-space: nowrap;
 }
 
-.ov-deploy-summary {
+.ov-row-summary {
   flex: 1;
   min-inline-size: 0;
+  margin-inline-start: var(--space-3);
   overflow: hidden;
   color: var(--text-muted);
-  font-family: var(--font-terminal);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.ov-row-summary.literal {
+  font-family: var(--font-terminal);
+  font-size: var(--text-xs);
+}
+
+/* The row's links keep their 44 px target but not the row's height. */
+.ov-row-end {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: calc((1.75rem - var(--touch-target)) / 2);
+}
+
+.ov-row-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-block-start: var(--space-1);
+  padding-inline-start: 1.875rem;
+}
+
+.ov-row-panel[hidden] {
+  display: none;
+}
+
+/* A narrow row puts its summary on a line of its own under the title. */
+@container (max-width: 30rem) {
+  .ov-row-head {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .ov-row-summary {
+    flex-basis: 100%;
+    order: 1;
+    margin-inline-start: 1.875rem;
+  }
+}
+
+/* Деплой */
 
 .ov-deploy-panel {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-3);
-  padding-inline-start: 1.875rem;
   font-size: var(--text-sm);
-}
-
-.ov-deploy-panel[hidden] {
-  display: none;
 }
 
 .ov-deploy-panel p {
@@ -1173,17 +1212,6 @@
     grid-row: auto;
     inline-size: 1.25rem;
     block-size: 1.25rem;
-  }
-
-  /* In one column a block with data and the same block without it stand
-     equally tall, so the page keeps its height whatever the data. */
-  .ov-load,
-  .ov-spend {
-    min-block-size: 7.5rem;
-  }
-
-  .ov-models {
-    min-block-size: 9.25rem;
   }
 
   .ov-meters {

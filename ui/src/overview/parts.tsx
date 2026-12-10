@@ -1,7 +1,9 @@
-// Pieces every overview block shares: the card with its heading, a usage bar,
-// the «нет данных» state, and a link that opens a tab in place.
+// Pieces every overview block shares: the card with its heading, the row that
+// opens in place, a usage bar, the «нет данных» state, and a link that opens
+// a tab in place.
 import { Show, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ChevronDown } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
 import { strings } from "../strings";
 
@@ -40,6 +42,92 @@ export function Card(props: {
         </Show>
       </div>
       {props.children}
+    </section>
+  );
+}
+
+/** What a row's summary says when there is nothing to show. */
+export const noValue = "—";
+
+/**
+ * A block drawn as one row that opens in place (ADE-73, the v3 references'
+ * «Нагрузка», «Деплой», «Worktree», «Модели», «Расход»): icon, title, a
+ * one-line summary, the row's own links, and a chevron. Its button lies under
+ * the whole row. The details below stay in the page while closed, only
+ * hidden, so what reads them finds them.
+ */
+export function RowBlock(props: {
+  area: string;
+  icon: JSX.Element;
+  title: string;
+  qualifier?: string;
+  /** One line; `noValue` when there is nothing to show. */
+  summary: string;
+  /** The summary is a name, such as a server's: not translated, in mono. */
+  literal?: boolean;
+  /** Links and buttons of the row itself, before the chevron. */
+  end?: JSX.Element;
+  expanded: boolean;
+  onToggle: () => void;
+  /** The details. */
+  children: JSX.Element;
+  /** Kept outside the hidden details, such as a dialog the row opens. */
+  outside?: JSX.Element;
+}) {
+  const titleId = createUniqueId();
+  const summaryId = createUniqueId();
+  const panelId = createUniqueId();
+  return (
+    <section
+      class={`ov-card ov-${props.area} ov-disclosure ov-row-block`}
+      aria-labelledby={titleId}
+      data-expanded={props.expanded ? "" : undefined}
+    >
+      <button
+        type="button"
+        class="ov-disclosure-hit"
+        aria-expanded={props.expanded ? "true" : "false"}
+        aria-controls={panelId}
+        aria-labelledby={titleId}
+        aria-describedby={summaryId}
+        onClick={() => props.onToggle()}
+      />
+      <div class="ov-row-head">
+        {props.icon}
+        <h3 id={titleId} class="ov-row-title">
+          {props.title}
+          <Show when={props.qualifier}>
+            {(qualifier) => (
+              <>
+                {" "}
+                <span class="qualifier">{qualifier()}</span>
+              </>
+            )}
+          </Show>
+        </h3>
+        <span
+          id={summaryId}
+          class={[
+            "ov-row-summary",
+            `ov-${props.area}-summary`,
+            { literal: props.literal },
+          ]}
+          translate={props.literal ? "no" : undefined}
+          title={props.summary}
+        >
+          {props.summary}
+        </span>
+        <Show when={props.end}>
+          <span class="ov-row-end">{props.end}</span>
+        </Show>
+        <span class="chevron">
+          <ChevronDown />
+        </span>
+      </div>
+      <div id={panelId} class="ov-row-panel" hidden={!props.expanded}>
+        {props.children}
+      </div>
+      {props.outside}
     </section>
   );
 }

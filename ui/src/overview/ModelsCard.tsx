@@ -1,10 +1,10 @@
-// «Модели (рейтинг)»: models ranked by the tasks they closed. No source counts them
-// yet, so the demo says «нет данных».
-import { For, Show } from "solid-js";
+// «Модели (рейтинг)»: models ranked by the tasks they closed, as a row naming
+// the first three. No source counts them yet, so the demo says «нет данных».
+import { For, Show, createSignal } from "solid-js";
 import { SparkIcon } from "../shell/icons";
 import { strings } from "../strings";
 import type { ModelRank } from "./overview-source";
-import { Card, NoData } from "./parts";
+import { NoData, RowBlock, noValue } from "./parts";
 
 const text = strings.overview.models;
 
@@ -12,12 +12,24 @@ const text = strings.overview.models;
 const modelsShown = 3;
 
 export function ModelsCard(props: { models: readonly ModelRank[] | null }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const summary = () =>
+    props.models && props.models.length > 0
+      ? props.models
+          .slice(0, modelsShown)
+          .map((model) => model.model)
+          .join(" · ")
+      : noValue;
   return (
-    <Card
+    <RowBlock
       area="models"
       icon={<SparkIcon />}
       title={text.title}
       qualifier={text.qualifier}
+      summary={summary()}
+      literal
+      expanded={expanded()}
+      onToggle={() => setExpanded((open) => !open)}
     >
       <Show
         when={props.models && props.models.length > 0 ? props.models : null}
@@ -48,6 +60,6 @@ export function ModelsCard(props: { models: readonly ModelRank[] | null }) {
           </ol>
         )}
       </Show>
-    </Card>
+    </RowBlock>
   );
 }

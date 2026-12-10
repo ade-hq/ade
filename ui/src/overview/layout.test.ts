@@ -39,7 +39,7 @@ describe("normalizeLayout", () => {
 });
 
 describe("placeBlocks", () => {
-  test("the default stands as the overview always did at 1440", () => {
+  test("the default stands as the v3 references at 1440 (ADE-73)", () => {
     const { blocks, rows } = placeBlocks(defaultLayout, all);
     const at = Object.fromEntries(
       blocks.map((block) => [
@@ -52,14 +52,22 @@ describe("placeBlocks", () => {
       waiting: [0, 6, 1, 6],
       ci: [1, 0, 1, 7],
       limits: [1, 7, 1, 5],
-      worktree: [2, 0, 2, 6],
-      load: [2, 6, 1, 6],
-      deploy: [3, 6, 1, 6],
-      models: [4, 0, 1, 7],
-      spend: [4, 7, 1, 5],
+      worktree: [2, 0, 1, 12],
+      load: [3, 0, 1, 12],
+      deploy: [4, 0, 1, 12],
+      models: [5, 0, 1, 12],
+      spend: [6, 0, 1, 12],
     });
-    // The deploy row takes its own height; the others share the rest.
-    expect(rows).toEqual(["auto", "auto", "auto", "min-content", "auto"]);
+    // The rows take their own height; the two rows of cards share the rest.
+    expect(rows).toEqual([
+      "auto",
+      "auto",
+      "min-content",
+      "min-content",
+      "min-content",
+      "min-content",
+      "min-content",
+    ]);
   });
 
   test("hidden and absent blocks take no place", () => {
