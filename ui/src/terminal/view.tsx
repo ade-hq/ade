@@ -59,6 +59,7 @@ export function TerminalView(props: {
   const [mounted, setMounted] = createSignal<{
     terminal: Terminal;
     scheduleFit: () => void;
+    claimWhenFocused: () => void;
   }>();
   const keyboardHelp = createUniqueId();
   let host!: HTMLDivElement;
@@ -274,6 +275,10 @@ export function TerminalView(props: {
       void attachment.resize(wanted, true).catch(() => setInputError(true));
     }
     terminal.textarea?.addEventListener("focus", claim);
+    /** A view attached in the window the person is using takes the size at once. */
+    function claimWhenFocused() {
+      if (document.hasFocus()) claim();
+    }
 
     const resizeListener = terminal.onResize((dimensions) => {
       setSize(dimensions);
@@ -305,7 +310,7 @@ export function TerminalView(props: {
     );
     const resizeObserver = new ResizeObserver(scheduleFit);
     resizeObserver.observe(host);
-    setMounted({ terminal, scheduleFit });
+    setMounted({ terminal, scheduleFit, claimWhenFocused });
     return () => {
       disposed = true;
       terminal.textarea?.removeEventListener("focus", claim);
@@ -326,7 +331,7 @@ export function TerminalView(props: {
     () => [mounted(), props.terminalId, props.generation] as const,
     ([emulator, id]) => {
       if (!emulator) return;
-      const { terminal, scheduleFit } = emulator;
+      const { terminal, scheduleFit, claimWhenFocused } = emulator;
       const previous = attachment;
       if (previous) {
         // Keep the textarea and its focus. The old stream drains accepted
@@ -345,6 +350,7 @@ export function TerminalView(props: {
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (state === "attached" || state === "ended") scheduleFit();
+          if (state === "attached") claimWhenFocused();
         },
         undefined,
         (owns) => {

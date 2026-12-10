@@ -431,6 +431,20 @@ fn size(cols: u16, rows: u16) -> Value {
     json!({"cols": cols, "rows": rows})
 }
 
+/// The size the core publishes once a handover has been applied. A handover
+/// follows the owner event on the core's own thread, so it is awaited.
+fn size_becomes(core: &Core, probe: &mut dyn IpcStream, id: u32, project: &str, want: Value) {
+    let mut seen = Value::Null;
+    for turn in 0..100 {
+        seen = published_size(core, probe, id + turn, project);
+        if seen == want {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the published size stayed {seen}, wanted {want}");
+}
+
 /// A core with one running terminal and a probe connection that lists it.
 fn size_scenario(name: &str, run: impl FnOnce(&Core, &mut dyn IpcStream, &str, &Value)) {
     let Some(fixture) = SocketGit::new() else {
@@ -576,10 +590,10 @@ fn native_terminal_size_passes_on_when_the_owner_connection_closes() {
         // The most recently active remaining attachment takes over.
         drop(owner);
         assert!(newer.owner_event(core));
-        assert_eq!(published_size(core, probe, 4, project), size(50, 25));
+        size_becomes(core, probe, 100, project, size(50, 25));
         drop(newer);
         assert!(older.owner_event(core));
-        assert_eq!(published_size(core, probe, 5, project), size(70, 20));
+        size_becomes(core, probe, 300, project, size(70, 20));
     });
 }
 

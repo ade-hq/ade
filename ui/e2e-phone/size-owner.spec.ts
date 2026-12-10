@@ -6,7 +6,7 @@
 // marks a view attachment of the harness receives (core.mjs, watchSizes).
 //
 // 1. The desktop creates the terminal and owns its size.
-// 2. The phone attaches: its fit must not reach the PTY.
+// 2. The phone attaches without focus: its fit must not reach the PTY.
 // 3. The phone types: the PTY takes the phone's size.
 // 4. Nothing resizes during 5 s of idle.
 // 5. The desktop types: the PTY returns to the desktop's size.
@@ -43,6 +43,7 @@ async function pair(
   request: APIRequestContext,
   width: number,
   height: number,
+  { focused = true } = {},
 ): Promise<Seat> {
   const offer = await request.post("/_phone-e2e/offer");
   expect(offer.ok()).toBe(true);
@@ -52,6 +53,12 @@ async function pair(
     locale: "en-US",
     colorScheme: "dark",
   });
+  // A view attached in a window the person is not using does not claim the
+  // size on its own: it stands for a phone in a pocket.
+  if (!focused)
+    await context.addInitScript(() => {
+      document.hasFocus = () => false;
+    });
   const page = await context.newPage();
   await page.goto(link);
   await expect(page).toHaveURL(`${fixture.origin}/`);
@@ -164,7 +171,7 @@ test("the device in use sets the PTY's size and the other one follows without fi
 
   // 2. The phone attaches. It fits to its own box and still does not resize
   // the PTY: the desktop's size stays, and the phone draws it smaller.
-  const phone = await pair(browser, request, 390, 844);
+  const phone = await pair(browser, request, 390, 844, { focused: false });
   try {
     await attached(phone);
     await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
