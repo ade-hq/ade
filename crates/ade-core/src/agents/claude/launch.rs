@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 235);
+pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
 const SETTINGS_FILE: &str = "claude-settings.json";
 const EVENTS: &[&str] = &[
     "SessionStart",
