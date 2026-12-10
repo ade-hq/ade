@@ -531,7 +531,79 @@ test("starts Codex in the home of the account shown beside the start", async ({
   await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
     `ADE57 CODEX_HOME=${codexHome}`,
   );
+  const resume = terminals.getByRole("button", { name: "Продолжить" });
+  await expect(resume).toBeDisabled();
+  await expect(resume).toHaveAccessibleDescription(
+    "Продолжение сеанса роли Codex пока недоступно.",
+  );
 });
+
+for (const state of ["running", "exited"] as const) {
+  test(`starts plain Codex beside a ${state} Claude role`, async ({
+    page,
+    request,
+  }, info) => {
+    const screen = await openAccounts(page, request);
+    await readTerminals(page);
+    await create(client(screen, "Claude Code"), "Claude рабочий");
+    const codex = await create(client(screen, "Codex"), "Codex рабочий");
+    const codexHome = (await codex.locator(".path").textContent())?.trim();
+    expect(codexHome).toContain("/accounts/codex/");
+
+    const terminals = await openProjectTerminals(page);
+    await terminals
+      .getByRole("button", { name: "Запустить роль Claude Code", exact: true })
+      .click();
+    const current = terminals.getByLabel("Активный терминал");
+    const role = terminals.getByRole("region", { name: "Агент", exact: true });
+    const roleState = role.locator(".role-tab-state");
+    const output = terminals.locator(".xterm-accessibility-tree");
+    await expect(output).toContainText("ADE65 ready");
+    const roleTab = await current.inputValue();
+
+    await terminals.locator("textarea.xterm-helper-textarea").focus();
+    await page.keyboard.type("Keep this Claude session");
+    await page.keyboard.press("Enter");
+    await expect(output).toContainText("ADE65 working 1");
+    await expect(roleState).toHaveAttribute("data-state", "running");
+
+    if (state === "exited") {
+      await role
+        .getByRole("button", { name: "Остановить", exact: true })
+        .click();
+      await role.getByRole("button", { name: "Да, остановить" }).click();
+      await expect(roleState).toHaveAttribute("data-state", "ended");
+      await expect(
+        role.getByRole("button", { name: "Продолжить" }),
+      ).toBeEnabled();
+      await page.keyboard.press("Control+K");
+      const palette = page.getByRole("dialog", { name: "Палитра команд" });
+      await palette.getByRole("combobox").fill("Запустить Codex");
+      await palette.getByRole("option", { name: "Запустить Codex" }).click();
+    } else {
+      await terminals
+        .getByRole("button", { name: "Запустить Codex", exact: true })
+        .click();
+    }
+
+    await expect(current).not.toHaveValue(roleTab);
+    await expect(role).toHaveCount(0);
+    await expect(output).toContainText(`ADE57 CODEX_HOME=${codexHome}`);
+    await shots(page, terminals, info, `codex-beside-${state}-role`);
+
+    await current.selectOption(roleTab);
+    await expect(role.getByText("Claude Code", { exact: true })).toBeVisible();
+    await expect(roleState).toHaveAttribute(
+      "data-state",
+      state === "exited" ? "ended" : "running",
+    );
+    await expect(output).toContainText("ADE65 working 1");
+    if (state === "exited")
+      await expect(
+        role.getByRole("button", { name: "Продолжить" }),
+      ).toBeEnabled();
+  });
+}
 
 test("shows the accounts a new tab was given", async ({ page, request }) => {
   const screen = await openAccounts(page, request);

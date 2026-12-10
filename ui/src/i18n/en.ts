@@ -303,6 +303,7 @@ export const en = {
       disconnected: "The core is disconnected.",
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
+      codexResumeUnavailable: "Resume is not available for Codex roles yet.",
       missing: "The session file is unavailable.",
       notWritten:
         "The session is not saved yet: Claude Code writes it after the first message.",

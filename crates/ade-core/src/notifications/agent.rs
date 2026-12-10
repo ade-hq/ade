@@ -162,6 +162,11 @@ impl Agent {
 
     fn record(&self, service: &Arc<Service>, episode: &mut Episode, signal: Signal) {
         if let Some(reason) = episode.record(signal) {
+            service.platform.trace.emit(
+                &self.terminal,
+                None,
+                ade_platform::Stage::Core("notifications.episode_started"),
+            );
             service.notifications.dispatch(
                 service,
                 reason,

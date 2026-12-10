@@ -23,7 +23,7 @@ struct Reports(Mutex<Vec<(String, &'static str)>>);
 impl TraceSink for Reports {
     fn event(&self, event: &TraceEvent) {
         if let Stage::Core(marker) = event.stage
-            && marker.starts_with("adapter.report.")
+            && (marker.starts_with("adapter.report.") || marker == "notifications.episode_started")
         {
             self.0.lock().unwrap().push((event.tag.clone(), marker));
         }
@@ -193,7 +193,7 @@ fn codex_stop_ends_the_mid_turn_process_tree() {
 }
 
 #[test]
-fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
+fn codex_turn_notifications_open_an_episode_without_binding_or_charging_a_role() {
     let reports = Arc::new(Reports::default());
     let (mut fixture, home, _, started, recv) = start_fixture(reports.clone());
     let _running = recv.recv_timeout(BOUND).unwrap();
@@ -229,7 +229,6 @@ fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
         Some(home.as_os_str())
     );
     let observation: Value = serde_json::from_str(NOTIFY).unwrap();
-    let expected = "adapter.report.refused.unverified_session";
     let template = "00000000-0000-7000-8000-000000000009";
     for (index, candidate) in [
         "00000000-0000-7000-8000-000000000021",
@@ -260,10 +259,26 @@ fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
         );
         let deadline = Instant::now() + BOUND;
         loop {
-            if let Some((tag, marker)) = reports.0.lock().unwrap().get(index) {
-                assert_eq!((tag.as_str(), *marker), (id, expected));
+            let events = reports.0.lock().unwrap();
+            if let Some((tag, marker)) = events
+                .iter()
+                .filter(|(_, marker)| marker.starts_with("adapter.report."))
+                .nth(index)
+            {
+                assert_eq!((tag.as_str(), *marker), (id, "adapter.report.accepted"));
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(
+                            |(tag, marker)| tag == id && *marker == "notifications.episode_started"
+                        )
+                        .count(),
+                    1,
+                    "the first completion opens one episode and the next does not reopen it",
+                );
                 break;
             }
+            drop(events);
             assert!(Instant::now() < deadline, "no outcome for Codex notify");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -278,6 +293,7 @@ fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
         assert_eq!(tab["agent"]["state"], "unknown");
         assert_eq!(tab["agent"]["session"]["verification"], "pending");
         assert!(tab["agent"]["session"]["id"].is_null());
+        assert!(tab["agent"]["usage"].is_null());
     }
     let stopped = ok(fixture.write("agent.stop", target(&started)));
     assert!(fixture.machine.identity_of(alongside.pid).is_some());

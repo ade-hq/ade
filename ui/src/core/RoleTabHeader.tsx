@@ -115,8 +115,9 @@ export function RoleTabHeader(props: {
     if (busy) return busy;
     const { session, notes } = agent();
     if (notes.includes("lease_held")) return text.leaseHeld;
-    if (session.verification === "pending")
-      return agent().client === "codex" ? text.unverified : text.pending;
+    if (agent().client === "codex" && !session.resumable)
+      return text.codexResumeUnavailable;
+    if (session.verification === "pending") return text.pending;
     if (session.verification === "unverified") return text.unverified;
     // ADE-58 N4: Claude Code writes the session file with the first message.
     if (!session.resumable)

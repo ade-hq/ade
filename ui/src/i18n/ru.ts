@@ -297,6 +297,7 @@ export const ru = {
       disconnected: "Соединение с ядром прервано.",
       pending: "Агент ещё не подтвердил сеанс.",
       unverified: "Сеанс не подтверждён.",
+      codexResumeUnavailable: "Продолжение сеанса роли Codex пока недоступно.",
       missing: "Файл сеанса недоступен.",
       notWritten:
         "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
