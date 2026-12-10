@@ -532,6 +532,9 @@ mod local_forwarder {
         let cwd = home.join("project/demo");
         let git = cwd.join(".git");
         fs::create_dir_all(&git).unwrap();
+        let launch_account = account(&root, Some("2.1.341"));
+        let claude_home = home.join(".claude");
+        fs::create_dir_all(&claude_home).unwrap();
         let db = {
             let guard = platform.lifetime.acquire_instance().unwrap();
             let _store = Store::open(platform.paths.as_ref(), &guard).unwrap();
@@ -545,6 +548,19 @@ mod local_forwarder {
                 params![ROLE, project],
             )
             .unwrap();
+            db.execute(
+                "INSERT INTO accounts (id,client,label,kind,home_path,home_canonical,home_file_id,
+                    home_location,home_origin,projection,sign_in,created_at,updated_at)
+                 VALUES (?1,'claude_code','Fixture','subscription',?2,?2,'1:4',
+                    'client_default','adopted','none',?3,1,1)",
+                params![
+                    launch_account.account_id,
+                    claude_home.to_str(),
+                    serde_json::to_string(&ade_core::wire::accounts::AccountSignIn::default())
+                        .unwrap()
+                ],
+            )
+            .unwrap();
             db
         };
         let mut core = Core::start(platform, client);
@@ -552,9 +568,12 @@ mod local_forwarder {
         assert_eq!(core.greet(&mut *legacy)["features"], json!([]));
         let mut stream = core.connect();
         let mut greeting = hello();
-        greeting["features"] = json!(["agents"]);
+        greeting["features"] = json!(["agents", "accounts"]);
         core.write(&mut *stream, &greeting);
-        assert_eq!(core.read(&mut *stream)["features"], json!(["agents"]));
+        assert_eq!(
+            core.read(&mut *stream)["features"],
+            json!(["agents", "accounts"])
+        );
         assert_eq!(
             core.wait_initialized(&mut *stream)["result"]["core"]["state"],
             "ready"
@@ -569,7 +588,7 @@ mod local_forwarder {
         assert_eq!(created["ok"], true, "{created}");
         let terminal = created["result"]["terminal"]["id"].as_str().unwrap();
         // S2-3 owns role creation. Seed its generation plan on the running fixture PTY.
-        let launch = plan(&root, &account(&root, Some("2.1.341")), None, None);
+        let launch = plan(&root, &launch_account, None, None);
         let mut recorded_plan = launch.recorded;
         recorded_plan["adapter"] = serde_json::to_value(&launch.generation).unwrap();
         db.execute(
@@ -644,16 +663,71 @@ mod local_forwarder {
             recorded("UserPromptSubmit"),
         );
         snapshot(&mut *stream, &|agent| agent["state"] == "running");
-        emit("claude_statusline", None, recorded("statusline"));
+        let mut events = core.connect();
+        core.write(&mut *events, &greeting);
+        assert_eq!(core.read(&mut *events)["t"], "welcome");
+        let subscribed = core.request(
+            &mut *events,
+            1,
+            "events.subscribe",
+            json!({"topics":["accounts"]}),
+        );
+        assert_eq!(subscribed["ok"], true, "{subscribed}");
+        let mut statusline = recorded("statusline");
+        emit("claude_statusline", None, statusline.clone());
+        let without_windows = core.read(&mut *events);
+        assert_eq!(without_windows["name"], "account.updated");
+        assert_eq!(
+            without_windows["data"]["account"]["limits"]["verdict"],
+            "unknown"
+        );
+        assert_eq!(
+            without_windows["data"]["account"]["limits"]["windows"],
+            json!([])
+        );
+        // The stock recording precedes the first API response. Overlay the
+        // documented gateway quota shape with synthetic numbers.
+        statusline["rate_limits"] = json!({
+            "spend_limit":{"used_percentage":105.5,"resets_at":4102444800_i64,"used_usd":12}
+        });
+        emit("claude_statusline", None, statusline.clone());
+        let event = core.read(&mut *events);
         snapshot(&mut *stream, &|agent| {
             agent["effort"] == recorded("statusline")["effort"]["level"]
         });
+        let read_limits = |stream: &mut dyn ade_platform::IpcStream| {
+            let response = core.request(
+                stream,
+                8,
+                "account.read_limits",
+                json!({"account_id":launch_account.account_id}),
+            );
+            assert_eq!(response["ok"], true, "{response}");
+            assert_eq!(response["result"]["account_id"], launch_account.account_id);
+            response["result"]["reading"].clone()
+        };
+        let reading = read_limits(&mut *stream);
+        assert_eq!(reading["source"], "claude_statusline");
+        assert_eq!(reading["verdict"], "full");
+        assert_eq!(
+            reading["windows"],
+            json!([{
+                "name":"spend_limit","used_percent":100,"resets_at":"2100-01-01T00:00:00.000Z",
+                "window_minutes":null,"reached":true
+            }])
+        );
+        assert_eq!(event["name"], "account.updated");
+        assert_eq!(event["data"]["account"]["id"], launch_account.account_id);
+        assert_eq!(event["data"]["account"]["limits"], reading);
         let mut foreign = recorded("SessionStart");
         foreign["session_id"] = json!(OTHER);
         emit("claude_hook", Some("SessionStart"), foreign);
         let unverified = snapshot(&mut *stream, &|agent| {
             agent["session"]["verification"] == "unverified"
         });
+        statusline["session_id"] = json!(OTHER);
+        statusline["rate_limits"]["spend_limit"]["used_percentage"] = json!(12.0);
+        emit("claude_statusline", None, statusline);
         let consumed = reports.0.load(Ordering::Relaxed);
         let mut approval = recorded("PermissionRequest");
         approval["session_id"] = json!(OTHER);
@@ -673,6 +747,8 @@ mod local_forwarder {
             json!({"project_id":project}),
         );
         assert_eq!(reply["result"]["terminals"][0]["agent"], unverified);
+        assert_eq!(read_limits(&mut *stream), reading);
+        drop(events);
         drop(legacy);
         core.stop(&mut *stream);
     }

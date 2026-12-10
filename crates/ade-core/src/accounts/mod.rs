@@ -4,6 +4,7 @@ pub mod codex;
 mod detection;
 mod launch;
 pub(crate) use launch::is_account_variable;
+pub(crate) mod limits;
 mod probe;
 use probe::vendor_output;
 mod sign_in;
@@ -47,6 +48,7 @@ type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
+    pub(crate) limits: limits::Policy,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
 }
@@ -55,6 +57,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             vendor_timeout: Duration::from_secs(15),
+            limits: limits::Policy::default(),
             observed: Mutex::default(),
         }
     }
@@ -510,6 +513,9 @@ impl Service {
 
     fn account_view(&self, row: AccountRecord) -> Account {
         let mut account = row.account;
+        if let Some(reading) = &mut account.limits {
+            self.accounts.limits.refresh_verdict(reading, now(), false);
+        }
         account.home.state = home_state(row.canonical.as_path());
         let mut observed = self
             .accounts

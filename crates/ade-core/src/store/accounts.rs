@@ -10,8 +10,8 @@ use super::{
 use crate::{
     supervisor::timestamp,
     wire::accounts::{
-        Account, AccountBinding, AccountClient, AccountHome, AccountProjectEntry,
-        AccountProjectSettings, HomeState,
+        Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
+        AccountProjectEntry, AccountProjectSettings, HomeState,
     },
 };
 
@@ -53,6 +53,33 @@ impl Store {
             [id],
             account,
         )
+    }
+
+    pub(crate) fn save_account_limits(
+        &mut self,
+        row: &mut AccountRecord,
+        reading: Option<AccountLimitReading>,
+        at: Millis,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let id = &row.account.id;
+        if let Some(reading) = &reading {
+            tx.execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading, read_at = excluded.read_at",
+                params![id, to_json(reading)?, at],
+            )?;
+        } else {
+            tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
+        }
+        tx.execute(
+            "UPDATE accounts SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
+            params![id, at],
+        )?;
+        tx.commit()?;
+        row.touch(at);
+        row.account.limits = reading;
+        Ok(())
     }
 
     pub(crate) fn removed_account(
@@ -151,6 +178,18 @@ impl Store {
             [id],
             |row| Ok(row.get(0)?),
         )
+    }
+
+    pub(crate) fn has_live_claude_account(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = t.generation
+                WHERE t.state IN ('starting', 'running') AND t.role_id IS NOT NULL
+                AND json_extract(g.launch, '$.account_id') = ?1
+            )",
+            [id],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn account_affected_projects(

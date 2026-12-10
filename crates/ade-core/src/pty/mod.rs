@@ -26,7 +26,9 @@ use crate::{
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
-        agents::{AccountClient, AdapterNote, AdapterVerification, ReportArgs},
+        agents::{
+            AccountClient, AdapterNote, AdapterReportSource, AdapterVerification, ReportArgs,
+        },
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
         events::SubscriptionData,
@@ -146,7 +148,7 @@ impl Manager {
                 && report.source.client() == AccountClient::ClaudeCode
                 && let Some(process) = &running
             {
-                match Self::observe_claude_report(&mut store, process, report) {
+                match Self::observe_claude_report(service, &mut store, process, report) {
                     Ok(ClaudeReport::Admitted) => {}
                     Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
                     Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
@@ -165,6 +167,7 @@ impl Manager {
     }
 
     fn observe_claude_report(
+        service: &Service,
         store: &mut Store,
         process: &Running,
         report: &ReportArgs,
@@ -180,7 +183,8 @@ impl Manager {
         if let Some(at) = process.writer.last_write() {
             state.input(at);
         }
-        let accepted = state.report(report, now());
+        let at = now();
+        let accepted = state.report(report, at);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
@@ -202,6 +206,15 @@ impl Manager {
             if state.binding != before.binding {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
+        }
+        if accepted && report.source == AdapterReportSource::ClaudeStatusline {
+            service.record_claude_limits(
+                store,
+                &report.terminal_id,
+                report.generation,
+                &report.payload,
+                at,
+            )?;
         }
         Ok(if accepted && verified {
             ClaudeReport::Admitted

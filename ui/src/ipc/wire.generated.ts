@@ -410,6 +410,11 @@ export type Wire = {
       result: Common_account_check_sign_in_result;
       idempotent: false;
     };
+    "account.read_limits": {
+      args: Common_account_read_limits_args;
+      result: Common_account_read_limits_result;
+      idempotent: false;
+    };
     "account.sign_in": {
       args: Common_account_sign_in_args;
       result: Common_account_sign_in_result;
@@ -921,6 +926,15 @@ export type Common_account_check_sign_in_result = {
   account: Common_Account;
 };
 
+export type Common_account_read_limits_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_read_limits_result = {
+  account_id: Common_Uuid7;
+  reading: Common_AccountLimitReading | null;
+};
+
 export type Common_account_sign_in_args = {
   account_id: Common_Uuid7;
 };
@@ -1378,6 +1392,18 @@ export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
 
+export type Common_AccountLimitReading = {
+  source:
+    | "claude_statusline"
+    | "claude_usage_command"
+    | "codex_app_server"
+    | "agy_usage"
+    | "qwen_quota_error";
+  read_at: Common_Timestamp;
+  verdict: "room" | "full" | "unknown";
+  windows: Common_AccountLimitWindow[];
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -1707,18 +1733,6 @@ export type Common_AccountSignIn = {
   checked_at: Common_Timestamp | null;
 };
 
-export type Common_AccountLimitReading = {
-  source:
-    | "claude_statusline"
-    | "claude_usage_command"
-    | "codex_app_server"
-    | "agy_usage"
-    | "qwen_quota_error";
-  read_at: Common_Timestamp;
-  verdict: "room" | "full" | "unknown";
-  windows: Common_AccountLimitWindow[];
-};
-
 export type Common_ExitStatus =
   | {
       kind: "unix_code";
@@ -1799,6 +1813,14 @@ export type Common_AccountGenerator = {
   evidence: string[];
 };
 
+export type Common_AccountLimitWindow = {
+  name: string;
+  used_percent: number | null;
+  resets_at: Common_Timestamp | null;
+  window_minutes: number | null;
+  reached: boolean;
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -1872,14 +1894,6 @@ export type Events_project_load = {
 export type Events_process_load = {
   cpu_hundredths: number | null;
   rss_bytes: number;
-};
-
-export type Common_AccountLimitWindow = {
-  name: string;
-  used_percent: number | null;
-  resets_at: Common_Timestamp | null;
-  window_minutes: number | null;
-  reached: boolean;
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
@@ -2026,15 +2040,6 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
-
-export type Common_account_read_limits_args = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_read_limits_result = {
-  account_id: Common_Uuid7;
-  reading: Common_AccountLimitReading | null;
-};
 
 export type Common_account_project_get_args = {
   project_id: Common_Uuid7;

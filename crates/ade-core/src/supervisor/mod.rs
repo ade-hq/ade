@@ -432,6 +432,9 @@ struct Config {
     projects_root: CanonicalPath,
     stop_grace: Duration,
     vendor_timeout: Duration,
+    limit_room_percent: u8,
+    limit_fresh_ms: i64,
+    reading_min_interval_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -442,6 +445,9 @@ const CONFIG_KEYS: &[&str] = &[
     "projects_root",
     "stop_grace_ms",
     "vendor_command_timeout_ms",
+    "limit_room_percent",
+    "limit_fresh_ms",
+    "reading_min_interval_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -559,6 +565,9 @@ impl Config {
                 1,
                 15_000,
             )? as u64),
+            limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
+            limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
+            reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
             remote,
@@ -655,6 +664,9 @@ pub(crate) fn run_service(
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
     service.accounts.vendor_timeout = config.vendor_timeout;
+    service.accounts.limits.room_percent = config.limit_room_percent;
+    service.accounts.limits.fresh_ms = config.limit_fresh_ms;
+    service.accounts.limits.min_interval_ms = config.reading_min_interval_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {

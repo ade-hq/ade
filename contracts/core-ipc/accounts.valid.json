@@ -942,6 +942,112 @@
           "terminal_id": "019a5daa-0000-7000-8000-000000000001"
         }
       }
+    },
+    {
+      "name": "account read limits request",
+      "ref": "accounts.schema.json#/$defs/read_limits_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.read_limits",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "account read limits response",
+      "ref": "accounts.schema.json#/$defs/read_limits_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "reading": {
+            "source": "claude_statusline",
+            "read_at": "2026-01-01T00:00:00.000Z",
+            "verdict": "full",
+            "windows": [
+              {
+                "name": "spend_limit",
+                "used_percent": 100,
+                "resets_at": "2026-01-02T00:00:00.000Z",
+                "window_minutes": null,
+                "reached": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "account read limits without a reading",
+      "ref": "accounts.schema.json#/$defs/read_limits_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "reading": null
+        }
+      }
+    },
+    {
+      "name": "account updated with a limit reading",
+      "ref": "events.schema.json#/$defs/account_updated",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.updated",
+        "data": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "claude_code",
+            "label": "Fixture subscription",
+            "kind": "subscription",
+            "overage": "none",
+            "home": {
+              "path": "/fixture/.claude",
+              "canonical_path": "/fixture/.claude",
+              "location": "client_default",
+              "origin": "adopted",
+              "state": "ok"
+            },
+            "is_default": true,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": {
+              "source": "claude_statusline",
+              "read_at": "2026-01-01T00:00:00.000Z",
+              "verdict": "full",
+              "windows": [
+                {
+                  "name": "spend_limit",
+                  "used_percent": 100,
+                  "resets_at": "2026-01-02T00:00:00.000Z",
+                  "window_minutes": null,
+                  "reached": true
+                }
+              ]
+            },
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
     }
   ]
 }

@@ -33,6 +33,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.set_default",
     "account.remove",
     "account.check_sign_in",
+    "account.read_limits",
     "account.sign_in",
     "account.resolve",
 ];
@@ -378,6 +379,12 @@ pub struct RegisterResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountResult {
     pub account: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadLimitsResult {
+    pub account_id: Uuid7,
+    pub reading: Option<AccountLimitReading>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

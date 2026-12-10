@@ -189,6 +189,9 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/check_sign_in_response" => {
             round_trip::<Success<accounts::AccountResult>>(example)
         }
+        "accounts.schema.json#/$defs/read_limits_response" => {
+            round_trip::<Success<accounts::ReadLimitsResult>>(example)
+        }
         "accounts.schema.json#/$defs/sign_in_response" => {
             round_trip::<Success<accounts::SignInResult>>(example)
         }

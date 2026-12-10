@@ -62,6 +62,7 @@ impl Call {
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
                 | Request::AccountCheckSignIn(_)
+                | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
@@ -463,6 +464,9 @@ impl Service {
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)
+            }
+            Request::AccountReadLimits(call) => {
+                object(self.read_account_limits(&call.args.account_id)?)
             }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -1349,6 +1349,76 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
             {"name":"other.secondary","used_percent":95,"resets_at":null,"window_minutes":null,"reached":true},
         ])
     );
+}
+
+#[test]
+fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
+    let mut fx = Fixture::new();
+    let home = fx.dir("codex-first-limits");
+    let second_home = fx.dir("codex-second-limits");
+    let first = fx.register("codex", &home);
+    let second = fx.register("codex", &second_home);
+    let claude_home = fx.dir("claude-idle-limits");
+    let claude = fx.register("claude_code", &claude_home);
+    let probes = Arc::new(AtomicUsize::new(0));
+    let calls = probes.clone();
+    fx.fake_codex(move |ctx, args| {
+        assert_eq!(args, ["app-server"]);
+        assert_eq!(
+            codex_request(&ctx),
+            json!({"id":1,"method":"account/rateLimits/read"})
+        );
+        calls.fetch_add(1, Ordering::SeqCst);
+        let selected = ctx.environment().get(OsStr::new("CODEX_HOME"));
+        let primary = if selected == Some(home.as_os_str()) {
+            json!({"usedPercent":25,"windowDurationMins":300,"resetsAt":4102444800_i64})
+        } else {
+            assert_eq!(selected, Some(second_home.as_os_str()));
+            json!({"usedPercent":"unreadable"})
+        };
+        codex_reply(
+            &ctx,
+            json!({"rateLimits":{"limitId":"codex","primary":primary}}),
+        );
+    });
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let first_args = json!({"account_id":first["id"]});
+    let reading = ok(fx.read("account.read_limits", first_args.clone()));
+    assert_eq!(reading["account_id"], first["id"]);
+    assert_eq!(reading["reading"]["source"], "codex_app_server");
+    assert_eq!(reading["reading"]["verdict"], "room");
+    assert_eq!(reading["reading"]["windows"][0]["used_percent"], 25);
+    let event = fx.core.read(&mut *events);
+    assert_eq!(event["name"], "account.updated");
+    assert_eq!(event["data"]["account"]["id"], first["id"]);
+    assert_eq!(event["data"]["account"]["limits"], reading["reading"]);
+    assert_eq!(
+        ok(fx.read("account.read_limits", first_args.clone())),
+        reading
+    );
+
+    let second_args = json!({"account_id":second["id"]});
+    let failed = ok(fx.read("account.read_limits", second_args.clone()));
+    assert_eq!(failed["account_id"], second["id"]);
+    assert_eq!(failed["reading"]["verdict"], "unknown");
+    assert_eq!(failed["reading"]["windows"], json!([]));
+    assert_eq!(ok(fx.read("account.read_limits", second_args)), failed);
+    let idle = ok(fx.read("account.read_limits", json!({"account_id":claude["id"]})));
+    assert_eq!(idle, json!({"account_id":claude["id"], "reading":null}));
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
+
+    drop(events);
+    fx.restart();
+    assert_eq!(ok(fx.read("account.read_limits", first_args)), reading);
+    let listed = ok(fx.read("account.list", json!({"client":"codex"})));
+    let account = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == first["id"])
+        .unwrap();
+    assert_eq!(account["limits"], reading["reading"]);
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
 }
 
 #[test]

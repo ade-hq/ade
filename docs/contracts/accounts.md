@@ -246,6 +246,7 @@ A reading's `verdict`:
 
 - `room`: the reading has at least one window, every window the client reports for the account was read, none is `reached`, each has a known `used_percent` at or below `limit_room_percent` (config, default 90), and no window's `resets_at` lies in the past (a passed reset means the reading is stale, not that the window is empty).
 - `full`: any window is `reached` or above `limit_room_percent`.
+- A Claude gateway spend percentage above 100 is stored as 100 with `reached: true` and a `full` verdict.
 - `unknown`: anything else: no reading, a reading with no windows or fewer than the source reports, a failed or unparsable read, a window without `used_percent`, a reading older than `limit_fresh_ms` (config, default 300,000) when a move needs it.
 
 Unknown counts as full: an empty or partial reading never qualifies a move target, an account whose limits cannot be read is never a move target, and the UI shows "unknown", never a guessed number.
