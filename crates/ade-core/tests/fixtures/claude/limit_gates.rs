@@ -91,13 +91,12 @@ fn rfc3339(seconds: i64) -> String {
 impl Fixture {
     fn report(&mut self, result: &Value, source: &str, event: Option<&str>, payload: Value) {
         let terminal = &result["terminal"];
-        let mut args = json!({
+        // `event` is required: the hook event, null for a status line.
+        let args = json!({
             "terminal_id":terminal["id"],"generation":terminal["generation"],"source":source,
-            "payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false,
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,
+            "truncated":false,
         });
-        if let Some(event) = event {
-            args["event"] = json!(event);
-        }
         self.core.write(
             &mut *self.connection,
             &json!({"t":"ntf","op":"adapter.report","args":args}),
