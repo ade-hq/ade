@@ -328,7 +328,7 @@ function coreBridge({
                     error: {
                       code: "internal",
                       message: "the read failed",
-                      retryable: true,
+                      retryable: false,
                       admitted: false,
                       details: {},
                     },

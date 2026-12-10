@@ -17,7 +17,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import { strings } from "../strings";
-import { FAILED_READS_ALLOWED, settled } from "./moves";
+import { keepsFollowing } from "./moves";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.terminal.role;
@@ -239,20 +239,14 @@ export function RoleTabHeader(props: {
     if (moveTargets().length === 0) return text.moveNoTarget;
   };
   // The move of this role, read again until it settles. One read that fails
-  // is tried again; the line stops following it after FAILED_READS_ALLOWED.
+  // is tried again; the line stops following it after two in a row.
   const ownMove = () => props.controls.moved(agent().role_id);
   const [failedReads, setFailedReads] = createSignal(0);
   createEffect(
     () => ({ current: ownMove(), failed: failedReads() }),
     ({ current, failed }) => {
       const client = props.controls.client();
-      if (
-        !current ||
-        !client ||
-        settled(current) ||
-        failed >= FAILED_READS_ALLOWED
-      )
-        return;
+      if (!current || !client || !keepsFollowing(current, failed)) return;
       const timer = setTimeout(() => {
         void client
           .request("account.move.get", { move_id: current.move_id })

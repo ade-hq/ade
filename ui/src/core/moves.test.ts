@@ -4,7 +4,13 @@
 import { describe, expect, test } from "vitest";
 import type { Common_AccountMove } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { moveErrorText, moveKey, settled, withMove } from "./moves";
+import {
+  keepsFollowing,
+  moveErrorText,
+  moveKey,
+  settled,
+  withMove,
+} from "./moves";
 
 const move = (patch: Partial<Common_AccountMove> = {}): Common_AccountMove => ({
   move_id: "01a254bc-f780-7006-8006-5eed00000006",
@@ -62,6 +68,21 @@ describe("the moves of the roles", () => {
     expect(settled(move({ state: "failed" }))).toBe(true);
     expect(settled(move({ state: "waiting_turn_end" }))).toBe(false);
     expect(settled(move({ state: "rolling_back" }))).toBe(false);
+  });
+});
+
+describe("following a move", () => {
+  test("one failed read is tried again, two in a row end the following", () => {
+    expect(keepsFollowing(move(), 0)).toBe(true);
+    expect(keepsFollowing(move(), 1)).toBe(true);
+    expect(keepsFollowing(move(), 2)).toBe(false);
+  });
+
+  test("a settled move is not read again", () => {
+    expect(keepsFollowing(move({ state: "done", outcome: "moved" }), 0)).toBe(
+      false,
+    );
+    expect(keepsFollowing(move({ state: "failed" }), 0)).toBe(false);
   });
 });
 

@@ -30,6 +30,12 @@ export const settled = (move: Common_AccountMove): boolean =>
 /** Reads in a row that may fail before the line stops following the move. */
 export const FAILED_READS_ALLOWED = 2;
 
+/** Whether the line reads the move again: it has not settled, and the reads that failed in a row are still few. */
+export const keepsFollowing = (
+  move: Common_AccountMove,
+  failedReads: number,
+): boolean => !settled(move) && failedReads < FAILED_READS_ALLOWED;
+
 const skipped = strings.terminal.role.moveSkipped;
 
 /** The refusal of the owner's target says why that account was refused. */
