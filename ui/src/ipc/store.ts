@@ -63,7 +63,7 @@ export function createCoreStore(
   // Whether the live subscription carries the accounts topic.
   const [accountsLive, setAccountsLive] = createSignal(false);
   const [clientVersions, setClientVersions] = createSignal<
-    ReadonlyMap<string, EventData<"account.client_version.updated">["version"]>
+    ReadonlyMap<string, EventData<"account.client_version.updated">>
   >(new Map());
   const [projectCiUpdates, setProjectCiUpdates] = createSignal<
     ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
@@ -154,9 +154,9 @@ export function createCoreStore(
         );
         break;
       case "account.client_version.updated": {
-        const { client, program, version } = event.data;
+        const { client, program } = event.data;
         setClientVersions((versions) =>
-          new Map(versions).set(`${client}:${program}`, version),
+          new Map(versions).set(`${client}:${program}`, event.data),
         );
         break;
       }
@@ -292,8 +292,7 @@ export function createCoreStore(
     operations,
     accounts,
     accountsLive,
-    clientVersion: (client: string, program: string) =>
-      clientVersions().get(`${client}:${program}`),
+    clientVersions,
     projectCiUpdates,
     projectAccountChanges,
     lastExit,

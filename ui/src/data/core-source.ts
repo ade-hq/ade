@@ -290,6 +290,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const accounts: AccountActions = {
     list: () => store.accounts(),
     async detect(rescan) {
+      const prior = untrack(store.clientVersions);
       const result = await live().request(
         "account.detect",
         rescan ? { rescan: true } : {},
@@ -298,11 +299,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         ...result,
         // Keep the detection result usable by mounted views as probes finish.
         get clients() {
+          const versions = store.clientVersions();
           return result.clients.map((info) => {
-            const version = info.program
-              ? store.clientVersion(info.client, info.program)
-              : undefined;
-            return version === undefined ? info : { ...info, version };
+            if (!info.program) return info;
+            const key = `${info.client}:${info.program}`;
+            const pushed = versions.get(key);
+            return pushed && pushed !== prior.get(key)
+              ? { ...info, version: pushed.version }
+              : info;
           });
         },
       };
