@@ -372,6 +372,20 @@
   min-width: 0;
 }
 
+.project-account-cap select {
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.project-account-cap select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .project-account-fields .check > input {
   width: auto;
 }

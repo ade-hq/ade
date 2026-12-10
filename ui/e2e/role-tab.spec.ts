@@ -330,7 +330,8 @@ for (const width of [390, 1440]) {
         limit_ceiling_percent: 50,
       },
     ];
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const viewport = { width, height: width === 390 ? 844 : 900 };
+    await page.setViewportSize(viewport);
     await page.addInitScript(coreBridge, {
       project,
       terminal,
@@ -378,10 +379,15 @@ for (const width of [390, 1440]) {
       await block.evaluate((element) => element.clientWidth),
     );
     await page.evaluate(() => document.fonts.ready);
+    // The form scrolls inside the project page at phone height. Keep the test
+    // width and use a taller viewport to capture the entire editor.
+    await page.setViewportSize({ width, height: 1400 });
+    await first.getByLabel("Код валюты").blur();
     await block.screenshot({
       path: info.outputPath(`project-accounts-edit-${width}.png`),
       animations: "disabled",
     });
+    await page.setViewportSize(viewport);
     await block
       .getByRole("button", { name: "Сохранить аккаунты проекта" })
       .click();
