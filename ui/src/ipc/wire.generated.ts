@@ -370,6 +370,11 @@ export type Wire = {
       result: Common_account_detect_result;
       idempotent: false;
     };
+    "account.client_icons": {
+      args: Common_account_client_icons_args;
+      result: Common_account_client_icons_result;
+      idempotent: false;
+    };
     "account.list": {
       args: Common_account_list_args;
       result: Common_account_list_result;
@@ -848,6 +853,12 @@ export type Common_account_detect_args = Record<string, never>;
 export type Common_account_detect_result = {
   clients: Common_AccountClientInfo[];
   candidates: Common_AccountHomeCandidate[];
+};
+
+export type Common_account_client_icons_args = Record<string, never>;
+
+export type Common_account_client_icons_result = {
+  icons: Common_ClientIcon[];
 };
 
 export type Common_account_list_args = {
@@ -1419,6 +1430,12 @@ export type Common_AccountHomeCandidate = {
   generator: Common_AccountGenerator | null;
 };
 
+export type Common_ClientIcon = {
+  client: Common_ClientIconId;
+  media_type: "image/svg+xml" | "image/png";
+  data: Common_Base64 & unknown;
+};
+
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
@@ -1856,6 +1873,15 @@ export type Common_AccountGenerator = {
   name: "rulesync" | "unknown";
   evidence: string[];
 };
+
+export type Common_ClientIconId =
+  | "claude_code"
+  | "codex"
+  | "qwen_code"
+  | "antigravity"
+  | "gemini_cli"
+  | "copilot_cli"
+  | "cursor";
 
 export type Common_AccountLimitWindow = {
   name: string;

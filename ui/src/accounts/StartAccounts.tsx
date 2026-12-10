@@ -5,6 +5,7 @@
 // the core resolves the program before any binding. And each tab's own
 // bindings, which the core applied.
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
@@ -162,6 +163,7 @@ export function StartAccounts(props: {
           <For each={list()}>
             {(entry) => (
               <li id={props.lineId(entry.client)}>
+                <ClientMark client={entry.client} />
                 {line(entry.client, entry.start)}
               </li>
             )}
@@ -177,15 +179,27 @@ export function TabAccounts(props: {
   terminal: Common_Terminal;
 }) {
   const entries = () =>
-    (props.terminal.accounts ?? []).map((binding) =>
-      text.tabEntry(
+    (props.terminal.accounts ?? []).map((binding) => ({
+      client: binding.client,
+      text: text.tabEntry(
         text.clients[binding.client],
         labelOf(props.actions, binding.account_id),
       ),
-    );
+    }));
+  // The line reads as text.tab of the joined entries; each entry carries its mark.
   return (
     <Show when={entries().length > 0}>
-      <p class="tab-accounts">{text.tab(entries().join(", "))}</p>
+      <p class="tab-accounts">
+        {text.tab("")}
+        <For each={entries()}>
+          {(entry, index) => (
+            <>
+              {index() > 0 ? ", " : ""}
+              <ClientName client={entry.client}>{entry.text}</ClientName>
+            </>
+          )}
+        </For>
+      </p>
     </Show>
   );
 }

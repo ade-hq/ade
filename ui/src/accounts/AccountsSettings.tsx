@@ -12,6 +12,7 @@ import {
   onSettled,
   type Accessor,
 } from "solid-js";
+import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -178,7 +179,11 @@ function ClientAccounts(props: {
       data-client={props.client}
     >
       <div class="accounts-client-head">
-        <h4 id={heading}>{text.clients[props.client]}</h4>
+        <h4 id={heading}>
+          <ClientName client={props.client}>
+            {text.clients[props.client]}
+          </ClientName>
+        </h4>
         <Show when={props.info}>
           {(info) => (
             <Show
@@ -513,6 +518,7 @@ function AccountItem(props: {
             disabled={action.running()}
             onClick={signIn}
           >
+            <ClientMark client={account().client} />
             {text.signInButton}
           </button>
         </Show>

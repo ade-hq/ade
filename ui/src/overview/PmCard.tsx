@@ -10,6 +10,8 @@ import {
   SparkIcon,
   UsersIcon,
 } from "../shell/icons";
+import { ClientMark } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { agentStateText, agentTone } from "../team/parts";
@@ -73,6 +75,7 @@ function ModelPicker(props: { session: TeamSession; agent: Agent }) {
             );
         }}
       >
+        <ClientMark client={teamClientIcon[props.agent.client]} />
         <span class="ov-picker-value">{clientModel(props.agent)}</span>
         <ChevronDown />
       </button>

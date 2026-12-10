@@ -2,6 +2,7 @@
 // 1.3): the questions of 1.4 (spending past the plan), 1.8 (the Claude
 // Console sign-in) and 2.5 (another program writing the home) in plain words.
 import { For, Show, createSignal, createUniqueId } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
   Common_Account,
@@ -229,11 +230,13 @@ export function AccountForm(props: {
       onSubmit={(event) => void submit(event)}
     >
       <h5>
-        {mode.kind === "register"
-          ? form.registerTitle(clientName)
-          : mode.kind === "create"
-            ? form.createTitle(clientName)
-            : form.editTitle(mode.account.label)}
+        <ClientName client={props.client}>
+          {mode.kind === "register"
+            ? form.registerTitle(clientName)
+            : mode.kind === "create"
+              ? form.createTitle(clientName)
+              : form.editTitle(mode.account.label)}
+        </ClientName>
       </h5>
       <Show when={mode.kind === "register"}>
         <Show

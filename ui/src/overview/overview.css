@@ -273,6 +273,11 @@
   white-space: nowrap;
 }
 
+/* The button's gap already spaces the client's mark. */
+.ov-picker-button > .client-mark {
+  margin-inline-end: 0;
+}
+
 .ov-picker-button .icon {
   flex-shrink: 0;
   inline-size: 1rem;

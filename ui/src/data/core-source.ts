@@ -2,6 +2,7 @@
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
 import { createSignal, untrack } from "solid-js";
+import { showLocalIcons } from "../clients/marks";
 import { CoreClient, prepareOperation } from "../ipc/client";
 import { createCoreStore } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
@@ -181,6 +182,23 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return null;
     }
   }
+  /**
+   * The owner's own client icons (core-ipc 14), asked for once per
+   * connection. A core without them, or a failed read, leaves the marks ADE
+   * ships.
+   */
+  async function readClientIcons(connected: CoreClient): Promise<void> {
+    if (!connected.welcome.features.includes("accounts")) {
+      showLocalIcons([]);
+      return;
+    }
+    try {
+      const { icons } = await connected.request("account.client_icons", {});
+      if (client === connected) showLocalIcons(icons);
+    } catch {
+      if (client === connected) showLocalIcons([]);
+    }
+  }
   let client: CoreClient | undefined;
   let started = false;
   let stopped = false;
@@ -221,6 +239,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         setConnection({ state: "live" });
         firstLive.resolve();
         void readDesktop();
+        void readClientIcons(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(

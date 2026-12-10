@@ -11,6 +11,8 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import { strings } from "../strings";
 import {
   ChatIcon,
@@ -375,7 +377,11 @@ function AgentPanel(props: {
         <dl class="team-facts agent-facts">
           <div>
             <dt>{text.agent.model}</dt>
-            <dd>{clientModel(props.agent)}</dd>
+            <dd>
+              <ClientName client={teamClientIcon[props.agent.client]}>
+                {clientModel(props.agent)}
+              </ClientName>
+            </dd>
           </div>
           <div>
             <dt>{text.agent.account}</dt>

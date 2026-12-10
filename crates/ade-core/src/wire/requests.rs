@@ -55,6 +55,7 @@ requests! {
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountClientIcons(Call<EmptyArgs>) => "account.client_icons", "accounts", "client_icons_request";
     AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";

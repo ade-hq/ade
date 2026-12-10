@@ -1382,6 +1382,23 @@
       "description": "S10 accounts feature, docs/contracts/accounts.md. A client ADE starts: Claude Code, Codex, Qwen Code, Antigravity CLI (1.2).",
       "enum": ["claude_code", "codex", "qwen_code", "antigravity"]
     },
+    "ClientIconId": {
+      "description": "ADE-23e: a client whose icon ADE shows. The four of AccountClient, then Gemini CLI, GitHub Copilot CLI and Cursor, for which ADE ships marks but starts nothing yet (core-ipc 14).",
+      "enum": ["claude_code", "codex", "qwen_code", "antigravity", "gemini_cli", "copilot_cli", "cursor"]
+    },
+    "ClientIcon": {
+      "description": "ADE-23e: the owner's own copy of a client's icon, read at start from <data>/client-icons/<client>.svg or .png (core-ipc 14). The UI shows it through an img element in place of the mark it ships.",
+      "type": "object",
+      "required": ["client", "media_type", "data"],
+      "properties": {
+        "client": { "$ref": "#/$defs/ClientIconId" },
+        "media_type": { "enum": ["image/svg+xml", "image/png"] },
+        "data": {
+          "description": "Base64 of the file, 1 to 262,144 bytes: 349,528 characters at most.",
+          "allOf": [{ "$ref": "#/$defs/Base64" }, { "minLength": 4, "maxLength": 349528 }]
+        }
+      }
+    },
     "AccountKind": {
       "description": "How the account pays (1.4). api_key and prepaid are metered; only a subscription whose overage is none is non-metered (5.3).",
       "enum": ["subscription", "api_key", "prepaid"]
@@ -1640,6 +1657,19 @@
       "properties": { "block": { "$ref": "#/$defs/AccountMoveBlocked" } }
     },
     "account_detect_args": { "type": "object", "maxProperties": 0 },
+    "account_client_icons_args": { "type": "object", "maxProperties": 0 },
+    "account_client_icons_result": {
+      "type": "object",
+      "required": ["icons"],
+      "properties": {
+        "icons": {
+          "description": "At most one per client, in ClientIconId order; a client with no usable file is absent.",
+          "type": "array",
+          "maxItems": 7,
+          "items": { "$ref": "#/$defs/ClientIcon" }
+        }
+      }
+    },
     "account_detect_result": {
       "type": "object",
       "required": ["clients", "candidates"],

@@ -18,6 +18,7 @@ use crate::{
     supervisor::{Service, snapshot},
     wire::{
         DecodeError, JsonObject,
+        accounts::ClientIconsResult,
         agents::{REPORT_OP, RoleListResult},
         common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
         envelope::{Failure, Success},
@@ -461,6 +462,9 @@ impl Service {
                 object(self.lan.pair_remote(self, connection, &call.args)?)
             }
             Request::AccountDetect(_) => object(self.detect_accounts()?),
+            Request::AccountClientIcons(_) => object(ClientIconsResult {
+                icons: self.client_icons.clone(),
+            }),
             Request::AccountResolve(call) => object(self.resolve_account(&call.args)?),
             Request::AccountCheckSignIn(call) => {
                 object(self.check_sign_in(&call.args.account_id, Some(principal))?)

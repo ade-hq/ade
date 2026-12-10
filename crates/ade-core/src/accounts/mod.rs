@@ -3,6 +3,7 @@
 mod claude_usage;
 pub mod codex;
 mod detection;
+pub(crate) mod icons;
 mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;

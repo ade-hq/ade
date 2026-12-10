@@ -13,6 +13,7 @@ import {
   lazy,
 } from "solid-js";
 import { createStarts } from "../accounts/StartAccounts";
+import { ClientMark } from "../clients/ClientMark";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { ErrorMessage, Progress } from "./parts";
@@ -146,27 +147,30 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
     >
       <p class="muted">{text.lead}</p>
       <label for={ids.client}>{text.client}</label>
-      <select
-        id={ids.client}
-        name="client"
-        value={client()}
-        disabled={busy()}
-        onChange={(event) => {
-          const selected = event.currentTarget.value;
-          if (selected === "claude_code" || selected === "codex")
-            setClient(selected);
-        }}
-      >
-        <For each={offered}>
-          {(client) => (
-            <option value={client} disabled={!supported.includes(client)}>
-              {supported.includes(client)
-                ? strings.accounts.clients[client]
-                : text.noAdapter(strings.accounts.clients[client])}
-            </option>
-          )}
-        </For>
-      </select>
+      <div class="client-select">
+        <ClientMark client={client()} />
+        <select
+          id={ids.client}
+          name="client"
+          value={client()}
+          disabled={busy()}
+          onChange={(event) => {
+            const selected = event.currentTarget.value;
+            if (selected === "claude_code" || selected === "codex")
+              setClient(selected);
+          }}
+        >
+          <For each={offered}>
+            {(client) => (
+              <option value={client} disabled={!supported.includes(client)}>
+                {supported.includes(client)
+                  ? strings.accounts.clients[client]
+                  : text.noAdapter(strings.accounts.clients[client])}
+              </option>
+            )}
+          </For>
+        </select>
+      </div>
       <Show when={client()} keyed>
         {(selected) => (
           <>
@@ -198,6 +202,7 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
           disabled={busy() || Boolean(blocked())}
           aria-describedby={blocked() ? ids.reason : undefined}
         >
+          <ClientMark client={client()} />
           {client() === "codex"
             ? strings.shell.palette.actions.launchCodex
             : text.start}

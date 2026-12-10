@@ -947,7 +947,7 @@ The core takes its directories from `Paths::dirs()` (platform.md 4.2 places each
 | config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`, `relay_url`, `app_url` (4.8). Read at start. `core.set_projects_root` updates `projects_root`. |
 | state | `ade.sqlite3` with its `-wal` and `-shm`; `backups/`. |
 | logs | The core's log, with no argument values, environment values or terminal data (2.4). |
-| data | the platform's `empty/` from `Paths::empty_dir()` (4.4.3); nothing else in S1 (S6 puts speech models here). |
+| data | the platform's `empty/` from `Paths::empty_dir()` (4.4.3); `client-icons/`, which the owner fills and the core only reads (14); nothing else in S1 (S6 puts speech models here). |
 | cache | Nothing in S1; anything there may be deleted. |
 | runtime | The platform's lock and endpoint; the core writes nothing else there. |
 
@@ -1451,3 +1451,19 @@ Retention:
 - 2.4 and 2.6 for `adapter.report`: the core accepts it only while the named generation is live; one that arrives after the generation ended is dropped and counted (adapters.md 3).
 - 3.1, "Cutoff": superseded by decision 45 (no security machinery beyond the real need). S2 launches role processes without a role sandbox on every OS, and they reach the endpoint as the owner through `peer`, as anything typed into an ADE terminal already does. They gain little by it: they run as the owner's user and can already read and change what the owner can. S12's per-role operation sets, where S12 still wants them, replace `peer` for roles with S12's own schemes.
 - 4.5.9 and 4.5.11: `terminal.close` and `terminal.respawn` on a role tab give `role_tab` (13.3) on a connection with the feature, and `conflict` without it.
+
+## 14. Client icons (ADE-23e)
+
+Every screen that names an agent client shows a 16 px mark before the name, smaller than ADE's own mark. The public tree ships the vendor's own unmodified mark only where the vendor's published terms allow it (OpenAI's Blossom for Codex, GitHub's Invertocat for Copilot, Cursor's cube), and a neutral letter drawn for ADE for Claude, Gemini, Antigravity and Qwen. `ui/src/clients/marks/SOURCES.md` names each file's source and terms. A machine can show the real icons from a folder outside the repository; the UI asks the core for them, so the window and a paired phone show the same ones.
+
+### 14.1 The folder
+
+`<data>/client-icons/` (6.1): on Linux `$XDG_DATA_HOME/ade/client-icons`, by default `~/.local/share/ade/client-icons`; on macOS and Windows the data directory platform 4.2 gives. The core never creates or writes it. File names are `<client>.svg` or `<client>.png`, where `<client>` is a `ClientIconId`: `claude_code`, `codex`, `qwen_code`, `antigravity`, `gemini_cli`, `copilot_cli`, `cursor`. Links are followed.
+
+The core reads the folder once at start, after `Paths::dirs()` and before it serves, and keeps the result until it stops; a changed file shows after the next start. For each client in that order it takes the SVG if usable, else the PNG. A file is usable when it opens as a regular file of 1 to 262,144 bytes and is what its extension says: a PNG starts with the PNG signature, an SVG is UTF-8 that contains `<svg`. A missing folder, a missing file and an unusable one are all skipped without an error; the UI then keeps the mark it ships. Nothing else in the folder is read.
+
+### 14.2 `account.client_icons`
+
+Part of the `accounts` feature (accounts.md 6.2): read, target none, none needed. `{}` returns `{icons}`, at most one `ClientIcon` per client in `ClientIconId` order: `{client, media_type, data}`, where `media_type` is `image/svg+xml` or `image/png` and `data` is base64 of the file. Seven icons at the size limit come to about 2.45 MB of base64, inside `max_frame_bytes` (4 MiB, 2.4). No errors beyond those any operation can return, no events. A paired device gets it with the other accounts operations (3.3, 3.4).
+
+The UI asks once per connection and shows each icon as a `data:` URL in an `img` element, never as inline markup, so an SVG from the folder runs no script. The desktop window's content security policy allows `img-src 'self' data:` for this. A core without the feature or without the operation leaves the shipped marks.

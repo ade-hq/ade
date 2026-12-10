@@ -50,6 +50,35 @@
       }
     },
     {
+      "name": "account client icons request",
+      "ref": "accounts.schema.json#/$defs/client_icons_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.client_icons",
+        "args": {}
+      }
+    },
+    {
+      "name": "account client icons response",
+      "ref": "accounts.schema.json#/$defs/client_icons_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "icons": [
+            {
+              "client": "codex",
+              "media_type": "image/svg+xml",
+              "data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3Qgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByeD0iNCIvPjwvc3ZnPg=="
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "account list request",
       "ref": "accounts.schema.json#/$defs/list_request",
       "message": {

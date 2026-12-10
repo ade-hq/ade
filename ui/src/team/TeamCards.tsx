@@ -4,6 +4,8 @@
 // every place; a project without one keeps the shell's text.
 import { Errored, For, Loading, Show, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import { strings } from "../strings";
 import { TasksIcon } from "./icons";
 import { AgentState, agentTone } from "./parts";
@@ -88,7 +90,11 @@ function PmCard(props: { session: TeamSession }) {
       >
         {(agent) => (
           <>
-            <p class="team-summary-value">{clientModel(agent())}</p>
+            <p class="team-summary-value">
+              <ClientName client={teamClientIcon[agent().client]}>
+                {clientModel(agent())}
+              </ClientName>
+            </p>
             <p class="team-summary-state">
               <AgentState agent={agent()} />
               <span class="muted">{agent().activity}</span>

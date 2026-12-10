@@ -6,6 +6,7 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -162,11 +163,12 @@ export function RoleTabHeader(props: {
     <section class="role-tab-header" aria-labelledby={heading}>
       <div class="role-tab-title">
         <h5 id={heading}>{props.terminal.title}</h5>
-        <span>
+        {/* The sandbox's stand-in shows the mark of the client it plays. */}
+        <ClientName client={agent().client}>
           {props.sandbox
             ? strings.core.sandbox.client
             : clients[agent().client]}
-        </span>
+        </ClientName>
         <span class="role-tab-state" data-state={agent().state}>
           {roleStateLabel(props.terminal)}
         </span>

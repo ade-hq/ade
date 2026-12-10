@@ -136,6 +136,8 @@ pub(crate) struct Service {
     pub(crate) remote: crate::remote::Remote,
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) accounts: crate::accounts::Registry,
+    /// The owner's own client icons, read once at start (core-ipc 14).
+    pub(crate) client_icons: Vec<crate::wire::accounts::ClientIcon>,
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
@@ -197,6 +199,13 @@ impl Service {
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
         let remote = crate::remote::Remote::open(&platform.paths.dirs().state);
         let notifications = crate::notifications::Notifications::open(&platform.paths.dirs().state);
+        let client_icons = crate::accounts::icons::load(
+            &platform
+                .paths
+                .dirs()
+                .data
+                .join(crate::accounts::icons::FOLDER),
+        );
         Ok(Self {
             platform,
             decoder,
@@ -215,6 +224,7 @@ impl Service {
             remote,
             notifications,
             accounts: crate::accounts::Registry::default(),
+            client_icons,
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
             hook_test_instance: std::sync::OnceLock::new(),

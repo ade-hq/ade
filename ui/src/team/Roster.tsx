@@ -11,6 +11,8 @@ import {
   createUniqueId,
   onSettled,
 } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
+import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
@@ -61,7 +63,11 @@ function AgentRow(props: {
         {props.agent.name}
       </span>
       <span id={detailsId} class="agent-row-details">
-        <span class="agent-row-model">{clientModel(props.agent)}</span>
+        <span class="agent-row-model">
+          <ClientName client={teamClientIcon[props.agent.client]}>
+            {clientModel(props.agent)}
+          </ClientName>
+        </span>
         <span
           class="agent-row-account"
           data-missing={props.agent.account === null ? "" : undefined}
@@ -315,7 +321,9 @@ function RoleConfirm(props: {
                 <>
                   <p class="role-cost-model">
                     <span class="role-cost-strong">
-                      {clientModel(current())}
+                      <ClientName client={teamClientIcon[current().client]}>
+                        {clientModel(current())}
+                      </ClientName>
                     </span>
                   </p>
                   <Show when={seen().account && seen().after !== null}>
@@ -432,7 +440,9 @@ function RemovedRoles(props: {
                   </span>
                   <span id={detailsId} class="agent-row-details">
                     <span class="agent-row-model">
-                      {clientModel(entry.agent)}
+                      <ClientName client={teamClientIcon[entry.agent.client]}>
+                        {clientModel(entry.agent)}
+                      </ClientName>
                     </span>
                     <span class="agent-row-state">
                       {text.roster.removedAt(entry.removedAt)}

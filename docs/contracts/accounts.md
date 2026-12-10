@@ -396,6 +396,7 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.project.set` | write | project | by value | 3.4 |
 | `account.move` | write | terminal | `op_id` | 5.1, 5.4 |
 | `account.move.get` | read | move | none needed | 5.4 |
+| `account.client_icons` | read | none | none needed | core-ipc 14 |
 
 `account.move` returns at admission with the move in `waiting_turn_end`; progress comes as `account.move.updated` events and `account.move.get`. Its `op_id` receipt is the admission; the move's own outcome is in the move record, which outlives the receipt (section 7).
 

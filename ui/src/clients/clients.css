@@ -1,0 +1,45 @@
+/* A client's mark beside its name (ADE-23e): one size and placement on every
+   screen, smaller than ADE's own mark. */
+/* The name's text gives the line its baseline; the mark centres on it. */
+.client-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  vertical-align: middle;
+}
+
+.client-mark {
+  flex: none;
+  align-self: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  object-fit: contain;
+}
+
+svg.client-mark.neutral {
+  color: var(--text-muted);
+  stroke-width: 1.5;
+}
+
+/* Inside a button the mark sits before the label. */
+button > .client-mark {
+  margin-inline-end: var(--space-1);
+  vertical-align: -0.15em;
+}
+
+button svg.client-mark.neutral {
+  color: inherit;
+}
+
+/* A client picker: the chosen client's mark, then the select. */
+.client-select {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.client-select > select {
+  flex: 1 1 auto;
+}

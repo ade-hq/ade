@@ -39,6 +39,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.resolve",
     "account.project.get",
     "account.project.set",
+    "account.client_icons",
 ];
 
 wire_enum!(AccountKind {
@@ -363,6 +364,62 @@ pub struct AccountMoveBlocked {
     pub evidence: AccountMoveEvidence,
     pub skipped: Vec<AccountMoveSkip>,
     pub created_at: Timestamp,
+}
+
+wire_enum!(ClientIconId {
+    ClaudeCode,
+    Codex,
+    QwenCode,
+    Antigravity,
+    GeminiCli,
+    CopilotCli,
+    Cursor
+});
+
+impl ClientIconId {
+    pub const ALL: [Self; 7] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::QwenCode,
+        Self::Antigravity,
+        Self::GeminiCli,
+        Self::CopilotCli,
+        Self::Cursor,
+    ];
+
+    /// The file stem in the icon folder, the same word as on the wire.
+    pub fn stem(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::QwenCode => "qwen_code",
+            Self::Antigravity => "antigravity",
+            Self::GeminiCli => "gemini_cli",
+            Self::CopilotCli => "copilot_cli",
+            Self::Cursor => "cursor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IconMediaType {
+    #[serde(rename = "image/svg+xml")]
+    Svg,
+    #[serde(rename = "image/png")]
+    Png,
+}
+
+/// The owner's own copy of a client's icon (core-ipc 14): base64 of the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientIcon {
+    pub client: ClientIconId,
+    pub media_type: IconMediaType,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientIconsResult {
+    pub icons: Vec<ClientIcon>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
