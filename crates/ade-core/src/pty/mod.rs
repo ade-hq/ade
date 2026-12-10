@@ -86,69 +86,21 @@ struct Running {
     resize: Mutex<()>,
     agent: Option<crate::notifications::Agent>,
     adapter_dirty: AtomicBool,
-    /// Codex: completions matched to the tab's input (accounts.md 4.4).
-    turn: Mutex<Turn>,
-}
-
-/// Codex turn ends as the gates of accounts.md 4.4 read them.
-struct Turn {
-    /// The tab's submissions at the previous completion: -1 before the first
-    /// turn of a launch that passed its prompt, which counts as one.
-    counted: i64,
-    /// Prompts submitted before the previous completion that may still run:
-    /// a completion that came after more than one prompt leaves the rest owed.
-    owed: i64,
-    /// The tab's last input when the latest completion closed every counted
-    /// prompt; `None` before any, or while a prompt may still run.
-    ended: Option<Option<i64>>,
-}
-
-impl Turn {
-    fn new(prompted: bool) -> Self {
-        Self {
-            counted: if prompted { -1 } else { 0 },
-            owed: 0,
-            ended: None,
-        }
-    }
+    /// Codex: the tab's last input when the latest turn completion came,
+    /// `None` before any (accounts.md 4.4).
+    turn_end: Mutex<Option<Option<i64>>>,
 }
 
 impl Running {
-    /// A Codex `agent-turn-complete`. It ends the turn when it closes every
-    /// counted prompt: exactly one submission since the previous completion,
-    /// or none when that completion left the last prompt owed. After more
-    /// than one, it may belong to an earlier turn while the next one runs.
+    /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
+    /// input so far.
     fn end_turn(&self) {
-        // The last input first: input written between the two reads is then
-        // newer than the recorded end, and the gate sees it as a new turn.
-        let last_write = self.writer.last_write();
-        let submissions = i64::try_from(self.writer.submissions()).unwrap_or(i64::MAX);
-        let mut turn = self.turn.lock().expect("PTY turn poisoned");
-        let closed = match submissions - turn.counted {
-            // One prompt, one completion. A prompt owed before is taken as an
-            // Enter that started no turn, such as an approval answer.
-            1 => {
-                turn.owed = 0;
-                true
-            }
-            // A prompt queued or sent before the previous completion ended.
-            0 if turn.owed > 0 => {
-                turn.owed -= 1;
-                turn.owed == 0
-            }
-            0 => false,
-            new => {
-                turn.owed = new - 1;
-                false
-            }
-        };
-        turn.ended = closed.then_some(last_write);
-        turn.counted = submissions;
+        *self.turn_end.lock().expect("PTY turn poisoned") = Some(self.writer.last_write());
     }
 
     /// The turn ended and no input reached the tab since.
     fn turn_ended(&self, last_write: Option<i64>) -> bool {
-        self.turn.lock().expect("PTY turn poisoned").ended == Some(last_write)
+        *self.turn_end.lock().expect("PTY turn poisoned") == Some(last_write)
     }
 }
 

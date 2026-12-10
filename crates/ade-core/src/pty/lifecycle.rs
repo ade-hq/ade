@@ -418,9 +418,6 @@ impl Manager {
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
-        let prompted = role
-            .as_ref()
-            .is_some_and(|plan| plan.generation.prompt_passed());
         let progress = progress("spawning");
         let size = pty_size(row.size)?;
 
@@ -559,7 +556,7 @@ impl Manager {
             resize: Mutex::new(()),
             agent,
             adapter_dirty: false.into(),
-            turn: Mutex::new(super::Turn::new(prompted)),
+            turn_end: Mutex::new(None),
             sign_in_account,
         });
         row.state = State::Running;
