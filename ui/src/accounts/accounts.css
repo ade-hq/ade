@@ -235,7 +235,6 @@
 /* An account name is up to 80 characters with no space required: the edit
    heading, the removal question and the notices break it rather than
    overflow. */
-.accounts-form h5,
 .accounts p {
   overflow-wrap: anywhere;
 }
