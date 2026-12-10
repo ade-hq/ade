@@ -356,6 +356,7 @@ button.primary .icon {
   border: 1px solid transparent;
   border-radius: 0.625rem;
   color: var(--text-muted);
+  font-size: var(--text-nav);
   font-weight: 500;
   text-decoration: none;
   -webkit-user-select: none;
@@ -757,7 +758,7 @@ article.project-page > .back {
 .project-tabs > .project-tab {
   min-block-size: var(--touch-target);
   padding-inline: var(--space-4);
-  font-size: var(--text-md);
+  font-size: var(--text-nav);
   font-weight: 500;
   -webkit-user-select: none;
   user-select: none;
