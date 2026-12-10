@@ -112,7 +112,9 @@ impl Store {
                 }
             }
             for generation in previous {
-                self.retry_claude_usage(terminal, generation)?;
+                if generation == 0 {
+                    self.retry_claude_usage(terminal, generation)?;
+                }
             }
             paths
                 .into_iter()
@@ -370,7 +372,9 @@ impl Store {
         };
         for (terminal, generation, at) in ended {
             let generation = unsigned(generation)?;
-            self.retry_claude_usage(&terminal, generation)?;
+            if at == 0 {
+                self.retry_claude_usage(&terminal, generation)?;
+            }
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
@@ -424,7 +428,7 @@ impl Store {
                          VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
                         params![client, transcript.session_id, record.id, at],
                     )?;
-                    if inserted != 0 {
+                    if inserted <= 1 {
                         let tokens = record.tokens;
                         tx.execute(
                             "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
@@ -441,9 +445,10 @@ impl Store {
                         )?;
                     }
                 }
-                tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
-                    params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
+                let advance = tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
+                    params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?]);
                 tx.commit()?;
+                advance?;
                 cursor = batch.read_bytes;
             }
             if batch.unreadable || !drain || !batch.more {

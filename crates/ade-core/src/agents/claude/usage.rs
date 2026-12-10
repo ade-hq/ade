@@ -70,8 +70,9 @@ impl Generation {
             }
             Err(error) => return Err(error),
         };
-        let relative =
-            session_relative(&path, &projects, &name).ok_or_else(invalid_transcript_path)?;
+        let Some(relative) = session_relative(&path, &projects, &name) else {
+            return Ok(None);
+        };
         if !path.is_file() {
             return Err(invalid_transcript_path());
         }

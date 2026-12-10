@@ -792,9 +792,10 @@ impl Manager {
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
             }
-            if store
-                .sync_claude_usage(&row.id, &mut adapter, true)
-                .is_err()
+            if adapter.binding.session_mode == crate::wire::agents::AdapterSessionMode::Resume
+                && store
+                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .is_err()
             {
                 service.trace("adapter.usage.drain_failed");
                 if !adapter
@@ -977,7 +978,8 @@ fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
 }
 
 fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
-    if let Ok(Some(role)) = store.role(role_id) {
+    if let Ok(Some(mut role)) = store.role(role_id) {
+        role.usage = None;
         service.hub.publish(
             SubscriptionData::RoleUpdated { role },
             project.map(str::to_owned),

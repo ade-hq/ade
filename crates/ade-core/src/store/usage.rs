@@ -26,7 +26,7 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT * FROM usage_buckets WHERE hour >= ?1 AND (?2 IS NULL OR hour < ?2)
              AND (?3 IS NULL OR project_id = ?3) AND (?4 IS NULL OR role_id = ?4)
-             AND (?5 IS NULL OR (hour, terminal_id, generation, session_id, model) > (?5, ?6, ?7, ?8, ?9))
+             AND (?5 IS NULL OR (hour, terminal_id, generation, session_id, model) >= (?5, ?6, ?7, ?8, ?9))
              ORDER BY hour, terminal_id, generation, session_id, model LIMIT ?10",
         )?;
         let mut rows = statement.query(params![

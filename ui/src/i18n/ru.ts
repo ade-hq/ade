@@ -282,7 +282,7 @@ export const ru = {
       model: "Модель",
       effort: "Усилие",
       limit: "Лимит",
-      usage: "Токены за запуск",
+      usage: "Токены за сегодня",
       usageIncomplete: "Данные неполные",
       unknown: "Нет данных",
       default: "По умолчанию",
