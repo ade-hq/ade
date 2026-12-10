@@ -161,7 +161,7 @@ fn open(
     for entry in fs::read_dir(&backups)? {
         let path = entry?.path();
         if backup_version(&path).is_some() {
-            paths.repair_private_file(&path)?;
+            restoration::repair_file_mode(paths, &path);
         }
     }
     let mut made_this_run = Vec::new();

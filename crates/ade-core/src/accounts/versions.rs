@@ -62,8 +62,8 @@ impl Cache {
         &self,
         key: &Key,
         identity: Identity,
-        result: Option<Option<String>>,
-        publish: impl FnOnce(Option<String>),
+        result: Option<String>,
+        publish: impl FnOnce(String),
     ) {
         let mut entries = self.0.lock().expect("version cache poisoned");
         let entry = entries.get_mut(key).expect("version probe was reserved");
@@ -71,12 +71,14 @@ impl Cache {
             return;
         }
         entry.pending = None;
-        if let Some(version) = result {
-            entry.observed = Some(identity);
-            if entry.version != version {
-                entry.version.clone_from(&version);
-                publish(version);
-            }
+        let Some(version) = result else {
+            entry.observed = None;
+            return;
+        };
+        entry.observed = Some(identity);
+        if entry.version.as_ref() != Some(&version) {
+            entry.version = Some(version.clone());
+            publish(version);
         }
     }
 }
@@ -103,7 +105,7 @@ pub(super) fn read(
                     &env,
                     program,
                     service.accounts.vendor_timeout,
-                );
+                )?;
                 (Identity::read(paths, program).as_ref() == Some(&identity)).then_some(version)
             });
             service
@@ -114,7 +116,7 @@ pub(super) fn read(
                         SubscriptionData::AccountClientVersionUpdated {
                             client,
                             program: program.to_string_lossy().into_owned(),
-                            version,
+                            version: Some(version),
                         },
                         None,
                     );
@@ -139,7 +141,7 @@ mod tests {
     }
 
     fn finish(cache: &Cache, key: &Key, identity: Identity, version: &str) {
-        cache.complete(key, identity, Some(Some(version.into())), |_| {});
+        cache.complete(key, identity, Some(version.into()), |_| {});
     }
 
     #[test]
@@ -148,6 +150,10 @@ mod tests {
         let cache = Cache::default();
         assert_eq!(cache.reserve(&key, &identity, false), (None, true));
         assert_eq!(cache.reserve(&key, &identity, false), (None, false));
+        cache.complete(&key, identity.clone(), None, |_| {
+            panic!("a failed probe must not publish a version");
+        });
+        assert_eq!(cache.reserve(&key, &identity, false), (None, true));
         finish(&cache, &key, identity.clone(), "1.2.3");
         assert_eq!(
             cache.reserve(&key, &identity, false),
@@ -172,14 +178,9 @@ mod tests {
         );
 
         let mut reported = None;
-        cache.complete(
-            &key,
-            updated.clone(),
-            Some(Some("2.0.0".into())),
-            |version| {
-                reported = version;
-            },
-        );
+        cache.complete(&key, updated.clone(), Some("2.0.0".into()), |version| {
+            reported = Some(version);
+        });
         assert_eq!(reported.as_deref(), Some("2.0.0"));
         assert_eq!(
             cache.reserve(&key, &updated, false),
@@ -195,6 +196,13 @@ mod tests {
         finish(&cache, &key, identity.clone(), "1.2.3");
         assert_eq!(
             cache.reserve(&key, &identity, true),
+            (Some("1.2.3".into()), true)
+        );
+        cache.complete(&key, identity.clone(), None, |_| {
+            panic!("a failed rescan must not publish a version");
+        });
+        assert_eq!(
+            cache.reserve(&key, &identity, false),
             (Some("1.2.3".into()), true)
         );
     }

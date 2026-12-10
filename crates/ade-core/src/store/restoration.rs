@@ -81,9 +81,18 @@ pub(super) fn restore_pending(state: &Path) -> Result<bool, StoreError> {
     file_exists(&state.join(PENDING))
 }
 
+pub(super) fn repair_file_mode(paths: &dyn Paths, path: &Path) {
+    if let Err(error) = paths.repair_private_file(path) {
+        eprintln!(
+            "Warning: could not repair store file permissions for {}: {error}",
+            path.display()
+        );
+    }
+}
+
 pub(super) fn repair_state_modes(paths: &dyn Paths, state: &Path) -> Result<(), StoreError> {
     for name in DATABASE_FILES.into_iter().chain([PENDING]) {
-        paths.repair_private_file(&state.join(name))?;
+        repair_file_mode(paths, &state.join(name));
     }
     for entry in fs::read_dir(state)? {
         let entry = entry?;
@@ -93,7 +102,7 @@ pub(super) fn repair_state_modes(paths: &dyn Paths, state: &Path) -> Result<(), 
             && entry.file_type()?.is_dir()
         {
             for name in DATABASE_FILES.into_iter().chain([REPLACEMENT]) {
-                paths.repair_private_file(&entry.path().join(name))?;
+                repair_file_mode(paths, &entry.path().join(name));
             }
         }
     }
