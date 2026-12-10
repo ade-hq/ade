@@ -19,7 +19,8 @@ const NOW: i64 = 1_796_855_000_000;
 fn account(root: &Path, version: Option<&str>) -> LaunchAccount {
     LaunchAccount {
         account_id: None,
-        resolved_by: "client_default",
+        resolved_by: ade_core::wire::accounts::ResolvedBy::ClientDefault,
+        kind: None,
         program: root.join("claude"),
         home: None,
         client_version: version.map(str::to_owned),

@@ -88,7 +88,8 @@ impl Fixture {
             VALUES (?1,?2,'running','known','unknown',?3,'instance',1)", params![TERMINAL,generation_sql,self.root.to_str()]).unwrap();
         let account = LaunchAccount {
             account_id: None,
-            resolved_by: "client_default",
+            resolved_by: ade_core::wire::accounts::ResolvedBy::ClientDefault,
+            kind: None,
             program: self.root.join("claude"),
             home: None,
             client_version: Some("2.1.341".into()),

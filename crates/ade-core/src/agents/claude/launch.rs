@@ -15,14 +15,15 @@ use uuid::Uuid;
 
 use super::Generation;
 use crate::{
-    ipc::error,
-    supervisor::timestamp,
+    ipc::{error, internal},
+    supervisor::{Service, timestamp},
     wire::{
+        accounts::{AccountKind, HomeLocation, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification,
         },
-        common::{Error, ErrorCode, Uuid7},
+        common::{Error, ErrorCode},
     },
 };
 
@@ -41,51 +42,54 @@ const EVENTS: &[&str] = &[
 
 pub struct LaunchAccount {
     pub account_id: Option<String>,
-    pub resolved_by: &'static str,
+    pub resolved_by: ResolvedBy,
+    pub kind: Option<AccountKind>,
     pub program: PathBuf,
     /// `None` selects the documented client default.
     pub home: Option<PathBuf>,
     pub client_version: Option<String>,
 }
 
-/// Account selection inputs for a role launch. S10-a supplies the account registry.
-pub struct ResolveArgs {
-    pub client: AccountClient,
-    pub account_id: Option<Uuid7>,
-    pub role_id: Option<Uuid7>,
-    pub project_id: Option<Uuid7>,
-}
-
-struct ResolveResult {
-    account_id: Option<String>,
-    resolved_by: &'static str,
-    home: Option<PathBuf>,
-}
-
-fn resolve_client_default(args: &ResolveArgs) -> Result<ResolveResult, Error<ErrorCode>> {
-    if args.client != AccountClient::ClaudeCode || args.account_id.is_some() {
-        return Err(error(
-            ErrorCode::Unsupported,
-            "Only the default Claude Code home is available",
-            false,
-            json!({"client": args.client}),
-        ));
-    }
-    Ok(ResolveResult {
-        account_id: None,
-        resolved_by: "client_default",
-        home: None,
-    })
-}
-
 impl LaunchAccount {
-    pub fn resolve(
-        platform: &Platform,
+    /// S2-3 calls this before building the role's PTY launch plan.
+    #[expect(dead_code, reason = "the role launch operation lands in S2-3")]
+    pub(crate) fn resolve(
+        service: &Service,
         args: &ResolveArgs,
         cwd: &Path,
         env: &Environment,
     ) -> Result<Self, Error<ErrorCode>> {
-        let resolved = resolve_client_default(args)?;
+        if args.client != AccountClient::ClaudeCode {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "A Claude launch requires a Claude Code account",
+                false,
+                json!({"path": "/args/client"}),
+            ));
+        }
+        let (account_id, resolved_by, kind, home) = match service.resolve_account(args) {
+            Ok(resolution) => {
+                let account = resolution.account;
+                let home = if account.home.location == HomeLocation::ClientDefault {
+                    None
+                } else {
+                    Some(PathBuf::from(
+                        account.home.canonical_path.ok_or_else(internal)?,
+                    ))
+                };
+                (
+                    Some(resolution.binding.account_id),
+                    resolution.binding.resolved_by,
+                    Some(account.kind),
+                    home,
+                )
+            }
+            Err(cause) if cause.code == ErrorCode::NoAccount => {
+                (None, ResolvedBy::ClientDefault, None, None)
+            }
+            Err(cause) => return Err(cause),
+        };
+        let platform = &service.platform;
         let program = platform
             .shells
             .resolve_program(OsStr::new("claude"), env)
@@ -99,10 +103,11 @@ impl LaunchAccount {
             })?;
         let client_version = detect_version(platform, &program, cwd, env);
         Ok(Self {
-            account_id: resolved.account_id,
-            resolved_by: resolved.resolved_by,
+            account_id,
+            resolved_by,
             program,
-            home: resolved.home,
+            home,
+            kind,
             client_version,
         })
     }
@@ -257,6 +262,19 @@ impl LaunchPlan {
             env.set("CLAUDE_CONFIG_DIR", home.as_os_str());
         } else {
             env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
+        }
+        if account.kind == Some(AccountKind::Subscription) {
+            for name in [
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_PROFILE",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ] {
+                env.remove(OsStr::new(name));
+            }
         }
         env.set("ADE_TERMINAL_ID", terminal_id);
         env.set("ADE_GENERATION", generation.to_string());

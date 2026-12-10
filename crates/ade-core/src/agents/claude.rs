@@ -3,7 +3,7 @@
 mod launch;
 mod usage;
 
-pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION, ResolveArgs};
+pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
