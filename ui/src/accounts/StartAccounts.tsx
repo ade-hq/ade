@@ -6,6 +6,7 @@
 // bindings, which the core applied.
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
+import { createKept } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import { agentPrograms, agents } from "../terminal/agents";
@@ -29,6 +30,9 @@ export type Start =
   | { kind: "failed" };
 
 export type StartEntry = { client: Common_AccountClient; start: Start };
+
+/** What each project last got, so a later visit shows it before it asks. */
+const keptStarts = createKept<readonly StartEntry[]>();
 
 function labelOf(actions: AccountActions, id: unknown): string {
   return (
@@ -76,7 +80,15 @@ export function createStarts(
   clients: readonly Common_AccountClient[],
   shown: () => boolean,
 ) {
-  const [starts, setStarts] = createSignal<readonly StartEntry[] | null>(null);
+  const [asked, setAsked] = createSignal<readonly StartEntry[] | null>(null);
+  // The answer of this visit, or else the last one kept for the project: the
+  // lines show at once and are corrected when the new answer arrives.
+  const starts = (): readonly StartEntry[] | null => {
+    const current = asked();
+    if (current) return current;
+    const owner = actions();
+    return (owner && keptStarts.read(owner, projectId())) ?? null;
+  };
   const [focus, setFocus] = createSignal(0);
   const focused = () => setFocus((count) => count + 1);
   window.addEventListener("focus", focused);
@@ -102,7 +114,9 @@ export function createStarts(
           start: await resolve(current, client, project),
         })),
       ).then((resolved) => {
-        if (live) setStarts(resolved);
+        if (!live) return;
+        keptStarts.write(current, project, resolved);
+        setAsked(resolved);
       });
       return () => {
         live = false;

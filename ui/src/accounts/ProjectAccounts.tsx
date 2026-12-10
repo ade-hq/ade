@@ -8,6 +8,7 @@ import {
 import { ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { ErrorMessage, createAction } from "../core/parts";
+import { createKept } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
   Common_AccountClient,
@@ -20,6 +21,12 @@ import { strings } from "../strings";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
 import "./accounts.css";
+
+/** The project's last reading, shown at once on the next visit to «Настройки». */
+const keptProject = createKept<{
+  settings: Common_AccountProjectSettings;
+  shares: Common_AccountProjectShare[];
+}>();
 
 const accountsText = strings.accounts;
 const text = accountsText.project;
@@ -66,8 +73,13 @@ export function ProjectAccounts(props: {
 }) {
   const heading = createUniqueId();
   const action = createAction(props.core);
-  const [saved, setSaved] = createSignal<Common_AccountProjectSettings>();
-  const [shares, setShares] = createSignal<Common_AccountProjectShare[]>([]);
+  const known = keptProject.read(props.actions, props.projectId);
+  const [saved, setSaved] = createSignal<
+    Common_AccountProjectSettings | undefined
+  >(known?.settings);
+  const [shares, setShares] = createSignal<Common_AccountProjectShare[]>(
+    known?.shares ?? [],
+  );
   const [loadError, setLoadError] = createSignal<unknown>();
   const [retry, setRetry] = createSignal(0);
   const [draft, setDraft] = createSignal<{
@@ -96,6 +108,10 @@ export function ProjectAccounts(props: {
           if (!current) return;
           setSaved(result.settings);
           setShares(result.shares ?? []);
+          keptProject.write(actions, id, {
+            settings: result.settings,
+            shares: result.shares ?? [],
+          });
         },
         (error: unknown) => {
           if (current) setLoadError(error);
