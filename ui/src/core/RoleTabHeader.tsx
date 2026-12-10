@@ -147,8 +147,7 @@ export function RoleTabHeader(props: {
       ["ceiling", account?.limit_ceiling_percent, account?.ceiling],
       ["share", share?.limit, share?.gate],
     ] as const) {
-      if (gate?.state === "at" || gate?.state === "unknown")
-        return gateLine(kind, limit, gate);
+      if (gate?.state === "unknown") return gateLine(kind, limit, gate);
     }
     return null;
   };
