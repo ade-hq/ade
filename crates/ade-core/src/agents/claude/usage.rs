@@ -56,11 +56,7 @@ impl Generation {
             return Err(invalid_transcript_path());
         }
         let configured = self.home.join("projects");
-        let projects = match configured.canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => configured.clone(),
-            Err(error) => return Err(error),
-        };
+        let projects = self.home.canonicalize()?.join("projects");
         let name = format!("{id}.jsonl");
         let path = match reported.canonicalize() {
             Ok(path) => path,
