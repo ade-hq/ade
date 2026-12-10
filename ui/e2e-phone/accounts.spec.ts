@@ -416,12 +416,9 @@ test("wraps a long unbroken account name at phone width", async ({
   await item.getByRole("button", { name: `Изменить: ${long}` }).click();
   const heading = item.locator("form h5");
   await expect(heading).toHaveText(`Изменить «${long}»`);
-  // Review: the heading breaks the name instead of running past the form.
-  expect(
-    await heading.evaluate(
-      (element) => element.scrollWidth - element.clientWidth,
-    ),
-  ).toBe(0);
+  // Review: the heading breaks the name instead of pushing the card wider
+  // than the screen. An unbroken heading widens itself, so its own overflow
+  // stays zero; the card's does not.
   expect(
     await item.evaluate((element) => element.scrollWidth - element.clientWidth),
   ).toBe(0);
