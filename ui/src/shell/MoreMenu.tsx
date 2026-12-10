@@ -10,9 +10,10 @@ import "./menus.css";
  * Places an open panel under its button, inside the window: fixed, so no
  * column's edge or scroll cuts it, and moved along when a column scrolls.
  * Where it fits neither below nor above, it takes the larger side, capped to
- * it, and scrolls inside (ADE-73 review B4).
+ * it, and scrolls inside (ADE-73 review B4). The role's «Ещё действия» uses
+ * it too (fix round 2, B2).
  */
-function placeUnder(
+export function placeUnder(
   open: () => boolean,
   toggle: () => HTMLElement | undefined,
   panel: () => HTMLElement | undefined,
@@ -25,10 +26,10 @@ function placeUnder(
       if (!button || !box) return;
       const margin = 8;
       const at = button.getBoundingClientRect();
-      // Measured at its own height, then capped to the side it goes to.
-      box.style.maxBlockSize = "";
+      // Its whole height, read without lifting the cap: lifting it would
+      // reset the panel's own scroll (review 2, N1).
       const width = box.offsetWidth;
-      const height = box.offsetHeight;
+      const height = box.scrollHeight + box.offsetHeight - box.clientHeight;
       const left = Math.min(
         Math.max(margin, at.right - width),
         window.innerWidth - margin - width,
@@ -51,13 +52,20 @@ function placeUnder(
       box.style.top = `${top}px`;
       box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
     };
+    // A column's scroll moves the button; the panel's own scroll does not.
+    const scrolled = (event: Event) => {
+      const box = panel();
+      if (box && event.target instanceof Node && box.contains(event.target))
+        return;
+      place();
+    };
     place();
     const frame = requestAnimationFrame(place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", place);
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("scroll", scrolled, true);
       window.removeEventListener("resize", place);
     };
   });

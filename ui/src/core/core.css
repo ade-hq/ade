@@ -575,12 +575,16 @@
 }
 
 /* «⋯»: the role's other actions in a panel under the button; a disabled
-   one keeps its reason under its name. */
+   one keeps its reason under its name. Fixed, placed inside the window by
+   placeUnder (MoreMenu.tsx), and scrolling inside when the window is short
+   (ADE-73 review 2, B2). */
 .role-tab-menu {
-  position: absolute;
-  z-index: 30;
-  inset-block-start: calc(100% + var(--space-1));
-  inset-inline-end: 0;
+  position: fixed;
+  z-index: 35;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: grid;
   gap: 0.125rem;
   inline-size: max-content;

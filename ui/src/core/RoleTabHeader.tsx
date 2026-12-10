@@ -14,6 +14,7 @@ import type { Common_Terminal } from "../ipc/wire.generated";
 import { noValue } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
+import { placeUnder } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -230,6 +231,14 @@ export function RoleTabHeader(props: {
   const menuId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
+  let menuPanel: HTMLDivElement | undefined;
+  // Review 2, B2: placed as the other «⋯» panels, inside the window and
+  // scrolling inside when it is taller than the room it gets.
+  placeUnder(
+    menu,
+    () => menuButton,
+    () => menuPanel,
+  );
   // A press outside the actions closes «⋯».
   createEffect(menu, (open) => {
     if (!open) return;
@@ -396,6 +405,7 @@ export function RoleTabHeader(props: {
           </button>
           <div
             id={menuId}
+            ref={(element) => (menuPanel = element)}
             class="role-tab-menu"
             role="group"
             aria-label={text.more}
