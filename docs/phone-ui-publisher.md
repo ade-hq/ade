@@ -2,7 +2,7 @@
 
 The `ade-phone-ui.timer` user unit scans the ten latest successful `rpm.yml` push runs on `ade-hq/ade` main every five minutes. To preview the scan, run `bash scripts/publish-rpm-phone-ui.sh --dry-run` from the repository. The preview reads GitHub and the public phone site. Each result names the RPM run, source commit, core build ID and HTTP status.
 
-The service needs an existing GitHub CLI login, Git, curl, flock, Node and Bun. It also needs the release operator's SSH alias for the static host with noninteractive SSH and sudo. The service uses the workstation queue when configured with its `gate-run.mjs` path. It installs each missing build's locked dependencies and publishes from a detached checkout under the service state directory.
+The service needs an existing GitHub CLI login, Git, tar, curl, flock, Node and Bun. It also needs the release operator's SSH alias for the static host with noninteractive SSH and sudo. The service uses the workstation queue when configured with its `gate-run.mjs` path. It exports each missing build's exact commit with `git archive` into the service state directory, installs its locked dependencies and publishes the bundle. It removes the export after the build and clears any interrupted export at the start of the next scan.
 
 Install from the merged source as the release operator. Create `$HOME/.config/ade-phone-ui/publisher.env` with these settings. Supply absolute paths and the SSH alias for the host that serves the phone UI.
 

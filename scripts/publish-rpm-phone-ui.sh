@@ -69,9 +69,11 @@ publish() (
     git -C "$ADE_PHONE_UI_REPO" fetch --no-tags --no-write-fetch-head \
       "https://github.com/$repository.git" refs/heads/main || exit 1
   fi
-  git -C "$ADE_PHONE_UI_REPO" worktree add --force --detach "$checkout" "$sha" || exit 1
-  trap 'git -C "$ADE_PHONE_UI_REPO" worktree remove --force "$checkout" || exit 1' EXIT
+  trap 'rm -rf -- "$checkout" || exit 1' EXIT
   trap 'exit 143' TERM
+  trap 'exit 130' INT
+  mkdir -- "$checkout" || exit 1
+  git -C "$ADE_PHONE_UI_REPO" archive "$sha" | tar -x -C "$checkout" || exit 1
 
   cd -- "$checkout" || exit 1
   export TMPDIR="$checkout/.tmp"
@@ -101,9 +103,7 @@ case ${1:-} in
     flock -n 9 || die 'Another phone UI scan holds the publisher lock'
     checkout=$STATE_DIRECTORY/checkout
     # Clean up an interrupted scan even if every remaining bundle already exists.
-    if [[ -e $checkout ]]; then
-      git -C "$ADE_PHONE_UI_REPO" worktree remove --force "$checkout"
-    fi
+    rm -rf -- "$checkout"
     ;;
   *) die "Usage: $0 [--dry-run]" ;;
 esac
