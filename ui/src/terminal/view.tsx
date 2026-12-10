@@ -341,6 +341,7 @@ export function TerminalView(props: {
           .then(() => previous.finish())
           .finally(() => retiring.delete(previous));
       }
+      let claimedOnAttach = false;
       const next = new TerminalAttachment(
         id,
         terminal,
@@ -350,7 +351,12 @@ export function TerminalView(props: {
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (state === "attached" || state === "ended") scheduleFit();
-          if (state === "attached") claimWhenFocused();
+          // "attached" is reported again after later output: claim only once,
+          // or a focused view would take the size back from the device in use.
+          if (state === "attached" && !claimedOnAttach) {
+            claimedOnAttach = true;
+            claimWhenFocused();
+          }
         },
         undefined,
         (owns) => {
