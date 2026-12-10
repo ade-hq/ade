@@ -6,3 +6,5 @@ The CLI produced these hook, status line and transcript records against a local 
 - `idle_prompt` at a limit prompt: not recorded, fixture from the docs.
 
 The Linux integration test sends the hook and status line records from `fake-claude.sh` through the built `ade-core` forwarder and the native LocalIpc endpoint.
+
+`idle-usage.jsonl` is a separate headless `/usage` capture from an authenticated subscription. It preserves the event and usage report shapes and the text line layout with identifying values replaced. The vendor result recorded zero model turns, API duration, and tokens. The matching scratch transcript contained zero assistant records.

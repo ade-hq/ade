@@ -283,7 +283,7 @@ fn rulesync_settings(file: File, jsonc: bool) -> Option<serde_json::Value> {
     serde_json::from_slice(&json).ok()
 }
 
-fn version(
+pub(super) fn version(
     platform: &Platform,
     env: &Environment,
     program: &Path,

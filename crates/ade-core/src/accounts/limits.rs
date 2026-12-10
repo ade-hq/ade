@@ -8,7 +8,7 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
-use super::{Result, codex, get, store_error};
+use super::{Result, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
     store::{Store, StoreError},
@@ -93,54 +93,72 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let lock = self.accounts.limits.probe_lock(id);
         let _probe = lock.lock().expect("account probe poisoned");
-        let row = {
+        let (row, source) = {
             let mut store = handle.lock().expect("store poisoned");
             let mut row = get(&store, id)?;
             let at = now();
-            // Idle probing is deferred until the vendor command is qualified.
-            if row.account.client == AccountClient::ClaudeCode
-                && row.account.limits.is_some()
-                && !store.has_live_claude_account(id).map_err(store_error)?
-            {
-                if store
-                    .save_account_limits(&mut row, None, at)
-                    .map_err(store_error)?
-                {
-                    self.publish_account(row, false);
+            let source = match row.account.client {
+                AccountClient::Codex => LimitSource::CodexAppServer,
+                AccountClient::ClaudeCode => {
+                    if store.has_live_claude_account(id).map_err(store_error)? {
+                        return Ok(self.limit_result(id, row.account.limits, at));
+                    }
+                    if !claude_usage::eligible(&row) {
+                        if store
+                            .save_account_limits(&mut row, None, at)
+                            .map_err(store_error)?
+                        {
+                            self.publish_account(row, false);
+                        }
+                        return Ok(self.limit_result(id, None, at));
+                    }
+                    LimitSource::ClaudeUsageCommand
                 }
-                return Ok(self.limit_result(id, None, at));
-            }
+                _ => return Ok(self.limit_result(id, row.account.limits, at)),
+            };
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
-                reading
-                    .age_ms(at)
-                    .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+                reading.source == source
+                    && reading
+                        .age_ms(at)
+                        .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             });
-            if row.account.client != AccountClient::Codex || cached {
+            if cached {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
-            row
+            (row, source)
         };
 
-        let windows = codex::read_limits(&self.platform, &row, self.accounts.vendor_timeout)
-            .filter(|windows| {
-                windows.len() <= 32
-                    && windows.iter().all(|window| {
-                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                    })
-            });
+        let timeout = self.accounts.vendor_timeout;
+        let windows = if source == LimitSource::ClaudeUsageCommand {
+            claude_usage::read_limits(&self.platform, &row, timeout)
+        } else {
+            Some(
+                codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
+                    windows.len() <= 32
+                        && windows.iter().all(|window| {
+                            window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                        })
+                }),
+            )
+        };
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, id)?;
         let at = now();
-        if current.file_id == row.file_id && current.canonical == row.canonical {
-            let complete = windows.is_some();
-            let reading = self.accounts.limits.reading(
-                LimitSource::CodexAppServer,
-                windows.unwrap_or_default(),
-                complete,
-                at,
-            );
+        let same_home = current.file_id == row.file_id && current.canonical == row.canonical;
+        let superseded = source == LimitSource::ClaudeUsageCommand
+            && (current.account.kind != row.account.kind
+                || current.account.sign_in != row.account.sign_in
+                || current.account.limits != row.account.limits
+                || store.has_live_claude_account(id).map_err(store_error)?);
+        if same_home && !superseded {
+            let reading = windows.map(|windows| {
+                let complete = windows.is_some();
+                self.accounts
+                    .limits
+                    .reading(source, windows.unwrap_or_default(), complete, at)
+            });
             if store
-                .save_account_limits(&mut current, Some(reading), at)
+                .save_account_limits(&mut current, reading, at)
                 .map_err(store_error)?
             {
                 self.publish_account(current.clone(), false);

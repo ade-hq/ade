@@ -1721,6 +1721,86 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
 }
 
 #[test]
+fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir("claude-usage-account");
+    let selected = fx.core.client.paths.canonicalize(&home).unwrap();
+    let probes = Arc::new(AtomicUsize::new(0));
+    let calls = probes.clone();
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            let env = ctx.environment();
+            assert_eq!(
+                env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+                Some(selected.as_path().as_os_str())
+            );
+            for name in CLAUDE_OVERRIDES {
+                assert!(env.get(OsStr::new(name)).is_none(), "{name}");
+            }
+            if args == ["auth", "status"] {
+                ctx.write_out(
+                    json!({"configDirectory": selected.as_str(), "authMethod": "claude.ai"})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            } else if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else {
+                assert_eq!(
+                    args,
+                    [
+                        "--safe-mode",
+                        "--setting-sources",
+                        "",
+                        "--settings",
+                        r#"{"disableAllHooks":true}"#,
+                        "--strict-mcp-config",
+                        "--tools",
+                        "",
+                        "--print",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                        "--no-session-persistence",
+                        "/usage",
+                    ]
+                );
+                assert_eq!(
+                    env.get(OsStr::new("CLAUDE_CODE_DISABLE_TERMINAL_TITLE")),
+                    Some(OsStr::new("1"))
+                );
+                calls.fetch_add(1, Ordering::SeqCst);
+                ctx.write_out(include_bytes!("../fixtures/claude/idle-usage.jsonl"))
+                    .unwrap();
+            }
+        }),
+    );
+    let account = fx.register("claude_code", &home);
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let args = json!({"account_id":account["id"]});
+    let result = ok(fx.read("account.read_limits", args.clone()));
+    if std::env::consts::OS == "linux" {
+        assert_eq!(result["reading"]["source"], "claude_usage_command");
+        assert_eq!(result["reading"]["verdict"], "room");
+        assert_eq!(result["reading"]["windows"][0]["used_percent"], 25);
+        assert_eq!(
+            result["reading"]["windows"][2]["name"],
+            "seven_day_scoped.1"
+        );
+        let event = fx.core.read(&mut *events);
+        assert_eq!(event["name"], "account.updated");
+        assert_eq!(event["data"]["account"]["limits"], result["reading"]);
+        assert_eq!(ok(fx.read("account.read_limits", args)), result);
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    } else {
+        assert_eq!(result, json!({"account_id":account["id"],"reading":null}));
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
     let mut fx = Fixture::new();
     let home = fx.dir("codex-first-limits");

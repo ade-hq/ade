@@ -1,5 +1,6 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
+mod claude_usage;
 pub mod codex;
 mod detection;
 mod launch;
