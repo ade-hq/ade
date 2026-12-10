@@ -431,9 +431,10 @@ fn ordinary_replay_binds_works_waits_for_approval_reaches_idle_and_resumes() {
         return;
     };
     let session = run.working();
-    run.wait("approval request", |terminal| {
+    let approval = run.wait("approval request", |terminal| {
         terminal["agent"]["state"] == "waiting_approval"
     });
+    assert_eq!(approval["agent"]["session"]["resumable"], true);
     run.wait("work after approval", |terminal| {
         terminal["agent"]["state"] == "running"
     });
@@ -443,7 +444,7 @@ fn ordinary_replay_binds_works_waits_for_approval_reaches_idle_and_resumes() {
     });
     run.idle();
     let ended = run.exited();
-    assert_eq!(ended["agent"]["session"]["resumable"], true);
+    assert_eq!(ended["agent"]["session"]["verification"], "verified");
     run.usage(&session, (32, 4, 3, 5));
     assert!(run.output().contains(PROMPT));
     let commit = run.commit(
