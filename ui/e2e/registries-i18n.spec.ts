@@ -83,8 +83,43 @@ for (const language of ["ru", "en"] as const) {
         await expect(select).toHaveText(names[language]);
         await capture("settings");
 
+        // ADE-73 review B1: a letter typed on the closed list opens it on the
+        // match and chooses nothing, and Escape keeps the value. Playwright
+        // presses Latin letters only, so the Russian run, with «English» to
+        // find, covers it.
+        if (language === "ru") {
+          await select.focus();
+          await page.keyboard.press("e");
+          await expect(select).toHaveAttribute("aria-expanded", "true");
+          const match = page.getByRole("option", {
+            name: names.en,
+            exact: true,
+          });
+          await expect(select).toHaveAttribute(
+            "aria-activedescendant",
+            (await match.getAttribute("id")) ?? "no option id",
+          );
+          await expect(select).toHaveText(names.ru);
+          await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+          await page.keyboard.press("Escape");
+          await expect(select).toHaveAttribute("aria-expanded", "false");
+          await expect(select).toBeFocused();
+          await expect(select).toHaveText(names.ru);
+          await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+          expect(
+            await page.evaluate(() =>
+              localStorage.getItem("ade.ui.language.v1"),
+            ),
+          ).not.toBe("en");
+        }
+
         const other = language === "ru" ? "en" : "ru";
         await select.click();
+        // ADE-73 review N1: the open list, a sheet on a phone.
+        await expect(
+          page.getByRole("listbox", { name: text.language }),
+        ).toBeVisible();
+        await capture("settings-open");
         await page.getByRole("option", { name: names[other] }).click();
         await expect(page.locator("html")).toHaveAttribute("lang", other);
         await expect(page).toHaveTitle(`${labels[other].settings} | adehq`);
