@@ -248,7 +248,29 @@ impl Run {
         );
         let created = core.read(&mut *stream);
         assert_eq!(created["ok"], true, "{created}");
-        let terminal = created["result"]["terminal"]["id"].as_str().unwrap().into();
+        let terminal = created["result"]["terminal"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            db.query_row(
+                "SELECT role_id FROM terminals WHERE id = ?1",
+                [&terminal],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+            role
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM generations
+                 WHERE terminal_id = ?1 AND n = 1 AND launch IS NOT NULL",
+                [&terminal],
+                |row| row.get::<_, u32>(0),
+            )
+            .unwrap(),
+            1
+        );
         Some(Self {
             stream,
             core,

@@ -6,7 +6,7 @@ use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript},
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, ResolveArgs},
+        accounts::{AccountBinding, ResolveArgs, ResolvedBy},
         agents::{
             AccountClient, AdapterCwd, AdapterRole, AdapterRoleState, AdapterSession,
             AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs, StopArgs,
@@ -21,12 +21,13 @@ struct RoleLaunch {
     role: AdapterRole,
     row: TerminalRecord,
     plan: LaunchPlan,
-    explicit_account: Option<AccountBinding>,
+    account: AccountBinding,
     task: Option<String>,
 }
 
 struct LaunchOptions<'a> {
     account_id: Option<&'a str>,
+    registered_role: bool,
     prompt: Option<&'a str>,
     resume: Option<&'a AdapterSession>,
 }
@@ -42,7 +43,7 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
-        let (mut role, row, location) = {
+        let (mut role, row, location, registered_role) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -87,6 +88,7 @@ impl Manager {
             };
             let location = role_location(service, &store, &args.project_id, &cwd)?;
             let at = now();
+            let registered_role = existing.is_some();
             let role = existing.unwrap_or_else(|| AdapterRole {
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
@@ -114,7 +116,7 @@ impl Manager {
                     at,
                 )?,
             };
-            (role, row, location)
+            (role, row, location, registered_role)
         };
         role.client = args.client;
         role.model = args.model.clone().or(role.model);
@@ -126,6 +128,7 @@ impl Manager {
             location,
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
+                registered_role,
                 prompt: args.prompt.as_deref(),
                 resume: None,
             },
@@ -180,6 +183,7 @@ impl Manager {
             location,
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
+                registered_role: true,
                 prompt: args.prompt.as_deref(),
                 resume: resume.as_ref(),
             },
@@ -390,7 +394,7 @@ impl Manager {
             mut role,
             row,
             plan,
-            explicit_account,
+            account,
             task,
         } = launch;
         pty_size(row.size)?;
@@ -401,6 +405,13 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             if !admitted && let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
+            }
+            if store
+                .account(&account.account_id)
+                .map_err(store_failure)?
+                .is_none()
+            {
+                return Err(not_found("account", &account.account_id));
             }
             if row.generation > 1 {
                 let current = terminal(&store, &row.id)?;
@@ -432,10 +443,10 @@ impl Manager {
                 Change::PutGeneration(&generation),
                 Change::PutClaudeLaunch(&prepared),
             ];
-            if let Some(binding) = &explicit_account {
+            if account.resolved_by == ResolvedBy::Explicit {
                 changes.push(Change::PutRoleAccount {
                     role: &role.id,
-                    binding,
+                    binding: &account,
                 });
             }
             if admitted {
@@ -686,7 +697,7 @@ fn plan_role(
         &ResolveArgs {
             client: role.client,
             account_id: options.account_id.map(str::to_owned),
-            role_id: Some(role.id.clone()),
+            role_id: options.registered_role.then(|| role.id.clone()),
             project_id: Some(role.project_id.clone()),
         },
         cwd,
@@ -734,16 +745,16 @@ fn plan_role(
         .names()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
-    let explicit_account = options.account_id.map(|_| AccountBinding {
+    let account = AccountBinding {
         account_id: account.account_id,
         client: role.client,
         resolved_by: account.resolved_by,
-    });
+    };
     Ok(RoleLaunch {
         role,
         row,
         plan,
-        explicit_account,
+        account,
         task: location.task,
     })
 }
