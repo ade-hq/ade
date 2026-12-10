@@ -237,6 +237,12 @@ export interface CoreActions {
    * The displayed worktrees update through the subscription.
    */
   reconcileWorktrees(projectId: string): Promise<readonly Common_Worktree[]>;
+  /**
+   * The project's worktrees as the core last published them, the main one
+   * first. Read at once, with no request; `null` until the core's first
+   * snapshot has arrived, after which the last known list always shows.
+   */
+  worktrees(projectId: string): readonly Worktree[] | null;
   terminalClient(): CoreClient | undefined;
   terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];

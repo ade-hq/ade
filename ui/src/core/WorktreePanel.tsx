@@ -2,16 +2,12 @@
 // project, a new one from the default branch, and removal of a linked one.
 import {
   For,
-  Loading,
   Show,
-  createMemo,
   createEffect,
   createSignal,
   createUniqueId,
-  useContext,
 } from "solid-js";
 import {
-  ProjectsSourceContext,
   type CoreActions,
   type Project,
   type Worktree,
@@ -252,16 +248,40 @@ function WorktreeRow(props: { core: CoreActions; worktree: Worktree }) {
   );
 }
 
-function WorktreeList(props: { core: CoreActions; projectId: string }) {
-  const source = useContext(ProjectsSourceContext);
-  const worktrees = createMemo(() => source.listWorktrees(props.projectId));
+/**
+ * The list as the core last published it, read at once. Only before the
+ * core's first snapshot is there nothing known to show.
+ */
+function WorktreeList(props: {
+  core: CoreActions;
+  projectId: string;
+  /** The Git reading in the background; not an error, not a spinner. */
+  refreshing: boolean;
+}) {
+  const worktrees = () => props.core.worktrees(props.projectId);
   return (
-    <ul class="wt-list core-worktree-list">
-      {/* The same row keeps its confirmation across the core's state updates. */}
-      <For each={worktrees()} keyed={(worktree) => worktree.id}>
-        {(worktree) => <WorktreeRow core={props.core} worktree={worktree()} />}
-      </For>
-    </ul>
+    <Show
+      when={worktrees()}
+      fallback={
+        <p class="muted" role="status">
+          {strings.page.worktrees.loading}
+        </p>
+      }
+    >
+      {(list) => (
+        <ul
+          class="wt-list core-worktree-list"
+          aria-busy={props.refreshing ? "true" : undefined}
+        >
+          {/* The same row keeps its confirmation across the core's state updates. */}
+          <For each={list()} keyed={(worktree) => worktree.id}>
+            {(worktree) => (
+              <WorktreeRow core={props.core} worktree={worktree()} />
+            )}
+          </For>
+        </ul>
+      )}
+    </Show>
   );
 }
 
@@ -391,9 +411,11 @@ function CreateWorktree(props: {
 }
 
 /**
- * The Worktree tab's body on the real source. Each time the tab opens, the
- * core reads Git again (`worktree.list`), so a checkout added or removed
- * outside ADE shows; the subscription carries every later change.
+ * The Worktree tab's body on the real source. It shows the last list the
+ * core published at once. Each time the tab opens, the core reads Git again
+ * (`worktree.list`) in the background, so a checkout added or removed outside
+ * ADE shows in place; the subscription carries every later change. Only a
+ * failed reading is shown; a running one is not.
  */
 export function CoreWorktreeTab(props: {
   core: CoreActions;
@@ -414,19 +436,14 @@ export function CoreWorktreeTab(props: {
   );
   return (
     <TabPanel title={strings.overview.worktreeTab.title}>
-      <Progress action={reconcile} what={text.reconciling} />
       <Show when={reconcile.error()}>
         {(error) => <ErrorMessage error={error()} plain />}
       </Show>
-      <Loading
-        fallback={
-          <p class="muted" role="status">
-            {strings.page.worktrees.loading}
-          </p>
-        }
-      >
-        <WorktreeList core={props.core} projectId={props.project.id} />
-      </Loading>
+      <WorktreeList
+        core={props.core}
+        projectId={props.project.id}
+        refreshing={reconcile.running()}
+      />
       <Show when={!props.project.sandbox}>
         <div class="wt-create-bar">
           <button

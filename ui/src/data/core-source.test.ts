@@ -348,6 +348,27 @@ describe("core-backed projects source", () => {
     source.stop();
   });
 
+  it("reads a project's worktrees at once once the core has published them", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () => core.connect(),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    // Nothing is known before the first snapshot, and that is not an empty list.
+    expect(source.core.worktrees(alpha.id)).toBeNull();
+    const projects = source.listProjects();
+    source.start();
+    await projects;
+    expect(source.core.worktrees(alpha.id)?.map(({ id }) => id)).toEqual([
+      "w1",
+      "w2",
+    ]);
+    expect(source.core.worktrees("no-such-project")).toEqual([]);
+    source.stop();
+  });
+
   it("shows a failed connection and connects again on retry", async () => {
     const core = new CoreHarness();
     serve(core);

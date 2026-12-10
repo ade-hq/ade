@@ -205,6 +205,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   let started = false;
   let stopped = false;
   let everLive = false;
+  // True from the first snapshot on; the lists in the store stay known after
+  // a disconnect, until the next snapshot replaces them.
+  const [snapshotKnown, setSnapshotKnown] = createSignal(false);
   const firstLive = deferred();
   let wake = deferred();
 
@@ -238,6 +241,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           throw store.error() ?? new Error("The core subscription failed");
         attempt = 0;
         everLive = true;
+        setSnapshotKnown(true);
         setConnection({ state: "live" });
         firstLive.resolve();
         void readDesktop();
@@ -494,6 +498,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       return worktrees;
     },
+    worktrees: (projectId) =>
+      snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
     terminalClient: () => (connection().state === "live" ? client : undefined),
     terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
     terminals: (projectId) =>

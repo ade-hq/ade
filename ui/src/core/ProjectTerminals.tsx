@@ -6,12 +6,8 @@ import {
   createUniqueId,
   lazy,
   onSettled,
-  useContext,
 } from "solid-js";
-import {
-  ProjectsSourceContext,
-  type CoreActions,
-} from "../data/projects-source";
+import type { CoreActions } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
 import { prepareOperation } from "../ipc/client";
 import type {
@@ -50,7 +46,6 @@ export function createProjectTerminals(
   core: CoreActions,
   projectId: () => string,
 ) {
-  const source = useContext(ProjectsSourceContext);
   const route = new URLSearchParams(location.search);
   const [chosen, setChosen] = createSignal(
     route.get("project") === projectId()
@@ -64,8 +59,10 @@ export function createProjectTerminals(
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const action = createAction(core);
   const client = () => core.terminalClient();
-  const worktrees = createMemo(async () =>
-    (await source.listWorktrees(projectId())).filter(
+  // Read at once from what the core published: the checkout choice never
+  // waits on a request, and the terminal view does not wait on it.
+  const worktrees = createMemo(() =>
+    (core.worktrees(projectId()) ?? []).filter(
       (worktree) => worktree.location !== "main" && worktree.state === "ready",
     ),
   );
