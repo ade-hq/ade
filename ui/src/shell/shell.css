@@ -409,7 +409,7 @@ button.primary .icon {
 .user-row {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   inline-size: 100%;
   padding: var(--space-1) var(--space-2);
   border-color: transparent;
@@ -435,11 +435,10 @@ button.primary .icon {
   min-inline-size: 0;
 }
 
+/* Wraps rather than being cut in the narrow rail. */
 .user-name,
 .user-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .user-name {
