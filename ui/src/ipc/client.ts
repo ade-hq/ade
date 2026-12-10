@@ -132,7 +132,7 @@ export class CoreClient {
       t: "hello",
       protocol: { versions: [1] },
       client: { name: "ade-ui", version: "0.1.0" },
-      features: [],
+      features: ["agents", "accounts"],
       ...(auth ? { auth } : {}),
     };
     const timeout = setTimeout(

@@ -87,9 +87,9 @@ impl Fixture {
         self.db.execute("INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at)
             VALUES (?1,?2,'running','known','unknown',?3,'instance',1)", params![TERMINAL,generation_sql,self.root.to_str()]).unwrap();
         let account = LaunchAccount {
-            account_id: None,
+            account_id: "01a254bc-f780-7003-8003-5eed00000003".into(),
             resolved_by: ade_core::wire::accounts::ResolvedBy::ClientDefault,
-            kind: None,
+            kind: ade_core::wire::accounts::AccountKind::Subscription,
             program: self.root.join("claude"),
             home: None,
             client_version: Some("2.1.341".into()),
@@ -387,4 +387,58 @@ fn a_new_launch_that_exits_without_input_keeps_the_previous_binding() {
     failed.end(21);
     assert_eq!(failed.binding.session, expected);
     assert!(!failed.binding.notes.contains(&AdapterNote::ResumeFailed));
+}
+
+#[test]
+fn clear_reads_usage_from_the_reported_transition_transcript() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut state = fixture.launch(&mut store, 1, None);
+    let original = fixture.verify(&mut state, false);
+    append(&original, row("before-clear", 10));
+    store
+        .sync_claude_usage(TERMINAL, &mut state, false)
+        .unwrap();
+
+    let payload = json!({"session_id":state.binding.session.id,"reason":"clear"});
+    assert!(state.report(
+        &ReportArgs {
+            terminal_id: TERMINAL.into(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some("SessionEnd".into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: payload.as_object().unwrap().clone(),
+            truncated: false,
+        },
+        12
+    ));
+
+    let id = uuid::Uuid::now_v7().to_string();
+    let selected = fixture.transcripts.parent().unwrap().join("other-project");
+    fs::create_dir_all(&selected).unwrap();
+    let transcript = selected.join(format!("{id}.jsonl"));
+    append(&transcript, row("after-clear", 11));
+    // An ID search alone cannot choose the reported path.
+    append(
+        &fixture.transcripts.join(format!("{id}.jsonl")),
+        row("wrong-project", 700),
+    );
+    let payload = json!({"session_id":id,"source":"clear","transcript_path":transcript});
+    assert!(state.report(
+        &ReportArgs {
+            terminal_id: TERMINAL.into(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some("SessionStart".into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: payload.as_object().unwrap().clone(),
+            truncated: false,
+        },
+        13
+    ));
+    store.sync_claude_usage(TERMINAL, &mut state, true).unwrap();
+    let mut totals = fixture.totals();
+    totals.sort_unstable();
+    assert_eq!(totals, vec![(1, 10, 4, 3, 5), (1, 11, 4, 3, 5)]);
 }

@@ -96,13 +96,16 @@ impl Agent {
         project_name: String,
         spec: &mut LaunchSpec,
         head: u64,
+        role_tab: bool,
     ) -> Option<Self> {
         let client = Client::from_program(Path::new(&spec.program))?;
         let project_id = row.project_id.clone()?;
         let name = row.title_user.as_deref().unwrap_or(client.name()).into();
         let terminal = row.id.clone();
-        let hook = install_hook(service, spec, client);
-        if hook.is_none() {
+        let hook = (!role_tab)
+            .then(|| install_hook(service, spec, client))
+            .flatten();
+        if hook.is_none() && !role_tab {
             service.trace("notifications.hook_unavailable");
         }
         Some(Self {

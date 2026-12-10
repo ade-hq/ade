@@ -321,12 +321,29 @@ pub enum Change<'a> {
     PutAccount(&'a AccountRecord),
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
-    RemoveProjectRoles { project_id: &'a str, at: Millis },
+    RemoveProjectRoles {
+        project_id: &'a str,
+        at: Millis,
+    },
     PutWorktree(&'a WorktreeRecord),
     RemoveWorktree(&'a str),
     PutTerminal(&'a TerminalRecord),
     SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),
+    PutRole(&'a crate::wire::agents::AdapterRole, Millis),
+    LinkRole {
+        terminal: &'a str,
+        role: &'a str,
+    },
+    PutRoleAccount {
+        role: &'a str,
+        binding: &'a crate::wire::accounts::AccountBinding,
+    },
+    RemoveRole {
+        role: &'a str,
+        at: Millis,
+    },
+    PutClaudeLaunch(&'a claude::PreparedLaunch),
 }
 
 /// Counts of records removed by retention (§6.6).

@@ -1,6 +1,8 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod roles;
+
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -18,6 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     accounts::{LOGIN_ARGS, is_account_variable, is_claude_login},
+    claude::LaunchPlan,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
@@ -27,6 +30,7 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, AccountClient, ResolvedBy, SignInResult},
+        agents::LaunchResult,
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -79,6 +83,14 @@ enum Target {
     Respawn { id: String, generation: u64 },
 }
 
+struct Spawn {
+    row: TerminalRecord,
+    generation: GenerationRecord,
+    spec: LaunchSpec,
+    role: Option<LaunchPlan>,
+    sign_in_account: Option<String>,
+}
+
 impl Manager {
     pub(crate) fn create(
         &self,
@@ -112,8 +124,13 @@ impl Manager {
         receipt: &Receipt,
         args: &RespawnArgs,
         accounts: bool,
+        agents: bool,
     ) -> Result<JsonObject> {
-        let row = terminal(&store.lock().expect("store poisoned"), &args.terminal_id)?;
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            refuse_role_tab(&store, &args.terminal_id, agents, "agent.relaunch")?;
+            terminal(&store, &args.terminal_id)?
+        };
         self.start(
             service,
             store,
@@ -271,7 +288,7 @@ impl Manager {
             .map(|dir| service.repositories.enter(dir))
             .transpose()
             .map_err(crate::ipc::module_error)?;
-        let size = pty_size(row.size)?;
+        pty_size(row.size)?;
         let session = if new_tab {
             self.new_session(&row)
         } else {
@@ -287,25 +304,7 @@ impl Manager {
             });
         }
         let progress = progress("spawning");
-        let mut generation = GenerationRecord {
-            terminal_id: row.id.clone(),
-            n: row.generation,
-            op_id: Some(receipt.request.op_id),
-            state: GenerationState::Spawning,
-            boot: service.platform.processes.boot_id(),
-            process: None,
-            tree: None,
-            unit_kind: *service.unit_kind.lock().expect("containment kind poisoned"),
-            cwd_canonical: row.cwd_canonical.clone(),
-            core_instance: receipt.request.core_instance.clone(),
-            started_at: now(),
-            ended_at: None,
-            end_reason: None,
-            exit_status: None,
-            forced: None,
-            final_seq: None,
-            survivors: Survivors::None,
-        };
+        let generation = spawning(service, &row, &receipt);
         {
             let mut store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -386,6 +385,40 @@ impl Manager {
         }
         drop(turn);
 
+        self.spawn(
+            service,
+            store,
+            &receipt,
+            &session,
+            Spawn {
+                row,
+                generation,
+                spec,
+                role: None,
+                sign_in_account: sign_in.map(str::to_owned),
+            },
+        )
+    }
+
+    /// Called under the session's lifecycle lock, after the generation is reserved.
+    fn spawn(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        session: &Arc<Session>,
+        Spawn {
+            mut row,
+            mut generation,
+            mut spec,
+            role,
+            sign_in_account,
+        }: Spawn,
+    ) -> Result<JsonObject> {
+        let signing_in = sign_in_account.is_some();
+        let progress = progress("spawning");
+        let size = pty_size(row.size)?;
+
         let seq = session.ring.next_generation();
         if row.generation != 1 {
             session
@@ -416,42 +449,83 @@ impl Manager {
                     .map(|project| project.name)
             });
         let agent = project_name.and_then(|project| {
-            crate::notifications::Agent::launch(service, &row, project, &mut spec, seq)
+            crate::notifications::Agent::launch(
+                service,
+                &row,
+                project,
+                &mut spec,
+                seq,
+                role.is_some(),
+            )
         });
 
-        let child =
-            match service
-                .platform
-                .pty
-                .spawn(&spec, size, Arc::new(Sink(session.ring.clone())))
-            {
-                Ok(child) => child,
-                Err(cause) => {
-                    let mut failure = spawn_failure(cause);
-                    failure.admitted = true;
-                    let at = now();
-                    row.state = State::Exited;
-                    row.updated_at = at;
-                    generation.state = GenerationState::Ended;
-                    generation.end_reason = Some(EndReason::SpawnFailed);
-                    generation.ended_at = Some(at);
-                    generation.final_seq = Some(seq);
-                    let mut store = store.lock().expect("store poisoned");
-                    settle(
-                        &mut store,
-                        &receipt,
-                        &progress,
-                        &Completion::Failed(wire_failure(failure.clone())),
-                        &[
-                            Change::PutTerminal(&row),
-                            Change::PutGeneration(&generation),
-                        ],
-                    )?;
-                    self.publish_updated(service, &store, row)?;
-                    publish_receipt(service, &store, &receipt)?;
-                    return Err(failure);
+        let child = role
+            .as_ref()
+            .map_or(Ok(()), |plan| {
+                plan.write_settings(&service.platform, &generation_directory(service, &row))
+                    .map_err(|_| {
+                        error(
+                            ErrorCode::SpawnFailed,
+                            "Could not write agent settings",
+                            false,
+                            json!({"platform_code": "agent_settings"}),
+                        )
+                    })
+            })
+            .and_then(|()| {
+                service
+                    .platform
+                    .pty
+                    .spawn(&spec, size, Arc::new(Sink(session.ring.clone())))
+                    .map_err(spawn_failure)
+            });
+        let child = match child {
+            Ok(child) => child,
+            Err(mut failure) => {
+                failure.admitted = true;
+                let at = now();
+                row.state = State::Exited;
+                row.updated_at = at;
+                generation.state = GenerationState::Ended;
+                generation.end_reason = Some(EndReason::SpawnFailed);
+                generation.ended_at = Some(at);
+                generation.final_seq = Some(seq);
+                let mut store = store.lock().expect("store poisoned");
+                if let Some(mut adapter) = store
+                    .claude_generation(&row.id, row.generation)
+                    .map_err(store_failure)?
+                {
+                    adapter.end(at);
+                    store
+                        .save_claude(&row.id, &adapter)
+                        .map_err(store_failure)?;
+                    store.clean_claude_directory(
+                        &service.platform.paths.dirs().state,
+                        &row.id,
+                        row.generation,
+                    );
+                    publish_role(
+                        service,
+                        &store,
+                        row.project_id.as_deref(),
+                        &adapter.binding.role_id,
+                    );
                 }
-            };
+                settle(
+                    &mut store,
+                    receipt,
+                    &progress,
+                    &Completion::Failed(wire_failure(failure.clone())),
+                    &[
+                        Change::PutTerminal(&row),
+                        Change::PutGeneration(&generation),
+                    ],
+                )?;
+                self.publish_updated(service, &store, row)?;
+                publish_receipt(service, &store, receipt)?;
+                return Err(failure);
+            }
+        };
         generation.process = Some(child.tree.identity().clone());
         generation.tree = child.tree.record().ok();
         generation.unit_kind = match child.tree.containment() {
@@ -480,10 +554,7 @@ impl Manager {
             resize: Mutex::new(()),
             agent,
             adapter_dirty: false.into(),
-            sign_in_account: match start.accounts {
-                Accounts::SignIn(id) => Some(id),
-                _ => None,
-            },
+            sign_in_account,
         });
         row.state = State::Running;
         row.updated_at = now();
@@ -491,19 +562,32 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
+            let mut generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+            if let Some(pending) = generations.last_mut() {
+                *pending = generation.clone();
+            }
             let view = self
-                .view(service, &store, row.clone(), &[generation.clone()])
+                .view(service, &store, row.clone(), &generations)
                 .map_err(store_failure)?;
             let result = if signing_in {
                 object(SignInResult {
                     terminal_id: row.id.clone(),
+                })
+            } else if let Some(agent) = &view.agent {
+                let role = store
+                    .role(&agent.role_id)
+                    .map_err(store_failure)?
+                    .ok_or_else(internal)?;
+                object(LaunchResult {
+                    role,
+                    terminal: view,
                 })
             } else {
                 object(TerminalResult { terminal: view })
             };
             if let Err(cause) = settle(
                 &mut store,
-                &receipt,
+                receipt,
                 &progress,
                 &Completion::Succeeded(result.clone()),
                 &[
@@ -520,7 +604,7 @@ impl Manager {
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
             self.publish_updated(service, &store, row.clone())?;
             publish_project(service, &store, row.project_id.as_deref());
-            publish_receipt(service, &store, &receipt)?;
+            publish_receipt(service, &store, receipt)?;
             result
         };
         watch(service.clone(), store.clone(), session.clone(), process);
@@ -533,6 +617,7 @@ impl Manager {
         store: &Mutex<Store>,
         receipt: &Receipt,
         args: &CloseArgs,
+        agents: bool,
     ) -> Result<JsonObject> {
         let row = terminal(&store.lock().expect("store poisoned"), &args.terminal_id)?;
         let session = self.session(&row)?;
@@ -542,6 +627,7 @@ impl Manager {
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
+            refuse_role_tab(&store, &session.id, agents, "role.remove")?;
             let row = terminal(&store, &session.id)?;
             expect_generation(row.generation, args.expect_generation)?;
             let receipt = scoped_receipt(receipt, &row, None);
@@ -670,9 +756,9 @@ impl Manager {
         store: &Mutex<Store>,
         session: &Session,
         process: Arc<Running>,
-        reason: EndReason,
-        status: Option<ExitStatus>,
+        exit: (EndReason, Option<ExitStatus>, Duration),
     ) -> Result<()> {
+        let (reason, status, grace) = exit;
         let end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
@@ -688,7 +774,7 @@ impl Manager {
                 },
             }
         } else {
-            stop_generation(&process, self.grace)
+            stop_generation(&process, grace)
         };
         let final_seq = {
             let mut streams = session.lock_streams();
@@ -771,7 +857,13 @@ impl Manager {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
                     if let Some(process) = session.running()
                         && self
-                            .finalize(service, store, &session, process, EndReason::CoreStop, None)
+                            .finalize(
+                                service,
+                                store,
+                                &session,
+                                process,
+                                (EndReason::CoreStop, None, self.grace),
+                            )
                             .is_err()
                     {
                         service.trace("terminal.stop_failed");
@@ -786,6 +878,55 @@ impl Manager {
             }
         });
     }
+}
+
+fn refuse_role_tab(store: &Store, terminal: &str, agents: bool, operation: &str) -> Result<()> {
+    if store.role_id(terminal).map_err(store_failure)?.is_some() {
+        return Err(error(
+            if agents {
+                ErrorCode::RoleTab
+            } else {
+                ErrorCode::Conflict
+            },
+            &format!("Use {operation} for a role tab"),
+            false,
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn spawning(service: &Service, row: &TerminalRecord, receipt: &Receipt) -> GenerationRecord {
+    GenerationRecord {
+        terminal_id: row.id.clone(),
+        n: row.generation,
+        op_id: Some(receipt.request.op_id),
+        state: GenerationState::Spawning,
+        boot: service.platform.processes.boot_id(),
+        process: None,
+        tree: None,
+        unit_kind: *service.unit_kind.lock().expect("containment kind poisoned"),
+        cwd_canonical: row.cwd_canonical.clone(),
+        core_instance: receipt.request.core_instance.clone(),
+        started_at: now(),
+        ended_at: None,
+        end_reason: None,
+        exit_status: None,
+        forced: None,
+        final_seq: None,
+        survivors: Survivors::None,
+    }
+}
+
+fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
+    service
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("agents")
+        .join(&row.id)
+        .join(row.generation.to_string())
 }
 
 fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
@@ -882,8 +1023,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                             &store,
                             &session,
                             process,
-                            EndReason::Exited,
-                            status,
+                            (EndReason::Exited, status, service.pty.grace),
                         )
                         .is_ok();
                     drop(_fence);
@@ -1300,7 +1440,7 @@ fn launch_spec(
     sign_in: Option<&str>,
 ) -> Result<(Shell, LaunchSpec)> {
     let shells = service.platform.shells.as_ref();
-    let mut env = base_environment(service)?;
+    let env = terminal_environment(service)?;
     let (program, args) = if let Some(id) = sign_in {
         (
             service.claude_login_program(id, &env)?,
@@ -1347,17 +1487,6 @@ fn launch_spec(
             json!({"program": program}),
         ));
     }
-    env.set("TERM", "xterm-256color");
-    env.set("COLORTERM", "truecolor");
-    env.set("TERM_PROGRAM", "ADE");
-    for name in [
-        "ADE_TERMINAL_ID",
-        "ADE_GENERATION",
-        "ADE_PROJECT_ID",
-        "ADE_WORKTREE_ID",
-    ] {
-        env.remove(OsStr::new(name));
-    }
     let shell = Shell {
         program: program.to_string_lossy().into_owned(),
         args: args
@@ -1376,6 +1505,23 @@ fn launch_spec(
             sandbox: None,
         },
     ))
+}
+
+fn terminal_environment(service: &Service) -> Result<Environment> {
+    let mut env = base_environment(service)?;
+    env.set("TERM", "xterm-256color");
+    env.set("COLORTERM", "truecolor");
+    env.set("TERM_PROGRAM", "ADE");
+    for name in [
+        "ADE_TERMINAL_ID",
+        "ADE_GENERATION",
+        "ADE_PROJECT_ID",
+        "ADE_WORKTREE_ID",
+        "ADE_ROLE_ID",
+    ] {
+        env.remove(OsStr::new(name));
+    }
+    Ok(env)
 }
 
 fn spawn_failure(cause: PlatformError) -> Failure {

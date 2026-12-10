@@ -12,6 +12,7 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
+import { prepareOperation } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
@@ -23,6 +24,7 @@ import {
   type AgentProgram,
 } from "../terminal/agents";
 import { ErrorMessage, Progress, createAction } from "./parts";
+import { RoleTabHeader } from "./RoleTabHeader";
 
 const TerminalView = lazy(async () => ({
   default: (await import("../terminal/view")).TerminalView,
@@ -42,7 +44,7 @@ export function createProjectTerminals(
   );
   const [chosenWorktree, setWorktree] = createSignal("");
   const [activity, setActivity] = createSignal<
-    "creating" | "launching" | "closing"
+    "creating" | "launching" | "closing" | "changingRole"
   >("creating");
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const action = createAction(core);
@@ -61,6 +63,7 @@ export function createProjectTerminals(
       .terminals(projectId())
       .filter(
         (item) =>
+          item.agent ||
           !terminalAgent(item) ||
           item.generation !== 1 ||
           (item.state !== "starting" && item.exit?.reason !== "spawn_failed"),
@@ -75,6 +78,24 @@ export function createProjectTerminals(
     );
   });
   const busy = () => !client() || action.running();
+  const roleTab = () => terminals().find((item) => item.agent);
+  const roleAvailable = () =>
+    client()?.welcome.features.includes("agents") ?? false;
+
+  function mutateRole<
+    K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
+  >(op: K, args: Args<K>) {
+    const connected = client();
+    if (!connected || busy()) return;
+    setAttemptedAgent(undefined);
+    setActivity("changingRole");
+    void action.run(async (track) => {
+      const operation = prepareOperation(op, args);
+      track(operation.opId);
+      const result = await operation.attempt(connected);
+      if ("terminal" in result) setChosen(result.terminal.id);
+    });
+  }
 
   function create(input: Args<"terminal.create">, agent?: AgentProgram) {
     if (busy()) return;
@@ -109,6 +130,18 @@ export function createProjectTerminals(
     client,
     terminal,
     terminals,
+    roleAvailable,
+    roleTab,
+    mutateRole,
+    startRole: () =>
+      mutateRole("agent.start", {
+        project_id: projectId(),
+        role: { key: "agent", title: text.role.title },
+        client: "claude_code",
+        cwd: worktreeId()
+          ? { kind: "worktree", worktree_id: worktreeId() }
+          : { kind: "project" },
+      }),
     worktrees,
     worktreeId,
     setWorktree,
@@ -149,6 +182,7 @@ export function ProjectTerminals(props: {
     const current = terminal();
     return current &&
       (current.state === "exited" || current.state === "lost") &&
+      !current.agent &&
       terminalAgent(current)
       ? current
       : null;
@@ -225,6 +259,18 @@ export function ProjectTerminals(props: {
               </button>
             )}
           </For>
+          <Show
+            when={props.controls.roleAvailable() && !props.controls.roleTab()}
+          >
+            <button
+              type="button"
+              class="quiet"
+              disabled={busy()}
+              onClick={props.controls.startRole}
+            >
+              {text.role.start}
+            </button>
+          </Show>
         </div>
       </div>
       <div class="project-terminal-actions">
@@ -255,16 +301,23 @@ export function ProjectTerminals(props: {
               </button>
             )}
           </Show>
-          <button
-            type="button"
-            class="quiet"
-            disabled={busy()}
-            onClick={props.controls.close}
-          >
-            {text.close}
-          </button>
+          <Show when={!terminal()?.agent}>
+            <button
+              type="button"
+              class="quiet"
+              disabled={busy()}
+              onClick={props.controls.close}
+            >
+              {text.close}
+            </button>
+          </Show>
         </Show>
       </div>
+      <Show when={terminal()?.agent && terminal()}>
+        {(current) => (
+          <RoleTabHeader terminal={current()} controls={props.controls} />
+        )}
+      </Show>
       <Progress action={action} what={text[props.controls.activity()]} />
       <Show when={action.error()}>
         {(error) => (
@@ -297,7 +350,11 @@ export function ProjectTerminals(props: {
                 generation={current().generation}
                 agent={current().agent}
                 label={text.screen}
-                ended={Boolean(endedAgent())}
+                ended={
+                  Boolean(endedAgent()) ||
+                  terminal()?.state === "lost" ||
+                  terminal()?.state === "exited"
+                }
                 initiallyDetached={detachedTerminals.has(current().id)}
                 onDetachChange={(detached) => {
                   if (detached) detachedTerminals.add(current().id);

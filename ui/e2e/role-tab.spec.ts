@@ -1,0 +1,317 @@
+import { expect, test } from "@playwright/test";
+import type {
+  Common_Project,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+
+const projectId = "01a254bc-f780-7001-8001-5eed00000001";
+const terminalId = "01a254bc-f780-7002-8002-5eed00000002";
+const roleId = "01a254bc-f780-7003-8003-5eed00000003";
+const accountId = "01a254bc-f780-7004-8004-5eed00000004";
+const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+const at = "2026-12-10T04:00:00.000Z";
+const project: Common_Project = {
+  id: projectId,
+  key: "fixture",
+  name: "Рабочий проект",
+  path: "/projects/fixture",
+  canonical_path: "/projects/fixture",
+  common_dir: "/projects/fixture/.git",
+  default_branch: "main",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 0,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 0 },
+  },
+  added_at: at,
+};
+const terminal: Common_Terminal = {
+  id: terminalId,
+  project_id: projectId,
+  worktree_id: null,
+  cwd: project.path,
+  shell: { program: "/usr/bin/claude", args: [] },
+  title: "Агент",
+  title_user: "Агент",
+  title_program: null,
+  size: { cols: 80, rows: 24 },
+  state: "exited",
+  generation: 1,
+  process: null,
+  exit: {
+    reason: "closed",
+    status: { kind: "unix_code", code: 0 },
+    forced: false,
+    at,
+  },
+  survivors: "possible",
+  output_epoch: epoch,
+  seq_head: 0,
+  attached: 0,
+  position: 0,
+  created_at: at,
+  accounts: [
+    { client: "claude_code", account_id: accountId, resolved_by: "role" },
+  ],
+  agent: {
+    role_id: roleId,
+    client: "claude_code",
+    session_mode: "new",
+    model: "opus",
+    effort: "high",
+    state: "ended",
+    state_since: at,
+    session: {
+      client: "claude_code",
+      id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+      bound_by: "launch",
+      verification: "verified",
+      resumable: false,
+    },
+    last_error: null,
+    idle_confirmed_at: null,
+    limit: null,
+    usage: {
+      input_tokens: 11200,
+      output_tokens: 1300,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      reasoning_tokens: null,
+    },
+    notes: ["lease_held"],
+  },
+};
+
+function coreBridge({
+  project,
+  terminal,
+  epoch,
+  at,
+}: {
+  project: Common_Project;
+  terminal: Common_Terminal;
+  epoch: string;
+  at: string;
+}) {
+  const core = {
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const requests: unknown[] = [];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  Object.assign(window, {
+    isTauri: true,
+    ADE_ROLE_REQUESTS: requests,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return { own: "0.1.0", development: false, sibling: null };
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: object;
+            };
+            if (frame.t === "hello") {
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["agents", "accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            }
+            if (frame.t !== "req") return null;
+            switch (frame.op) {
+              case "core.status":
+                reply(frame.id, { ...status, limits });
+                break;
+              case "events.subscribe":
+                reply(frame.id, {
+                  sub: 1,
+                  cursor: { epoch, ev },
+                  snapshot: {
+                    core: status,
+                    projects: [project],
+                    terminals: [terminal],
+                    operations: [],
+                    worktrees: [],
+                  },
+                });
+                break;
+              case "terminal.list":
+                reply(frame.id, { terminals: [terminal] });
+                break;
+              case "worktree.list":
+                reply(frame.id, { worktrees: [] });
+                break;
+              case "account.list":
+                reply(frame.id, {
+                  accounts: [
+                    {
+                      id: terminal.accounts?.[0]?.account_id,
+                      label: "Рабочий аккаунт",
+                    },
+                  ],
+                });
+                break;
+              case "agent.relaunch":
+                requests.push(frame.args);
+                terminal.generation++;
+                terminal.state = "running";
+                if (terminal.agent) terminal.agent.state = "running";
+                send({
+                  t: "evt",
+                  sub: 1,
+                  ev: ++ev,
+                  name: "terminal.updated",
+                  data: { terminal },
+                });
+                reply(frame.id, { terminal });
+                break;
+              default:
+                send({
+                  t: "res",
+                  id: frame.id,
+                  ev,
+                  ok: false,
+                  error: {
+                    code: "unsupported",
+                    message: frame.op,
+                    retryable: false,
+                    admitted: false,
+                    details: {},
+                  },
+                });
+            }
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`role actions explain the lease at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.addInitScript(coreBridge, { project, terminal, epoch, at });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const resume = header.getByRole("button", { name: "Продолжить" });
+    await expect(resume).toBeDisabled();
+    await expect(resume).toHaveAccessibleDescription(
+      "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
+    );
+    await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: "Заменить агент" }),
+    ).toBeDisabled();
+    await expect(
+      header.getByRole("button", { name: "Остановить" }),
+    ).toBeDisabled();
+    await expect(
+      header.getByRole("button", { name: "Новый сеанс" }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: "Завершить терминал" }),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await page.evaluate(() => document.fonts.ready);
+    await header.screenshot({
+      path: info.outputPath(`role-tab-${width}.png`),
+      animations: "disabled",
+    });
+
+    await header.getByRole("button", { name: "Новый сеанс" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      )
+      .toEqual([{ role_id: roleId, expect_generation: 1, session: "new" }]);
+    await expect(
+      header.getByRole("button", { name: "Остановить" }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("combobox", { name: "Активный терминал" }),
+    ).toHaveValue(terminalId);
+  });
+}

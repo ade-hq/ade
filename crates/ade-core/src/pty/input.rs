@@ -119,6 +119,17 @@ impl Writer {
         self.finish(ended(0), false);
     }
 
+    /// Commit an idle stop only if no input arrived since the caller checked the adapter.
+    pub fn stop_if_unchanged(&self, last_write: Option<i64>) -> bool {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.bytes != 0 || queue.unsettled || self.last_write() != last_write {
+            return false;
+        }
+        queue.end = Some(ended(0));
+        self.ready.notify_one();
+        true
+    }
+
     fn finish(&self, cause: Failure, unsettled: bool) {
         let mut queue = self.state.lock().expect("PTY input poisoned");
         queue.unsettled |= unsettled;

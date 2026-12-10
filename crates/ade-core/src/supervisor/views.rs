@@ -20,6 +20,7 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
+    agents: bool,
     accounts: bool,
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
@@ -68,9 +69,7 @@ pub(crate) fn snapshot(
             rows.into_iter()
                 .map(|row| {
                     let mut terminal = service.pty.view(service, store, row, &generations)?;
-                    if !accounts {
-                        terminal.accounts = None;
-                    }
+                    terminal.filter_features(agents, accounts);
                     Ok::<_, StoreError>(terminal)
                 })
                 .collect::<Result<_, _>>()?,
@@ -88,6 +87,7 @@ pub(crate) fn snapshot(
                     row.finished.is_none()
                         && (accounts
                             || !crate::wire::accounts::OPS.contains(&row.request.op.as_str()))
+                        && (agents || !crate::wire::agents::OPS.contains(&row.request.op.as_str()))
                 })
                 .filter_map(ipc::operation_view)
                 .collect(),

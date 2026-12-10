@@ -36,6 +36,7 @@ pub(super) struct Call {
     trace: CallTrace,
     args: JsonObject,
     accounts: bool,
+    agents: bool,
     decoded: Result<Request, DecodeError>,
 }
 
@@ -69,6 +70,10 @@ impl Call {
                 | Request::ProjectCi(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
+                | Request::AgentStart(_)
+                | Request::AgentRelaunch(_)
+                | Request::AgentStop(_)
+                | Request::RoleRemove(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
@@ -149,6 +154,7 @@ impl Service {
             },
             args,
             accounts,
+            agents,
             decoded,
         })
     }
@@ -206,6 +212,12 @@ impl Service {
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
                 }
+                if !call.agents
+                    && let Some(terminal) =
+                        result.get_mut("terminal").and_then(Value::as_object_mut)
+                {
+                    terminal.remove("agent");
+                }
                 Ok(Some(result))
             }
             Ok(Execution::Replied) => Ok(None),
@@ -258,6 +270,7 @@ impl Service {
                 json!({"pointer": "/args/accounts"}),
             ));
         }
+        let agents = call.agents;
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -344,7 +357,7 @@ impl Service {
                 }
                 let mut snapshot = if call.args.snapshot == Some(true) {
                     Some(
-                        snapshot(self, &call.args, store.as_deref(), accounts)
+                        snapshot(self, &call.args, store.as_deref(), agents, accounts)
                             .map_err(|_| internal())?,
                     )
                 } else {
@@ -402,7 +415,7 @@ impl Service {
                     .lock()
                     .expect("store poisoned");
                 object(OperationGetResult {
-                    operation: receipts::get_visible(&*store, op_id, accounts)?,
+                    operation: receipts::get_visible(&*store, op_id, agents, accounts)?,
                 })
             }
             Request::TerminalAttach(call) => {
@@ -451,17 +464,21 @@ impl Service {
                     .map_err(|_| internal())?;
                 object(RoleListResult { roles })
             }
-            Request::AgentStart(_)
-            | Request::AgentRelaunch(_)
-            | Request::AgentStop(_)
-            | Request::AgentUsage(_)
-            | Request::RoleRemove(_) => {
+            Request::AgentUsage(_) => {
                 return Err(error(
                     ErrorCode::Unsupported,
                     "This core does not implement the agent operation yet",
                     false,
                     json!({"what": op}),
                 ));
+            }
+            Request::TerminalList(request) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let mut list = self.pty.list(self, &store, &request.args)?;
+                for terminal in &mut list.terminals {
+                    terminal.filter_features(call.agents, accounts);
+                }
+                object(list)
             }
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -483,7 +500,7 @@ impl Service {
                     principal,
                     request,
                     receipt.as_ref(),
-                    accounts,
+                    call,
                 )?
             }
         };
@@ -554,7 +571,7 @@ fn dispatch_module(
     principal: &Principal,
     request: &Request,
     receipt: Option<&receipts::Receipt>,
-    accounts: bool,
+    features: &Call,
 ) -> Result<JsonObject, Error<ErrorCode>> {
     match request {
         Request::AccountList(call) => service
@@ -629,26 +646,49 @@ fn dispatch_module(
                 git_response(crate::projects::remove(context, request, call.args.clone()))
             })
         }
-        Request::TerminalCreate(call) => service.pty.create(
+        Request::AgentStart(call) => {
+            service
+                .pty
+                .start_role(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::AgentRelaunch(call) => {
+            service
+                .pty
+                .relaunch_role(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::AgentStop(call) => {
+            service
+                .pty
+                .stop_role(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::RoleRemove(call) => service.pty.remove_role(
             service,
             store,
             receipt.ok_or_else(internal)?,
-            &call.args,
-            accounts,
+            &call.args.role_id,
+        ),
+        Request::TerminalCreate(request) => service.pty.create(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &request.args,
+            features.accounts,
         ),
         Request::TerminalRespawn(call) => service.pty.respawn(
             service,
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
-            accounts,
+            features.agents,
+            features.accounts,
         ),
-        Request::TerminalClose(call) => {
-            service
-                .pty
-                .close(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
-        Request::TerminalList(call) => service.pty.list(service, store, &call.args).map(object),
+        Request::TerminalClose(call) => service.pty.close(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+            features.agents,
+        ),
         Request::TerminalDetach(call) => service
             .pty
             .detach(service, store, (connection, call.args.stream))

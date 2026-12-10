@@ -300,7 +300,7 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 }
 
 /// The grants `welcome` announces; `granted` enforces the same lists.
-fn grants(principal: &Principal, accounts: bool) -> Vec<Grant> {
+fn grants(principal: &Principal, agents: bool, accounts: bool) -> Vec<Grant> {
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
         PrincipalKind::Phone => PHONE_OPS,
@@ -312,10 +312,16 @@ fn grants(principal: &Principal, accounts: bool) -> Vec<Grant> {
     } else {
         &[]
     };
+    let agent_ops = if agents && principal.kind == PrincipalKind::Phone {
+        crate::wire::agents::OPS
+    } else {
+        &[]
+    };
     vec![Grant {
         ops: ops
             .iter()
             .chain(account_ops)
+            .chain(agent_ops)
             .map(|op| (*op).to_owned())
             .collect(),
         scope: Scope::All,
@@ -341,7 +347,7 @@ pub(crate) fn welcome(
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
-        grants: grants(principal, accounts),
+        grants: grants(principal, agents, accounts),
         session: None,
     }
 }
@@ -350,7 +356,11 @@ pub(crate) fn welcome(
 pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
     match principal.kind {
         PrincipalKind::Owner => true,
-        PrincipalKind::Phone => PHONE_OPS.contains(&op) || crate::wire::accounts::OPS.contains(&op),
+        PrincipalKind::Phone => {
+            PHONE_OPS.contains(&op)
+                || crate::wire::accounts::OPS.contains(&op)
+                || crate::wire::agents::OPS.contains(&op)
+        }
         PrincipalKind::Pairing => pairing_ops(principal).contains(&op),
         _ => false,
     }
@@ -502,7 +512,7 @@ pub(crate) async fn connection(
         .features
         .iter()
         .any(|feature| feature == crate::wire::accounts::FEATURE);
-    let (id, wake) = service.hub.attach_with_accounts(accounts);
+    let (id, wake) = service.hub.attach_with_features(agents, accounts);
     let via = match &auth {
         Authentication::Lan => Some(Via::Lan),
         Authentication::Remote(endpoint_id) => Some(Via::Remote(endpoint_id.clone())),

@@ -169,13 +169,17 @@ pub(super) fn request(
 pub(super) fn get_visible(
     store: &dyn ReceiptStore,
     id: Uuid,
+    agents: bool,
     accounts: bool,
 ) -> Result<Operation, Error<ErrorCode>> {
     match store.lookup(id).map_err(|_| internal())? {
         OperationLookup::Missing => Err(super::not_found("operation", id)),
         OperationLookup::Expired | OperationLookup::Future => Err(expired()),
         OperationLookup::Found(row) => {
-            if !accounts && crate::wire::accounts::OPS.contains(&row.request.op.as_str()) {
+            let op = row.request.op.as_str();
+            if (!accounts && crate::wire::accounts::OPS.contains(&op))
+                || (!agents && crate::wire::agents::OPS.contains(&op))
+            {
                 return Err(super::not_found("operation", id));
             }
             let mut operation = operation(*row).ok_or_else(|| super::not_found("operation", id))?;

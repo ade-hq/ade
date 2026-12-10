@@ -72,6 +72,17 @@ pub struct Terminal {
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
 }
 
+impl Terminal {
+    pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool) {
+        if !agents {
+            self.agent = None;
+        }
+        if !accounts {
+            self.accounts = None;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListArgs {

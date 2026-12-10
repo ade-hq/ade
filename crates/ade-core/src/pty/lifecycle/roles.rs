@@ -1,0 +1,865 @@
+//! Role operations own the tab identity. The terminal lifecycle owns its process.
+
+use std::sync::MutexGuard;
+
+use crate::{
+    claude::{LaunchAccount, LaunchRequest, Transcript},
+    supervisor::timestamp,
+    wire::{
+        accounts::{AccountBinding, ResolveArgs},
+        agents::{
+            AccountClient, AdapterCwd, AdapterRole, AdapterRoleState, AdapterSession,
+            AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs, StopArgs,
+            StopOutcome, StopResult,
+        },
+        common::CoreState,
+    },
+};
+
+use super::*;
+
+struct RoleLaunch {
+    role: AdapterRole,
+    row: TerminalRecord,
+    plan: LaunchPlan,
+    explicit_account: Option<AccountBinding>,
+    task: Option<String>,
+}
+
+struct LaunchOptions<'a> {
+    account_id: Option<&'a str>,
+    prompt: Option<&'a str>,
+    resume: Option<&'a AdapterSession>,
+}
+
+impl Manager {
+    pub(crate) fn start_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &StartArgs,
+    ) -> Result<JsonObject> {
+        let operations = self.project_role_operations(&args.project_id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = repository_turn(service, store, &args.project_id)?;
+        let (mut role, row, location) = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            if args.role.key != "agent" {
+                return Err(error(
+                    ErrorCode::SingleAgentProject,
+                    "A single-agent project uses the agent role",
+                    false,
+                    json!({}),
+                ));
+            }
+            let existing = store
+                .roles(Some(&args.project_id), false)
+                .map_err(store_failure)?
+                .into_iter()
+                .find(|role| role.key == args.role.key);
+            let previous = existing
+                .as_ref()
+                .map(|role| role_terminal(&store, role))
+                .transpose()?;
+            if previous
+                .as_ref()
+                .is_some_and(|row| matches!(row.state, State::Starting | State::Running))
+            {
+                return Err(error(
+                    ErrorCode::RoleRunning,
+                    "The role is still running",
+                    false,
+                    json!({}),
+                ));
+            }
+            let cwd = match &args.cwd {
+                Some(AdapterCwd::Worktree { worktree_id }) => Cwd::Worktree {
+                    worktree_id: worktree_id.clone(),
+                },
+                Some(AdapterCwd::Project) => project_cwd(&args.project_id),
+                None => previous
+                    .as_ref()
+                    .map_or_else(|| project_cwd(&args.project_id), role_cwd),
+            };
+            let location = role_location(service, &store, &args.project_id, &cwd)?;
+            let at = now();
+            let role = existing.unwrap_or_else(|| AdapterRole {
+                id: Uuid::now_v7().to_string(),
+                project_id: args.project_id.clone(),
+                key: args.role.key.clone(),
+                title: args.role.title.clone(),
+                client: args.client,
+                model: None,
+                effort: None,
+                worktree_id: None,
+                terminal_id: None,
+                session: None,
+                history: Vec::new(),
+                state: AdapterRoleState::NeverStarted,
+                created_at: timestamp(at),
+                updated_at: timestamp(at),
+                removed_at: None,
+            });
+            let row = match previous {
+                Some(row) => row,
+                None => new_tab(
+                    &store,
+                    &role,
+                    &location,
+                    args.size.unwrap_or(DEFAULT_SIZE),
+                    at,
+                )?,
+            };
+            (role, row, location)
+        };
+        role.client = args.client;
+        role.model = args.model.clone().or(role.model);
+        role.effort = args.effort.clone().or(role.effort);
+        let launch = plan_role(
+            service,
+            role,
+            row,
+            location,
+            LaunchOptions {
+                account_id: args.account_id.as_deref(),
+                prompt: args.prompt.as_deref(),
+                resume: None,
+            },
+        )?;
+        let session = self.session(&launch.row)?;
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        self.launch_role(service, store, receipt, &session, (launch, turn), false)
+    }
+
+    pub(crate) fn relaunch_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &RelaunchArgs,
+    ) -> Result<JsonObject> {
+        let project = role_project(store, &args.role_id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let (mut role, row, location, resume) = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let role = live_role(&store, &args.role_id)?;
+            let row = role_terminal(&store, &role)?;
+            expect_generation(row.generation, Some(args.expect_generation))?;
+            let resume = if args.session == AdapterSessionMode::Resume {
+                let binding = verified_binding(&role)?;
+                if args.client.is_some_and(|client| client != binding.client) {
+                    return Err(invalid("/args/client"));
+                }
+                check_lease(&store, &role, &row, binding, true)?;
+                Some(binding.clone())
+            } else {
+                None
+            };
+            let location = role_location(service, &store, &project, &role_cwd(&row))?;
+            (role, row, location, resume)
+        };
+        role.client = args
+            .client
+            .or_else(|| resume.as_ref().map(|binding| binding.client))
+            .unwrap_or(role.client);
+        role.model = args.model.clone().or(role.model);
+        role.effort = args.effort.clone().or(role.effort);
+        let session = self.session(&row)?;
+        let launch = plan_role(
+            service,
+            role,
+            row,
+            location,
+            LaunchOptions {
+                account_id: args.account_id.as_deref(),
+                prompt: args.prompt.as_deref(),
+                resume: resume.as_ref(),
+            },
+        )?;
+        let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
+        let progress = progress("relaunching");
+        {
+            let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let mut store = store.lock().expect("store poisoned");
+            if let Some(expected) = &resume {
+                check_current_resume(&store, &launch.role.id, expected, &launch.plan)?;
+            }
+            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+                return Ok(result);
+            }
+            publish_receipt(service, &store, &receipt)?;
+        }
+        let result = (|| {
+            let _fence = self.wait_and_fence(
+                service,
+                store,
+                &session,
+                args.wait_ms.unwrap_or(0),
+                resume.as_ref().map(|expected| (&launch, expected)),
+            )?;
+            self.stop_role_process(service, store, &session, args.grace_ms)?;
+            let turn = repository_turn(service, store, &project)?;
+            {
+                let store = store.lock().expect("store poisoned");
+                live_role(&store, &launch.role.id)?;
+                let location = role_location(service, &store, &project, &role_cwd(&launch.row))?;
+                if location.cwd != launch.row.cwd_canonical {
+                    return Err(error(
+                        ErrorCode::Conflict,
+                        "The role checkout changed",
+                        true,
+                        json!({}),
+                    ));
+                }
+            }
+            self.launch_role(service, store, &receipt, &session, (launch, turn), true)
+        })();
+        finish_role_failure(service, store, &receipt, &progress, result)
+    }
+
+    pub(crate) fn stop_role(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &StopArgs,
+    ) -> Result<JsonObject> {
+        self.end_role(service, store, receipt, &args.role_id, Some(args))
+    }
+
+    pub(crate) fn remove_role(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        receipt: &Receipt,
+        id: &str,
+    ) -> Result<JsonObject> {
+        self.end_role(service, store, receipt, id, None)
+    }
+
+    fn end_role(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        receipt: &Receipt,
+        id: &str,
+        stop: Option<&StopArgs>,
+    ) -> Result<JsonObject> {
+        let project = role_project(store, id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let _turn = repository_turn(service, store, &project)?;
+        let session = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            self.session(&role_terminal(&store, &live_role(&store, id)?)?)?
+        };
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let progress = progress(if stop.is_some() {
+            "stopping"
+        } else {
+            "closing"
+        });
+        let receipt = {
+            let mut store = store.lock().expect("store poisoned");
+            let role = live_role(&store, id)?;
+            let row = role_terminal(&store, &role)?;
+            expect_generation(row.generation, stop.map(|args| args.expect_generation))?;
+            let task = row
+                .worktree_id
+                .as_ref()
+                .map(|id| store.worktree(id))
+                .transpose()
+                .map_err(store_failure)?
+                .flatten()
+                .and_then(|worktree| worktree.task);
+            let receipt = role_receipt(receipt, &row, &role, task);
+            if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+                return Ok(result);
+            }
+            publish_receipt(service, &store, &receipt)?;
+            receipt
+        };
+        let result = (|| {
+            let outcome = self.stop_role_process(
+                service,
+                store,
+                &session,
+                stop.and_then(|args| args.grace_ms),
+            )?;
+            let mut store = store.lock().expect("store poisoned");
+            let role = live_role(&store, id)?;
+            let mut row = role_terminal(&store, &role)?;
+            if stop.is_some() {
+                let terminal = self.load_view(service, &store, row)?;
+                let mut role = role;
+                role.session = terminal.agent.as_ref().map(|agent| agent.session.clone());
+                let result = object(StopResult {
+                    role,
+                    terminal,
+                    outcome,
+                });
+                settle(
+                    &mut store,
+                    &receipt,
+                    &progress,
+                    &Completion::Succeeded(result.clone()),
+                    &[],
+                )?;
+                publish_receipt(service, &store, &receipt)?;
+                return Ok(result);
+            }
+            let at = now();
+            row.state = State::Closed;
+            row.closed_at = Some(at);
+            row.updated_at = at;
+            let result = object(json!({"role_id": id}));
+            settle(
+                &mut store,
+                &receipt,
+                &progress,
+                &Completion::Succeeded(result.clone()),
+                &[
+                    Change::PutTerminal(&row),
+                    Change::RemoveRole { role: id, at },
+                ],
+            )?;
+            service.hub.publish(
+                SubscriptionData::TerminalRemoved {
+                    terminal_id: row.id.clone(),
+                },
+                row.project_id.clone(),
+            );
+            service.hub.publish(
+                SubscriptionData::RoleRemoved {
+                    role_id: id.into(),
+                    project_id: role.project_id,
+                },
+                row.project_id.clone(),
+            );
+            publish_project(service, &store, row.project_id.as_deref());
+            publish_receipt(service, &store, &receipt)?;
+            session
+                .lock_streams()
+                .end(&service.hub, StreamEndReason::Closed, session.ring.head());
+            self.sessions
+                .lock()
+                .expect("PTY manager poisoned")
+                .remove(&row.id);
+            Ok(result)
+        })();
+        finish_role_failure(service, store, &receipt, &progress, result)
+    }
+
+    fn project_role_operations(&self, project: &str) -> Arc<Mutex<()>> {
+        let mut operations = self
+            .role_operations
+            .lock()
+            .expect("role operations poisoned");
+        operations.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = operations.get(project).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        operations.insert(project.into(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn launch_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        session: &Arc<Session>,
+        (launch, turn): (RoleLaunch, crate::git::RepositoryTurn<'_>),
+        admitted: bool,
+    ) -> Result<JsonObject> {
+        self.check_stopping()?;
+        let RoleLaunch {
+            role,
+            row,
+            plan,
+            explicit_account,
+            task,
+        } = launch;
+        pty_size(row.size)?;
+        let receipt = role_receipt(receipt, &row, &role, task);
+        let generation = spawning(service, &row, &receipt);
+        let progress = progress("spawning");
+        {
+            let mut store = store.lock().expect("store poisoned");
+            if !admitted && let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            if row.generation > 1 {
+                let current = terminal(&store, &row.id)?;
+                check_respawn(&current, row.generation - 1)?;
+                if let Some(binding) = &plan.generation.previous {
+                    check_current_resume(&store, &role.id, binding, &plan)?;
+                    check_lease(&store, &role, &current, binding, false)?;
+                }
+            }
+            let prepared = store
+                .prepare_claude_launch(&row.id, &plan)
+                .map_err(store_failure)?;
+            let mut changes = vec![
+                Change::PutRole(&role, row.updated_at),
+                Change::PutTerminal(&row),
+                Change::LinkRole {
+                    terminal: &row.id,
+                    role: &role.id,
+                },
+                Change::PutGeneration(&generation),
+                Change::PutClaudeLaunch(&prepared),
+            ];
+            if let Some(binding) = &explicit_account {
+                changes.push(Change::PutRoleAccount {
+                    role: &role.id,
+                    binding,
+                });
+            }
+            if admitted {
+                store
+                    .update_operation(receipt.request.op_id, &progress, None, now(), &changes)
+                    .map_err(store_failure)?;
+            } else if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
+                return Ok(result);
+            }
+            let view = self.load_view(service, &store, row.clone())?;
+            let updated = live_role(&store, &role.id)?;
+            if row.generation == 1 {
+                service.hub.publish(
+                    SubscriptionData::TerminalAdded { terminal: view },
+                    row.project_id.clone(),
+                );
+                service.hub.publish(
+                    SubscriptionData::RoleAdded { role: updated },
+                    row.project_id.clone(),
+                );
+            } else {
+                service.hub.publish(
+                    SubscriptionData::TerminalUpdated { terminal: view },
+                    row.project_id.clone(),
+                );
+                service.hub.publish(
+                    SubscriptionData::RoleUpdated { role: updated },
+                    row.project_id.clone(),
+                );
+            }
+            publish_receipt(service, &store, &receipt)?;
+        }
+        drop(turn);
+        let spec = plan.spec.clone();
+        let result = self.spawn(
+            service,
+            store,
+            &receipt,
+            session,
+            Spawn {
+                row,
+                generation,
+                spec,
+                role: Some(plan),
+                sign_in_account: None,
+            },
+        );
+        finish_role_failure(service, store, &receipt, &progress, result)
+    }
+
+    fn wait_and_fence<'a>(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        session: &'a Session,
+        wait_ms: u32,
+        resume: Option<(&RoleLaunch, &AdapterSession)>,
+    ) -> Result<MutexGuard<'a, ()>> {
+        let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
+        loop {
+            self.check_stopping()?;
+            if service.status_data().core.state == CoreState::Stopping {
+                return Err(crate::ipc::Fault::ShuttingDown.into_error());
+            }
+            let fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+            let process = session.running();
+            {
+                let store = store.lock().expect("store poisoned");
+                if let Some((launch, expected)) = resume {
+                    check_current_resume(&store, &launch.role.id, expected, &launch.plan)?;
+                }
+                if wait_ms == 0 || process.is_none() {
+                    return Ok(fence);
+                }
+                if let Some(process) = process
+                    && let Some(adapter) = store
+                        .claude_generation(&session.id, process.generation)
+                        .map_err(store_failure)?
+                {
+                    let last_write = process.writer.last_write();
+                    if adapter.confirmed_idle(last_write)
+                        && process.writer.stop_if_unchanged(last_write)
+                    {
+                        return Ok(fence);
+                    }
+                }
+            }
+            drop(fence);
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(error(
+                    ErrorCode::NotIdle,
+                    "The agent did not confirm idle",
+                    true,
+                    json!({}),
+                ));
+            }
+            std::thread::sleep(remaining.min(MONITOR_INTERVAL));
+        }
+    }
+
+    fn stop_role_process(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        session: &Session,
+        grace_ms: Option<u32>,
+    ) -> Result<StopOutcome> {
+        let Some(process) = session.running() else {
+            return Ok(StopOutcome::AlreadyExited);
+        };
+        let n = process.generation;
+        let grace = grace_ms.map_or(self.grace, |ms| Duration::from_millis(ms.into()));
+        self.finalize(
+            service,
+            store,
+            session,
+            process,
+            (EndReason::Closed, None, grace),
+        )?;
+        let generation = store
+            .lock()
+            .expect("store poisoned")
+            .generation(&session.id, n)
+            .map_err(store_failure)?
+            .ok_or_else(internal)?;
+        Ok(if generation.forced == Some(true) {
+            StopOutcome::Forced
+        } else {
+            StopOutcome::Graceful
+        })
+    }
+}
+
+fn project_cwd(project: &str) -> Cwd {
+    Cwd::Project {
+        project_id: project.into(),
+    }
+}
+
+fn role_cwd(row: &TerminalRecord) -> Cwd {
+    row.worktree_id.as_ref().map_or_else(
+        || project_cwd(row.project_id.as_deref().expect("role has a project")),
+        |id| Cwd::Worktree {
+            worktree_id: id.clone(),
+        },
+    )
+}
+
+fn role_location(service: &Service, store: &Store, project: &str, cwd: &Cwd) -> Result<Location> {
+    let location = resolve_location(service, store, cwd)?;
+    if location.project.as_deref() != Some(project) {
+        return Err(invalid("/args/cwd"));
+    }
+    Ok(location)
+}
+
+fn repository_turn<'a>(
+    service: &'a Service,
+    store: &SharedStore,
+    project: &str,
+) -> Result<crate::git::RepositoryTurn<'a>> {
+    let row = store
+        .lock()
+        .expect("store poisoned")
+        .project(project)
+        .map_err(store_failure)?
+        .filter(|row| row.removed_at.is_none())
+        .ok_or_else(|| not_found("project", project))?;
+    service
+        .repositories
+        .enter(&row.common_dir)
+        .map_err(crate::ipc::module_error)
+}
+
+fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
+    store
+        .role(id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("role", id))
+}
+
+fn role_project(store: &SharedStore, id: &str) -> Result<String> {
+    live_role(&store.lock().expect("store poisoned"), id).map(|role| role.project_id)
+}
+
+fn role_terminal(store: &Store, role: &AdapterRole) -> Result<TerminalRecord> {
+    let row = terminal(store, role.terminal_id.as_deref().ok_or_else(internal)?)?;
+    ensure_open(&row)?;
+    Ok(row)
+}
+
+fn new_tab(
+    store: &Store,
+    role: &AdapterRole,
+    location: &Location,
+    size: Size,
+    at: i64,
+) -> Result<TerminalRecord> {
+    let position = store
+        .terminals(Some(&role.project_id), false)
+        .map_err(store_failure)?
+        .iter()
+        .map(|row| row.position)
+        .max()
+        .map_or(0, |position| position + 1);
+    Ok(TerminalRecord {
+        id: Uuid::now_v7().to_string(),
+        project_id: Some(role.project_id.clone()),
+        worktree_id: location.worktree.clone(),
+        cwd: location.cwd.as_str().into(),
+        cwd_canonical: location.cwd.clone(),
+        shell: Shell {
+            program: String::new(),
+            args: Vec::new(),
+        },
+        env_names: Vec::new(),
+        title_user: Some(role.title.clone()),
+        size,
+        state: State::Starting,
+        generation: 0,
+        position,
+        created_at: at,
+        updated_at: at,
+        closed_at: None,
+    })
+}
+
+fn plan_role(
+    service: &Service,
+    mut role: AdapterRole,
+    mut row: TerminalRecord,
+    location: Location,
+    options: LaunchOptions<'_>,
+) -> Result<RoleLaunch> {
+    if role.client != AccountClient::ClaudeCode {
+        return Err(error(
+            ErrorCode::Unsupported,
+            "This agent adapter is not implemented",
+            false,
+            json!({"what": "agent_adapter"}),
+        ));
+    }
+    row.generation += 1;
+    row.state = State::Starting;
+    row.updated_at = now();
+    row.title_user = Some(role.title.clone());
+    row.cwd = location.cwd.as_str().into();
+    row.cwd_canonical = location.cwd;
+    row.worktree_id = location.worktree;
+    role.worktree_id.clone_from(&row.worktree_id);
+    let mut env = terminal_environment(service)?;
+    env.set("ADE_PROJECT_ID", &role.project_id);
+    if let Some(id) = &row.worktree_id {
+        env.set("ADE_WORKTREE_ID", id);
+    }
+    let cwd = row.cwd_canonical.as_path();
+    let account = LaunchAccount::resolve(
+        service,
+        &ResolveArgs {
+            client: role.client,
+            account_id: options.account_id.map(str::to_owned),
+            role_id: Some(role.id.clone()),
+            project_id: Some(role.project_id.clone()),
+        },
+        cwd,
+        &env,
+    )?;
+    let owner_home = service.platform.paths.home();
+    if let Some(session) = options.resume {
+        let home = account
+            .home
+            .clone()
+            .unwrap_or_else(|| owner_home.join(".claude"));
+        check_transcript(&home, session)?;
+    }
+    let forwarder = std::env::current_exe().map_err(|_| internal())?;
+    let plan = LaunchPlan::build(
+        LaunchRequest {
+            terminal_id: &row.id,
+            role_id: &role.id,
+            generation: row.generation,
+            cwd,
+            owner_home,
+            account: &account,
+            resume: options.resume,
+            model: role.model.as_deref(),
+            effort: role.effort.as_deref(),
+            prompt: options.prompt,
+            title: &role.title,
+            forwarder: &forwarder,
+            generation_dir: &generation_directory(service, &row),
+        },
+        env,
+        row.updated_at,
+    )
+    .map_err(|cause| match cause.kind() {
+        std::io::ErrorKind::Unsupported => not_resumable("unverified"),
+        std::io::ErrorKind::InvalidInput => invalid("/args"),
+        _ => internal(),
+    })?;
+    row.shell.program = plan.spec.program.to_string_lossy().into_owned();
+    // The original arguments are recorded with the generation, including prompt redaction.
+    row.shell.args.clear();
+    row.env_names = plan
+        .spec
+        .env
+        .names()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    let explicit_account = options.account_id.map(|_| AccountBinding {
+        account_id: account.account_id,
+        client: role.client,
+        resolved_by: account.resolved_by,
+    });
+    Ok(RoleLaunch {
+        role,
+        row,
+        plan,
+        explicit_account,
+        task: location.task,
+    })
+}
+
+fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {
+    let session = role
+        .session
+        .as_ref()
+        .ok_or_else(|| not_resumable("pending"))?;
+    match session.verification {
+        AdapterVerification::Pending => Err(not_resumable("pending")),
+        AdapterVerification::Unverified => Err(not_resumable("unverified")),
+        AdapterVerification::Verified => Ok(session),
+    }
+}
+
+fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
+    let id = binding
+        .id
+        .as_deref()
+        .ok_or_else(|| not_resumable("pending"))?;
+    if !Transcript::find(home, id).is_ok_and(|transcript| transcript.is_some()) {
+        return Err(not_resumable("missing"));
+    }
+    Ok(())
+}
+
+fn check_current_resume(
+    store: &Store,
+    role: &str,
+    expected: &AdapterSession,
+    plan: &LaunchPlan,
+) -> Result<()> {
+    let role = live_role(store, role)?;
+    let binding = verified_binding(&role)?;
+    if binding.id != expected.id || binding.client != expected.client {
+        return Err(not_resumable("unverified"));
+    }
+    check_transcript(&plan.generation.home, binding)
+}
+
+fn check_lease(
+    store: &Store,
+    role: &AdapterRole,
+    row: &TerminalRecord,
+    binding: &AdapterSession,
+    before_stop: bool,
+) -> Result<()> {
+    let id = binding
+        .id
+        .as_deref()
+        .ok_or_else(|| not_resumable("pending"))?;
+    let Some(lease) = store.claude_lease(id, &role.id).map_err(store_failure)? else {
+        return Ok(());
+    };
+    if lease.role != role.id && before_stop {
+        return Err(error(
+            ErrorCode::SessionBusy,
+            "Another role holds the session lease",
+            true,
+            json!({}),
+        ));
+    }
+    if before_stop && lease.active && lease.terminal == row.id && lease.generation == row.generation
+    {
+        return Ok(());
+    }
+    Err(not_resumable("lease_held"))
+}
+
+fn not_resumable(reason: &str) -> Failure {
+    error(
+        ErrorCode::NotResumable,
+        "The current session cannot be resumed",
+        false,
+        json!({"reason": reason}),
+    )
+}
+
+fn role_receipt(
+    receipt: &Receipt,
+    row: &TerminalRecord,
+    role: &AdapterRole,
+    task: Option<String>,
+) -> Receipt {
+    let mut scoped = scoped_receipt(receipt, row, task);
+    scoped.request.target = Some(OperationTarget {
+        kind: "role".into(),
+        id: role.id.clone(),
+    });
+    scoped
+}
+
+fn finish_role_failure(
+    service: &Service,
+    store: &SharedStore,
+    receipt: &Receipt,
+    progress: &OperationProgress,
+    result: Result<JsonObject>,
+) -> Result<JsonObject> {
+    let Err(mut failure) = result else {
+        return result;
+    };
+    if !failure.admitted {
+        failure.admitted = true;
+        let mut store = store.lock().expect("store poisoned");
+        settle(
+            &mut store,
+            receipt,
+            progress,
+            &Completion::Failed(wire_failure(failure.clone())),
+            &[],
+        )?;
+        publish_receipt(service, &store, receipt)?;
+    }
+    Err(failure)
+}

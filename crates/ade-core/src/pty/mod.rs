@@ -8,7 +8,7 @@ mod screen;
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -60,6 +60,7 @@ pub(crate) struct Manager {
     stopping: AtomicBool,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     survivors: Mutex<HashMap<(String, u64), Arc<dyn ProcessTree>>>,
+    role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 struct Session {
@@ -219,6 +220,7 @@ impl Manager {
             stopping: AtomicBool::new(false),
             sessions: Mutex::default(),
             survivors: Mutex::default(),
+            role_operations: Mutex::default(),
         }
     }
 
@@ -351,8 +353,16 @@ impl Manager {
             }
         }
         if let Some(mut adapter) = adapter {
-            if terminal.survivors == Survivors::Possible {
-                adapter.binding.session.resumable = false;
+            let binding = &mut adapter.binding;
+            if let Some(id) = &binding.session.id
+                && binding.session.verification == AdapterVerification::Verified
+                && let Some(lease) = store.claude_lease(id, &binding.role_id)?
+                && (!lease.active
+                    || lease.terminal != terminal.id
+                    || lease.generation != terminal.generation)
+            {
+                binding.session.resumable = false;
+                binding.notes.push(AdapterNote::LeaseHeld);
             }
             if !adapter
                 .binding
@@ -362,6 +372,9 @@ impl Manager {
             {
                 adapter.binding.notes.push(AdapterNote::UsageUnreadable);
             }
+            terminal.accounts = store
+                .claude_account(&terminal.id, terminal.generation)?
+                .map(|binding| vec![binding]);
             terminal.agent = Some(adapter.binding);
         }
         Ok(terminal)

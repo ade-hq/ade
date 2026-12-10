@@ -41,9 +41,9 @@ const EVENTS: &[&str] = &[
 ];
 
 pub struct LaunchAccount {
-    pub account_id: Option<String>,
+    pub account_id: String,
     pub resolved_by: ResolvedBy,
-    pub kind: Option<AccountKind>,
+    pub kind: AccountKind,
     pub program: PathBuf,
     /// `None` selects the documented client default.
     pub home: Option<PathBuf>,
@@ -51,8 +51,6 @@ pub struct LaunchAccount {
 }
 
 impl LaunchAccount {
-    /// S2-3 calls this before building the role's PTY launch plan.
-    #[expect(dead_code, reason = "the role launch operation lands in S2-3")]
     pub(crate) fn resolve(
         service: &Service,
         args: &ResolveArgs,
@@ -67,7 +65,15 @@ impl LaunchAccount {
                 json!({"path": "/args/client"}),
             ));
         }
-        let resolution = service.resolve_account(args)?;
+        let resolution = service.resolve_account(args).map_err(|failure| {
+            if failure.code == ErrorCode::AccountUnusable
+                && failure.details.get("reason").and_then(Value::as_str)
+                    == Some("client_not_installed")
+            {
+                return client_not_installed();
+            }
+            failure
+        })?;
         let account = resolution.account;
         let home = if account.home.location == HomeLocation::ClientDefault {
             None
@@ -80,24 +86,26 @@ impl LaunchAccount {
         let program = platform
             .shells
             .resolve_program(OsStr::new("claude"), env)
-            .map_err(|_| {
-                error(
-                    ErrorCode::ShellNotFound,
-                    "Claude Code was not found",
-                    false,
-                    json!({"program": "claude"}),
-                )
-            })?;
+            .map_err(|_| client_not_installed())?;
         let client_version = detect_version(platform, &program, cwd, env);
         Ok(Self {
-            account_id: Some(resolution.binding.account_id),
+            account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
             program,
             home,
-            kind: Some(account.kind),
+            kind: account.kind,
             client_version,
         })
     }
+}
+
+fn client_not_installed() -> Error<ErrorCode> {
+    error(
+        ErrorCode::ClientNotInstalled,
+        "Claude Code was not found",
+        false,
+        json!({"client": AccountClient::ClaudeCode}),
+    )
 }
 
 fn detect_version(
@@ -250,7 +258,7 @@ impl LaunchPlan {
         } else {
             env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
         }
-        if account.kind == Some(AccountKind::Subscription) {
+        if account.kind == AccountKind::Subscription {
             for name in [
                 "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_API_KEY",
@@ -344,6 +352,7 @@ impl LaunchPlan {
                 previous: resume.cloned(),
                 usage_ends: Default::default(),
                 usage_incomplete: false,
+                leased_sessions: Default::default(),
                 prompt_passed: prompt.is_some(),
                 reports_enabled: settings.is_some(),
                 clear_pending: false,

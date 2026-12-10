@@ -104,7 +104,13 @@ wire_enum!(ErrorCode {
     NoMoveTarget,
     MeteredTarget,
     MoveNotSupported,
-    ProjectionNeedsConfirm
+    ProjectionNeedsConfirm,
+    RoleRunning,
+    SingleAgentProject,
+    NotResumable,
+    SessionBusy,
+    RoleTab,
+    NotIdle
 });
 
 /// Clients can decode an error code from a future feature. Use `ErrorCode` as

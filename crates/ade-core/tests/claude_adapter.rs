@@ -18,9 +18,9 @@ const NOW: i64 = 1_796_855_000_000;
 
 fn account(root: &Path, version: Option<&str>) -> LaunchAccount {
     LaunchAccount {
-        account_id: None,
+        account_id: "01a254bc-f780-7003-8003-5eed00000003".into(),
         resolved_by: ade_core::wire::accounts::ResolvedBy::ClientDefault,
-        kind: None,
+        kind: ade_core::wire::accounts::AccountKind::Subscription,
         program: root.join("claude"),
         home: None,
         client_version: version.map(str::to_owned),
@@ -680,5 +680,84 @@ mod local_forwarder {
 
 mod service_helpers;
 
+#[path = "fixtures/claude/role_tabs.rs"]
+mod role_tabs;
+
 #[path = "fixtures/claude/usage.rs"]
 mod usage;
+
+#[test]
+fn credential_environment_is_filtered_only_for_a_subscription() {
+    use ade_core::wire::accounts::AccountKind;
+    let root = tempfile::tempdir().unwrap();
+    let mut account = account(root.path(), Some("2.1.341"));
+    let names = [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ];
+    let mut env = Environment::new();
+    for name in names {
+        env.set(name, "fixture");
+    }
+    env.set("UNRELATED_SETTING", "fixture");
+    let build = |account: &LaunchAccount| {
+        LaunchPlan::build(
+            LaunchRequest {
+                terminal_id: TERMINAL,
+                role_id: ROLE,
+                generation: 1,
+                cwd: root.path(),
+                owner_home: root.path(),
+                account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: Path::new(env!("CARGO_BIN_EXE_ade-core")),
+                generation_dir: &root.path().join("generation"),
+            },
+            env.clone(),
+            NOW,
+        )
+        .unwrap()
+    };
+    let subscription = build(&account);
+    assert!(
+        names
+            .iter()
+            .all(|name| subscription.spec.env.get(OsStr::new(name)).is_none())
+    );
+    assert_eq!(
+        subscription.spec.env.get(OsStr::new("UNRELATED_SETTING")),
+        Some(OsStr::new("fixture"))
+    );
+
+    account.kind = AccountKind::ApiKey;
+    let api_key = build(&account);
+    assert!(
+        names
+            .iter()
+            .all(|name| api_key.spec.env.get(OsStr::new(name)) == Some(OsStr::new("fixture")))
+    );
+}
+
+#[test]
+fn a_write_after_confirmed_idle_blocks_the_idle_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = started(root.path());
+    state.input(NOW);
+    report(
+        &mut state,
+        "Notification",
+        recorded("idle_prompt"),
+        NOW + 6000,
+    );
+    assert!(state.confirmed_idle(Some(NOW)));
+    assert!(!state.confirmed_idle(Some(NOW + 6001)));
+}

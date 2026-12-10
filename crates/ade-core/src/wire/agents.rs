@@ -12,6 +12,14 @@ use super::{
 
 pub const FEATURE: &str = "agents";
 pub const REPORT_OP: &str = "adapter.report";
+pub(crate) const OPS: &[&str] = &[
+    "agent.start",
+    "agent.relaunch",
+    "agent.stop",
+    "agent.usage",
+    "role.list",
+    "role.remove",
+];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 wire_enum!(AccountClient {

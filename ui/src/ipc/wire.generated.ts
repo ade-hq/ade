@@ -1480,6 +1480,7 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
+  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
@@ -1981,7 +1982,7 @@ export type Common_OpName =
   | "device.pair";
 
 export type Common_ErrorV1 = Common_Error & {
-  code?: Common_ErrorCode | Common_AccountErrorCode;
+  code?: Common_ErrorCode | Common_AccountErrorCode | Common_AdapterErrorCode;
 } & unknown &
   unknown &
   Common_DetailsByCode;

@@ -634,14 +634,15 @@
         {"if":{"properties":{"code":{"const":"no_move_target"}}},"then":{"properties":{"details":{"required":["skipped"],"properties":{"skipped":{"$ref":"#/$defs/AccountMoveSkip"}}}}}},
         {"if":{"properties":{"code":{"const":"metered_target"}}},"then":{"properties":{"details":{"required":["account_id","missing"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"missing":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["enforced_cap","confirm_spend"]}}}}}}},
         {"if":{"properties":{"code":{"const":"move_not_supported"}}},"then":{"properties":{"details":{"required":["reason"],"properties":{"reason":{"enum":["single_account","client_not_yet","continuation_pending","no_session_id","no_resume","history_conflict","plain_home"]}}}}}},
-        {"if":{"properties":{"code":{"const":"projection_needs_confirm"}}},"then":{"properties":{"details":{"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"path":{"$ref":"#/$defs/DisplayPath"}},"anyOf":[{"required":["account_id"]},{"required":["path"]}]}}}}
+        {"if":{"properties":{"code":{"const":"projection_needs_confirm"}}},"then":{"properties":{"details":{"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"path":{"$ref":"#/$defs/DisplayPath"}},"anyOf":[{"required":["account_id"]},{"required":["path"]}]}}}},
+        {"if":{"properties":{"code":{"const":"not_resumable"}}},"then":{"properties":{"details":{"required":["reason"],"properties":{"reason":{"enum":["pending","unverified","missing","lease_held"]}}}}}}
       ]
     },
     "ErrorV1": {
       "description": "Error as a protocol-1 core sends it: closed code list, required details per code, admitted fixed where the code decides it (section 2.9).",
       "allOf": [
         { "$ref": "#/$defs/Error" },
-        { "properties": { "code": { "oneOf": [{ "$ref": "#/$defs/ErrorCode" }, { "$ref": "#/$defs/AccountErrorCode" }] } } },
+        { "properties": { "code": { "oneOf": [{ "$ref": "#/$defs/ErrorCode" }, { "$ref": "#/$defs/AccountErrorCode" }, { "$ref": "#/$defs/AdapterErrorCode" }] } } },
         {
           "if": {
             "properties": {

@@ -6,7 +6,11 @@ mod usage;
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub use usage::{Transcript, UsageRecord};
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -70,7 +74,7 @@ fn default_move_confirm_ms() -> u64 {
     MOVE_CONFIRM_MS
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
@@ -83,6 +87,8 @@ pub struct Generation {
     pub(crate) usage_ends: BTreeMap<PathBuf, u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) usage_incomplete: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    leased_sessions: BTreeSet<String>,
     prompt_passed: bool,
     reports_enabled: bool,
     clear_pending: bool,
@@ -100,6 +106,11 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 }
 
 impl Generation {
+    pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
+        self.binding.idle_confirmed_at.is_some()
+            && last_write.is_none_or(|at| self.last_input == Some(at))
+    }
+
     pub fn input(&mut self, at: i64) {
         if self.last_input != Some(at) {
             self.last_input = Some(at);
@@ -349,6 +360,7 @@ impl Generation {
     }
 
     fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
             client: AccountClient::ClaudeCode,

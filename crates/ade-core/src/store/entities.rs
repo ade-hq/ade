@@ -7,45 +7,45 @@ use super::{
     BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
     TerminalRecord, Uuid, WorktreeRecord,
 };
+use crate::wire::agents::AdapterRole;
 
 impl Store {
     pub(crate) fn roles(
         &self,
         project: Option<&str>,
         include_removed: bool,
-    ) -> Result<Vec<crate::wire::agents::AdapterRole>, StoreError> {
-        let mut statement = self.connection.prepare(
+    ) -> Result<Vec<AdapterRole>, StoreError> {
+        read_many(
+            &self.connection,
             "SELECT r.*, t.id AS terminal_id FROM roles r
              LEFT JOIN terminals t ON t.role_id = r.id
              WHERE (?1 IS NULL OR r.project_id = ?1) AND (?2 OR r.removed_at IS NULL)
              ORDER BY r.created_at, r.id",
-        )?;
-        let mut rows = statement.query(params![project, include_removed])?;
-        let mut roles = Vec::new();
-        while let Some(row) = rows.next()? {
-            use crate::supervisor::timestamp;
-            roles.push(crate::wire::agents::AdapterRole {
-                id: row.get("id")?,
-                project_id: row.get("project_id")?,
-                key: row.get("key")?,
-                title: row.get("title")?,
-                client: from_string(row.get("client")?)?,
-                model: row.get("model")?,
-                effort: row.get("effort")?,
-                worktree_id: row.get("worktree_id")?,
-                terminal_id: row.get("terminal_id")?,
-                session: row
-                    .get::<_, Option<String>>("session")?
-                    .map(|session| serde_json::from_str(&session))
-                    .transpose()?,
-                history: from_json(row, "history")?,
-                state: from_string(row.get("state")?)?,
-                created_at: timestamp(row.get("created_at")?),
-                updated_at: timestamp(row.get("updated_at")?),
-                removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),
-            });
-        }
-        Ok(roles)
+            params![project, include_removed],
+            role,
+        )
+    }
+
+    pub(crate) fn role(&self, id: &str) -> Result<Option<AdapterRole>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT r.*, t.id AS terminal_id FROM roles r
+             LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND r.removed_at IS NULL",
+            [id],
+            role,
+        )
+    }
+
+    pub(crate) fn role_id(&self, terminal: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT role_id FROM terminals WHERE id = ?1",
+                [terminal],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     pub(crate) fn role_generation_client(
@@ -232,9 +232,60 @@ pub(super) fn apply_changes(
                 super::accounts::set_terminal_accounts(connection, terminal, bindings)?;
             }
             Change::PutGeneration(record) => put_generation(connection, record)?,
+            Change::PutRole(role, at) => {
+                connection.execute(
+                    "INSERT INTO roles (id, project_id, key, title, client, model, effort, worktree_id,
+                     state, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'never_started', ?9, ?9)
+                     ON CONFLICT(id) DO UPDATE SET client = excluded.client, model = excluded.model,
+                     effort = excluded.effort, worktree_id = excluded.worktree_id, updated_at = excluded.updated_at",
+                    params![role.id, role.project_id, role.key, role.title, enum_text(role.client)?,
+                        role.model, role.effort, role.worktree_id, at],
+                )?;
+            }
+            Change::LinkRole { terminal, role } => {
+                connection.execute(
+                    "UPDATE terminals SET role_id = ?2 WHERE id = ?1",
+                    params![terminal, role],
+                )?;
+            }
+            Change::PutRoleAccount { role, binding } => {
+                connection.execute(
+                    "INSERT INTO role_accounts (role_id, client, account_id) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(role_id, client) DO UPDATE SET account_id = excluded.account_id",
+                    params![role, enum_text(binding.client)?, binding.account_id],
+                )?;
+            }
+            Change::RemoveRole { role, at } => {
+                connection.execute(
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![role, at],
+                )?;
+            }
+            Change::PutClaudeLaunch(launch) => launch.write(connection)?,
         }
     }
     Ok(())
+}
+
+fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
+    use crate::supervisor::timestamp;
+    Ok(AdapterRole {
+        id: row.get("id")?,
+        project_id: row.get("project_id")?,
+        key: row.get("key")?,
+        title: row.get("title")?,
+        client: from_text(row, "client")?,
+        model: row.get("model")?,
+        effort: row.get("effort")?,
+        worktree_id: row.get("worktree_id")?,
+        terminal_id: row.get("terminal_id")?,
+        session: optional_json(row, "session")?,
+        history: from_json(row, "history")?,
+        state: from_text(row, "state")?,
+        created_at: timestamp(row.get("created_at")?),
+        updated_at: timestamp(row.get("updated_at")?),
+        removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),
+    })
 }
 
 pub(super) fn read_one<T>(

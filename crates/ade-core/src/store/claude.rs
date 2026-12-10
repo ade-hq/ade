@@ -15,8 +15,51 @@ use super::{
 use crate::{
     claude::{Confirmation, Generation, LaunchPlan, Transcript},
     supervisor::now,
-    wire::agents::{AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification},
+    wire::{
+        accounts::AccountBinding,
+        agents::{AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification},
+    },
 };
+
+#[derive(Debug)]
+pub struct PreparedLaunch {
+    terminal: String,
+    state: Generation,
+    recorded: serde_json::Value,
+    boundaries: Vec<(PathBuf, u64)>,
+}
+
+pub(crate) struct SessionLease {
+    pub(crate) role: String,
+    pub(crate) terminal: String,
+    pub(crate) generation: u64,
+    pub(crate) active: bool,
+}
+
+impl PreparedLaunch {
+    pub(super) fn write(&self, connection: &Connection) -> Result<(), StoreError> {
+        let n = sqlite_integer(self.state.generation)?;
+        let updated = connection.execute(
+            "UPDATE generations SET launch = ?3 WHERE terminal_id = ?1 AND n = ?2",
+            params![self.terminal, n, self.recorded.to_string()],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::InvalidData(
+                "Claude generation has not been admitted",
+            ));
+        }
+        for (path, length) in &self.boundaries {
+            add_cursor(
+                connection,
+                &self.terminal,
+                self.state.generation,
+                path,
+                *length,
+            )?;
+        }
+        save_role(connection, &self.terminal, &self.state)
+    }
+}
 
 impl Store {
     pub fn claude_generation(
@@ -33,11 +76,21 @@ impl Store {
             .transpose()
     }
 
-    /// Called after generation admission, before spawn. This also fences the old reader on resume.
+    /// Attach a plan to an existing generation.
     pub fn put_claude_plan(&mut self, terminal: &str, plan: &LaunchPlan) -> Result<(), StoreError> {
+        let launch = self.prepare_claude_launch(terminal, plan)?;
+        self.apply(&[super::Change::PutClaudeLaunch(&launch)])
+    }
+
+    /// Drain the old reader and capture the boundary before reserving the new generation.
+    pub(crate) fn prepare_claude_launch(
+        &mut self,
+        terminal: &str,
+        plan: &LaunchPlan,
+    ) -> Result<PreparedLaunch, StoreError> {
         let mut state = plan.generation.clone();
         if state.previous.is_none() {
-            state.previous = self.role_session(terminal, state.generation)?;
+            state.previous = self.role_session(terminal)?;
         }
         let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
             let id = state
@@ -73,26 +126,60 @@ impl Store {
         };
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
-        let tx = self.connection.transaction()?;
-        let updated = tx.execute(
-            "UPDATE generations SET launch = ?3 WHERE terminal_id = ?1 AND n = ?2",
-            params![
-                terminal,
-                sqlite_integer(state.generation)?,
-                recorded.to_string()
-            ],
-        )?;
-        if updated != 1 {
-            return Err(StoreError::InvalidData(
-                "Claude generation has not been admitted",
-            ));
-        }
-        for (path, length) in boundaries {
-            add_cursor(&tx, terminal, state.generation, &path, length)?;
-        }
-        save_role(&tx, terminal, &state)?;
-        tx.commit()?;
-        Ok(())
+        Ok(PreparedLaunch {
+            terminal: terminal.into(),
+            state,
+            recorded,
+            boundaries,
+        })
+    }
+
+    pub(crate) fn claude_account(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<AccountBinding>, StoreError> {
+        let launch: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT launch FROM generations WHERE terminal_id = ?1 AND n = ?2
+             AND json_type(launch, '$.account_id') = 'text'",
+                params![terminal, sqlite_integer(generation)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        launch
+            .map(|launch| serde_json::from_str(&launch).map_err(StoreError::from))
+            .transpose()
+    }
+
+    /// The spawn expectation and any subsequently verified session belong to the generation until exit is proved.
+    pub(crate) fn claude_lease(
+        &self,
+        id: &str,
+        role: &str,
+    ) -> Result<Option<SessionLease>, StoreError> {
+        let holder = self.connection.query_row(
+            "SELECT t.role_id, t.id, g.n, g.ended_at IS NULL
+             FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             WHERE json_extract(g.launch, '$.client') = 'claude_code'
+               AND (g.ended_at IS NULL OR g.survivors = 'possible')
+               AND (json_extract(g.launch, '$.session_id') = ?1
+                    OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?1))
+             ORDER BY t.role_id = ?2, g.n LIMIT 1",
+            params![id, role],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?)),
+        ).optional()?;
+        holder
+            .map(|(role, terminal, n, active)| {
+                Ok(SessionLease {
+                    role,
+                    terminal,
+                    generation: unsigned(n)?,
+                    active,
+                })
+            })
+            .transpose()
     }
 
     pub(crate) fn save_claude(
@@ -188,17 +275,13 @@ impl Store {
         Ok(())
     }
 
-    fn role_session(
-        &self,
-        terminal: &str,
-        generation: u64,
-    ) -> Result<Option<AdapterSession>, StoreError> {
+    fn role_session(&self, terminal: &str) -> Result<Option<AdapterSession>, StoreError> {
         let session = self
             .connection
             .query_row(
                 "SELECT r.session FROM roles r JOIN terminals t ON t.role_id = r.id
-             WHERE t.id = ?1 AND t.generation = ?2",
-                params![terminal, sqlite_integer(generation)?],
+             WHERE t.id = ?1",
+                [terminal],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()?

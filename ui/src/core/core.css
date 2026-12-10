@@ -334,3 +334,61 @@
 .system-state[data-tone="muted"] .state-dot {
   background: var(--text-muted);
 }
+
+.role-tab-header {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.role-tab-title,
+.role-tab-facts,
+.role-tab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+}
+
+.role-tab-title h5 {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.role-tab-title span,
+.role-tab-facts,
+.role-tab-action small {
+  font-size: var(--text-sm);
+}
+
+.role-tab-title span,
+.role-tab-facts dt,
+.role-tab-action small {
+  color: var(--text-muted);
+}
+
+.role-tab-facts,
+.role-tab-facts dd {
+  margin: 0;
+}
+
+.role-tab-facts > div,
+.role-tab-action {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.role-tab-action {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  max-inline-size: min(100%, 17rem);
+}
+
+.role-tab-actions {
+  align-items: start;
+}

@@ -47,6 +47,7 @@ struct Entry {
 }
 
 struct Subscription {
+    agents: bool,
     accounts: bool,
     topics: Vec<Topic>,
     project: Option<String>,
@@ -61,14 +62,21 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::OPS.contains(&operation.op.as_str())
                 ))
-            && (!matches!(entry.topic, Topic::Worktrees | Topic::Terminals)
-                || self.project.is_none()
+            && (self.agents
+                || !matches!(&entry.data,
+                    SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
+                ))
+            && (!matches!(
+                entry.topic,
+                Topic::Worktrees | Topic::Terminals | Topic::Roles
+            ) || self.project.is_none()
                 || self.project == entry.project)
     }
 }
 
 #[derive(Default)]
 struct Outbox {
+    agents: bool,
     accounts: bool,
     notify: Arc<Notify>,
     abort_write: Arc<Notify>,
@@ -153,14 +161,19 @@ impl Hub {
 
     #[cfg(test)]
     pub(crate) fn attach(&self) -> (ConnectionId, Arc<Notify>) {
-        self.attach_with_accounts(false)
+        self.attach_with_features(false, false)
     }
 
-    pub(crate) fn attach_with_accounts(&self, accounts: bool) -> (ConnectionId, Arc<Notify>) {
+    pub(crate) fn attach_with_features(
+        &self,
+        agents: bool,
+        accounts: bool,
+    ) -> (ConnectionId, Arc<Notify>) {
         let mut state = self.lock();
         let id = state.next_connection;
         state.next_connection += 1;
         let outbox = state.connections.entry(id).or_default();
+        outbox.agents = agents;
         outbox.accounts = accounts;
         (id, outbox.notify.clone())
     }
@@ -432,6 +445,7 @@ impl Hub {
         }
         outbox.next_sub = sub;
         let filter = Subscription {
+            agents: outbox.agents,
             accounts: outbox.accounts,
             topics: args.topics,
             project: args.project_id,
@@ -512,33 +526,32 @@ impl Outbox {
             #[serde(flatten)]
             event: &'a SubscriptionData,
         }
-        let filtered = if subscription.accounts {
-            None
-        } else {
-            match &entry.data {
-                SubscriptionData::TerminalAdded { terminal } if terminal.accounts.is_some() => {
-                    let mut terminal = terminal.clone();
-                    terminal.accounts = None;
-                    Some(SubscriptionData::TerminalAdded { terminal })
-                }
-                SubscriptionData::TerminalUpdated { terminal } if terminal.accounts.is_some() => {
-                    let mut terminal = terminal.clone();
-                    terminal.accounts = None;
-                    Some(SubscriptionData::TerminalUpdated { terminal })
-                }
-                SubscriptionData::OperationUpdated { operation } => {
-                    let mut operation = operation.clone();
-                    crate::wire::accounts::strip_receipt_bindings(&mut operation);
-                    Some(SubscriptionData::OperationUpdated { operation })
-                }
-                _ => None,
+        let Subscription {
+            agents, accounts, ..
+        } = *subscription;
+        let visible = match &entry.data {
+            SubscriptionData::TerminalAdded { terminal } if !agents || !accounts => {
+                let mut terminal = terminal.clone();
+                terminal.filter_features(agents, accounts);
+                Some(SubscriptionData::TerminalAdded { terminal })
             }
+            SubscriptionData::TerminalUpdated { terminal } if !agents || !accounts => {
+                let mut terminal = terminal.clone();
+                terminal.filter_features(agents, accounts);
+                Some(SubscriptionData::TerminalUpdated { terminal })
+            }
+            SubscriptionData::OperationUpdated { operation } if !accounts => {
+                let mut operation = operation.clone();
+                crate::wire::accounts::strip_receipt_bindings(&mut operation);
+                Some(SubscriptionData::OperationUpdated { operation })
+            }
+            _ => None,
         };
         let text = encode(&Frame {
             t: EventTag::Evt,
             sub,
             ev: entry.ev,
-            event: filtered.as_ref().unwrap_or(&entry.data),
+            event: visible.as_ref().unwrap_or(&entry.data),
         });
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);
