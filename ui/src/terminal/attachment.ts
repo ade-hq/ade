@@ -37,6 +37,18 @@ type Attachment = {
 
 const WINDOW_BYTES = 65_536;
 
+/** How long a destroyed view's stream waits for its accepted input (ADE-73). */
+const DRAIN_MS = 10_000;
+
+/** Draws nothing: the display of a view that is gone. */
+const nowhere: TerminalDisplay = {
+  reset() {},
+  resize() {},
+  write(_bytes, done) {
+    done();
+  },
+};
+
 export class TerminalAttachment {
   private active?: Attachment;
   private resume?: Resume;
@@ -53,7 +65,7 @@ export class TerminalAttachment {
 
   constructor(
     private readonly terminalId: string,
-    private readonly display: TerminalDisplay,
+    private display: TerminalDisplay,
     private readonly status: (state: Status, error?: unknown) => void,
     private readonly mode?: Mode,
     private readonly sizeOwner?: (owner: boolean) => void,
@@ -366,10 +378,23 @@ export class TerminalAttachment {
     if (active) await this.release(active.client, active.server.stream);
   }
 
-  /** Use a fresh display buffer after destroying the view. */
+  /**
+   * The view is destroyed. Input it already accepted still reaches the
+   * terminal, then the stream is released (ADE-73 review B1): leaving
+   * «Терминалы» right after Enter must not drop the line. Nothing is drawn
+   * meanwhile, and a later view starts from a fresh display buffer.
+   */
   dispose() {
     this.resume = undefined;
-    void this.detach();
+    this.display = nowhere;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((done) => {
+      timer = setTimeout(done, DRAIN_MS);
+    });
+    void Promise.race([this.writer.drained(), bound]).then(() => {
+      clearTimeout(timer);
+      return this.detach();
+    });
   }
 
   /** Complete input already accepted for this view before reusing its display. */
