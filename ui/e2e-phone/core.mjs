@@ -492,9 +492,12 @@ process.stdin.resume();
         const live = terminals.filter(
           (terminal) => terminal.state === "running",
         );
-        if (live.length !== 1)
-          throw new Error(`Expected one live terminal, found ${live.length}`);
-        return live[0].id;
+        if (!live.length) throw new Error("No live terminal to watch");
+        // Each test of the suite makes its own terminal: watch the newest.
+        live.sort((a, b) =>
+          String(a.created_at).localeCompare(String(b.created_at)),
+        );
+        return live[live.length - 1].id;
       });
       sizeMarks = await watchSizes(id);
     };

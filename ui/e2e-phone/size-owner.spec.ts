@@ -5,16 +5,13 @@
 // same terminal. The core's trace of resizes is the list of `stream.resized`
 // marks a view attachment of the harness receives (core.mjs, watchSizes).
 //
-// 1. The desktop creates the terminal and owns its size.
-// 2. The phone attaches, in a focused page: attaching must not take the size.
-// 3. The phone types: the PTY takes the phone's size.
-// 4. Nothing resizes during 5 s of idle.
-// 5. The desktop types: the PTY returns to the desktop's size.
-// 6. A tap on the phone's terminal, which still has focus, takes the size.
-// 7. The desktop types again; the phone detaches and attaches again in a
-//    focused page, and the desktop keeps the size.
-// 8. The phone types, then leaves the page: within 5 s the desktop's size is
-//    back (the phone closes its connection on pagehide).
+// Three tests, each with its own terminal, so each can fail alone:
+// 1. The device in use sets the PTY's size: the phone attaches without taking
+//    it, types and takes it, the desktop types and takes it back, and a tap on
+//    the phone's terminal, which still has focus, takes it again.
+// 2. Attaching again in a focused page never takes the size.
+// 3. The phone types and leaves the page: within 5 s the desktop's size is
+//    back, because the phone closes its connection on pagehide.
 import { readFileSync } from "node:fs";
 import {
   expect,
@@ -157,11 +154,8 @@ async function shots(desktop: Seat, phone: Seat, info: TestInfo, name: string) {
   });
 }
 
-test("the device in use sets the PTY's size and the other one follows without fighting", async ({
-  browser,
-  request,
-}, info) => {
-  // 1. The desktop creates the terminal and owns its size.
+/** A desktop that created a terminal and owns its size, and a phone beside it. */
+async function seats(browser: Browser, request: APIRequestContext) {
   const desktop = await pair(browser, request, 1440, 900);
   await desktop.terminals.getByRole("button", { name: "New terminal" }).click();
   await attached(desktop);
@@ -171,42 +165,60 @@ test("the device in use sets the PTY's size and the other one follows without fi
   await settled(request);
   const wide = await grid(desktop);
   expect(wide.cols).toBeGreaterThan(60);
-  const before = await marks(request);
-
-  // 2. The phone attaches. It fits to its own box and still does not resize
-  // the PTY: the desktop's size stays, and the phone draws it smaller.
   const phone = await pair(browser, request, 390, 844);
+  await attached(phone);
+  await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
+  await expect.poll(() => grid(phone)).toEqual(wide);
+  await settled(request);
+  return { desktop, phone, wide };
+}
+
+/** The phone types: the PTY takes its size and the desktop follows. */
+async function phoneTakesTheSize(
+  request: APIRequestContext,
+  { desktop, phone, wide }: { desktop: Seat; phone: Seat; wide: Grid },
+  text: string,
+) {
+  await type(phone, text);
+  await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
+  await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
+  await expect
+    .poll(async () => (await grid(phone)).cols)
+    .toBeLessThan(wide.cols - 20);
+  // The claim applies the size the phone wanted while it followed, and its
+  // exact fit at the full font follows; read the size once that has settled.
+  await settled(request);
+  const narrow = await grid(phone);
+  await expect.poll(() => grid(desktop)).toEqual(narrow);
+  await expect.poll(async () => (await marks(request)).at(-1)).toEqual(narrow);
+  return narrow;
+}
+
+test("the device in use sets the PTY's size and the other one follows without fighting", async ({
+  browser,
+  request,
+}, info) => {
+  const { desktop, phone, wide } = await seats(browser, request);
   try {
-    await attached(phone);
-    await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
-    await expect.poll(() => grid(phone)).toEqual(wide);
-    await settled(request);
+    // The phone attached and fitted its own box without taking the size.
+    const before = await marks(request);
     expect(await grid(desktop)).toEqual(wide);
-    expect(await marks(request)).toEqual(before);
+    expect(before.at(-1)).toEqual(wide);
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
     await shots(desktop, phone, info, "desktop-owns");
 
-    // 3. The phone types: the PTY takes the phone's size, the desktop follows.
-    await type(phone, "printf 'phone-%s\\n' ade72b");
-    await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
-    await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
-    await expect
-      .poll(async () => (await grid(phone)).cols)
-      .toBeLessThan(wide.cols - 20);
-    // The claim applies the size the phone wanted while it followed, and its
-    // exact fit at the full font follows; read the size once that has settled.
-    await settled(request);
-    const narrow = await grid(phone);
-    await expect.poll(() => grid(desktop)).toEqual(narrow);
-    await expect
-      .poll(async () => (await marks(request)).at(-1))
-      .toEqual(narrow);
+    // The phone types: the PTY takes the phone's size, the desktop follows.
+    const narrow = await phoneTakesTheSize(
+      request,
+      { desktop, phone, wide },
+      "printf 'phone-%s\\n' ade72b",
+    );
     await shots(desktop, phone, info, "phone-owns");
 
-    // 4. Idle: no resize in 5 s, from either side.
+    // Idle: no resize in 5 s, from either side.
     await idle(request, [desktop, phone]);
 
-    // 5. The desktop types: the PTY returns to the desktop's size.
+    // The desktop types: the PTY returns to the desktop's size.
     await type(desktop, "printf 'desktop-%s\\n' ade72c");
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
     await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
@@ -216,22 +228,29 @@ test("the device in use sets the PTY's size and the other one follows without fi
     await shots(desktop, phone, info, "desktop-owns-again");
     await idle(request, [desktop, phone]);
 
-    // 6. The phone's textarea still has focus, so a tap raises no focus event;
+    // The phone's textarea still has focus, so a tap raises no focus event;
     // the tap itself takes the size.
     await phone.screen.click();
     await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "false");
     await expect.poll(() => grid(desktop)).toEqual(narrow);
     await expect.poll(() => grid(phone)).toEqual(narrow);
-    await settled(request);
+    await idle(request, [desktop, phone]);
+  } finally {
+    await phone.context.close();
+    await desktop.context.close();
+  }
+});
 
-    // 7. The desktop types again. The phone then attaches again with its page
-    // focused: only a tap, focus or input takes the size, never an attach.
-    await type(desktop, "printf 'desktop-%s\\n' ade72e");
-    await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
-    await expect.poll(() => grid(phone)).toEqual(wide);
-    await settled(request);
+test("attaching again in a focused page does not take the size", async ({
+  browser,
+  request,
+}) => {
+  const { desktop, phone, wide } = await seats(browser, request);
+  try {
     const owned = await marks(request);
+    // The phone detaches and attaches again. Its page has focus, which must
+    // not matter: only a tap, focus or input takes the size, never an attach.
     await phone.terminals
       .getByRole("button", { name: "Detach", exact: true })
       .click();
@@ -243,13 +262,27 @@ test("the device in use sets the PTY's size and the other one follows without fi
     await expect(phone.screen).toHaveAttribute("data-size-owner", "false");
     await idle(request, [desktop, phone]);
     expect(await marks(request)).toEqual(owned);
+    expect(await grid(desktop)).toEqual(wide);
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "true");
+  } finally {
+    await phone.context.close();
+    await desktop.context.close();
+  }
+});
 
-    // 8. The phone types and leaves the page: its connection closes at once,
-    // and the desktop's size is back within 5 s.
-    await type(phone, "printf 'phone-%s\\n' ade72d");
-    await expect(phone.screen).toHaveAttribute("data-size-owner", "true");
-    await expect.poll(() => grid(desktop)).toEqual(narrow);
+test("the desktop's size is back within 5 s of the phone leaving the page", async ({
+  browser,
+  request,
+}, info) => {
+  const { desktop, phone, wide } = await seats(browser, request);
+  try {
+    const narrow = await phoneTakesTheSize(
+      request,
+      { desktop, phone, wide },
+      "printf 'phone-%s\\n' ade72d",
+    );
+    expect(narrow.cols).toBeLessThan(wide.cols - 20);
+    // Leaving the page closes the phone's connection at once.
     const leftAt = Date.now();
     await phone.page.goto("about:blank");
     await expect(desktop.screen).toHaveAttribute("data-size-owner", "true", {
@@ -258,15 +291,17 @@ test("the device in use sets the PTY's size and the other one follows without fi
     console.log(
       `size owner passed on ${Date.now() - leftAt} ms after the phone left`,
     );
+    await expect.poll(() => grid(desktop), { timeout: 5_000 }).toEqual(wide);
+    await expect
+      .poll(async () => (await marks(request)).at(-1), { timeout: 5_000 })
+      .toEqual(wide);
+    await desktop.page.screenshot({
+      path: info.outputPath("phone-closed-1440.png"),
+      animations: "disabled",
+    });
+    await idle(request, [desktop]);
   } finally {
     await phone.context.close();
+    await desktop.context.close();
   }
-  await expect.poll(() => grid(desktop)).toEqual(wide);
-  await expect.poll(async () => (await marks(request)).at(-1)).toEqual(wide);
-  await desktop.page.screenshot({
-    path: info.outputPath("phone-closed-1440.png"),
-    animations: "disabled",
-  });
-  await idle(request, [desktop]);
-  await desktop.context.close();
 });
