@@ -420,148 +420,152 @@ fn size(cols: u16, rows: u16) -> Value {
     json!({"cols": cols, "rows": rows})
 }
 
-#[test]
-fn native_terminal_size_has_one_owner() {
+/// A core with one running terminal and a probe connection that lists it.
+fn size_scenario(name: &str, run: impl FnOnce(&Core, &mut dyn IpcStream, &str, &Value)) {
     let Some(fixture) = SocketGit::new() else {
         return;
     };
-    let path = fixture.repository("owner");
-    let project = fixture.seed_project(&path, "owner");
+    let path = fixture.repository(name);
+    let project = fixture.seed_project(&path, name);
     let (mut core, _scratch) = fixture.start("/usr/bin/git".into());
     let mut probe = ready(&core);
     core.write(&mut *probe, &create(2, &project, json!(["-i"])));
     let id = success(&core, &mut *probe, 2)["terminal"]["id"].clone();
-
-    // The first control attachment owns the size and its resize reaches the PTY.
-    let mut desktop = Seat::open(&core, &id, "control");
-    assert!(desktop.owner);
-    assert_eq!(desktop.resize(&core, 120, 40, false), size(120, 40));
-    assert_eq!(
-        published_size(&core, &mut *probe, 3, &project),
-        size(120, 40)
-    );
-
-    // A second control attachment is not the owner. The phone's
-    // resize is stored, answered with the real size, and never reaches the PTY.
-    let mut phone = Seat::open(&core, &id, "control");
-    assert!(!phone.owner);
-    assert_eq!(phone.resize(&core, 44, 30, false), size(120, 40));
-    assert_eq!(
-        published_size(&core, &mut *probe, 4, &project),
-        size(120, 40)
-    );
-    // Typing on the phone moves the ownership and applies the size it wanted.
-    phone.type_in(&core);
-    assert_eq!(
-        published_size(&core, &mut *probe, 6, &project),
-        size(44, 30)
-    );
-    assert!(phone.owner_event(&core));
-    assert!(!desktop.owner_event(&core));
-    // The desktop's own fit is now stored only.
-    assert_eq!(desktop.resize(&core, 120, 40, false), size(44, 30));
-    assert_eq!(
-        published_size(&core, &mut *probe, 7, &project),
-        size(44, 30)
-    );
-
-    // Claiming with the resize takes the size back and applies the new size.
-    assert_eq!(desktop.resize(&core, 130, 41, true), size(130, 41));
-    assert_eq!(
-        published_size(&core, &mut *probe, 8, &project),
-        size(130, 41)
-    );
-    assert!(desktop.owner_event(&core));
-    assert!(!phone.owner_event(&core));
-
-    // The phone types again, then leaves: the desktop's wanted size is back.
-    phone.type_in(&core);
-    assert_eq!(
-        published_size(&core, &mut *probe, 9, &project),
-        size(44, 30)
-    );
-    assert!(phone.owner_event(&core));
-    assert!(!desktop.owner_event(&core));
-    // A view attached last is the most recent attachment, yet it never owns
-    // the size and cannot claim it.
-    let mut viewer = Seat::open(&core, &id, "view");
-    assert!(!viewer.owner);
-    let refused = viewer.call(
-        &core,
-        "terminal.resize",
-        json!({"cols": 30, "rows": 10, "claim": true}),
-    );
-    assert_eq!(refused["error"]["code"], "stream_view_only", "{refused}");
-    assert_eq!(
-        published_size(&core, &mut *probe, 10, &project),
-        size(44, 30)
-    );
-    let detached = phone.call(&core, "terminal.detach", json!({}));
-    assert_eq!(detached["ok"], true, "{detached}");
-    assert_eq!(
-        published_size(&core, &mut *probe, 11, &project),
-        size(130, 41)
-    );
-    assert!(desktop.owner_event(&core));
-
-    // The view is the only other attachment: it never takes over.
-    let detached = desktop.call(&core, "terminal.detach", json!({}));
-    assert_eq!(detached["ok"], true, "{detached}");
-    assert_eq!(
-        published_size(&core, &mut *probe, 12, &project),
-        size(130, 41)
-    );
-    let again = viewer.call(&core, "terminal.resize", json!({"cols": 30, "rows": 10}));
-    assert_eq!(again["error"]["code"], "stream_view_only", "{again}");
-    assert!(
-        !viewer
-            .events
-            .iter()
-            .any(|event| event["name"] == "stream.size_owner")
-    );
+    run(&core, &mut *probe, &project, &id);
     assert_eq!(core.stop(&mut *probe)["code"], "shutting_down");
 }
 
 #[test]
+fn native_terminal_size_first_control_attachment_owns_it() {
+    size_scenario("owner-first", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        assert!(desktop.owner);
+        assert_eq!(desktop.resize(core, 120, 40, false), size(120, 40));
+        assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+    });
+}
+
+#[test]
+fn native_terminal_size_of_a_non_owner_does_not_reach_the_pty() {
+    size_scenario("owner-fence", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 120, 40, false);
+        let mut phone = Seat::open(core, id, "control");
+        assert!(!phone.owner);
+        // Stored as the phone's wanted size, answered with the real size.
+        assert_eq!(phone.resize(core, 44, 30, false), size(120, 40));
+        assert_eq!(published_size(core, probe, 3, project), size(120, 40));
+        // And again after the owner changed its own: no back and forth.
+        assert_eq!(desktop.resize(core, 130, 41, false), size(130, 41));
+        assert_eq!(phone.resize(core, 45, 31, false), size(130, 41));
+        assert_eq!(published_size(core, probe, 4, project), size(130, 41));
+    });
+}
+
+#[test]
+fn native_terminal_size_input_moves_the_ownership_and_applies_the_wanted_size() {
+    size_scenario("owner-input", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 120, 40, false);
+        let mut phone = Seat::open(core, id, "control");
+        phone.resize(core, 44, 30, false);
+
+        phone.type_in(core);
+        assert_eq!(published_size(core, probe, 3, project), size(44, 30));
+        assert!(phone.owner_event(core));
+        assert!(!desktop.owner_event(core));
+        // The desktop's own fit is stored only, and claiming takes the size back.
+        assert_eq!(desktop.resize(core, 120, 40, false), size(44, 30));
+        assert_eq!(desktop.resize(core, 130, 41, true), size(130, 41));
+        assert_eq!(published_size(core, probe, 4, project), size(130, 41));
+        assert!(desktop.owner_event(core));
+        assert!(!phone.owner_event(core));
+        // A second input of the same owner changes nothing.
+        desktop.type_in(core);
+        assert_eq!(published_size(core, probe, 5, project), size(130, 41));
+    });
+}
+
+#[test]
+fn native_terminal_size_owner_detach_applies_the_remaining_views_wanted_size() {
+    size_scenario("owner-detach", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 130, 41, false);
+        let mut phone = Seat::open(core, id, "control");
+        phone.resize(core, 44, 30, false);
+        phone.type_in(core);
+        assert_eq!(published_size(core, probe, 3, project), size(44, 30));
+        assert!(!desktop.owner_event(core));
+
+        let detached = phone.call(core, "terminal.detach", json!({}));
+        assert_eq!(detached["ok"], true, "{detached}");
+        assert_eq!(published_size(core, probe, 4, project), size(130, 41));
+        assert!(desktop.owner_event(core));
+    });
+}
+
+#[test]
+fn native_terminal_size_a_view_never_owns_it() {
+    size_scenario("owner-view", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 130, 41, false);
+        let mut phone = Seat::open(core, id, "control");
+        phone.resize(core, 44, 30, false);
+        phone.type_in(core);
+        // A view attached last is the most recent attachment, yet it cannot
+        // claim the size, and the owner's departure does not pass it on.
+        let mut viewer = Seat::open(core, id, "view");
+        assert!(!viewer.owner);
+        let refused = viewer.call(
+            core,
+            "terminal.resize",
+            json!({"cols": 30, "rows": 10, "claim": true}),
+        );
+        assert_eq!(refused["error"]["code"], "stream_view_only", "{refused}");
+        let detached = phone.call(core, "terminal.detach", json!({}));
+        assert_eq!(detached["ok"], true, "{detached}");
+        assert_eq!(published_size(core, probe, 3, project), size(130, 41));
+        assert!(!desktop.owner_event(core));
+        assert!(desktop.owner_event(core));
+
+        // With only the view left nobody owns the size.
+        let detached = desktop.call(core, "terminal.detach", json!({}));
+        assert_eq!(detached["ok"], true, "{detached}");
+        let again = viewer.call(core, "terminal.resize", json!({"cols": 30, "rows": 10}));
+        assert_eq!(again["error"]["code"], "stream_view_only", "{again}");
+        assert!(
+            !viewer
+                .events
+                .iter()
+                .any(|event| event["name"] == "stream.size_owner")
+        );
+        let mut next = Seat::open(core, id, "control");
+        assert!(next.owner, "a control attachment owns an unowned size");
+        assert_eq!(next.resize(core, 90, 20, false), size(90, 20));
+        assert_eq!(published_size(core, probe, 4, project), size(90, 20));
+    });
+}
+
+#[test]
 fn native_terminal_size_passes_on_when_the_owner_connection_closes() {
-    let Some(fixture) = SocketGit::new() else {
-        return;
-    };
-    let path = fixture.repository("owner-close");
-    let project = fixture.seed_project(&path, "owner-close");
-    let (mut core, _scratch) = fixture.start("/usr/bin/git".into());
-    let mut probe = ready(&core);
-    core.write(&mut *probe, &create(2, &project, json!(["-i"])));
-    let id = success(&core, &mut *probe, 2)["terminal"]["id"].clone();
+    size_scenario("owner-close", |core, probe, project, id| {
+        let mut owner = Seat::open(core, id, "control");
+        owner.resize(core, 120, 40, false);
+        let mut older = Seat::open(core, id, "control");
+        older.resize(core, 70, 20, false);
+        let mut newer = Seat::open(core, id, "control");
+        newer.resize(core, 50, 25, false);
+        assert!(!older.owner && !newer.owner);
+        assert_eq!(published_size(core, probe, 3, project), size(120, 40));
 
-    let mut owner = Seat::open(&core, &id, "control");
-    owner.resize(&core, 120, 40, false);
-    let mut older = Seat::open(&core, &id, "control");
-    older.resize(&core, 70, 20, false);
-    let mut newer = Seat::open(&core, &id, "control");
-    newer.resize(&core, 50, 25, false);
-    assert!(!older.owner && !newer.owner);
-    assert_eq!(
-        published_size(&core, &mut *probe, 3, &project),
-        size(120, 40)
-    );
-
-    // The most recently active remaining attachment takes over.
-    drop(owner);
-    assert!(newer.owner_event(&core));
-    assert_eq!(
-        published_size(&core, &mut *probe, 4, &project),
-        size(50, 25)
-    );
-    // The real PTY has the size too.
-    newer.type_in(&core);
-    drop(newer);
-    assert!(older.owner_event(&core));
-    assert_eq!(
-        published_size(&core, &mut *probe, 5, &project),
-        size(70, 20)
-    );
-    assert_eq!(core.stop(&mut *probe)["code"], "shutting_down");
+        // The most recently active remaining attachment takes over.
+        drop(owner);
+        assert!(newer.owner_event(core));
+        assert_eq!(published_size(core, probe, 4, project), size(50, 25));
+        drop(newer);
+        assert!(older.owner_event(core));
+        assert_eq!(published_size(core, probe, 5, project), size(70, 20));
+    });
 }
 
 fn success_after_list(core: &Core, socket: &mut dyn IpcStream, project: &str) -> Value {
