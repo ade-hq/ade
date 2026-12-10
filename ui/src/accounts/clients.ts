@@ -13,6 +13,27 @@ export const accountClients = [
   "antigravity",
 ] as const satisfies readonly Common_AccountClient[];
 
+/**
+ * Clients whose launch from adehq applies the account (accounts.md 3.2). None
+ * yet: until the core binds an account to a new tab, the screen says a start
+ * picks no account rather than name one.
+ */
+export const accountLaunches: ReadonlySet<Common_AccountClient> = new Set();
+
+/**
+ * Variables that outrank a Claude home's own sign-in; removed for a
+ * subscription account (accounts.md 1.7).
+ */
+const claudeCredentialVariables = [
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_PROFILE",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+] as const;
+
 export interface ClientFacts {
   /** The variable that points the client at another home; none for Antigravity. */
   homeVariable: string | null;
@@ -65,15 +86,27 @@ function quote(word: string): string {
 }
 
 /**
- * A vendor command run against the account's home: with the home variable
- * for a home elsewhere, plain for the client's default home (accounts.md
- * 3.2). `env` keeps it one line in bash, zsh and fish alike.
+ * A vendor command run against the account's home, whatever the owner's
+ * shell exports: the home variable set for a home elsewhere and removed for
+ * the client's default home, as a launch does (accounts.md 3.2), and for a
+ * Claude subscription the variables of 1.7 removed too. `env` keeps it one
+ * line in bash, zsh and fish alike.
  */
 export function inHome(account: Common_Account, command: string): string {
   const variable = clientFacts[account.client].homeVariable;
-  if (!variable || account.home.location === "client_default") return command;
-  const home = account.home.canonical_path ?? account.home.path;
-  return `env ${variable}=${quote(home)} ${command}`;
+  if (!variable) return command;
+  const removed: string[] =
+    account.client === "claude_code" && account.kind === "subscription"
+      ? [...claudeCredentialVariables]
+      : [];
+  const words = ["env"];
+  if (account.home.location === "client_default") removed.unshift(variable);
+  for (const name of removed) words.push("-u", name);
+  if (account.home.location !== "client_default")
+    words.push(
+      `${variable}=${quote(account.home.canonical_path ?? account.home.path)}`,
+    );
+  return `${words.join(" ")} ${command}`;
 }
 
 /** Accounts of one client, the default first, then by name. */

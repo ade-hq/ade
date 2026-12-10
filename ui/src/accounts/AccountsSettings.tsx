@@ -24,6 +24,7 @@ import { strings } from "../strings";
 import {
   AccountForm,
   ClaudeSignInNote,
+  billingText,
   type AccountFormMode,
 } from "./AccountForm";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
@@ -347,13 +348,6 @@ function signInText(account: Common_Account): string {
   return known.length > 0 ? `${state}: ${known.join(", ")}` : state;
 }
 
-function billingText(account: Common_Account): string {
-  const kind = text.kind[account.kind];
-  return account.kind === "subscription"
-    ? `${kind}, ${text.overage[account.overage]}`
-    : kind;
-}
-
 function AccountItem(props: {
   core: CoreActions;
   actions: AccountActions;
@@ -425,7 +419,10 @@ function AccountItem(props: {
           </p>
         )}
       </Show>
-      <AccountSteps account={account()} />
+      <AccountSteps
+        account={account()}
+        remote={props.core.terminalClient()?.welcome.principal.kind !== "owner"}
+      />
       <div class="account-actions">
         <Show when={!account().is_default}>
           <button
@@ -509,7 +506,11 @@ function AccountItem(props: {
  * The vendor's own steps (accounts.md 1.7, 1.8): how to sign in to a
  * subscription in this home, or how to set up a key ADE never holds.
  */
-function AccountSteps(props: { account: Common_Account }) {
+function AccountSteps(props: {
+  account: Common_Account;
+  /** The screen is on a device other than the computer running adehq. */
+  remote: boolean;
+}) {
   const account = () => props.account;
   const facts = () => clientFacts[account().client];
   const subscription = () => account().kind === "subscription";
@@ -535,7 +536,7 @@ function AccountSteps(props: { account: Common_Account }) {
         <Show when={command()}>
           {(line) => (
             <>
-              <p>{text.steps.run}</p>
+              <p>{props.remote ? text.steps.runOnHost : text.steps.run}</p>
               <code class="accounts-command" translate="no">
                 {inHome(account(), line())}
               </code>

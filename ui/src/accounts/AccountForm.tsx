@@ -68,6 +68,14 @@ function Choice<T extends string>(props: {
   );
 }
 
+/** How an account is paid, as the card and the restored notice say it. */
+export function billingText(account: Common_Account): string {
+  const kind = text.kind[account.kind];
+  return account.kind === "subscription"
+    ? `${kind}, ${text.overage[account.overage]}`
+    : kind;
+}
+
 /** The add-account text for Claude Code (accounts.md 1.8). */
 export function ClaudeSignInNote() {
   return (
@@ -131,11 +139,30 @@ export function AccountForm(props: {
     asksProjection && projection() === "ade" && existing?.projection !== "ade";
   const generator = () =>
     mode.kind === "create" ? null : (mode.generator ?? null);
+  // An update sends only what differs: an unchanged `projection: ade` would
+  // ask again, and a request with nothing to change is refused.
+  const changes = (account: Common_Account) => {
+    const name = label().trim();
+    return {
+      ...(name !== account.label ? { label: name } : {}),
+      ...(kind() !== account.kind ? { kind: kind() } : {}),
+      ...(kind() === "subscription" && overage() !== account.overage
+        ? { overage: overage() }
+        : {}),
+      ...(asksProjection && projection() !== account.projection
+        ? {
+            projection: projection(),
+            ...(needsConfirm() ? { confirm_sole_writer: true } : {}),
+          }
+        : {}),
+    };
+  };
   const ready = () =>
     !action.running() &&
     label().trim().length > 0 &&
     (mode.kind !== "register" || path().trim().length > 0) &&
-    (!needsConfirm() || confirmed());
+    (!needsConfirm() || confirmed()) &&
+    (existing === null || Object.keys(changes(existing)).length > 0);
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -160,8 +187,13 @@ export function AccountForm(props: {
           },
           track,
         );
+        // The core keeps the id and history but saves this form's answers.
         if (result.outcome === "restored")
-          notice = form.restored(result.account.label);
+          notice = form.restored(
+            result.account.label,
+            billingText(result.account),
+            text.projection[result.account.projection],
+          );
       } else if (mode.kind === "create") {
         await props.actions.create(
           {
@@ -174,18 +206,9 @@ export function AccountForm(props: {
           track,
         );
       } else {
-        // Only what changed: an unchanged `projection: ade` would ask again.
-        const account = mode.account;
         await props.actions.update({
-          account_id: account.id,
-          ...(name !== account.label ? { label: name } : {}),
-          ...(kind() !== account.kind ? { kind: kind() } : {}),
-          ...(subscription && overage() !== account.overage
-            ? { overage: overage() }
-            : {}),
-          ...(asksProjection && projection() !== account.projection
-            ? { projection: projection(), ...confirm }
-            : {}),
+          account_id: mode.account.id,
+          ...changes(mode.account),
         });
       }
     });
@@ -222,6 +245,8 @@ export function AccountForm(props: {
                 disabled={action.running()}
                 onInput={(event) => {
                   action.clear();
+                  // A confirmation covers the folder it was given for (2.5).
+                  setConfirmed(false);
                   setPath(event.currentTarget.value);
                 }}
               />

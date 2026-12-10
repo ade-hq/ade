@@ -83,6 +83,13 @@ test("lists each client with the folders found and the first Antigravity steps",
   request,
 }, info) => {
   const screen = await openAccounts(page, request);
+  // Review B1: no launch picks an account yet, and the screen says so.
+  await expect(
+    screen.getByText(
+      "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Запуск агента из adehq пока не выбирает аккаунт: клиент работает с папкой, на которую указывает ваше окружение, как в обычном терминале.",
+      { exact: true },
+    ),
+  ).toBeVisible();
   for (const name of ["Claude Code", "Codex", "Qwen Code", "Antigravity"])
     await expect(
       client(screen, name).getByText("Аккаунтов пока нет.", { exact: true }),
@@ -177,6 +184,13 @@ test("creates an account in a folder adehq makes for it", async ({
   const form = codex.locator("form");
   await form.getByLabel("Название", { exact: true }).fill("Codex рабочий");
   await form.getByRole("radio", { name: /^Проверено:/ }).check();
+  // 1.4: what the answer will allow, not a move adehq does today.
+  await expect(
+    form.getByText(
+      "Проверьте это в настройках аккаунта у поставщика. Между аккаунтами adehq сессии пока не переносит. Когда перенос появится, он будет брать только аккаунты с ответом «Проверено», пока у проекта нет лимита расходов.",
+      { exact: true },
+    ),
+  ).toBeVisible();
   await form.getByRole("button", { name: "Создать", exact: true }).click();
 
   const created = account(codex, "Codex рабочий");
@@ -188,7 +202,7 @@ test("creates an account in a folder adehq makes for it", async ({
   await expect(defaultBadge(created)).toBeVisible();
 });
 
-test("moves the default to another account and starts the project on it", async ({
+test("moves the default to another account and says a start picks none yet", async ({
   page,
   request,
 }, info) => {
@@ -221,7 +235,8 @@ test("moves the default to another account and starts the project on it", async 
   await expect(defaultBadge(personal)).toHaveCount(0);
   await shots(page, screen, info, "accounts-default");
 
-  // accounts.md 3.1: the project page shows the account a start would use.
+  // Review B1: until the core applies an account to a launch, the project
+  // page names none beside the start buttons.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page
@@ -231,8 +246,8 @@ test("moves the default to another account and starts the project on it", async 
   await page.getByRole("tab", { name: "Worktree" }).click();
   const starts = page.getByRole("list", { name: "Аккаунты для запуска" });
   await expect(starts.getByRole("listitem")).toHaveText([
-    "Claude Code: аккаунт не выбран",
-    "Codex: «Codex рабочий», по умолчанию",
+    "Claude Code: запуск пока не выбирает аккаунт",
+    "Codex: запуск пока не выбирает аккаунт",
   ]);
   await starts.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("project-start-390.png") });
@@ -269,10 +284,148 @@ test("removes an account from the list and keeps its folder", async ({
   await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
   await form.getByLabel("Название", { exact: true }).fill("Codex временный");
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  // Review B4: the core saves this form's answers, and the notice says which.
   await expect(
-    codex.getByRole("status").filter({ hasText: "вернулся в список" }),
+    codex.getByRole("status").filter({
+      hasText:
+        "Аккаунт «Codex временный» снова в списке. Оплата: Подписка, траты сверх плана не проверены. Навыки и правила: ведёте вы сами, adehq туда не пишет.",
+    }),
   ).toBeVisible();
-  await expect(account(codex, "Codex временный").locator(".path")).toHaveText(
-    home,
+  const back = account(codex, "Codex временный");
+  await expect(back.locator(".path")).toHaveText(home);
+  await expect(
+    back.getByText("ведёте вы сами, adehq туда не пишет", { exact: true }),
+  ).toBeVisible();
+});
+
+test("asks for the other-writer confirmation again when the folder changes", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  const claude = client(screen, "Claude Code");
+  await claude
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  const form = claude.locator("form");
+  const path = form.getByLabel("Абсолютный путь к папке клиента");
+  await path.fill(claudeHome);
+  await form.getByRole("radio", { name: "adehq", exact: true }).check();
+  await expect(
+    form.getByText("Эту папку adehq не проверял на следы других программ.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const confirm = form.getByRole("checkbox", {
+    name: "Ни Rulesync, ни другие программы больше не пишут в эту папку",
+  });
+  const add = form.getByRole("button", { name: "Добавить", exact: true });
+  await confirm.check();
+  await expect(add).toBeEnabled();
+
+  // Review B2: the confirmation was for the previous folder.
+  await path.fill(`${fixture.home}/.claude-work`);
+  await expect(confirm).not.toBeChecked();
+  await expect(add).toBeDisabled();
+});
+
+test("shows sign-in commands for the account's own folder on the computer running adehq", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const claude = client(screen, "Claude Code");
+  await claude
+    .getByRole("button", { name: `Добавить папку ${claudeHome}`, exact: true })
+    .click({ timeout: 30_000 });
+  await claude
+    .locator("form")
+    .getByRole("button", { name: "Добавить", exact: true })
+    .click();
+  const plain = account(claude, "Claude Code");
+  await plain.getByText("Как войти", { exact: true }).click();
+  // Review B3: the default home with its variable removed (3.2), and for a
+  // subscription the variables that outrank its sign-in (1.7).
+  await expect(plain.locator(".accounts-command")).toHaveText(
+    "env -u CLAUDE_CONFIG_DIR -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_PROFILE -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY claude auth login",
   );
+  // This browser is a paired phone: the command belongs to the computer.
+  await expect(
+    plain.getByText(
+      "Выполните в терминале на компьютере, где работает adehq:",
+      {
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
+
+  const codex = client(screen, "Codex");
+  await codex
+    .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
+    .click();
+  await codex
+    .locator("form")
+    .getByRole("button", { name: "Добавить", exact: true })
+    .click();
+  const personal = account(codex, "Codex");
+  await personal.getByText("Как войти", { exact: true }).click();
+  await expect(personal.locator(".accounts-command")).toHaveText(
+    "env -u CODEX_HOME codex login",
+  );
+  const work = await create(codex, "Codex рабочий");
+  const home = (await work.locator(".path").textContent())?.trim() ?? "";
+  await work.getByText("Как войти", { exact: true }).click();
+  await expect(work.locator(".accounts-command")).toHaveText(
+    `env CODEX_HOME=${home} codex login`,
+  );
+  await shots(page, screen, info, "accounts-commands");
+});
+
+test("keeps «Сохранить» off until the edit differs from the saved account", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  const work = await create(codex, "Codex рабочий");
+  await work.getByRole("button", { name: "Изменить: Codex рабочий" }).click();
+  const form = work.locator("form");
+  const save = form.getByRole("button", { name: "Сохранить", exact: true });
+  const name = form.getByLabel("Название", { exact: true });
+  // Review B5: an update with nothing to change is refused by the core.
+  await expect(save).toBeDisabled();
+  await name.fill("Codex рабочий 2");
+  await expect(save).toBeEnabled();
+  await name.fill("Codex рабочий");
+  await expect(save).toBeDisabled();
+  await form.getByRole("radio", { name: /^Проверено:/ }).check();
+  await expect(save).toBeEnabled();
+  await form.getByRole("radio", { name: "Не проверено", exact: true }).check();
+  await expect(save).toBeDisabled();
+});
+
+test("wraps a long unbroken account name at phone width", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  const long = `Codex-${"рабочий".repeat(10)}`;
+  const item = await create(codex, long);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await item.getByRole("button", { name: `Изменить: ${long}` }).click();
+  const heading = item.locator("form h5");
+  await expect(heading).toHaveText(`Изменить «${long}»`);
+  // Review: the heading breaks the name instead of running past the form.
+  expect(
+    await heading.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBe(0);
+  expect(
+    await item.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBe(0);
+  await item.screenshot({
+    path: info.outputPath("accounts-long-name-390.png"),
+  });
 });

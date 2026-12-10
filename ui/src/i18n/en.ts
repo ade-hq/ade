@@ -1532,7 +1532,7 @@ export const en = {
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
     title: "Agent accounts",
-    lead: "Each account has its own client folder with its settings, history and sign-in. When no account is chosen for a start, the agent runs on the default account.",
+    lead: "Each account has its own client folder with its settings, history and sign-in. Starting an agent from adehq does not pick an account yet: the client uses the folder your environment points it to, as in a plain terminal.",
     detect: "Look again",
     detecting: "Looking for clients and their folders…",
     detectFailed: "Could not check the clients and their folders.",
@@ -1548,7 +1548,7 @@ export const en = {
     install: "How to install",
     none: "No accounts yet.",
     noDefault:
-      "There is no default account: an agent without a chosen account will not start. Make one of the accounts the default.",
+      "There is no default account. Make one of the accounts the default.",
     isDefault: "Default",
     facts: {
       home: "Folder",
@@ -1563,9 +1563,9 @@ export const en = {
     },
     homeState: {
       missing:
-        "The folder is not on disk. An agent on this account will not start.",
+        "The folder is not on disk. Put it back or remove the account from adehq.",
       not_a_directory:
-        "This path is now a file, not a folder. An agent on this account will not start.",
+        "This path is now a file, not a folder. Put the folder back or remove the account from adehq.",
     },
     signIn: {
       signed_in: "Signed in",
@@ -1628,7 +1628,7 @@ export const en = {
         possible: "May spend past the plan",
       },
       overageNote:
-        "Check this in the account's settings with the vendor. adehq moves sessions only onto accounts answered “Checked”. Until adehq can cap a project's spending, no session moves onto any other account.",
+        "Check this in the account's settings with the vendor. adehq does not move sessions between accounts yet. When it does, it will take only accounts answered “Checked”, as long as the project has no spending cap.",
       keyNote:
         "adehq keeps no keys. After adding, set the key up in the account's folder with the vendor's steps, shown on the account's card.",
       createNote:
@@ -1657,8 +1657,8 @@ export const en = {
       registering: "Adding the account",
       creating: "Creating the account",
       saving: "Saving the account",
-      restored: (label: string) =>
-        `The account “${label}” is back in the list with its earlier settings.`,
+      restored: (label: string, billing: string, projection: string) =>
+        `The account “${label}” is back in the list. Billing: ${billing}. Skills and rules: ${projection}.`,
     },
     claude: {
       subscription:
@@ -1672,6 +1672,7 @@ export const en = {
       signIn: "How to sign in",
       key: "How to set up the key",
       run: "Run in a terminal:",
+      runOnHost: "Run in a terminal on the computer where adehq runs:",
       qwenAuth: "In Qwen Code, run /auth and choose how to sign in.",
       qwenKey: "In Qwen Code, run /auth and choose an API key.",
       claudeKey:
@@ -1707,6 +1708,8 @@ export const en = {
       account: (client: string, label: string, by: string) =>
         `${client}: “${label}”, ${by}`,
       none: (client: string) => `${client}: no account chosen`,
+      notYet: (client: string) =>
+        `${client}: a start does not pick an account yet`,
       unusable: (client: string, label: string, reason: string) =>
         `${client}: “${label}” will not start, ${reason}`,
       resolvedBy: {
