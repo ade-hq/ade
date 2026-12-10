@@ -57,7 +57,7 @@ export function ProjectPage(props: {
   const tabs = createProjectTabs(
     () => props.navigation.tab(projectId),
     (tab) => props.navigation.selectTab(projectId, tab),
-    () => [],
+    () => (single() ? ["tasks", "agents"] : []),
   );
   // The team panels hand over how to open a task or an agent in them.
   let openTeam: ((target: TeamTarget) => void) | undefined;

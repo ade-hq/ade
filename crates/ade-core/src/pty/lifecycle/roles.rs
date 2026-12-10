@@ -903,7 +903,7 @@ fn check_lease(
     {
         return Ok(());
     }
-    Ok(())
+    Err(not_resumable("lease_held"))
 }
 
 fn not_resumable(reason: &str) -> Failure {
