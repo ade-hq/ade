@@ -129,6 +129,30 @@
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": { "result": { "$ref": "#/$defs/status_result" } }
     },
+    "set_projects_root_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "core.set_projects_root" },
+        "args": {
+          "type": "object",
+          "required": ["path"],
+          "properties": { "path": { "$ref": "common.schema.json#/$defs/PathArg" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "set_projects_root_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["projects_root"],
+          "properties": { "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" } }
+        }
+      }
+    },
     "reload_env_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": { "op": { "const": "core.reload_environment" }, "args": { "$ref": "#/$defs/Empty" }, "op_id": false },

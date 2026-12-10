@@ -109,12 +109,14 @@ cleanup() {
 trap cleanup EXIT
 
 # Two repositories the first-run hint lists, and a plain folder it must not.
-mkdir -p "$projects/notes" "$home/.config"
+# The second projects folder is the one selected in Settings during the window runs.
+mkdir -p "$projects/notes" "${projects}-second/gamma" "$home/.config"
 for name in alpha beta; do
   git init -q -b main "$projects/$name"
   git -C "$projects/$name" -c user.name='ADE e2e' -c user.email=e2e@example.invalid \
     commit -q --allow-empty -m "Start $name"
 done
+git init -q -b main "${projects}-second/gamma"
 # Both the ADE-created and external worktrees share this repository-local ignore rule.
 printf '.env\n' >"$projects/alpha/.git/info/exclude"
 # Replay GitHub responses at the CLI boundary. Alpha checks out main and has a

@@ -54,6 +54,8 @@ wire_enum!(ErrorCode {
     Internal,
     CursorExpired,
     PathNotFound,
+    ProjectsRootNotWritable,
+    ProjectsRootInsideProject,
     PathOutsideRoot,
     PathUnsupported,
     PathTooLong,

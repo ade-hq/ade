@@ -56,7 +56,7 @@
     "OpName": {
       "description": "Operations of protocol 1 without optional features (section 4.1).",
       "enum": [
-        "core.status", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
+        "core.status", "core.set_projects_root", "core.reload_environment", "events.subscribe", "events.unsubscribe", "operation.get", "project.list",
         "project.ci", "project.register", "project.remove", "worktree.list", "worktree.create", "worktree.remove", "terminal.list", "terminal.create",
         "terminal.attach", "terminal.detach", "terminal.input", "terminal.resize", "terminal.signal", "terminal.rename", "terminal.close",
         "terminal.respawn", "stream.ack", "lan.status", "lan.configure", "lan.pairing_code", "device.list", "device.revoke",
@@ -72,7 +72,8 @@
         "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
         "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
         "op_id_expired", "interrupted", "not_found", "already_exists", "conflict", "timeout", "unavailable", "unsupported", "os_error",
-        "internal", "cursor_expired", "path_not_found", "path_outside_root", "path_unsupported", "path_too_long", "not_a_repository",
+        "internal", "cursor_expired", "path_not_found", "projects_root_not_writable", "projects_root_inside_project",
+        "path_outside_root", "path_unsupported", "path_too_long", "not_a_repository",
         "not_main_worktree", "project_key_taken", "project_has_live_terminals", "repository_identity_mismatch",
         "worktree_identity_mismatch", "base_not_found", "base_moved", "branch_exists", "branch_not_found", "branch_checked_out",
         "invalid_branch_name", "worktree_path_taken", "worktree_is_main", "worktree_locked", "worktree_dirty", "worktree_has_ignored",
@@ -298,8 +299,12 @@
         },
         { "if": { "properties": { "code": { "const": "cursor_expired" } } }, "then": { "properties": { "details": { "properties": {} } } } },
         {
-          "if": { "properties": { "code": { "const": "path_not_found" } } },
+          "if": { "properties": { "code": { "enum": ["path_not_found", "projects_root_not_writable"] } } },
           "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
+        },
+        {
+          "if": { "properties": { "code": { "const": "projects_root_inside_project" } } },
+          "then": { "properties": { "details": { "required": ["project_path"], "properties": { "project_path": { "$ref": "#/$defs/AbsPath" } } } } }
         },
         {
           "if": { "properties": { "code": { "const": "path_outside_root" } } },

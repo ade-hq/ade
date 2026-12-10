@@ -158,6 +158,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     state: "connecting",
   });
   const [root, setRoot] = createSignal<string | null>(null);
+  const projectsRoot = () => store.core()?.projects_root ?? root();
   const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
   const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
@@ -267,7 +268,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     retry() {
       wake.resolve();
     },
-    projectsRoot: root,
+    projectsRoot,
+    async setProjectsRoot(path) {
+      const { projects_root } = await live().request("core.set_projects_root", {
+        path,
+      });
+      setRoot(projects_root);
+    },
     buildCheck() {
       const build = desktop();
       if (build === null || connection().state !== "live") return null;
@@ -344,7 +351,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       wake.resolve();
     },
     async listRepositories() {
-      const folder = root();
+      const folder = projectsRoot();
       if (!folder)
         throw new Error("The core has not named the projects folder");
       return options.listRepositories(folder);

@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import { FirstRun } from "../core/FirstRun";
 import { NewProjectButton } from "../core/NewProject";
+import { useCore } from "../core/parts";
 import { linkedWorktreeCount, type Project } from "../data/projects-source";
 import { initial } from "../format";
 import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
@@ -135,16 +136,33 @@ function ProjectItem(props: {
   href: string;
   onOpen: (projectId: string) => void;
 }) {
+  const core = useCore();
   const nameId = createUniqueId();
   const detailsId = createUniqueId();
+  const rootLabelId = createUniqueId();
+  const outsideRoot = () => {
+    const root = core?.projectsRoot();
+    const path = props.project.canonical_path;
+    if (!root || !path) return false;
+    // A Windows canonical path starts with a drive. On Unix a backslash can
+    // be part of a filename, so only normalize separators on Windows.
+    const normalize = (value: string) =>
+      root.startsWith("/") ? value : value.replaceAll("\\", "/");
+    const prefix = normalize(root).replace(/\/+$/, "");
+    const canonical = normalize(path);
+    return canonical !== prefix && !canonical.startsWith(`${prefix}/`);
+  };
   return (
     <a
       class="project-item"
       href={props.href}
       data-project-id={props.project.id}
+      data-outside-root={outsideRoot() ? "" : undefined}
       aria-current={props.selected ? "page" : undefined}
       aria-labelledby={nameId}
-      aria-describedby={detailsId}
+      aria-describedby={
+        outsideRoot() ? `${detailsId} ${rootLabelId}` : detailsId
+      }
       title={cardText.tooltip(props.project.name, props.project.path)}
       onClick={(event) => {
         if (!opensInPlace(event)) return;
@@ -159,6 +177,11 @@ function ProjectItem(props: {
         </span>
         <MiddlePath path={props.project.path} />
         <ProjectCounts project={props.project} id={detailsId} />
+        <Show when={outsideRoot()}>
+          <span id={rootLabelId} class="project-item-root-label">
+            {text.outsideRoot}
+          </span>
+        </Show>
       </span>
       <span
         class="project-dot"

@@ -136,8 +136,18 @@ pub struct Limits {
 pub struct StatusResult {
     #[serde(flatten)]
     pub state: CoreData,
-    pub projects_root: String,
     pub limits: Limits,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetProjectsRootArgs {
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SetProjectsRootResult {
+    pub projects_root: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

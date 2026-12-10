@@ -49,6 +49,7 @@ requests! {
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
     RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
+    CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
     CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";
     EventsSubscribe(Call<session::SubscribeArgs>) => "events.subscribe", "session", "subscribe_request";
     EventsUnsubscribe(Call<session::UnsubscribeArgs>) => "events.unsubscribe", "session", "unsubscribe_request";

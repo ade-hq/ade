@@ -7,6 +7,15 @@ export type Wire = {
       result: Session_status_result;
       idempotent: false;
     };
+    "core.set_projects_root": {
+      args: {
+        path: Common_PathArg;
+      };
+      result: {
+        projects_root: Common_AbsPath;
+      };
+      idempotent: false;
+    };
     "core.reload_environment": {
       args: Session_Empty;
       result: {
@@ -369,6 +378,10 @@ export type Session_status_result = {
   limits: Session_Limits;
 };
 
+export type Common_PathArg = string;
+
+export type Common_AbsPath = string;
+
 export type Common_EnvInfo = {
   source: "login_shell" | "user_profile_block" | "inherited";
   warning: string | null;
@@ -455,8 +468,6 @@ export type Projects_ci_run = {
   started_at: string;
   duration_seconds: number | null;
 };
-
-export type Common_AbsPath = string;
 
 export type Common_Project = {
   id: Common_Uuid7;
@@ -833,6 +844,8 @@ export type Common_ErrorCode =
   | "internal"
   | "cursor_expired"
   | "path_not_found"
+  | "projects_root_not_writable"
+  | "projects_root_inside_project"
   | "path_outside_root"
   | "path_unsupported"
   | "path_too_long"
@@ -959,6 +972,7 @@ export type Events_core_data = {
   store: Common_StoreInfo;
   git: Common_GitInfo;
   environment: Common_EnvInfo;
+  projects_root?: Common_AbsPath;
 };
 
 export type Events_machine_load =
@@ -990,8 +1004,6 @@ export type Common_ProjectOrigin =
     };
 
 export type Common_AdapterAgentMode = "single" | "team";
-
-export type Common_PathArg = string;
 
 export type Common_CommitId = string;
 
@@ -1188,6 +1200,7 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -1553,6 +1566,7 @@ export type Events_terminal_load = {
 
 export type Common_OpName =
   | "core.status"
+  | "core.set_projects_root"
   | "core.reload_environment"
   | "events.subscribe"
   | "events.unsubscribe"

@@ -445,6 +445,7 @@ Columns: Class is `read` (changes nothing), `write` (changes stored state), `inp
 | Operation | Family | Class | Target | Idempotency | Request / response `$defs` |
 | --- | --- | --- | --- | --- | --- |
 | `core.status` | session | read | none | none needed | `status_request` / `status_response` |
+| `core.set_projects_root` | session | write | none (owner only) | by value | `set_projects_root_request` / `set_projects_root_response` |
 | `core.reload_environment` | session | control | none | by value | `reload_env_request` / `reload_env_response` |
 | `events.subscribe` | session | read | topics, project | connection | `subscribe_request` / `subscribe_response` |
 | `events.unsubscribe` | session | read | subscription | connection | `unsubscribe_request` / `unsubscribe_response` |
@@ -482,6 +483,8 @@ Each operation below lists its arguments, its result, its errors beyond those an
 
 **`core.reload_environment`** `{}` returns `{environment}`. Calls `Shells::base_environment(true)` and resolves `git` again with `Shells::resolve_program`. On Linux and macOS new terminals and Git commands use the result, which the platform caches until the next reload; on Windows the platform builds a fresh user profile block for every call anyway (platform.md 5.3). Running terminals keep what they started with. Errors: `timeout` (`what: "environment"`). Events: `core.updated`.
 
+**`core.set_projects_root`** `{path}` takes an absolute path to an existing directory and returns `{projects_root}` with its canonical path. It saves the new root in `config.toml` and applies it immediately. Registration and worktree creation use the root they read at the start of the operation. Existing projects and their checkouts stay in place. Errors: `path_not_found` (`path`, including a non-directory), `projects_root_not_writable` (`path`, when the core cannot read or write the directory), `projects_root_inside_project` (`project_path`, when the directory is itself a project checkout or lies inside one), the path errors in 4.1, and `os_error` if the core cannot save the configuration. A change publishes `core.updated`. The `core` snapshot and `core.updated` data include `projects_root` on cores that support this operation.
+
 **`events.subscribe`** `{topics, project_id?, cursor?, snapshot?}` returns `{sub, cursor, snapshot?}`. `topics` is a non-empty subset of `core`, `projects`, `worktrees`, `terminals`, `operations`, `machine`; `project_id` filters `worktrees` and `terminals`; `cursor` (`{epoch, ev}`) and `snapshot` exclude each other. For a request with `cursor`, `result.cursor` equals the request's `cursor` and names where the replay starts. Section 7 gives the ordering and limits. Errors: `cursor_expired`, `not_found` (project), `response_too_large`.
 
 **`events.unsubscribe`** `{sub}` returns `{sub}`. Errors: `not_found`.
@@ -490,7 +493,7 @@ Each operation below lists its arguments, its result, its errors beyond those an
 
 ### 4.3 Projects family (`projects.schema.json`)
 
-The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows), read from `config.toml` at start, when the core also records its canonical path. It cannot be changed through the protocol in S1 (open choice O5). Every project is a Git main worktree inside the root, at any depth, but not inside `<root>/.worktrees`.
+The projects root is one directory, by default `Paths::projects_root_default()` (`~/project`; `%USERPROFILE%\project` on Windows). The core reads `config.toml` at startup and takes runtime changes through `core.set_projects_root`. Newly registered projects must be Git main worktrees inside the root, at any depth, outside `<root>/.worktrees`. Registered projects elsewhere stay usable and the UI marks them as outside the current projects folder.
 
 `Project`: `id`, `key`, `name`, `path` (display), `canonical_path`, `common_dir` (canonical), `default_branch`, `state` (`ok`, `missing`, `not_a_repository`, `identity_changed`), `origin`, `summary` (`worktrees: {total, sibling, external, missing, possible_survivors}`, `terminals: {running}`), `added_at`. `key` is the portable folder key used in worktree paths `<root>/.worktrees/<key>/<task>`. The display `name` defaults to the directory's own name for a new project.
 
@@ -937,7 +940,7 @@ The core takes its directories from `Paths::dirs()` (platform.md 4.2 places each
 
 | Role | S1 contents |
 | --- | --- |
-| config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`, `relay_url`, `app_url` (4.8). Read at start. |
+| config | `config.toml`: `projects_root`, `ring_bytes`, `snapshot_lines`, `stop_grace_ms`, `relay_url`, `app_url` (4.8). Read at start. `core.set_projects_root` updates `projects_root`. |
 | state | `ade.sqlite3` with its `-wal` and `-shm`; `backups/`. |
 | logs | The core's log, with no argument values, environment values or terminal data (2.4). |
 | data | the platform's `empty/` from `Paths::empty_dir()` (4.4.3); nothing else in S1 (S6 puts speech models here). |
@@ -1266,7 +1269,6 @@ Each S1 requirement this contract covers is stated in the section that implement
 | O2 | Persist terminal output (last screen or scrollback) across a core restart. | Off in S1, since output can hold secrets. Later as an opt-in bounded history in the state directory, per terminal. |
 | O3 | Lingering, so agents keep running after logout. | ADE does not enable it. The UI says that logout stops terminals unless an administrator has turned lingering on (platform.md 3.3). The owner decides whether ADE offers it. |
 | O4 | Registering a repository outside the projects root. | Refused in S1 (`path_outside_root`), keeping one projects folder (`docs/product.md`); S5's "existing code" path can move or clone it in. |
-| O5 | Changing the projects root at runtime. | Config file only, read at start; an operation later if the owner wants it in settings. |
 | O6 | "Pushed" judged from remote-tracking refs as last fetched (4.4.5). | S1 stays offline and names the ref and commit in the evidence. Removing a worktree on cached evidence keeps its branch, so no commit becomes unreachable; deleting the branch needs `merged` into the local default branch (4.4.5 step 8). A later card adds a fetch with the owner's Git credentials before removal; with it, "pushed" can be verified against the remote and could also allow branch deletion. |
 | O8 | Who may resize a PTY two views share. | `control` attachments only, last writer wins; phone attachments are `view` by default. |
 | O9 | Raw bytes across the Tauri bridge (2.2). | Raw request bodies into the bridge; raw channel messages out if the bridge card qualifies them in every webview engine, else base64 text inside the bridge only. The protocol does not change. |

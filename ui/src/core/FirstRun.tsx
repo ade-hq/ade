@@ -62,7 +62,7 @@ function Candidates(props: {
   root: string;
   projects: readonly Project[];
   /** Every repository found is in the list now: the hint has done its job. */
-  onDone: () => void;
+  onDone?: () => void;
 }) {
   const found = createMemo(() => props.core.listRepositories());
   const left = createMemo(() =>
@@ -71,13 +71,17 @@ function Candidates(props: {
   createEffect(
     () => found().length > 0 && left().length === 0,
     (done) => {
-      if (done) props.onDone();
+      if (done) props.onDone?.();
     },
   );
   return (
     <Show
-      when={found().length > 0}
-      fallback={<p class="muted">{text.none(props.root)}</p>}
+      when={left().length > 0}
+      fallback={
+        <p class="muted">
+          {found().length > 0 ? text.allAdded : text.none(props.root)}
+        </p>
+      }
     >
       <ul class="candidates">
         <For each={left()}>
@@ -88,6 +92,49 @@ function Candidates(props: {
       </ul>
     </Show>
   );
+}
+
+export function RepositoryDiscovery(props: {
+  core: CoreActions;
+  root: string;
+  projects: readonly Project[];
+  onDone?: () => void;
+}) {
+  return (
+    <Errored
+      fallback={(error) => (
+        <>
+          <p class="muted">{text.readFailed}</p>
+          <ErrorMessage error={error()} />
+        </>
+      )}
+    >
+      <Loading
+        fallback={
+          <p class="muted" role="status">
+            {text.loading}
+          </p>
+        }
+      >
+        <Candidates {...props} />
+      </Loading>
+    </Errored>
+  );
+}
+
+const rootHintKey = "ade.ui.projects-root-hint.v1";
+let rootHintShown = false;
+
+function showRootHint(): boolean {
+  if (rootHintShown) return false;
+  rootHintShown = true;
+  try {
+    if (localStorage.getItem(rootHintKey)) return false;
+    localStorage.setItem(rootHintKey, "true");
+  } catch {
+    // Keep the one-time hint for this window when storage is unavailable.
+  }
+  return true;
 }
 
 function CoreFirstRun(props: {
@@ -104,46 +151,37 @@ function CoreFirstRun(props: {
   return (
     <Show when={startedEmpty() && !hidden()}>
       <Show when={props.core.projectsRoot()}>
-        {(root) => (
-          <section class="first-run" aria-labelledby={titleId}>
-            <div class="first-run-heading">
-              <h3 id={titleId}>{text.title}</h3>
-              <Show when={props.projects.length > 0}>
-                <button
-                  type="button"
-                  class="quiet"
-                  onClick={() => setHidden(true)}
-                >
-                  {text.hide}
-                </button>
+        {(root) => {
+          const explainRoot = showRootHint();
+          return (
+            <section class="first-run" aria-labelledby={titleId}>
+              <div class="first-run-heading">
+                <h3 id={titleId}>{text.title}</h3>
+                <Show when={props.projects.length > 0}>
+                  <button
+                    type="button"
+                    class="quiet"
+                    onClick={() => setHidden(true)}
+                  >
+                    {text.hide}
+                  </button>
+                </Show>
+              </div>
+              <p class="muted">{text.text(root())}</p>
+              <Show when={explainRoot}>
+                <p class="muted" data-projects-root-hint="">
+                  {text.settings}
+                </p>
               </Show>
-            </div>
-            <p class="muted">{text.text(root())}</p>
-            <Errored
-              fallback={(error) => (
-                <>
-                  <p class="muted">{text.readFailed}</p>
-                  <ErrorMessage error={error()} />
-                </>
-              )}
-            >
-              <Loading
-                fallback={
-                  <p class="muted" role="status">
-                    {text.loading}
-                  </p>
-                }
-              >
-                <Candidates
-                  core={props.core}
-                  root={root()}
-                  projects={props.projects}
-                  onDone={() => setHidden(true)}
-                />
-              </Loading>
-            </Errored>
-          </section>
-        )}
+              <RepositoryDiscovery
+                core={props.core}
+                root={root()}
+                projects={props.projects}
+                onDone={() => setHidden(true)}
+              />
+            </section>
+          );
+        }}
       </Show>
     </Show>
   );

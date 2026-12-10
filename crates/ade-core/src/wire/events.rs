@@ -1,3 +1,4 @@
+use ade_platform::CanonicalPath;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -16,6 +17,8 @@ pub struct CoreData {
     pub store: StoreInfo,
     pub git: GitInfo,
     pub environment: EnvInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<CanonicalPath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

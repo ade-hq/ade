@@ -139,6 +139,7 @@ export interface CoreActions {
   retry(): void;
   /** The projects folder the core reads, once connected. */
   projectsRoot(): string | null;
+  setProjectsRoot(path: string): Promise<void>;
   /**
    * ADE-10r: the live core is from another build than this window, and what
    * the window can do about it; null when they match or the window has no

@@ -1,6 +1,7 @@
 // App settings and empty states for the other rail pages.
 import { For, Show } from "solid-js";
 import { NotificationSettings } from "../core/NotificationSettings";
+import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
 import { LanSettings } from "../lan/LanSettings";
 import { language, languages, setLanguage, strings } from "../strings";
 import { screenReaderMode, setScreenReaderMode } from "../terminal/preferences";
@@ -23,6 +24,7 @@ export function SectionPage(props: { entry: RailEntry }) {
           </p>
         }
       >
+        <ProjectsRootSettings />
         <div class="language-setting">
           <label>
             <span>{text.language.label}</span>

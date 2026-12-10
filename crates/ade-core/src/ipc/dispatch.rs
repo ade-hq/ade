@@ -55,6 +55,7 @@ impl Call {
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
+                | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
@@ -276,178 +277,179 @@ impl Service {
             return Err(Fault::CapabilityRevoked.into_error());
         }
 
-        let result =
-            match request {
-                Request::CoreStatus(_) => object(StatusResult {
-                    state,
-                    projects_root: self.projects_root.as_path().to_string_lossy().into_owned(),
-                    limits: self.limits.clone(),
-                }),
-                Request::CoreReloadEnvironment(_) => {
-                    let environment = self.reload_environment(true).map_err(|cause| match cause {
+        let result = match request {
+            Request::CoreStatus(_) => object(StatusResult {
+                state,
+                limits: self.limits.clone(),
+            }),
+            Request::CoreSetProjectsRoot(call) => object(self.set_projects_root(&call.args.path)?),
+            Request::CoreReloadEnvironment(_) => {
+                let environment = self.reload_environment(true).map_err(|cause| match cause {
                     ade_platform::PlatformError::Timeout { after, .. } => error(
-                        ErrorCode::Timeout, "Environment reload timed out", true,
+                        ErrorCode::Timeout,
+                        "Environment reload timed out",
+                        true,
                         json!({"what": "environment", "after_ms": after.as_millis() as u64}),
                     ),
                     error_from_platform => error(
-                        ErrorCode::OsError, "The platform could not reload the environment", false,
+                        ErrorCode::OsError,
+                        "The platform could not reload the environment",
+                        false,
                         json!({"platform_code": error_from_platform.code(), "op": op}),
                     ),
                 })?;
-                    object(ReloadEnvironmentResult { environment })
-                }
-                Request::EventsSubscribe(call) => {
-                    let slot = self.store.read().expect("store slot poisoned");
-                    let store = slot
-                        .as_ref()
-                        .map(|store| store.lock().expect("store poisoned"));
-                    if let (Some(store), Some(project)) =
-                        (store.as_ref(), call.args.project_id.as_deref())
-                        && !store
-                            .project(project)
-                            .map_err(|_| internal())?
-                            .is_some_and(|row| row.removed_at.is_none())
-                    {
-                        return Err(not_found("project", project));
-                    }
-                    let mut snapshot = if call.args.snapshot == Some(true) {
-                        Some(snapshot(self, &call.args, store.as_deref()).map_err(|_| internal())?)
-                    } else {
-                        None
-                    };
-                    // Hold the same lock through the snapshot cut and publishing live samples.
-                    let machine = call
-                        .args
-                        .topics
-                        .contains(&Topic::Machine)
-                        .then(|| self.machine_load.lock().expect("machine load poisoned"));
-                    if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
-                        snapshot.machine_load = Some((**machine).clone());
-                    }
-                    self.subscribe_at_core_cut(connection, id, &call.args, |state| {
-                        if let Some(snapshot) = &mut snapshot
-                            && call.args.topics.contains(&Topic::Core)
-                        {
-                            snapshot.core = Some(state.clone());
-                        }
-                        snapshot
-                    })
-                    .map_err(Fault::into_error)?;
-                    return Ok(Execution::Replied);
-                }
-                Request::EventsUnsubscribe(call) => {
-                    let sub = call.args.sub;
-                    if !self.hub.unsubscribe(connection, sub) {
-                        return Err(not_found("subscription", sub));
-                    }
-                    object(UnsubscribeResult { sub })
-                }
-                Request::ProjectCi(call) => {
-                    let store = self.store_handle().ok_or_else(internal)?;
-                    let project_id = &call.args.project_id;
-                    let project = store
-                        .lock()
-                        .expect("store poisoned")
-                        .project(project_id)
+                object(ReloadEnvironmentResult { environment })
+            }
+            Request::EventsSubscribe(call) => {
+                let slot = self.store.read().expect("store slot poisoned");
+                let store = slot
+                    .as_ref()
+                    .map(|store| store.lock().expect("store poisoned"));
+                if let (Some(store), Some(project)) =
+                    (store.as_ref(), call.args.project_id.as_deref())
+                    && !store
+                        .project(project)
                         .map_err(|_| internal())?
-                        .filter(|row| row.removed_at.is_none())
-                        .ok_or_else(|| not_found("project", project_id))?;
-                    object(self.ci.read(&project.id, || {
-                        self.with_git_context(&store, |context| {
-                            crate::ci::read(&self.platform, context, &project)
-                        })
-                    }))
+                        .is_some_and(|row| row.removed_at.is_none())
+                {
+                    return Err(not_found("project", project));
                 }
-                Request::OperationGet(call) => {
-                    let op_id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;
-                    let slot = self.store.read().expect("store slot poisoned");
-                    let store = slot
-                        .as_ref()
-                        .ok_or_else(internal)?
-                        .lock()
-                        .expect("store poisoned");
-                    object(OperationGetResult {
-                        operation: receipts::get(&*store, op_id)?,
+                let mut snapshot = if call.args.snapshot == Some(true) {
+                    Some(snapshot(self, &call.args, store.as_deref()).map_err(|_| internal())?)
+                } else {
+                    None
+                };
+                // Hold the same lock through the snapshot cut and publishing live samples.
+                let machine = call
+                    .args
+                    .topics
+                    .contains(&Topic::Machine)
+                    .then(|| self.machine_load.lock().expect("machine load poisoned"));
+                if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
+                    snapshot.machine_load = Some((**machine).clone());
+                }
+                self.subscribe_at_core_cut(connection, id, &call.args, |state| {
+                    if let Some(snapshot) = &mut snapshot
+                        && call.args.topics.contains(&Topic::Core)
+                    {
+                        snapshot.core = Some(state.clone());
+                    }
+                    snapshot
+                })
+                .map_err(Fault::into_error)?;
+                return Ok(Execution::Replied);
+            }
+            Request::EventsUnsubscribe(call) => {
+                let sub = call.args.sub;
+                if !self.hub.unsubscribe(connection, sub) {
+                    return Err(not_found("subscription", sub));
+                }
+                object(UnsubscribeResult { sub })
+            }
+            Request::ProjectCi(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let project_id = &call.args.project_id;
+                let project = store
+                    .lock()
+                    .expect("store poisoned")
+                    .project(project_id)
+                    .map_err(|_| internal())?
+                    .filter(|row| row.removed_at.is_none())
+                    .ok_or_else(|| not_found("project", project_id))?;
+                object(self.ci.read(&project.id, || {
+                    self.with_git_context(&store, |context| {
+                        crate::ci::read(&self.platform, context, &project)
                     })
-                }
-                Request::TerminalAttach(call) => {
-                    let store = self.store_handle().ok_or_else(internal)?;
-                    self.pty.attach(self, &store, connection, id, &call.args)?;
-                    return Ok(Execution::Replied);
-                }
-                Request::TerminalInput(call) => {
-                    return self
-                        .pty
-                        .input(connection, &call.args, &self.lan.fence, principal)
-                        .map(Execution::Input);
-                }
-                Request::LanStatus(_) => object(self.lan.status()),
-                Request::NotificationsStatus(_) => object(self.notifications.status()),
-                Request::NotificationsConfigure(call) => {
-                    object(self.notifications.configure(self, call.args)?)
-                }
-                Request::NotificationsConnectTelegram(_) => {
-                    object(self.notifications.connect(self)?)
-                }
-                Request::NotificationsDisconnectTelegram(_) => {
-                    object(self.notifications.disconnect(self)?)
-                }
-                Request::LanConfigure(call) => object(self.lan.configure(self, call.args)?),
-                Request::LanPairingCode(_) => object(self.lan.pairing_code()?),
-                Request::DeviceList(_) => object(self.lan.devices()),
-                Request::DeviceRevoke(call) => object(self.lan.revoke(self, &call.args.device_id)?),
-                Request::DevicePair(call) => object(self.lan.pair(self, &call.args)?),
-                Request::RemoteStatus(_) => object(self.remote.status()),
-                Request::RemotePairingOffer(_) => object(self.remote.pairing_offer(self)?),
-                Request::RemotePair(call) => {
-                    object(self.lan.pair_remote(self, connection, &call.args)?)
-                }
-                Request::RoleList(call) => {
-                    let store = self.store_handle().ok_or_else(internal)?;
-                    let store = store.lock().expect("store poisoned");
-                    let roles = store
-                        .roles(
-                            call.args.project_id.as_deref(),
-                            call.args.include_removed.unwrap_or(false),
-                        )
-                        .map_err(|_| internal())?;
-                    object(RoleListResult { roles })
-                }
-                Request::AgentStart(_)
-                | Request::AgentRelaunch(_)
-                | Request::AgentStop(_)
-                | Request::AgentUsage(_)
-                | Request::RoleRemove(_) => {
-                    return Err(error(
-                        ErrorCode::Unsupported,
-                        "This core does not implement the agent operation yet",
-                        false,
-                        json!({"what": op}),
-                    ));
-                }
-                request => {
-                    let store = self.store_handle().ok_or_else(internal)?;
-                    let receipt = if let Some(op_id) = op_id {
-                        let receipt =
-                            receipts::request(principal, state.core.instance_id, op, op_id, args)?;
-                        let replayed = receipt.check(&*store.lock().expect("store poisoned"))?;
-                        if let Some(replayed) = replayed {
-                            return Ok(Execution::Reply(replayed));
-                        }
-                        Some(receipt)
-                    } else {
-                        None
-                    };
-                    dispatch_module(
-                        self,
-                        &store,
-                        connection,
-                        principal,
-                        request,
-                        receipt.as_ref(),
-                    )?
-                }
-            };
+                }))
+            }
+            Request::OperationGet(call) => {
+                let op_id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;
+                let slot = self.store.read().expect("store slot poisoned");
+                let store = slot
+                    .as_ref()
+                    .ok_or_else(internal)?
+                    .lock()
+                    .expect("store poisoned");
+                object(OperationGetResult {
+                    operation: receipts::get(&*store, op_id)?,
+                })
+            }
+            Request::TerminalAttach(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                self.pty.attach(self, &store, connection, id, &call.args)?;
+                return Ok(Execution::Replied);
+            }
+            Request::TerminalInput(call) => {
+                return self
+                    .pty
+                    .input(connection, &call.args, &self.lan.fence, principal)
+                    .map(Execution::Input);
+            }
+            Request::LanStatus(_) => object(self.lan.status()),
+            Request::NotificationsStatus(_) => object(self.notifications.status()),
+            Request::NotificationsConfigure(call) => {
+                object(self.notifications.configure(self, call.args)?)
+            }
+            Request::NotificationsConnectTelegram(_) => object(self.notifications.connect(self)?),
+            Request::NotificationsDisconnectTelegram(_) => {
+                object(self.notifications.disconnect(self)?)
+            }
+            Request::LanConfigure(call) => object(self.lan.configure(self, call.args)?),
+            Request::LanPairingCode(_) => object(self.lan.pairing_code()?),
+            Request::DeviceList(_) => object(self.lan.devices()),
+            Request::DeviceRevoke(call) => object(self.lan.revoke(self, &call.args.device_id)?),
+            Request::DevicePair(call) => object(self.lan.pair(self, &call.args)?),
+            Request::RemoteStatus(_) => object(self.remote.status()),
+            Request::RemotePairingOffer(_) => object(self.remote.pairing_offer(self)?),
+            Request::RemotePair(call) => {
+                object(self.lan.pair_remote(self, connection, &call.args)?)
+            }
+            Request::RoleList(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                let roles = store
+                    .roles(
+                        call.args.project_id.as_deref(),
+                        call.args.include_removed.unwrap_or(false),
+                    )
+                    .map_err(|_| internal())?;
+                object(RoleListResult { roles })
+            }
+            Request::AgentStart(_)
+            | Request::AgentRelaunch(_)
+            | Request::AgentStop(_)
+            | Request::AgentUsage(_)
+            | Request::RoleRemove(_) => {
+                return Err(error(
+                    ErrorCode::Unsupported,
+                    "This core does not implement the agent operation yet",
+                    false,
+                    json!({"what": op}),
+                ));
+            }
+            request => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let receipt = if let Some(op_id) = op_id {
+                    let receipt =
+                        receipts::request(principal, state.core.instance_id, op, op_id, args)?;
+                    let replayed = receipt.check(&*store.lock().expect("store poisoned"))?;
+                    if let Some(replayed) = replayed {
+                        return Ok(Execution::Reply(replayed));
+                    }
+                    Some(receipt)
+                } else {
+                    None
+                };
+                dispatch_module(
+                    self,
+                    &store,
+                    connection,
+                    principal,
+                    request,
+                    receipt.as_ref(),
+                )?
+            }
+        };
         Ok(Execution::Reply(result))
     }
 

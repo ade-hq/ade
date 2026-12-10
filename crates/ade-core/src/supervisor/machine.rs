@@ -44,7 +44,7 @@ pub(super) async fn sample(service: Weak<Service>) {
         let had_processes = before.is_some();
         let result = tokio::task::spawn_blocking(move || {
             let source = &read_service.platform.machine_load;
-            let machine = source.read(read_service.projects_root.as_path())?;
+            let machine = source.read(read_service.projects_root().as_path())?;
             let processes = ProcessRoster::read(&read_service).and_then(|roster| {
                 let boot = read_service.platform.processes.boot_id();
                 source

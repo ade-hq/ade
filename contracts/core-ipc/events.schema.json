@@ -11,7 +11,8 @@
         "core": { "$ref": "common.schema.json#/$defs/CoreInfo" },
         "store": { "$ref": "common.schema.json#/$defs/StoreInfo" },
         "git": { "$ref": "common.schema.json#/$defs/GitInfo" },
-        "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" }
+        "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
+        "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" }
       }
     },
     "machine_load": {

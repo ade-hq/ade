@@ -318,8 +318,7 @@ select {
   background: color-mix(in srgb, var(--accent-primary) 22%, var(--surface));
 }
 
-/* A project row is three fixed lines at any data: the
-   name, the path with the ellipsis in the middle, and the counts. */
+/* Project rows reserve lines for the name, path, counts and root label. */
 .project-item-text {
   display: grid;
   flex: 1;
@@ -328,13 +327,24 @@ select {
   min-inline-size: 0;
 }
 
+.project-item[data-outside-root] .project-item-text {
+  grid-template-rows: repeat(4, 1.25rem);
+}
+
 .project-item-name,
 .project-item-path,
-.project-item-counts {
+.project-item-counts,
+.project-item-root-label {
   min-inline-size: 0;
   overflow: hidden;
   line-height: 1.25rem;
   white-space: nowrap;
+}
+
+.project-item-root-label {
+  color: var(--warn);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
 }
 
 .project-item-name {

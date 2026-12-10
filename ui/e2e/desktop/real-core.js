@@ -891,9 +891,15 @@
             candidates().join(",") === "alpha,beta" &&
             button("Добавить существующий", rail),
         );
+        if (
+          text(rail.querySelector("[data-projects-root-hint]")) !==
+          "Папку проектов можно изменить в «Настройках»."
+        )
+          throw new Error("the first-run Settings hint is missing");
       },
     );
     await shot("first-run-1440");
+    await enableTerminalScreenReader();
 
     await check("add a project from the first-run list", async () => {
       await press("Добавить alpha в adehq");
@@ -1160,6 +1166,7 @@
     );
 
     await open("settings");
+    await projectsRootSettings(1440);
     await notificationSettings(1440);
     await shot("settings-terminal-1440");
     await remotePairing();
@@ -1289,6 +1296,7 @@
       },
     );
     await open("settings");
+    await projectsRootSettings(390);
     await notificationSettings(390);
     await check("phone: browser access is off by default", async () => {
       await until("the browser access block, off", () =>
@@ -1300,6 +1308,106 @@
     });
     await shot("settings-390");
     await remotePairing();
+  }
+
+  async function projectsRootSettings(width) {
+    const settings = () => document.querySelector(".projects-root-settings");
+    const displayedRoot = () =>
+      text(settings()?.querySelector("[data-projects-root]"));
+    let original;
+    let next;
+
+    async function save(path) {
+      const section = await until("the projects folder settings", settings);
+      await press("Изменить папку", section);
+      const input = await until("the projects folder path input", () =>
+        section.querySelector('input[name="projects-root"]'),
+      );
+      fill(input, path);
+      await press("Сохранить папку", section);
+      await until(
+        "the accepted projects folder",
+        () => displayedRoot() === path,
+      );
+    }
+
+    await check(
+      `change the projects folder and scan its Git repositories at ${width}px`,
+      async () => {
+        original = await until("the default projects folder", () =>
+          displayedRoot().endsWith("/project") ? displayedRoot() : null,
+        );
+        next = `${original}-second`;
+        await save(next);
+        await until("gamma in the found repositories", () =>
+          button("Добавить gamma в adehq", settings()),
+        );
+        if (
+          settings().querySelector(
+            '[data-repository="alpha"], [data-repository="beta"]',
+          )
+        )
+          throw new Error(
+            "the old folder's repositories still appear in Settings",
+          );
+        const bounds = settings().getBoundingClientRect();
+        if (bounds.left < 0 || bounds.right > window.innerWidth)
+          throw new Error("the projects folder setting overflows the window");
+      },
+    );
+    settings().scrollIntoView({ block: "start" });
+    await shot(`projects-root-settings-${width}`);
+
+    await check(
+      `mark registered projects outside the new folder at ${width}px`,
+      async () => {
+        await open("projects");
+        await until(
+          "the registered alpha and beta projects marked outside",
+          () => {
+            const marked = all("#projects .project-item[data-outside-root]");
+            return (
+              railNames().join(",") === "alpha,beta" &&
+              marked.length === 2 &&
+              marked.every(
+                (row) =>
+                  text(row.querySelector(".project-item-root-label")) ===
+                  "Вне папки проектов",
+              )
+            );
+          },
+        );
+      },
+    );
+    if (width === 390) {
+      await check(
+        "new worktrees use the new folder even for an outside project",
+        async () => {
+          await openProject("alpha");
+          await openWorktreeTab();
+          await createWorktree("new-root-task");
+          await until(
+            "the new worktree under the second projects folder",
+            () => {
+              const row = pathRow(
+                "/project-second/.worktrees/alpha/new-root-task",
+              );
+              return (
+                row?.dataset.state === "ready" &&
+                row?.dataset.location === "sibling"
+              );
+            },
+          );
+        },
+      );
+    }
+    await check(
+      `restore the projects folder after the ${width}px scenario`,
+      async () => {
+        await open("settings");
+        await save(original);
+      },
+    );
   }
 
   async function notificationSettings(width) {
@@ -1534,7 +1642,13 @@
       `the interface follows the system locale (${expectedLanguage}) with no saved choice`,
       systemLanguage,
     );
-    if (expectedLanguage === "ru" && !messagesRun) {
+    if (
+      expectedLanguage === "ru" &&
+      !messagesRun &&
+      (window.innerWidth < 600 ||
+        globalThis.ADE_E2E_REOPEN_ONLY ||
+        globalThis.ADE_E2E_LAN)
+    ) {
       await enableTerminalScreenReader();
     }
     if (messagesRun) await messages();

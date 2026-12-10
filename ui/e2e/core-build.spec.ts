@@ -7,16 +7,21 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
 const old = "0.1.0-41+6d8f0a2c4e1b";
+const folders = {
+  initial: "/home/owner/project",
+  next: "/home/owner/second",
+};
 
 interface FakeDesktop {
   own: string;
   old: string;
   /** What `terminal.list` reports; the snapshot reports none. */
   running: number;
+  folders: { initial: string; next: string };
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
-function fakeDesktop({ own, old, running }: FakeDesktop) {
+function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
   const limits = {
@@ -51,6 +56,8 @@ function fakeDesktop({ own, old, running }: FakeDesktop) {
     git: { available: true, version: "2.53.0" },
     environment: { source: "login_shell", warning: null, read_at: at },
   };
+  let root = folders.initial;
+  let ev = 1;
   const terminal = (index: number) => ({
     id: `01a254bc-f780-7003-8003-5eed0000000${index}`,
     state: "running",
@@ -58,7 +65,7 @@ function fakeDesktop({ own, old, running }: FakeDesktop) {
   const results: Record<string, () => object> = {
     "core.status": () => ({
       ...coreData,
-      projects_root: "/home/owner/project",
+      projects_root: root,
       limits,
     }),
     "events.subscribe": () => ({
@@ -94,7 +101,10 @@ function fakeDesktop({ own, old, running }: FakeDesktop) {
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
-    list_repositories: () => [],
+    list_repositories: (args) =>
+      (args as { root: string }).root === folders.next
+        ? [{ name: "gamma", path: `${folders.next}/gamma` }]
+        : [],
     desktop_build: () => ({ own, development: false, sibling: own }),
     core_close: () => null,
     core_restart: () => {
@@ -113,6 +123,7 @@ function fakeDesktop({ own, old, running }: FakeDesktop) {
         t: string;
         id?: number;
         op?: string;
+        args?: { path?: string };
       };
       if (frame.t === "hello")
         send({
@@ -125,15 +136,50 @@ function fakeDesktop({ own, old, running }: FakeDesktop) {
           grants: [{ ops: ["*"], scope: { kind: "all" } }],
         });
       else if (frame.t === "req") {
+        if (frame.op === "core.set_projects_root") {
+          const path = frame.args?.path;
+          if (path !== folders.next) {
+            send({
+              t: "res",
+              id: frame.id,
+              ok: false,
+              ev,
+              error: {
+                code: "path_not_found",
+                message: "The projects folder does not exist",
+                retryable: false,
+                admitted: false,
+                details: { path },
+              },
+            });
+            return null;
+          }
+          root = path;
+          send({
+            t: "evt",
+            sub: 1,
+            ev: ++ev,
+            name: "core.updated",
+            data: { ...coreData, projects_root: root },
+          });
+          send({
+            t: "res",
+            id: frame.id,
+            ok: true,
+            ev,
+            result: { projects_root: root },
+          });
+          return null;
+        }
         const result = results[frame.op ?? ""];
         send(
           result
-            ? { t: "res", id: frame.id, ok: true, ev: 1, result: result() }
+            ? { t: "res", id: frame.id, ok: true, ev, result: result() }
             : {
                 t: "res",
                 id: frame.id,
                 ok: false,
-                ev: 1,
+                ev,
                 error: {
                   code: "unsupported",
                   message: `${frame.op} is not part of this page`,
@@ -189,7 +235,7 @@ for (const { width, height } of [
   }, info) => {
     const exceptions: string[] = [];
     page.on("pageerror", (error) => exceptions.push(error.message));
-    await page.addInitScript(fakeDesktop, { own, old, running: 2 });
+    await page.addInitScript(fakeDesktop, { own, old, running: 2, folders });
     await page.setViewportSize({ width, height });
     await page.goto("./");
 
@@ -222,3 +268,40 @@ for (const { width, height } of [
     expect(exceptions).toEqual([]);
   });
 }
+
+test("settings keeps the saved projects folder on refusal and scans the accepted folder", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, { own, old: own, running: 0, folders });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("./?section=settings");
+  const settings = page.getByRole("region", { name: "Папка проектов" });
+  await expect(
+    settings.getByText(folders.initial, { exact: true }),
+  ).toBeVisible();
+  await settings.getByRole("button", { name: "Изменить папку" }).click();
+  const input = settings.getByRole("textbox", {
+    name: "Абсолютный путь к папке",
+  });
+  await expect(input).toHaveValue(folders.initial);
+  await input.fill(`${folders.initial}/missing`);
+  await settings.getByRole("button", { name: "Сохранить папку" }).click();
+  await expect(settings.getByRole("alert")).toHaveText("Папка не найдена");
+  await expect(
+    settings.getByText(folders.initial, { exact: true }),
+  ).toBeVisible();
+  await expect(settings.getByText("gamma", { exact: true })).toHaveCount(0);
+
+  await input.fill(folders.next);
+  await settings.getByRole("button", { name: "Сохранить папку" }).click();
+  await expect(
+    settings.getByRole("status").filter({ hasText: "Папка проектов изменена" }),
+  ).toBeVisible();
+  await expect(settings.getByText(folders.next, { exact: true })).toBeVisible();
+  await expect(
+    settings.getByRole("button", { name: "Добавить gamma в adehq" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});

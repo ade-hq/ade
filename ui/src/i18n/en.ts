@@ -80,14 +80,26 @@ export const en = {
       title: "Repositories in the projects folder",
       text: (root: string) =>
         `adehq found these Git repositories directly under ${root}. Add the ones you want to see in the project list.`,
+      settings: "You can change the projects folder in Settings.",
       loading: "Finding repositories…",
       none: (root: string) =>
         `No Git repositories found in ${root}. Use Add existing to enter a path.`,
+      allAdded: "All repositories found have already been added.",
       readFailed: "Could not read the projects folder.",
       add: "Add",
       addLabel: (name: string) => `Add ${name} to adehq`,
       adding: "Adding",
       hide: "Hide",
+    },
+    projectsRoot: {
+      title: "Projects folder",
+      change: "Change folder",
+      path: "Absolute folder path",
+      save: "Save folder",
+      saving: "Saving the folder",
+      saved: "Projects folder updated.",
+      cancel: "Cancel",
+      found: "Repositories found",
     },
     newProject: {
       title: "Add existing",
@@ -193,6 +205,8 @@ export const en = {
       op_in_progress: "This operation is still in progress",
       interrupted: "The core restarted before the operation finished",
       path_not_found: "Folder not found",
+      projects_root_not_writable: "Cannot read and write to this folder",
+      projects_root_inside_project: "Choose a folder outside the repository",
       path_outside_root: "Folder is outside the projects folder",
       path_unsupported: "adehq does not support this path",
       path_too_long: "Path is too long",
@@ -270,6 +284,7 @@ export const en = {
   },
 
   projects: {
+    outsideRoot: "Outside the projects folder",
     heading: "Projects",
     newProject: "New project",
     listLabel: "Project list",

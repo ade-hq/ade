@@ -114,6 +114,128 @@ fn welcome_and_status_report_the_build_id() {
 }
 
 #[test]
+fn projects_root_changes_live_and_survives_restart() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
+    let default = platform
+        .paths
+        .canonicalize(&platform.paths.projects_root_default())
+        .unwrap();
+    let config_dir = &platform.paths.dirs().config;
+    platform.paths.ensure_private_dir(config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(&config_path, "config_version = 1\nstop_grace_ms = 250\n").unwrap();
+    let next = scratch.path().join("other projects");
+    std::fs::create_dir(&next).unwrap();
+    let next = platform.paths.canonicalize(&next).unwrap();
+
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut control = core.connect();
+    core.greet(&mut *control);
+    let status = core.wait_initialized(&mut *control);
+    assert_eq!(status["result"]["projects_root"], json!(default));
+
+    let mut observer = core.connect();
+    core.greet(&mut *observer);
+    let subscription = core.request(
+        &mut *observer,
+        2,
+        "events.subscribe",
+        json!({"topics": ["core"], "snapshot": true}),
+    );
+    assert_eq!(
+        subscription["result"]["snapshot"]["core"]["projects_root"],
+        json!(default)
+    );
+    let result = core.request(
+        &mut *control,
+        2,
+        "core.set_projects_root",
+        json!({"path": next.as_str()}),
+    );
+    assert_eq!(result["result"]["projects_root"], json!(next), "{result}");
+    let event = core.read(&mut *observer);
+    assert_eq!(event["name"], "core.updated");
+    assert_eq!(event["data"]["projects_root"], json!(next));
+    let listed = core.request(&mut *control, 3, "project.list", json!({}));
+    assert_eq!(listed["result"]["root"], json!(next), "{listed}");
+    drop(observer);
+    core.stop(&mut *control);
+
+    let config: toml::Table = std::fs::read_to_string(config_path)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(config["stop_grace_ms"].as_integer(), Some(250));
+    let mut core = Core::start(machine.another_instance(), machine.another_instance());
+    let mut control = core.connect();
+    core.greet(&mut *control);
+    let status = core.wait_initialized(&mut *control);
+    assert_eq!(status["result"]["projects_root"], json!(next));
+    core.stop(&mut *control);
+}
+
+fn assert_projects_root_refused(scratch: &std::path::Path, path: &std::path::Path, code: &str) {
+    let (platform, machine) = platform(FakeConfig::new(scratch)).unwrap();
+    let config_path = platform.paths.dirs().config.join("config.toml");
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut control = core.connect();
+    core.greet(&mut *control);
+    let before = core.wait_initialized(&mut *control);
+    let response = core.request(
+        &mut *control,
+        2,
+        "core.set_projects_root",
+        json!({"path": path}),
+    );
+    assert_eq!(response["error"]["code"], code, "{response}");
+    assert_eq!(response["error"]["admitted"], false, "{response}");
+    let after = core.request(&mut *control, 3, "core.status", json!({}));
+    assert_eq!(
+        after["result"]["projects_root"],
+        before["result"]["projects_root"]
+    );
+    assert!(!config_path.exists());
+    core.stop(&mut *control);
+}
+
+#[test]
+fn projects_root_refuses_a_missing_folder() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let missing = root.join("missing");
+    assert_projects_root_refused(&root, &missing, "path_not_found");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn projects_root_refuses_a_non_writable_folder() {
+    // Directory permissions on Windows are ACLs, rather than the Unix write bit.
+    if std::env::consts::FAMILY != "unix" {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let readonly = root.join("readonly");
+    std::fs::create_dir(&readonly).unwrap();
+    let mut permissions = std::fs::metadata(&readonly).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&readonly, permissions).unwrap();
+    assert_projects_root_refused(&root, &readonly, "projects_root_not_writable");
+}
+
+#[test]
+fn projects_root_refuses_a_folder_inside_a_checkout() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let checkout = root.join("project/example");
+    let nested = checkout.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(checkout.join(".git")).unwrap();
+    assert_projects_root_refused(&root, &nested, "projects_root_inside_project");
+}
+
+#[test]
 fn local_service_stops_in_order() {
     let root = tempfile::tempdir().unwrap();
     let mut config = FakeConfig::new(root.path());

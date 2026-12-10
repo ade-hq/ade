@@ -27,7 +27,7 @@ The left rail has these sections, in order: Projects, Waiting for you (everythin
 
 ## Folders on disk
 
-- One projects folder holds the projects, and the worktrees sit beside them: `~/project/<project>` and `~/project/.worktrees/<project>/<task>`.
+- The projects folder defaults to `~/project`. Settings can change it. New worktrees go in `<root>/.worktrees/<project>/<task>`. Registered projects outside the current folder stay in the list with a label.
 - adehq lays folders out this way by itself, out of the box; the user does not choose where worktrees go.
 
 ## Agents and accounts

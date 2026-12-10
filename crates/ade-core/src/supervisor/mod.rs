@@ -4,6 +4,7 @@
 pub(crate) mod dispatch_tests;
 mod machine;
 mod recovery;
+mod settings;
 mod views;
 
 use std::{
@@ -124,7 +125,7 @@ pub(crate) struct Service {
     pub(crate) store: RwLock<Option<Arc<Mutex<Store>>>>,
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
-    pub(crate) projects_root: CanonicalPath,
+    projects_root_change: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
     pub(crate) ci: crate::ci::Cache,
     git: GitRunner,
@@ -188,6 +189,7 @@ impl Service {
                 available: false,
                 version: None,
             },
+            projects_root: Some(projects_root),
         };
         let decoder = Decoder::new().map_err(|_| StartError::internal())?;
         let lan = crate::lan::Lan::open(&platform.paths.dirs().state);
@@ -200,7 +202,7 @@ impl Service {
             limits,
             store: RwLock::new(None),
             active_requests: Arc::default(),
-            projects_root,
+            projects_root_change: Mutex::new(()),
             machine_load: Mutex::default(),
             ci: crate::ci::Cache::default(),
             git,
@@ -224,16 +226,17 @@ impl Service {
         store: &Mutex<Store>,
         call: impl FnOnce(&GitContext<'_>) -> T,
     ) -> T {
-        let instance = self.status_data().core.instance_id;
+        let state = self.status_data();
+        let projects_root = state.projects_root.as_ref().expect("projects root set");
         let publish = |data| self.hub.publish(data, None);
         let recheck = |generations: &[(String, u64)]| self.pty.recheck(self, store, generations);
         let context = GitContext {
             runner: &self.git,
             store,
             queue: &self.repositories,
-            projects_root: &self.projects_root,
+            projects_root,
             publish: &publish,
-            core_instance: &instance,
+            core_instance: &state.core.instance_id,
             recheck_generations: &recheck,
         };
         call(&context)
@@ -245,6 +248,10 @@ impl Service {
 
     pub(crate) fn status_data(&self) -> CoreData {
         self.with_core_state(Clone::clone)
+    }
+
+    pub(crate) fn projects_root(&self) -> CanonicalPath {
+        self.with_core_state(|state| state.projects_root.clone().expect("projects root set"))
     }
 
     pub(crate) fn with_core_state<T>(&self, read: impl FnOnce(&CoreData) -> T) -> T {
@@ -444,7 +451,12 @@ impl Config {
                 json!({"error": "invalid_config", "file": path, "detail": detail}),
             )
         };
-        let file = match std::fs::read_to_string(&path) {
+        let file = Self::read_file(&path).map_err(&invalid)?;
+        Self::read_table(platform, &file, invalid)
+    }
+
+    fn read_file(path: &Path) -> Result<toml::Table, String> {
+        match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|error| {
                 let offset = error.span().map_or(0, |span| span.start);
                 let line = text
@@ -460,15 +472,21 @@ impl Config {
                     .and_then(|source| source.split_once('='))
                     .map(|(key, _)| key.trim().trim_matches(['\'', '"']))
                     .filter(|key| CONFIG_KEYS.contains(key));
-                let detail = match key {
+                match key {
                     Some(key) => format!("{key} at line {line}: {}", error.message()),
                     None => format!("line {line}: {}", error.message()),
-                };
-                invalid(detail)
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-            Err(error) => return Err(invalid(error.to_string())),
-        };
+                }
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn read_table(
+        platform: &Platform,
+        file: &toml::Table,
+        invalid: impl Fn(String) -> StartError,
+    ) -> Result<Self, StartError> {
         let version = match file.get("config_version") {
             Some(value) => value
                 .as_integer()
@@ -476,7 +494,7 @@ impl Config {
             None => 1,
         };
         match version {
-            1 => Self::read_v1(platform, &file, invalid),
+            1 => Self::read_v1(platform, file, invalid),
             _ => Err(invalid(format!(
                 "config_version {version} is unsupported by this core (supports 1)"
             ))),

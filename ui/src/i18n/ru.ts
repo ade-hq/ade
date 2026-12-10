@@ -81,14 +81,26 @@ export const ru = {
       title: "Репозитории в папке проектов",
       text: (root: string) =>
         `Git-репозитории, найденные прямо в ${root}. Добавьте нужные в список adehq.`,
+      settings: "Папку проектов можно изменить в «Настройках».",
       loading: "Ищем репозитории…",
       none: (root: string) =>
         `В ${root} нет Git-репозиториев. Укажите путь через «Добавить существующий».`,
+      allAdded: "Все найденные репозитории уже добавлены.",
       readFailed: "Не удалось прочитать папку проектов.",
       add: "Добавить",
       addLabel: (name: string) => `Добавить ${name} в adehq`,
       adding: "Добавляем",
       hide: "Скрыть",
+    },
+    projectsRoot: {
+      title: "Папка проектов",
+      change: "Изменить папку",
+      path: "Абсолютный путь к папке",
+      save: "Сохранить папку",
+      saving: "Сохраняем папку",
+      saved: "Папка проектов изменена.",
+      cancel: "Отмена",
+      found: "Найденные репозитории",
     },
     newProject: {
       title: "Добавить существующий",
@@ -192,6 +204,8 @@ export const ru = {
       op_in_progress: "Эта операция ещё выполняется",
       interrupted: "Операцию прервал перезапуск ядра",
       path_not_found: "Папка не найдена",
+      projects_root_not_writable: "Нет доступа на чтение и запись в эту папку",
+      projects_root_inside_project: "Выберите папку за пределами репозитория",
       path_outside_root: "Папка вне папки проектов",
       path_unsupported: "Такой путь adehq не поддерживает",
       path_too_long: "Слишком длинный путь",
@@ -264,6 +278,7 @@ export const ru = {
   },
 
   projects: {
+    outsideRoot: "Вне папки проектов",
     heading: "Проекты",
     newProject: "Новый проект",
     listLabel: "Список проектов",
