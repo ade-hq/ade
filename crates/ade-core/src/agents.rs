@@ -36,6 +36,14 @@ pub(crate) const TEST_HOOK_ROOT: &str = "ADE_TEST_HOOK_ROOT";
 #[cfg(feature = "test-loopback")]
 pub(crate) const TEST_HOOK_INSTANCE: &str = "ADE_TEST_HOOK_INSTANCE";
 
+#[cfg(feature = "test-loopback")]
+pub(crate) fn set_test_hook_endpoint(service: &Service, env: &mut ade_platform::Environment) {
+    if let Some((root, suffix)) = service.hook_test_instance.get() {
+        env.set(TEST_HOOK_ROOT, root);
+        env.set(TEST_HOOK_INSTANCE, suffix);
+    }
+}
+
 pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
     let Some(source) = args.next().and_then(|source| {
         serde_json::from_value::<AdapterReportSource>(Value::String(source.into_string().ok()?))

@@ -279,7 +279,15 @@ fn create_or_open(
         )?
         .project)
     })();
-    if provisioned.is_err() {
+    if provisioned.is_err()
+        && let Ok(common_dir) = paths.canonicalize(&checkout.join(".git"))
+        && let Ok(_turn) = context.queue.enter(&common_dir)
+        && let Ok(store) = lock(context.store)
+        && let Ok(projects) = store.projects(false)
+        && !projects.iter().any(|project| {
+            project.common_dir == common_dir || project.canonical_path.as_path() == checkout
+        })
+    {
         if let Some(id) = sibling_id {
             cleanup_created(paths, &sibling, &id);
         }
@@ -490,16 +498,15 @@ fn verify_removal(
         sibling.join(WORKERS[1]),
     ];
     let list = git::read_git_worktrees(context.runner, checkout)?;
-    if list
-        .first()
-        .is_none_or(|entry| entry.path != checkout.as_os_str().as_encoded_bytes())
-        || list.iter().any(|entry| {
-            !expected
-                .iter()
-                .any(|path| entry.path == path.as_os_str().as_encoded_bytes())
-        })
-    {
-        return Err(identity_changed());
+    for (index, entry) in list.iter().enumerate() {
+        let path = git::listed_path(context, entry)?
+            .0
+            .ok_or_else(identity_changed)?;
+        if !expected.iter().any(|expected| expected == path.as_path())
+            || (index == 0 && path.as_path() != checkout)
+        {
+            return Err(identity_changed());
+        }
     }
     Ok(Some(ownership))
 }

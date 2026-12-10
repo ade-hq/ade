@@ -248,10 +248,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
         }
     }
     #[cfg(feature = "test-loopback")]
-    if let Some((root, suffix)) = service.hook_test_instance.get() {
-        spec.env.set(crate::agents::TEST_HOOK_ROOT, root);
-        spec.env.set(crate::agents::TEST_HOOK_INSTANCE, suffix);
-    }
+    crate::agents::set_test_hook_endpoint(service, &mut spec.env);
     Some(hook)
 }
 

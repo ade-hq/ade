@@ -476,7 +476,7 @@ fn canonical_from_git(paths: &dyn Paths, bytes: &[u8]) -> Result<CanonicalPath, 
     paths.canonicalize(path).map_err(platform_error)
 }
 
-pub(super) fn listed_path(
+pub(crate) fn listed_path(
     context: &GitContext<'_>,
     item: &PorcelainWorktree,
 ) -> Result<(Option<CanonicalPath>, Option<PathIssue>), Error> {

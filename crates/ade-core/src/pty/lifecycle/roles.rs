@@ -733,6 +733,8 @@ fn plan_role(
     row.cwd_canonical = location.cwd;
     row.worktree_id = location.worktree;
     let mut env = terminal_environment(service)?;
+    #[cfg(feature = "test-loopback")]
+    crate::agents::set_test_hook_endpoint(service, &mut env);
     env.set("ADE_PROJECT_ID", &role.project_id);
     if let Some(id) = &row.worktree_id {
         env.set("ADE_WORKTREE_ID", id);

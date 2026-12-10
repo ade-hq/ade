@@ -150,7 +150,16 @@
       "unevaluatedProperties": false,
       "required": ["op_id"]
     },
-    "sandbox_remove_response": { "$ref": "#/$defs/remove_response" },
+    "sandbox_remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["project_id"],
+          "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+        }
+      }
+    },
     "remove_response": {
       "$ref": "envelope.schema.json#/$defs/response_ok",
       "properties": {

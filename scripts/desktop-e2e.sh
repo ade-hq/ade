@@ -440,4 +440,28 @@ else
   fi
 fi
 finish_browser
+
+# The sandbox runs are independent of the alpha/beta scenarios and of each other.
+sandbox="$work/sandbox.js"
+{
+  printf '%s\n' 'globalThis.ADE_E2E_SANDBOX = true;'
+  cat "$ADE_E2E_SCRIPT"
+} >"$sandbox"
+for width in 1440 390; do
+  height=900
+  [[ $width != 390 ]] || height=844
+  if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
+    ADE_E2E_SCRIPT="$sandbox" window "$out/sandbox-$width.log" \
+      xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24" \
+      env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+  elif start_weston "$width" "$height" "ade-e2e-sandbox-$width"; then
+    ADE_E2E_SCRIPT="$sandbox" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/sandbox-$width.log" env -u DISPLAY "${russian[@]}" \
+      WAYLAND_DISPLAY="ade-e2e-sandbox-$width" GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start for the sandbox at ${width}px" >&2
+    status=1
+  fi
+done
 exit "$status"

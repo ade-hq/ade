@@ -233,6 +233,7 @@ impl GitRunner {
             }
             env.set("GIT_CONFIG_NOSYSTEM", "1");
             env.set("GIT_CONFIG_GLOBAL", hooks.join("config").as_os_str());
+            env.set("GIT_ALLOW_PROTOCOL", "");
         }
         env.set("LC_ALL", "C.UTF-8");
         env.remove(std::ffi::OsStr::new("LANGUAGE"));

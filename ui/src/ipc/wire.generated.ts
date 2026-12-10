@@ -107,12 +107,19 @@ export type Wire = {
     };
     "project.create_sandbox": {
       args: Record<string, never>;
-      result: { project: Common_Project };
+      result: {
+        project: Common_Project;
+      };
       idempotent: true;
     };
     "project.remove_sandbox": {
-      args: { project_id: Common_Uuid7; confirm_path: Common_AbsPath };
-      result: { project_id: Common_Uuid7 };
+      args: {
+        project_id: Common_Uuid7;
+        confirm_path: Common_AbsPath;
+      };
+      result: {
+        project_id: Common_Uuid7;
+      };
       idempotent: true;
     };
     "worktree.list": {
