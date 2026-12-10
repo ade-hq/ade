@@ -231,7 +231,11 @@ fn detects_only_documented_fixture_homes_and_leaves_their_tree_unchanged() {
     fs::write(claude.join(".credentials.json"), "fixture bytes").unwrap();
     fs::write(agy.join("settings.json"), r#"{"useG1Credits":false}"#).unwrap();
     let config = fx.dir("fixture-config/rulesync");
-    fs::write(config.join("rulesync.json"), r#"{"global":true}"#).unwrap();
+    fs::write(
+        config.join("rulesync.jsonc"),
+        "{\n  // Apply rules to home directories.\n  \"global\": true, /* Keep the trailing comma. */\n}\n",
+    )
+    .unwrap();
     let registered = fx.register("claude_code", &claude);
     let before = tree_hash(&fx.home);
     let result = ok(fx.read("account.detect", json!({})));

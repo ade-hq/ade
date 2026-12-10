@@ -228,10 +228,61 @@ fn global_rulesync(home: &Path, env: &Environment) -> bool {
         .any(|path| {
             regular_file(&path)
                 .and_then(|file| {
-                    serde_json::from_reader::<_, serde_json::Value>(file.take(RULES_BYTES)).ok()
+                    rulesync_settings(file, path.extension() == Some(OsStr::new("jsonc")))
                 })
                 .is_some_and(|value| value["global"].as_bool() == Some(true))
         })
+}
+
+fn rulesync_settings(file: File, jsonc: bool) -> Option<serde_json::Value> {
+    let mut bytes = Vec::new();
+    if file.take(RULES_BYTES + 1).read_to_end(&mut bytes).ok()? as u64 > RULES_BYTES {
+        return None;
+    }
+    if !jsonc {
+        return serde_json::from_slice(&bytes).ok();
+    }
+
+    // Normalize JSONC comments and trailing commas outside string literals.
+    // Serde still validates the resulting JSON and the type of each value.
+    let mut input = bytes.into_iter().peekable();
+    let mut json = Vec::new();
+    let mut string = false;
+    while let Some(byte) = input.next() {
+        match byte {
+            b'\\' if string => json.extend([byte, input.next()?]),
+            b'"' => {
+                string = !string;
+                json.push(byte);
+            }
+            b'/' if !string && input.next_if_eq(&b'/').is_some() => {
+                input.by_ref().take_while(|&byte| byte != b'\n').count();
+                json.push(b' ');
+            }
+            b'/' if !string && input.next_if_eq(&b'*').is_some() => {
+                loop {
+                    if input.next()? == b'*' && input.next_if_eq(&b'/').is_some() {
+                        break;
+                    }
+                }
+                json.push(b' ');
+            }
+            b'}' | b']' if !string => {
+                if let Some(comma) = json.iter().rposition(|byte| !byte.is_ascii_whitespace())
+                    && json[comma] == b','
+                    && json[..comma]
+                        .iter()
+                        .rfind(|byte| !byte.is_ascii_whitespace())
+                        .is_some_and(|byte| !matches!(byte, b'{' | b'[' | b':' | b','))
+                {
+                    json.truncate(comma);
+                }
+                json.push(byte);
+            }
+            _ => json.push(byte),
+        }
+    }
+    serde_json::from_slice(&json).ok()
 }
 
 fn version(

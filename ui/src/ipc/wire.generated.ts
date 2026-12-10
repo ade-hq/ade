@@ -347,6 +347,46 @@ export type Wire = {
       result: Common_adapter_role_remove_result;
       idempotent: true;
     };
+    "account.detect": {
+      args: Common_account_detect_args;
+      result: Common_account_detect_result;
+      idempotent: false;
+    };
+    "account.list": {
+      args: Common_account_list_args;
+      result: Common_account_list_result;
+      idempotent: false;
+    };
+    "account.register": {
+      args: Common_account_register_args;
+      result: Common_account_register_result;
+      idempotent: true;
+    };
+    "account.create": {
+      args: Common_account_create_args;
+      result: Common_account_create_result;
+      idempotent: true;
+    };
+    "account.update": {
+      args: Common_account_update_args;
+      result: Common_account_update_result;
+      idempotent: false;
+    };
+    "account.set_default": {
+      args: Common_account_set_default_args;
+      result: Common_account_set_default_result;
+      idempotent: false;
+    };
+    "account.remove": {
+      args: Common_account_remove_args;
+      result: Common_account_remove_result;
+      idempotent: true;
+    };
+    "account.resolve": {
+      args: Common_account_resolve_args;
+      result: Common_account_resolve_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -405,6 +445,7 @@ export type Session_subscribe_result = {
     worktrees?: Common_Worktree[];
     terminals?: Common_Terminal[];
     operations?: Common_Operation[];
+    accounts?: Common_Account[];
   };
 };
 
@@ -755,6 +796,91 @@ export type Common_adapter_role_remove_result = {
   role_id: Common_Uuid7;
 };
 
+export type Common_account_detect_args = Record<string, never>;
+
+export type Common_account_detect_result = {
+  clients: Common_AccountClientInfo[];
+  candidates: Common_AccountHomeCandidate[];
+};
+
+export type Common_account_list_args = {
+  client?: Common_AccountClient;
+};
+
+export type Common_account_list_result = {
+  accounts: Common_Account[];
+};
+
+export type Common_account_register_args = {
+  client: Common_AccountClient;
+  path: Common_PathArg;
+  label?: string;
+  kind: Common_AccountKind;
+  overage?: Common_AccountOverage;
+  projection?: "ade" | "external" | "none";
+  confirm_sole_writer?: boolean;
+  make_default?: boolean;
+};
+
+export type Common_account_register_result = {
+  account: Common_Account;
+  outcome: "registered" | "restored";
+};
+
+export type Common_account_create_args = {
+  client: Common_AccountClient;
+  label: string;
+  kind: Common_AccountKind;
+  overage?: Common_AccountOverage;
+  make_default?: boolean;
+};
+
+export type Common_account_create_result = {
+  account: Common_Account;
+};
+
+export type Common_account_update_args = {
+  account_id: Common_Uuid7;
+  label?: string;
+  kind?: Common_AccountKind;
+  overage?: Common_AccountOverage;
+  projection?: "ade" | "external" | "none";
+  confirm_sole_writer?: boolean;
+};
+
+export type Common_account_update_result = {
+  account: Common_Account;
+};
+
+export type Common_account_set_default_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_set_default_result = {
+  account: Common_Account;
+  previous_default_id: Common_Uuid7 | null;
+};
+
+export type Common_account_remove_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_remove_result = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_resolve_args = {
+  client: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  role_id?: Common_Uuid7;
+  project_id?: Common_Uuid7;
+};
+
+export type Common_account_resolve_result = {
+  binding: Common_AccountBinding;
+  account: Common_Account;
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -891,7 +1017,8 @@ export type Common_Cursor = {
 
 export type Common_Topic =
   | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
-  | Common_AdapterTopic;
+  | Common_AdapterTopic
+  | Common_AccountTopic;
 
 export type Events_stream_event =
   | Events_stream_snapshot
@@ -913,7 +1040,13 @@ export type Events_subscription_event =
   | Events_operation_updated
   | Events_role_added
   | Events_role_updated
-  | Events_role_removed;
+  | Events_role_removed
+  | Events_account_added
+  | Events_account_updated
+  | Events_account_removed
+  | Events_account_project_updated
+  | Events_account_move_updated
+  | Events_account_move_blocked;
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
   name?: "events.lagged";
@@ -989,6 +1122,21 @@ export type Events_machine_load =
       load_1m_hundredths: Common_U32;
       attribution?: Events_load_attribution;
     };
+
+export type Common_Account = {
+  id: Common_Uuid7;
+  client: Common_AccountClient;
+  label: string;
+  kind: Common_AccountKind;
+  overage: Common_AccountOverage;
+  home: Common_AccountHome;
+  is_default: boolean;
+  sign_in: Common_AccountSignIn;
+  limits: Common_AccountLimitReading | null;
+  projection: "ade" | "external" | "none";
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+};
 
 export type Common_OpNameSyntax = string;
 
@@ -1157,6 +1305,30 @@ export type Common_AdapterUsageBucket = {
   source: Common_AdapterUsageSource;
 };
 
+export type Common_AccountClientInfo = {
+  client: Common_AccountClient;
+  installed: boolean;
+  program: Common_DisplayPath | null;
+  version: string | null;
+  home_variable: string | null;
+  default_home: Common_DisplayPath;
+  multi_account: boolean;
+  checked_at: Common_Timestamp;
+};
+
+export type Common_AccountHomeCandidate = {
+  client: Common_AccountClient;
+  path: Common_DisplayPath;
+  found_by: "client_default" | "environment";
+  exists: boolean;
+  account_id: Common_Uuid7 | null;
+  generator: Common_AccountGenerator | null;
+};
+
+export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
+
+export type Common_AccountOverage = "none" | "possible" | "unknown";
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -1267,6 +1439,17 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
@@ -1277,6 +1460,8 @@ export type Common_AdapterReportSource =
   | "antigravity_hook";
 
 export type Common_AdapterTopic = "roles";
+
+export type Common_AccountTopic = "accounts";
 
 export type Events_stream_snapshot = Envelope_stream_event_base & {
   name?: "stream.snapshot";
@@ -1408,6 +1593,36 @@ export type Events_role_removed = Envelope_sub_event_base & {
   data?: Common_adapter_role_removed_data;
 };
 
+export type Events_account_added = Envelope_sub_event_base & {
+  name?: "account.added";
+  data?: Common_account_data;
+};
+
+export type Events_account_updated = Envelope_sub_event_base & {
+  name?: "account.updated";
+  data?: Common_account_data;
+};
+
+export type Events_account_removed = Envelope_sub_event_base & {
+  name?: "account.removed";
+  data?: Common_account_removed_data;
+};
+
+export type Events_account_project_updated = Envelope_sub_event_base & {
+  name?: "account.project.updated";
+  data?: Common_account_project_data;
+};
+
+export type Events_account_move_updated = Envelope_sub_event_base & {
+  name?: "account.move.updated";
+  data?: Common_account_move_data;
+};
+
+export type Events_account_move_blocked = Envelope_sub_event_base & {
+  name?: "account.move.blocked";
+  data?: Common_account_move_blocked_data;
+};
+
 export type Envelope_sub_notice_base = {
   t: "evt";
   sub: Common_U32;
@@ -1422,6 +1637,36 @@ export type Events_load_attribution = {
   unassigned: Events_process_load;
   adehq?: Events_process_load;
   other: Events_process_load;
+};
+
+export type Common_AccountHome = {
+  path: Common_DisplayPath;
+  canonical_path: Common_AbsPath | null;
+  location: "client_default" | "ade" | "elsewhere";
+  origin: "adopted" | "created";
+  state: "ok" | "missing" | "not_a_directory";
+};
+
+export type Common_AccountSignIn = {
+  state: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
+  source: "vendor_status" | "credential_present" | "session" | "none";
+  method: string | null;
+  identity: string | null;
+  plan: string | null;
+  expires_at: Common_Timestamp | null;
+  checked_at: Common_Timestamp | null;
+};
+
+export type Common_AccountLimitReading = {
+  source:
+    | "claude_statusline"
+    | "claude_usage_command"
+    | "codex_app_server"
+    | "agy_usage"
+    | "qwen_quota_error";
+  read_at: Common_Timestamp;
+  verdict: "room" | "full" | "unknown";
+  windows: Common_AccountLimitWindow[];
 };
 
 export type Common_ExitStatus =
@@ -1499,6 +1744,11 @@ export type Common_AdapterVendorSessionId = string;
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
 
+export type Common_AccountGenerator = {
+  name: "rulesync" | "unknown";
+  evidence: string[];
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -1542,6 +1792,26 @@ export type Common_adapter_role_removed_data = {
   project_id: Common_Uuid7;
 };
 
+export type Common_account_data = {
+  account: Common_Account;
+};
+
+export type Common_account_removed_data = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_project_data = {
+  settings: Common_AccountProjectSettings;
+};
+
+export type Common_account_move_data = {
+  move: Common_AccountMove;
+};
+
+export type Common_account_move_blocked_data = {
+  block: Common_AccountMoveBlocked;
+};
+
 export type Events_project_load = {
   project_id: Common_Uuid7;
   name: string;
@@ -1554,7 +1824,58 @@ export type Events_process_load = {
   rss_bytes: number;
 };
 
+export type Common_AccountLimitWindow = {
+  name: string;
+  used_percent: number | null;
+  resets_at: Common_Timestamp | null;
+  window_minutes: number | null;
+  reached: boolean;
+};
+
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_AccountProjectSettings = {
+  project_id: Common_Uuid7;
+  auto_move: boolean;
+  allowed: Common_AccountProjectEntry[];
+};
+
+export type Common_AccountMove = {
+  move_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  to_account_id: Common_Uuid7;
+  trigger: "manual" | "limit_prompt";
+  evidence: Common_AccountMoveEvidence | null;
+  vendor_session_id: string;
+  state:
+    | "waiting_turn_end"
+    | "stopping"
+    | "preparing"
+    | "starting"
+    | "verifying"
+    | "rolling_back"
+    | "done"
+    | "failed";
+  outcome: "moved" | "rolled_back" | "old_lost" | null;
+  lost: ("pending_continuation" | "prompt_input")[];
+  failure: Common_Error | null;
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+};
+
+export type Common_AccountMoveBlocked = {
+  block_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  evidence: Common_AccountMoveEvidence;
+  skipped: Common_AccountMoveSkip[];
+  created_at: Common_Timestamp;
+};
 
 export type Events_terminal_load = {
   terminal_id: Common_Uuid7;
@@ -1562,6 +1883,39 @@ export type Events_terminal_load = {
   title: string | null;
   agent: "claude" | "codex" | null;
   load: Events_process_load;
+};
+
+export type Common_AccountProjectEntry = {
+  account_id: Common_Uuid7;
+  spend_cap: Common_AccountSpendCap | null;
+};
+
+export type Common_AccountMoveEvidence = {
+  signal:
+    | "claude_stop_failure_rate_limit"
+    | "claude_usage_limit_line"
+    | "codex_usage_limit_exceeded"
+    | "codex_usage_limit_line"
+    | "qwen_quota_exhausted";
+  detail: string;
+  reading: Common_AccountLimitReading | null;
+};
+
+export type Common_AccountMoveSkip = {
+  account_id: Common_Uuid7;
+  reason:
+    | "home"
+    | "signed_out"
+    | "left_on_limit"
+    | "reading_full"
+    | "reading_unknown"
+    | "metered";
+};
+
+export type Common_AccountSpendCap = {
+  amount_minor: number;
+  currency: string;
+  period: "day" | "week" | "month";
 };
 
 export type Common_OpName =
@@ -1597,7 +1951,7 @@ export type Common_OpName =
   | "device.pair";
 
 export type Common_ErrorV1 = Common_Error & {
-  code?: Common_ErrorCode;
+  code?: Common_ErrorCode | Common_AccountErrorCode;
 } & unknown &
   unknown &
   Common_DetailsByCode;
@@ -1609,164 +1963,6 @@ export type Common_AdapterErrorCode =
   | "session_busy"
   | "role_tab"
   | "not_idle";
-
-export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
-
-export type Common_AccountOverage = "none" | "possible" | "unknown";
-
-export type Common_Account = {
-  id: Common_Uuid7;
-  client: Common_AccountClient;
-  label: string;
-  kind: Common_AccountKind;
-  overage: Common_AccountOverage;
-  home: Common_AccountHome;
-  is_default: boolean;
-  sign_in: Common_AccountSignIn;
-  limits: Common_AccountLimitReading | null;
-  projection: "ade" | "external" | "none";
-  created_at: Common_Timestamp;
-  updated_at: Common_Timestamp;
-};
-
-export type Common_AccountHome = {
-  path: Common_DisplayPath;
-  canonical_path: Common_AbsPath | null;
-  location: "client_default" | "ade" | "elsewhere";
-  origin: "adopted" | "created";
-  state: "ok" | "missing" | "not_a_directory";
-};
-
-export type Common_AccountSignIn = {
-  state: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
-  source: "vendor_status" | "credential_present" | "session" | "none";
-  method: string | null;
-  identity: string | null;
-  plan: string | null;
-  expires_at: Common_Timestamp | null;
-  checked_at: Common_Timestamp | null;
-};
-
-export type Common_AccountLimitReading = {
-  source:
-    | "claude_statusline"
-    | "claude_usage_command"
-    | "codex_app_server"
-    | "agy_usage"
-    | "qwen_quota_error";
-  read_at: Common_Timestamp;
-  verdict: "room" | "full" | "unknown";
-  windows: Common_AccountLimitWindow[];
-};
-
-export type Common_AccountLimitWindow = {
-  name: string;
-  used_percent: number | null;
-  resets_at: Common_Timestamp | null;
-  window_minutes: number | null;
-  reached: boolean;
-};
-
-export type Common_AccountClientInfo = {
-  client: Common_AccountClient;
-  installed: boolean;
-  program: Common_DisplayPath | null;
-  version: string | null;
-  home_variable: string | null;
-  default_home: Common_DisplayPath;
-  multi_account: boolean;
-  checked_at: Common_Timestamp;
-};
-
-export type Common_AccountHomeCandidate = {
-  client: Common_AccountClient;
-  path: Common_DisplayPath;
-  found_by: "client_default" | "environment";
-  exists: boolean;
-  account_id: Common_Uuid7 | null;
-  generator: Common_AccountGenerator | null;
-};
-
-export type Common_AccountGenerator = {
-  name: "rulesync" | "unknown";
-  evidence: string[];
-};
-
-export type Common_AccountSpendCap = {
-  amount_minor: number;
-  currency: string;
-  period: "day" | "week" | "month";
-};
-
-export type Common_AccountProjectEntry = {
-  account_id: Common_Uuid7;
-  spend_cap: Common_AccountSpendCap | null;
-};
-
-export type Common_AccountProjectSettings = {
-  project_id: Common_Uuid7;
-  auto_move: boolean;
-  allowed: Common_AccountProjectEntry[];
-};
-
-export type Common_AccountMoveEvidence = {
-  signal:
-    | "claude_stop_failure_rate_limit"
-    | "claude_usage_limit_line"
-    | "codex_usage_limit_exceeded"
-    | "codex_usage_limit_line"
-    | "qwen_quota_exhausted";
-  detail: string;
-  reading: Common_AccountLimitReading | null;
-};
-
-export type Common_AccountMove = {
-  move_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  to_account_id: Common_Uuid7;
-  trigger: "manual" | "limit_prompt";
-  evidence: Common_AccountMoveEvidence | null;
-  vendor_session_id: string;
-  state:
-    | "waiting_turn_end"
-    | "stopping"
-    | "preparing"
-    | "starting"
-    | "verifying"
-    | "rolling_back"
-    | "done"
-    | "failed";
-  outcome: "moved" | "rolled_back" | "old_lost" | null;
-  lost: ("pending_continuation" | "prompt_input")[];
-  failure: Common_Error | null;
-  created_at: Common_Timestamp;
-  updated_at: Common_Timestamp;
-};
-
-export type Common_AccountMoveSkip = {
-  account_id: Common_Uuid7;
-  reason:
-    | "home"
-    | "signed_out"
-    | "left_on_limit"
-    | "reading_full"
-    | "reading_unknown"
-    | "metered";
-};
-
-export type Common_AccountMoveBlocked = {
-  block_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  evidence: Common_AccountMoveEvidence;
-  skipped: Common_AccountMoveSkip[];
-  created_at: Common_Timestamp;
-};
 
 export type Common_AccountErrorCode =
   | "no_account"
@@ -1780,101 +1976,6 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
-
-export type Common_AccountTopic = "accounts";
-
-export type Common_account_data = {
-  account: Common_Account;
-};
-
-export type Common_account_removed_data = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_project_data = {
-  settings: Common_AccountProjectSettings;
-};
-
-export type Common_account_move_data = {
-  move: Common_AccountMove;
-};
-
-export type Common_account_move_blocked_data = {
-  block: Common_AccountMoveBlocked;
-};
-
-export type Common_account_detect_args = Record<string, never>;
-
-export type Common_account_detect_result = {
-  clients: Common_AccountClientInfo[];
-  candidates: Common_AccountHomeCandidate[];
-};
-
-export type Common_account_list_args = {
-  client?: Common_AccountClient;
-};
-
-export type Common_account_list_result = {
-  accounts: Common_Account[];
-};
-
-export type Common_account_register_args = {
-  client: Common_AccountClient;
-  path: Common_PathArg;
-  label?: string;
-  kind: Common_AccountKind;
-  overage?: Common_AccountOverage;
-  projection?: "ade" | "external" | "none";
-  confirm_sole_writer?: boolean;
-  make_default?: boolean;
-};
-
-export type Common_account_register_result = {
-  account: Common_Account;
-  outcome: "registered" | "restored";
-};
-
-export type Common_account_create_args = {
-  client: Common_AccountClient;
-  label: string;
-  kind: Common_AccountKind;
-  overage?: Common_AccountOverage;
-  make_default?: boolean;
-};
-
-export type Common_account_create_result = {
-  account: Common_Account;
-};
-
-export type Common_account_update_args = {
-  account_id: Common_Uuid7;
-  label?: string;
-  kind?: Common_AccountKind;
-  overage?: Common_AccountOverage;
-  projection?: "ade" | "external" | "none";
-  confirm_sole_writer?: boolean;
-};
-
-export type Common_account_update_result = {
-  account: Common_Account;
-};
-
-export type Common_account_set_default_args = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_set_default_result = {
-  account: Common_Account;
-  previous_default_id: Common_Uuid7 | null;
-};
-
-export type Common_account_remove_args = {
-  account_id: Common_Uuid7;
-};
-
-export type Common_account_remove_result = {
-  account_id: Common_Uuid7;
-};
 
 export type Common_account_check_sign_in_args = {
   account_id: Common_Uuid7;
@@ -1899,18 +2000,6 @@ export type Common_account_read_limits_args = {
 export type Common_account_read_limits_result = {
   account_id: Common_Uuid7;
   reading: Common_AccountLimitReading | null;
-};
-
-export type Common_account_resolve_args = {
-  client: Common_AccountClient;
-  account_id?: Common_Uuid7;
-  role_id?: Common_Uuid7;
-  project_id?: Common_Uuid7;
-};
-
-export type Common_account_resolve_result = {
-  binding: Common_AccountBinding;
-  account: Common_Account;
 };
 
 export type Common_account_project_get_args = {
