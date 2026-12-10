@@ -123,9 +123,12 @@ impl Manager {
             };
             (role, row, location, registered_role, project)
         };
-        role.client = args.client;
-        role.model = args.model.clone().or(role.model);
-        role.effort = args.effort.clone().or(role.effort);
+        select_client(
+            &mut role,
+            args.client,
+            args.model.clone(),
+            args.effort.clone(),
+        );
         let launch = plan_role(
             service,
             role,
@@ -176,12 +179,11 @@ impl Manager {
             let project_record = role_project_record(&store, &project)?;
             (role, row, location, resume, project_record)
         };
-        role.client = args
+        let client = args
             .client
             .or_else(|| resume.as_ref().map(|binding| binding.client))
             .unwrap_or(role.client);
-        role.model = args.model.clone().or(role.model);
-        role.effort = args.effort.clone().or(role.effort);
+        select_client(&mut role, client, args.model.clone(), args.effort.clone());
         let session = self.session(&row)?;
         let launch = plan_role(
             service,
@@ -708,6 +710,21 @@ fn new_tab(
         updated_at: at,
         closed_at: None,
     })
+}
+
+fn select_client(
+    role: &mut AdapterRole,
+    client: AccountClient,
+    model: Option<String>,
+    effort: Option<String>,
+) {
+    if role.client != client {
+        role.model = None;
+        role.effort = None;
+    }
+    role.client = client;
+    role.model = model.or(role.model.take());
+    role.effort = effort.or(role.effort.take());
 }
 
 fn plan_role(

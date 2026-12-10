@@ -167,6 +167,23 @@ fn codex_stop_ends_the_mid_turn_process_tree() {
     let again = ok(fixture.relaunch(&stopped, "new", json!({})));
     fixture.assert_identity(&started, &again);
     assert_eq!(again["terminal"]["generation"], 2);
+    assert_eq!(again["role"]["model"], "gpt-5.2");
+    let stopped_again = ok(fixture.write("agent.stop", target(&again)));
+    let claude = fixture.account();
+    let replacement = ok(fixture.relaunch(
+        &stopped_again,
+        "new",
+        json!({"client":"claude_code","account_id":claude}),
+    ));
+    fixture.assert_identity(&started, &replacement);
+    assert_eq!(replacement["terminal"]["generation"], 3);
+    assert!(replacement["role"]["model"].is_null());
+    assert!(replacement["role"]["effort"].is_null());
+    let exited = ok(fixture.write("agent.stop", target(&replacement)));
+    assert_eq!(
+        exited["terminal"]["agent"]["session"]["client"],
+        "claude_code"
+    );
     fixture.core.stop(&mut *fixture.connection);
 }
 

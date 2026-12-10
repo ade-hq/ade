@@ -90,7 +90,9 @@ impl Store {
     ) -> Result<PreparedLaunch, StoreError> {
         let mut state = plan.generation.clone();
         if state.previous.is_none() {
-            state.previous = self.role_session(terminal)?;
+            state.previous = self
+                .role_session(terminal)?
+                .filter(|session| session.client == state.binding.client);
         }
         let boundaries = if state.binding.session_mode == AdapterSessionMode::Resume {
             let id = state
