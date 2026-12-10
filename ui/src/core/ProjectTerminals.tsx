@@ -12,6 +12,7 @@ import type { Args } from "../ipc/wire";
 import { prepareOperation } from "../ipc/client";
 import type {
   Common_AccountClient,
+  Common_AccountMove,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { ClientMark } from "../clients/ClientMark";
@@ -119,6 +120,21 @@ export function createProjectTerminals(
     });
   }
 
+  // The latest account move the owner started from a role tab (accounts.md 5).
+  const [moved, setMoved] = createSignal<Common_AccountMove>();
+
+  function moveAccount(args: Args<"account.move">) {
+    const connected = client();
+    if (!connected || busy()) return;
+    setAttemptedAgent(undefined);
+    setActivity("changingRole");
+    void action.run(async (track) => {
+      const operation = prepareOperation("account.move", args);
+      track(operation.opId);
+      setMoved((await operation.attempt(connected)).move);
+    });
+  }
+
   function close() {
     const current = terminal();
     if (!current || busy()) return;
@@ -150,6 +166,9 @@ export function createProjectTerminals(
     roleAvailable,
     roleTab,
     mutateRole,
+    moveAccount,
+    moved,
+    setMoved,
     worktrees,
     worktreeId,
     setWorktree,

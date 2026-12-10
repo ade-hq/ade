@@ -1,4 +1,5 @@
 import {
+  For,
   Match,
   Show,
   Switch,
@@ -70,6 +71,7 @@ export function RoleTabHeader(props: {
   const [restartTo, setRestartTo] = createSignal("");
   const restartToId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
+  const [moving, setMoving] = createSignal(false);
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
@@ -113,6 +115,15 @@ export function RoleTabHeader(props: {
     return result?.accounts ?? [];
   });
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
+  // A move goes to another account of the client whose plan has no overage:
+  // the core refuses any other (accounts.md 5.3).
+  const moveTargets = () =>
+    accounts().filter(
+      (account) =>
+        account.id !== currentAccount() &&
+        account.kind === "subscription" &&
+        account.overage === "none",
+    );
   const restartAccount = createMemo(async () => {
     const client = props.controls.client();
     if (
@@ -207,6 +218,54 @@ export function RoleTabHeader(props: {
   const stopReason = () =>
     busyReason() ??
     (props.terminal.state === "running" ? undefined : text.stopped);
+  // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
+  // session idle at the limit prompt, with no wait for the limit to reset.
+  const moveReason = () => {
+    const busy = busyReason();
+    if (busy) return busy;
+    if (agent().client !== "claude_code") return text.moveClient;
+    if (props.terminal.state !== "running" || agent().state !== "at_limit")
+      return text.moveNotAtLimit;
+    if (!agent().idle_confirmed_at) return text.moveWaiting;
+    if (moveTargets().length === 0) return text.moveNoTarget;
+  };
+  // The move this tab was last moved by, read again until it settles.
+  const ownMove = () => {
+    const current = props.controls.moved();
+    return current?.terminal_id === props.terminal.id ? current : undefined;
+  };
+  createEffect(
+    () => ownMove(),
+    (current) => {
+      const client = props.controls.client();
+      if (!current || !client || ["done", "failed"].includes(current.state))
+        return;
+      const timer = setTimeout(() => {
+        void client
+          .request("account.move.get", { move_id: current.move_id })
+          .then((result) => props.controls.setMoved(result.move))
+          .catch(() => undefined);
+      }, 1000);
+      return () => clearTimeout(timer);
+    },
+  );
+  const moveLine = () => {
+    const current = ownMove();
+    if (!current) return undefined;
+    if (current.state === "done")
+      return text.moveDone(
+        accounts().find((account) => account.id === current.to_account_id)
+          ?.label ?? text.unknown,
+      );
+    if (current.state === "failed") {
+      if (current.outcome === "rolled_back") return text.moveRolledBack;
+      if (current.outcome === "old_lost") return text.moveOldLost;
+      return current.failure?.code === "interrupted"
+        ? text.moveInterrupted
+        : text.moveFailed;
+    }
+    return text.moveStep[current.state];
+  };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,
     expect_generation: props.terminal.generation,
@@ -438,6 +497,12 @@ export function RoleTabHeader(props: {
                 label={text.replace}
                 reason={text.replaceUnavailable}
               />
+              <RoleAction
+                label={text.moveAction}
+                reason={moveReason()}
+                run={from("menu", () => setMoving(!moving()))}
+                expanded={moving()}
+              />
             </Show>
             <Show when={lead() !== "stop"}>{stopAction("menu")}</Show>
             <Show when={props.single}>
@@ -520,6 +585,51 @@ export function RoleTabHeader(props: {
             {text.applyRestart}
           </button>
         </form>
+      </Show>
+      <Show when={moving()}>
+        <form
+          class="core-form role-tab-settings"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const to = String(
+              new FormData(event.currentTarget).get("to") ?? "",
+            );
+            if (!to) return;
+            setMoving(false);
+            guarded(text.moveApply, (at) =>
+              props.controls.moveAccount({
+                terminal_id: props.terminal.id,
+                expect_generation: at.expect_generation,
+                to_account_id: to,
+              }),
+            )();
+          }}
+        >
+          <label>
+            {text.moveTo}
+            <select name="to" required>
+              <For each={moveTargets()}>
+                {(account) => (
+                  <option value={account.id}>{account.label}</option>
+                )}
+              </For>
+            </select>
+          </label>
+          <button
+            type="submit"
+            class="primary"
+            disabled={Boolean(moveReason())}
+          >
+            {text.moveApply}
+          </button>
+        </form>
+      </Show>
+      <Show when={moveLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
       </Show>
       <Show when={pending()}>
         {(action) => (

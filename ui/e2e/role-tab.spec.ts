@@ -146,6 +146,25 @@ function coreBridge({
   let index = 0;
   let ev = 1;
   const requests: unknown[] = [];
+  // The account move the page asked for last (accounts.md 5.4).
+  let asked: { terminal_id: string; to_account_id: string } | undefined;
+  const moveRecord = (state: string, outcome: string | null) => ({
+    move_id: "01a254bc-f780-7006-8006-5eed00000006",
+    terminal_id: asked?.terminal_id,
+    role_id: terminal.agent?.role_id ?? null,
+    client: "claude_code",
+    from_account_id: terminal.accounts?.[0]?.account_id,
+    to_account_id: asked?.to_account_id,
+    trigger: "manual",
+    evidence: null,
+    vendor_session_id: terminal.agent?.session.id,
+    state,
+    outcome,
+    lost: [],
+    failure: null,
+    created_at: at,
+    updated_at: at,
+  });
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -266,6 +285,14 @@ function coreBridge({
                   data: { terminal },
                 });
                 reply(frame.id, { terminal });
+                break;
+              case "account.move":
+                requests.push(frame.args);
+                asked = frame.args as typeof asked;
+                reply(frame.id, { move: moveRecord("waiting_turn_end", null) });
+                break;
+              case "account.move.get":
+                reply(frame.id, { move: moveRecord("done", "moved") });
                 break;
               default:
                 send({
@@ -617,4 +644,105 @@ test.describe("limit gates", () => {
       });
     });
   }
+});
+
+test.describe("account move", () => {
+  const second: Common_Account = {
+    ...subscription,
+    id: secondAccountId,
+    label: "Резервная подписка",
+    is_default: false,
+  };
+  const waiting = "2026-12-10T14:00:00.000Z";
+  const stopped: Common_Terminal = {
+    ...terminal,
+    state: "running",
+    exit: null,
+    agent: {
+      ...terminal.agent!,
+      state: "at_limit",
+      idle_confirmed_at: at,
+      limit: { kind: "usage_limit", resets_at: waiting, source: "forwarder" },
+      notes: [],
+    },
+  };
+
+  for (const width of [390, 1440]) {
+    test(`a session at the limit prompt moves to another account at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header
+        .getByRole("button", { name: "Перенести на другой аккаунт" })
+        .click();
+      const form = header.getByRole("combobox", { name: "Аккаунт" });
+      // The current account is not offered.
+      await expect(form.getByRole("option")).toHaveText(["Резервная подписка"]);
+      await expect(form).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await header.screenshot({
+        path: info.outputPath(`role-tab-move-${width}.png`),
+        animations: "disabled",
+      });
+      await header
+        .getByRole("button", { name: "Перенести", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перенести" }).click();
+      await expect(
+        header.getByText("Сеанс перенесён на «Резервная подписка»."),
+      ).toBeVisible({ timeout: 5000 });
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+              .ADE_ROLE_REQUESTS,
+        ),
+      ).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: secondAccountId,
+        },
+      ]);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
+  }
+
+  test("a session that is not idle at the limit prompt cannot be moved, and says why", async ({
+    page,
+  }) => {
+    await page.addInitScript(coreBridge, {
+      project,
+      terminal: {
+        ...stopped,
+        agent: { ...stopped.agent!, idle_confirmed_at: null },
+      },
+      epoch,
+      at,
+      accounts: [subscription, second],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await expect(
+      header.getByRole("button", { name: "Перенести на другой аккаунт" }),
+    ).toBeDisabled();
+    await expect(
+      header.getByText(/Сеанс сам продолжит работу после сброса лимита/),
+    ).toBeVisible();
+  });
 });

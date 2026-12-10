@@ -242,6 +242,10 @@ export const en = {
       role_tab: "Use the role's actions to manage this tab",
       no_account: "There is no registered account for this client",
       account_unusable: "This account is currently unavailable",
+      move_in_progress: "This role is already moving to another account",
+      no_move_target: "This account cannot take the session now",
+      metered_target: "This account may charge beyond its limit",
+      move_not_supported: "This session cannot be moved now",
       client_not_installed: "The agent client is not installed",
       path_not_found: "Folder not found",
       projects_root_not_writable: "Cannot read and write to this folder",
@@ -337,6 +341,30 @@ export const en = {
         `“${action}” stops the agent and cuts off its current reply.`,
       confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
       secondRole: "Add an agent",
+      moveAction: "Move to another account",
+      moveTo: "Account",
+      moveApply: "Move",
+      moveClient: "Moving is available for Claude Code only for now.",
+      moveNotAtLimit: "Available when the session has stopped at its limit.",
+      moveWaiting:
+        "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
+      moveNoTarget: "No other account without charges beyond the limit.",
+      moveStep: {
+        waiting_turn_end: "Moving: waiting for the end of the turn",
+        stopping: "Moving: stopping the agent",
+        preparing: "Moving: copying the session history",
+        starting: "Moving: starting on the new account",
+        verifying: "Moving: checking the session",
+        rolling_back: "The move failed: returning to the previous account",
+      } as Partial<Record<string, string>>,
+      moveDone: (label: string) => `The session moved to "${label}".`,
+      moveRolledBack:
+        "The move failed and the session is back on the previous account.",
+      moveOldLost:
+        "The move failed and the session did not come back on the previous account either. Start it with Continue.",
+      moveInterrupted: "The move was interrupted.",
+      moveFailed:
+        "The move failed and the agent is stopped. Start it with Continue.",
       idle: "Idle",
       state: {
         starting: "Starting",

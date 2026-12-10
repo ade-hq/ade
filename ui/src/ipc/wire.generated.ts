@@ -409,6 +409,16 @@ export type Wire = {
       result: Common_account_remove_result;
       idempotent: true;
     };
+    "account.move": {
+      args: Common_account_move_args;
+      result: Common_account_move_result;
+      idempotent: true;
+    };
+    "account.move.get": {
+      args: Common_account_move_get_args;
+      result: Common_account_move_get_result;
+      idempotent: false;
+    };
     "account.resolve": {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
@@ -933,6 +943,25 @@ export type Common_account_remove_args = {
 
 export type Common_account_remove_result = {
   account_id: Common_Uuid7;
+};
+
+export type Common_account_move_args = {
+  terminal_id: Common_Uuid7;
+  expect_generation: number;
+  to_account_id: Common_Uuid7;
+  confirm_spend?: boolean;
+};
+
+export type Common_account_move_result = {
+  move: Common_AccountMove;
+};
+
+export type Common_account_move_get_args = {
+  move_id: Common_Uuid7;
+};
+
+export type Common_account_move_get_result = {
+  move: Common_AccountMove;
 };
 
 export type Common_account_resolve_args = {
@@ -1481,6 +1510,32 @@ export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
 
+export type Common_AccountMove = {
+  move_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  to_account_id: Common_Uuid7;
+  trigger: "manual" | "limit_prompt";
+  evidence: Common_AccountMoveEvidence | null;
+  vendor_session_id: string;
+  state:
+    | "waiting_turn_end"
+    | "stopping"
+    | "preparing"
+    | "starting"
+    | "verifying"
+    | "rolling_back"
+    | "done"
+    | "failed";
+  outcome: "moved" | "rolled_back" | "old_lost" | null;
+  lost: ("pending_continuation" | "prompt_input")[];
+  failure: Common_Error | null;
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+};
+
 export type Common_AccountLimitReading = {
   source:
     | "claude_statusline"
@@ -1961,6 +2016,17 @@ export type Common_ClientIconId =
   | "copilot_cli"
   | "cursor";
 
+export type Common_AccountMoveEvidence = {
+  signal:
+    | "claude_stop_failure_rate_limit"
+    | "claude_usage_limit_line"
+    | "codex_usage_limit_exceeded"
+    | "codex_usage_limit_line"
+    | "qwen_quota_exhausted";
+  detail: string;
+  reading: Common_AccountLimitReading | null;
+};
+
 export type Common_AccountLimitWindow = {
   name: string;
   used_percent: number | null;
@@ -2052,32 +2118,6 @@ export type Events_process_load = {
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
-export type Common_AccountMove = {
-  move_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  to_account_id: Common_Uuid7;
-  trigger: "manual" | "limit_prompt";
-  evidence: Common_AccountMoveEvidence | null;
-  vendor_session_id: string;
-  state:
-    | "waiting_turn_end"
-    | "stopping"
-    | "preparing"
-    | "starting"
-    | "verifying"
-    | "rolling_back"
-    | "done"
-    | "failed";
-  outcome: "moved" | "rolled_back" | "old_lost" | null;
-  lost: ("pending_continuation" | "prompt_input")[];
-  failure: Common_Error | null;
-  created_at: Common_Timestamp;
-  updated_at: Common_Timestamp;
-};
-
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -2095,17 +2135,6 @@ export type Events_terminal_load = {
   title: string | null;
   agent: "claude" | "codex" | null;
   load: Events_process_load;
-};
-
-export type Common_AccountMoveEvidence = {
-  signal:
-    | "claude_stop_failure_rate_limit"
-    | "claude_usage_limit_line"
-    | "codex_usage_limit_exceeded"
-    | "codex_usage_limit_line"
-    | "qwen_quota_exhausted";
-  detail: string;
-  reading: Common_AccountLimitReading | null;
 };
 
 export type Common_AccountMoveSkip = {
@@ -2177,22 +2206,3 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
-
-export type Common_account_move_args = {
-  terminal_id: Common_Uuid7;
-  expect_generation: number;
-  to_account_id: Common_Uuid7;
-  confirm_spend?: boolean;
-};
-
-export type Common_account_move_result = {
-  move: Common_AccountMove;
-};
-
-export type Common_account_move_get_args = {
-  move_id: Common_Uuid7;
-};
-
-export type Common_account_move_get_result = {
-  move: Common_AccountMove;
-};
