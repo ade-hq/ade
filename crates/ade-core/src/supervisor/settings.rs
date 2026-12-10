@@ -1,7 +1,7 @@
 use std::{
     fs::{self, OpenOptions},
     io::ErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use ade_platform::{CanonicalPath, PlatformError};
@@ -25,7 +25,8 @@ const OP: &str = "core.set_projects_root";
 impl Service {
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
         let _change = self.projects_root_change.lock().map_err(|_| internal())?;
-        let root = self.validate_projects_root(Path::new(path))?;
+        let path = normalize_projects_root(path, self.platform.paths.home());
+        let root = self.validate_projects_root(&path)?;
         if root != self.projects_root() {
             self.save_projects_root(&root)?;
             let mut state = self.state.lock().map_err(|_| internal())?;
@@ -116,6 +117,14 @@ impl Service {
     }
 }
 
+fn normalize_projects_root(path: &str, home: &Path) -> PathBuf {
+    let path = Path::new(path.trim());
+    match path.strip_prefix("~") {
+        Ok(relative) => home.join(relative),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 fn missing(path: &Path) -> RootError {
     error(
         ErrorCode::PathNotFound,
@@ -168,5 +177,30 @@ fn path_error(cause: PlatformError, path: &Path) -> RootError {
             false,
             json!({"op": OP, "platform_code": cause.code()}),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_root_input_trims_and_expands_home() {
+        let home = std::env::temp_dir();
+        let home = home.as_path();
+        let folder = home.join("example projects");
+        assert_eq!(
+            normalize_projects_root(&format!("\t {} \n", folder.display()), home),
+            folder
+        );
+        assert_eq!(
+            normalize_projects_root(" \t~/example projects \n", home),
+            folder
+        );
+        assert_eq!(normalize_projects_root("~", home), home);
+        assert_eq!(
+            normalize_projects_root("~someone/project", home),
+            Path::new("~someone/project")
+        );
     }
 }
