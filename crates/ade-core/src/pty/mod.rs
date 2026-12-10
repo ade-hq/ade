@@ -378,11 +378,6 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
-            if terminal.state == State::Exited
-                && std::path::Path::new(&terminal.shell.program).ends_with("ade-replay")
-            {
-                adapter.binding.session.resumable = terminal.survivors != Survivors::None;
-            }
             terminal.agent = Some(adapter.binding);
         }
         Ok(terminal)
