@@ -81,7 +81,7 @@ pub fn scan(roots: &[PathBuf], skip: &[PathBuf], limits: Limits) -> Scan {
         // through a linked parent is still skipped.
         skip: skip
             .iter()
-            .cloned()
+            .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
             .collect(),
         limits,
         until: Instant::now() + limits.budget,
@@ -201,7 +201,7 @@ impl Walker {
         if !is_folder {
             return None;
         }
-        let resolved = root.to_path_buf();
+        let resolved = fs::canonicalize(root).ok()?;
         let named = resolved
             .file_name()
             .is_some_and(|name| SKIP_NAMES.iter().any(|skipped| name == OsStr::new(skipped)));
