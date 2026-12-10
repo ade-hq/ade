@@ -9,7 +9,7 @@ use super::{
     entities::{sqlite_integer, unsigned},
 };
 use crate::{
-    claude::{Generation, LaunchPlan, Transcript},
+    claude::{Confirmation, Generation, LaunchPlan, Transcript},
     supervisor::now,
     wire::agents::{AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification},
 };
@@ -86,6 +86,21 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn has_unreadable_prior_claude_usage(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM generations g, json_each(g.launch, '$.adapter.binding.notes') note
+               WHERE g.terminal_id = ?1 AND g.n < ?2 AND note.value = 'usage_unreadable'
+             )",
+            params![terminal, sqlite_integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn sync_claude_usage(
         &mut self,
         terminal: &str,
@@ -142,6 +157,7 @@ impl Store {
         path: &Path,
     ) -> Result<(), StoreError> {
         if let Some(mut state) = self.claude_generation(terminal, generation)?
+            && matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
             && let Some(id) = path.file_stem().and_then(|id| id.to_str())
         {
             let transcript = Transcript {

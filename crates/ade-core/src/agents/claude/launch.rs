@@ -8,18 +8,21 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, PlatformError, Signal, Stage,
-    quote_hook_argument,
+    Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal, Stage, quote_hook_argument,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::Generation;
 use crate::{
+    ipc::error,
     supervisor::timestamp,
-    wire::agents::{
-        AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
-        AdapterState, AdapterVerification,
+    wire::{
+        agents::{
+            AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
+            AdapterState, AdapterVerification,
+        },
+        common::{Error, ErrorCode, Uuid7},
     },
 };
 
@@ -45,20 +48,61 @@ pub struct LaunchAccount {
     pub client_version: Option<String>,
 }
 
+/// Account selection inputs for a role launch. S10-a supplies the account registry.
+pub struct ResolveArgs {
+    pub client: AccountClient,
+    pub account_id: Option<Uuid7>,
+    pub role_id: Option<Uuid7>,
+    pub project_id: Option<Uuid7>,
+}
+
+struct ResolveResult {
+    account_id: Option<String>,
+    resolved_by: &'static str,
+    home: Option<PathBuf>,
+}
+
+fn resolve_client_default(args: &ResolveArgs) -> Result<ResolveResult, Error<ErrorCode>> {
+    if args.client != AccountClient::ClaudeCode || args.account_id.is_some() {
+        return Err(error(
+            ErrorCode::Unsupported,
+            "Only the default Claude Code home is available",
+            false,
+            json!({"client": args.client}),
+        ));
+    }
+    Ok(ResolveResult {
+        account_id: None,
+        resolved_by: "client_default",
+        home: None,
+    })
+}
+
 impl LaunchAccount {
-    /// S10-a supplies these fields from the account resolver before planning the launch.
-    pub fn client_default(
+    pub fn resolve(
         platform: &Platform,
+        args: &ResolveArgs,
         cwd: &Path,
         env: &Environment,
-    ) -> Result<Self, PlatformError> {
-        let program = platform.shells.resolve_program(OsStr::new("claude"), env)?;
+    ) -> Result<Self, Error<ErrorCode>> {
+        let resolved = resolve_client_default(args)?;
+        let program = platform
+            .shells
+            .resolve_program(OsStr::new("claude"), env)
+            .map_err(|_| {
+                error(
+                    ErrorCode::ShellNotFound,
+                    "Claude Code was not found",
+                    false,
+                    json!({"program": "claude"}),
+                )
+            })?;
         let client_version = detect_version(platform, &program, cwd, env);
         Ok(Self {
-            account_id: None,
-            resolved_by: "client_default",
+            account_id: resolved.account_id,
+            resolved_by: resolved.resolved_by,
             program,
-            home: None,
+            home: resolved.home,
             client_version,
         })
     }

@@ -26,7 +26,7 @@ use crate::{
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
-        agents::ReportArgs,
+        agents::{AccountClient, AdapterNote, AdapterVerification, ReportArgs},
         common::{Error, ErrorCode, Principal, Size},
         envelope::Success,
         events::SubscriptionData,
@@ -46,6 +46,12 @@ use self::{
 type Failure = Error<ErrorCode>;
 type Result<T> = std::result::Result<T, Failure>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
+
+enum ClaudeReport {
+    Admitted,
+    DisplayOnly,
+    Rejected,
+}
 
 pub(crate) struct Manager {
     ring_bytes: usize,
@@ -135,11 +141,13 @@ impl Manager {
                 Some(_) => {}
             }
             if role_client.is_some()
+                && report.source.client() == AccountClient::ClaudeCode
                 && let Some(process) = &running
             {
                 match Self::observe_claude_report(&mut store, process, report) {
-                    Ok(true) => {}
-                    Ok(false) => return ReportOutcome::UnverifiedSession,
+                    Ok(ClaudeReport::Admitted) => {}
+                    Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
+                    Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
                     Err(_) => return ReportOutcome::StoreUnavailable,
                 }
             }
@@ -158,22 +166,30 @@ impl Manager {
         store: &mut Store,
         process: &Running,
         report: &ReportArgs,
-    ) -> std::result::Result<bool, StoreError> {
-        if report.source.client() != crate::wire::agents::AccountClient::ClaudeCode {
-            return Ok(true);
-        }
+    ) -> std::result::Result<ClaudeReport, StoreError> {
         let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
         else {
-            return Ok(false);
+            return Ok(ClaudeReport::Rejected);
         };
         let before = state.clone();
         if let Some(at) = process.writer.last_write() {
             state.input(at);
         }
         let accepted = state.report(report, now());
-        if state.binding.session.id != before.binding.session.id {
+        let verified = state.binding.session.verification == AdapterVerification::Verified;
+        if before.binding.session.verification == AdapterVerification::Verified
+            && (!verified || state.binding.session.id != before.binding.session.id)
+        {
             let mut previous = before.clone();
             store.sync_claude_usage(&report.terminal_id, &mut previous, true)?;
+            if previous
+                .binding
+                .notes
+                .contains(&AdapterNote::UsageUnreadable)
+                && !state.binding.notes.contains(&AdapterNote::UsageUnreadable)
+            {
+                state.binding.notes.push(AdapterNote::UsageUnreadable);
+            }
         }
         if state != before {
             store.save_claude(&report.terminal_id, &state)?;
@@ -181,7 +197,13 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
-        Ok(accepted || report.truncated)
+        Ok(if accepted && verified {
+            ClaudeReport::Admitted
+        } else if accepted || report.truncated {
+            ClaudeReport::DisplayOnly
+        } else {
+            ClaudeReport::Rejected
+        })
     }
 
     pub(crate) fn new(ring_bytes: usize, snapshot_lines: usize, grace: Duration) -> Self {
@@ -317,12 +339,20 @@ impl Manager {
                 terminal.title = title.clone();
             }
         }
-        terminal.agent = adapter.map(|mut adapter| {
+        if let Some(mut adapter) = adapter {
             if terminal.survivors == Survivors::Possible {
                 adapter.binding.session.resumable = false;
             }
-            adapter.binding
-        });
+            if !adapter
+                .binding
+                .notes
+                .contains(&AdapterNote::UsageUnreadable)
+                && store.has_unreadable_prior_claude_usage(&terminal.id, terminal.generation)?
+            {
+                adapter.binding.notes.push(AdapterNote::UsageUnreadable);
+            }
+            terminal.agent = Some(adapter.binding);
+        }
         Ok(terminal)
     }
 
