@@ -1,0 +1,44 @@
+// The account moves a role tab shows (accounts.md 5): one record per role, the
+// newest the core has told, and the line for a refused request.
+import type { Common_AccountMove } from "../ipc/wire.generated";
+import { strings } from "../strings";
+import type { ErrorTexts } from "./errors";
+
+export type Moves = Readonly<Record<string, Common_AccountMove>>;
+
+/** A role's moves are told apart by the role; a tab without one by its tab. */
+export const moveKey = (move: Common_AccountMove): string =>
+  move.role_id ?? move.terminal_id;
+
+/**
+ * The moves with `next` in. A reply that was read before the one held (a slow
+ * poll that lands after a newer answer) is dropped, so a finished move never
+ * goes back to a step it has passed.
+ */
+export function withMove(moves: Moves, next: Common_AccountMove): Moves {
+  const key = moveKey(next);
+  const held = moves[key];
+  if (held && Date.parse(next.updated_at) < Date.parse(held.updated_at))
+    return moves;
+  return { ...moves, [key]: next };
+}
+
+/** A move that has settled needs no more reads. */
+export const settled = (move: Common_AccountMove): boolean =>
+  move.state === "done" || move.state === "failed";
+
+/** Reads in a row that may fail before the line stops following the move. */
+export const FAILED_READS_ALLOWED = 2;
+
+const skipped = strings.terminal.role.moveSkipped;
+
+/** The refusal of the owner's target says why that account was refused. */
+export const moveErrorText: ErrorTexts = (code, details) => {
+  if (code !== "no_move_target") return undefined;
+  const one = details.skipped;
+  const reason =
+    typeof one === "object" && one !== null && "reason" in one
+      ? one.reason
+      : undefined;
+  return typeof reason === "string" ? skipped[reason] : undefined;
+};

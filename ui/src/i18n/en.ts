@@ -349,6 +349,16 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveSkipped: {
+        home: "This account's folder is not available.",
+        signed_out: "This account is signed out.",
+        left_on_limit:
+          "This role already left this account at its limit, and the limit window has not reset yet.",
+        reading_full: "This account has no limit left.",
+        reading_unknown: "Could not tell how much limit this account has left.",
+        metered: "This account may charge beyond its limit.",
+      } as Partial<Record<string, string>>,
+      moving: "Input to the terminal is closed while the move runs.",
       moveStep: {
         waiting_turn_end: "Moving: waiting for the end of the turn",
         stopping: "Moving: stopping the agent",

@@ -17,6 +17,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import { FAILED_READS_ALLOWED, settled } from "./moves";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.terminal.role;
@@ -202,6 +203,13 @@ export function RoleTabHeader(props: {
         : props.terminal.state === "starting"
           ? text.starting
           : undefined;
+  // ADE-58 N4: Claude Code writes the session file with the first message.
+  const sessionFileReason = () =>
+    agent().session.resumable
+      ? undefined
+      : usageTotal(props.terminal) > 0
+        ? text.missing
+        : text.notWritten;
   const resumeReason = () => {
     const busy = busyReason();
     if (busy) return busy;
@@ -211,9 +219,7 @@ export function RoleTabHeader(props: {
       return text.codexResumeUnavailable;
     if (session.verification === "pending") return text.pending;
     if (session.verification === "unverified") return text.unverified;
-    // ADE-58 N4: Claude Code writes the session file with the first message.
-    if (!session.resumable)
-      return usageTotal(props.terminal) > 0 ? text.missing : text.notWritten;
+    return sessionFileReason();
   };
   const stopReason = () =>
     busyReason() ??
@@ -227,24 +233,34 @@ export function RoleTabHeader(props: {
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;
     if (!agent().idle_confirmed_at) return text.moveWaiting;
+    // The move carries the session's file to the other account (accounts.md 5.4).
+    const file = sessionFileReason();
+    if (file) return file;
     if (moveTargets().length === 0) return text.moveNoTarget;
   };
-  // The move this tab was last moved by, read again until it settles.
-  const ownMove = () => {
-    const current = props.controls.moved();
-    return current?.terminal_id === props.terminal.id ? current : undefined;
-  };
+  // The move of this role, read again until it settles. One read that fails
+  // is tried again; the line stops following it after FAILED_READS_ALLOWED.
+  const ownMove = () => props.controls.moved(agent().role_id);
+  const [failedReads, setFailedReads] = createSignal(0);
   createEffect(
-    () => ownMove(),
-    (current) => {
+    () => ({ current: ownMove(), failed: failedReads() }),
+    ({ current, failed }) => {
       const client = props.controls.client();
-      if (!current || !client || ["done", "failed"].includes(current.state))
+      if (
+        !current ||
+        !client ||
+        settled(current) ||
+        failed >= FAILED_READS_ALLOWED
+      )
         return;
       const timer = setTimeout(() => {
         void client
           .request("account.move.get", { move_id: current.move_id })
-          .then((result) => props.controls.setMoved(result.move))
-          .catch(() => undefined);
+          .then((result) => {
+            setFailedReads(0);
+            props.controls.setMoved(result.move);
+          })
+          .catch(() => setFailedReads(failed + 1));
       }, 1000);
       return () => clearTimeout(timer);
     },
@@ -264,7 +280,7 @@ export function RoleTabHeader(props: {
         ? text.moveInterrupted
         : text.moveFailed;
     }
-    return text.moveStep[current.state];
+    return `${text.moveStep[current.state] ?? text.moveFailed}. ${text.moving}`;
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,

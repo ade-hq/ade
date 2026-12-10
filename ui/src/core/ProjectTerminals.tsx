@@ -36,6 +36,7 @@ import {
   startHint,
 } from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
+import { moveErrorText, withMove, type Moves } from "./moves";
 import { RoleTabHeader } from "./RoleTabHeader";
 
 const TerminalView = lazy(async () => ({
@@ -120,8 +121,11 @@ export function createProjectTerminals(
     });
   }
 
-  // The latest account move the owner started from a role tab (accounts.md 5).
-  const [moved, setMoved] = createSignal<Common_AccountMove>();
+  // The account moves of the project's roles, the newest of each (accounts.md 5).
+  const [moves, setMoves] = createSignal<Moves>({});
+  const moved = (roleId: string) => moves()[roleId];
+  const setMoved = (move: Common_AccountMove) =>
+    setMoves((held) => withMove(held, move));
 
   function moveAccount(args: Args<"account.move">) {
     const connected = client();
@@ -378,7 +382,7 @@ export function ProjectTerminals(props: {
         {(error) => (
           <Show
             when={launchError()}
-            fallback={<ErrorMessage error={error()} />}
+            fallback={<ErrorMessage error={error()} texts={moveErrorText} />}
           >
             {(message) => (
               <div class="core-error" role="alert">

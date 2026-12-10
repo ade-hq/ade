@@ -100,6 +100,8 @@ function coreBridge({
   accounts,
   projectSettings,
   shares,
+  moveRefusal,
+  failedMoveReads,
 }: {
   project: Common_Project;
   terminal: Common_Terminal;
@@ -108,6 +110,10 @@ function coreBridge({
   accounts?: Common_Account[];
   projectSettings?: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
+  /** The details of the `no_move_target` refusal `account.move` answers with. */
+  moveRefusal?: object;
+  /** How many reads of the move fail before one is answered. */
+  failedMoveReads?: number;
 }) {
   const core = {
     version: "0.1.0",
@@ -148,6 +154,8 @@ function coreBridge({
   const requests: unknown[] = [];
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
+  let failedReads = failedMoveReads ?? 0;
+  let moveReads = 0;
   const moveRecord = (state: string, outcome: string | null) => ({
     move_id: "01a254bc-f780-7006-8006-5eed00000006",
     terminal_id: asked?.terminal_id,
@@ -178,6 +186,7 @@ function coreBridge({
   Object.assign(window, {
     isTauri: true,
     ADE_ROLE_REQUESTS: requests,
+    ADE_MOVE_READS: () => moveReads,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -288,10 +297,44 @@ function coreBridge({
                 break;
               case "account.move":
                 requests.push(frame.args);
+                if (moveRefusal) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "no_move_target",
+                      message: "the target fails the admission rule",
+                      retryable: true,
+                      admitted: false,
+                      details: moveRefusal,
+                    },
+                  });
+                  break;
+                }
                 asked = frame.args as typeof asked;
                 reply(frame.id, { move: moveRecord("waiting_turn_end", null) });
                 break;
               case "account.move.get":
+                moveReads++;
+                if (failedReads > 0) {
+                  failedReads--;
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "internal",
+                      message: "the read failed",
+                      retryable: true,
+                      admitted: false,
+                      details: {},
+                    },
+                  });
+                  break;
+                }
                 reply(frame.id, { move: moveRecord("done", "moved") });
                 break;
               default:
@@ -660,6 +703,7 @@ test.describe("account move", () => {
     exit: null,
     agent: {
       ...terminal.agent!,
+      session: { ...terminal.agent!.session, resumable: true },
       state: "at_limit",
       idle_confirmed_at: at,
       limit: { kind: "usage_limit", resets_at: waiting, source: "forwarder" },
@@ -683,6 +727,8 @@ test.describe("account move", () => {
         `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
+      // ADE-73: the header shows one action; the move is under «⋯».
+      await header.getByRole("button", { name: "Ещё действия" }).click();
       await header
         .getByRole("button", { name: "Перенести на другой аккаунт" })
         .click();
@@ -721,28 +767,146 @@ test.describe("account move", () => {
     });
   }
 
-  test("a session that is not idle at the limit prompt cannot be moved, and says why", async ({
+  for (const width of [390, 1440]) {
+    test(`a session that is not idle at the limit prompt cannot be moved, and says why at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal: {
+          ...stopped,
+          agent: { ...stopped.agent!, idle_confirmed_at: null },
+        },
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await expect(
+        header.getByRole("button", { name: "Перенести на другой аккаунт" }),
+      ).toBeDisabled();
+      await expect(
+        header.getByText(/Сеанс сам продолжит работу после сброса лимита/),
+      ).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: info.outputPath(`role-tab-move-waiting-${width}.png`),
+        animations: "disabled",
+      });
+    });
+
+    test(`a session whose file is unavailable cannot be moved, and says why at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal: {
+          ...stopped,
+          agent: {
+            ...stopped.agent!,
+            session: { ...stopped.agent!.session, resumable: false },
+          },
+        },
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      const move = header.getByRole("button", {
+        name: "Перенести на другой аккаунт",
+      });
+      await expect(move).toBeDisabled();
+      await expect(move).toHaveAccessibleDescription("Файл сеанса недоступен.");
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: info.outputPath(`role-tab-move-no-file-${width}.png`),
+        animations: "disabled",
+      });
+    });
+
+    test(`a refused target shows the core's reason for it at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [subscription, second],
+        moveRefusal: {
+          skipped: { account_id: secondAccountId, reason: "signed_out" },
+        },
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Перенести на другой аккаунт" })
+        .click();
+      await header
+        .getByRole("button", { name: "Перенести", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перенести" }).click();
+      const refusal = page.getByRole("alert");
+      await expect(refusal).toContainText("В этом аккаунте не выполнен вход.");
+      await expect(refusal).not.toContainText(
+        "Этот аккаунт сейчас не подходит для переноса",
+      );
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: info.outputPath(`role-tab-move-refused-${width}.png`),
+        animations: "disabled",
+      });
+    });
+  }
+
+  test("one failed read of the move does not stop the line following it", async ({
     page,
   }) => {
     await page.addInitScript(coreBridge, {
       project,
-      terminal: {
-        ...stopped,
-        agent: { ...stopped.agent!, idle_confirmed_at: null },
-      },
+      terminal: stopped,
       epoch,
       at,
       accounts: [subscription, second],
+      failedMoveReads: 1,
     });
     await page.goto(
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", { name: "Перенести на другой аккаунт" })
+      .click();
+    await header
+      .getByRole("button", { name: "Перенести", exact: true })
+      .click();
+    await header.getByRole("button", { name: "Да, перенести" }).click();
+    // While it runs, the line says the terminal takes no input.
+    await expect(header.getByText(/ввод в терминал закрыт/)).toBeVisible();
     await expect(
-      header.getByRole("button", { name: "Перенести на другой аккаунт" }),
-    ).toBeDisabled();
-    await expect(
-      header.getByText(/Сеанс сам продолжит работу после сброса лимита/),
-    ).toBeVisible();
+      header.getByText("Сеанс перенесён на «Резервная подписка»."),
+    ).toBeVisible({ timeout: 8000 });
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MOVE_READS: () => number }
+        ).ADE_MOVE_READS(),
+      ),
+    ).toBe(2);
   });
 });

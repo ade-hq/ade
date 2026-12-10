@@ -1,0 +1,100 @@
+// What the role tab keeps of an account move (accounts.md 5). A stale reply
+// that replaces a newer one shows a finished move at a step it has passed; a
+// refusal without its reason leaves the owner guessing why the account failed.
+import { describe, expect, test } from "vitest";
+import type { Common_AccountMove } from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { moveErrorText, moveKey, settled, withMove } from "./moves";
+
+const move = (patch: Partial<Common_AccountMove> = {}): Common_AccountMove => ({
+  move_id: "01a254bc-f780-7006-8006-5eed00000006",
+  terminal_id: "01a254bc-f780-7006-8006-5eed00000002",
+  role_id: "01a254bc-f780-7006-8006-5eed00000003",
+  client: "claude_code",
+  from_account_id: "01a254bc-f780-7006-8006-5eed00000004",
+  to_account_id: "01a254bc-f780-7006-8006-5eed00000005",
+  trigger: "manual",
+  evidence: null,
+  vendor_session_id: "session",
+  state: "verifying",
+  outcome: null,
+  lost: [],
+  failure: null,
+  created_at: "2026-12-10T10:00:00.000Z",
+  updated_at: "2026-12-10T10:00:05.000Z",
+  ...patch,
+});
+
+describe("the moves of the roles", () => {
+  test("a role's moves are kept apart from another role's", () => {
+    const other = move({
+      role_id: "01a254bc-f780-7006-8006-5eed00000099",
+      state: "starting",
+    });
+    const moves = withMove(withMove({}, move()), other);
+    expect(moves[moveKey(move())]?.state).toBe("verifying");
+    expect(moves[moveKey(other)]?.state).toBe("starting");
+  });
+
+  test("a reply read before the one held does not replace it", () => {
+    const done = move({
+      state: "done",
+      outcome: "moved",
+      updated_at: "2026-12-10T10:00:09.000Z",
+    });
+    const slow = move({ updated_at: "2026-12-10T10:00:05.000Z" });
+    expect(withMove(withMove({}, done), slow)[moveKey(done)]).toBe(done);
+  });
+
+  test("a newer reply replaces the one held, and a move without a role is told by its tab", () => {
+    const tabOnly = move({ role_id: null });
+    expect(moveKey(tabOnly)).toBe(tabOnly.terminal_id);
+    const later = move({
+      state: "done",
+      outcome: "moved",
+      updated_at: "2026-12-10T10:00:09.000Z",
+    });
+    expect(withMove(withMove({}, move()), later)[moveKey(later)]).toBe(later);
+  });
+
+  test("only done and failed moves are settled", () => {
+    expect(settled(move({ state: "done" }))).toBe(true);
+    expect(settled(move({ state: "failed" }))).toBe(true);
+    expect(settled(move({ state: "waiting_turn_end" }))).toBe(false);
+    expect(settled(move({ state: "rolling_back" }))).toBe(false);
+  });
+});
+
+describe("the refusal of a target", () => {
+  const text = strings.terminal.role.moveSkipped;
+
+  test("names the reason the core gave for the account", () => {
+    for (const reason of Object.keys(text))
+      expect(
+        moveErrorText("no_move_target", {
+          skipped: { account_id: "any", reason },
+        }),
+      ).toBe(text[reason]);
+  });
+
+  test("has a line for every reason the core can give", () => {
+    expect(Object.keys(text).sort()).toEqual([
+      "home",
+      "left_on_limit",
+      "metered",
+      "reading_full",
+      "reading_unknown",
+      "signed_out",
+    ]);
+  });
+
+  test("leaves other refusals and unknown reasons to the general line", () => {
+    expect(moveErrorText("conflict", { skipped: { reason: "home" } })).toBe(
+      undefined,
+    );
+    expect(moveErrorText("no_move_target", {})).toBe(undefined);
+    expect(
+      moveErrorText("no_move_target", { skipped: { reason: "other" } }),
+    ).toBe(undefined);
+  });
+});
