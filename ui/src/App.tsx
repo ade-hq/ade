@@ -216,7 +216,10 @@ function Shell(props: {
   );
 }
 
-export function App(props: { demo: DataChoice | null }) {
+export function App(props: {
+  demo: DataChoice | null;
+  showDemoSwitch?: boolean;
+}) {
   const projectScroll = new Map<string, number>();
   const navigation = createNavigation((id) => {
     if (document.getElementById("project-title")) {
@@ -397,7 +400,9 @@ export function App(props: { demo: DataChoice | null }) {
           demo={
             props.demo ? (
               <>
-                <Show when={terminalDemo ? null : props.demo}>
+                <Show
+                  when={props.showDemoSwitch && !terminalDemo && props.demo}
+                >
                   {(dataset) => <DemoDataSwitch current={dataset()} />}
                 </Show>
                 <CoreStatus />

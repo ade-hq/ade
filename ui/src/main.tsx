@@ -72,12 +72,12 @@ function showApp() {
       coreSource ? (
         <ProjectsSourceContext value={coreSource}>
           <OverviewSourceContext value={createCoreOverviewSource(coreSource)}>
-            <App demo={choice} />
+            <App demo={choice} showDemoSwitch />
           </OverviewSourceContext>
         </ProjectsSourceContext>
       ) : (
         <ProjectsSourceContext value={source}>
-          <App demo={choice} />
+          <App demo={choice} showDemoSwitch />
         </ProjectsSourceContext>
       ),
     app,
