@@ -292,7 +292,6 @@ export function TerminalView(props: {
     const onFocus = () => claim();
     terminal.textarea?.addEventListener("focus", onFocus);
     // A tap on a terminal that already has focus raises no focus event.
-    host.addEventListener("pointerdown", onFocus, true);
 
     const resizeListener = terminal.onResize((dimensions) => {
       setSize(dimensions);
@@ -328,7 +327,6 @@ export function TerminalView(props: {
     return () => {
       disposed = true;
       terminal.textarea?.removeEventListener("focus", onFocus);
-      host.removeEventListener("pointerdown", onFocus, true);
       cancelAnimationFrame(resizeFrame);
       resizeObserver.disconnect();
       input.dispose();
@@ -365,6 +363,11 @@ export function TerminalView(props: {
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (state === "attached" || state === "ended") scheduleFit();
+          if (state === "attached" && !next.ownsSize)
+            void next.resize(
+              { cols: terminal.cols, rows: terminal.rows },
+              true,
+            );
         },
         undefined,
         (owns) => {
