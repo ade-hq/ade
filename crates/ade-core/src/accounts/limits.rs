@@ -104,7 +104,7 @@ impl Service {
                         return Ok(self.limit_result(id, row.account.limits, at));
                     }
                     if store
-                        .claude_usage_probe_blocked(id, claude_usage::VERSION)
+                        .claude_usage_probe_blocked(id, "2.1.340")
                         .map_err(store_error)?
                         || !claude_usage::eligible(&row)
                     {
