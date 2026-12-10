@@ -1,0 +1,1067 @@
+//! Moving a Claude session to another account by hand (accounts.md section 5)
+//! through the real dispatcher, with fake programs for the vendor client: the
+//! admission rule, the carry of the transcript, the confirmation of the
+//! resumed generation, the rollback, a close that wins, and a crash in each
+//! state.
+
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use ade_platform::fake::ProcCtx;
+
+use super::*;
+
+/// What the fake `claude` answers to `/usage` for one config directory.
+#[derive(Clone, Copy)]
+enum Usage {
+    Room,
+    Full,
+    Unreadable,
+}
+
+struct Launch {
+    config: Option<PathBuf>,
+    args: Vec<String>,
+}
+
+/// The fake client: it records each launch and answers the status and usage
+/// commands per config directory.
+#[derive(Default)]
+struct Claude {
+    launches: Mutex<Vec<Launch>>,
+    usage: Mutex<HashMap<PathBuf, Usage>>,
+    method: Mutex<HashMap<PathBuf, &'static str>>,
+    probes: Mutex<HashMap<PathBuf, usize>>,
+}
+
+impl Claude {
+    fn launches(&self) -> usize {
+        self.launches.lock().unwrap().len()
+    }
+
+    fn probes(&self, home: &Path) -> usize {
+        self.probes.lock().unwrap().get(home).copied().unwrap_or(0)
+    }
+}
+
+fn unix_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn rfc3339(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .unwrap()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let bound = Instant::now() + BOUND;
+    loop {
+        if let Some(found) = check() {
+            return found;
+        }
+        assert!(Instant::now() < bound, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A fixture whose core reads limits at once and waits `confirm_ms` for a
+/// resumed generation. Linux only, like the usage reader the target's
+/// reading comes from.
+fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
+    if std::env::consts::OS != "linux" {
+        return None;
+    }
+    let fixture = Fixture::with_config(FakeContainment::Cgroup, None, move |config| {
+        let dir = config.root.join("ade/config");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            format!("reading_min_interval_ms = 1\nmove_confirm_ms = {confirm_ms}\n"),
+        )
+        .unwrap();
+    });
+    let claude = Arc::new(Claude::default());
+    let shared = claude.clone();
+    let default_home = fixture.account_home.clone();
+    fixture.machine.register_program(
+        fixture.bin.join("claude"),
+        Arc::new(move |process: ProcCtx, args: Vec<String>| {
+            let config = process
+                .environment()
+                .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                .map(PathBuf::from);
+            let home = config.clone().unwrap_or_else(|| default_home.clone());
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            match args.as_slice() {
+                ["--version"] => process.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
+                ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
+                    let method = shared
+                        .method
+                        .lock()
+                        .unwrap()
+                        .get(&home)
+                        .copied()
+                        .unwrap_or("claude.ai");
+                    let status = json!({
+                        "configDirectory": home, "authMethod": method, "subscriptionType": "pro",
+                    });
+                    process.write_out(status.to_string().as_bytes()).unwrap();
+                }
+                [.., "/usage"] => {
+                    *shared
+                        .probes
+                        .lock()
+                        .unwrap()
+                        .entry(home.clone())
+                        .or_default() += 1;
+                    let usage = shared
+                        .usage
+                        .lock()
+                        .unwrap()
+                        .get(&home)
+                        .copied()
+                        .unwrap_or(Usage::Room);
+                    let output = match usage {
+                        Usage::Room => include_str!("idle-usage.jsonl").to_owned(),
+                        Usage::Full => include_str!("idle-usage.jsonl").replace("25%", "100%"),
+                        Usage::Unreadable => "not json\n".to_owned(),
+                    };
+                    process.write_out(output.as_bytes()).unwrap();
+                }
+                _ => {
+                    shared.launches.lock().unwrap().push(Launch {
+                        config,
+                        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                    });
+                    process.write_out(b"ADE role fixture\n").unwrap();
+                    let _ = process.sleep(Duration::from_secs(60));
+                }
+            }
+        }),
+    );
+    Some((fixture, claude))
+}
+
+impl Fixture {
+    /// Register a second account with its own home.
+    fn mv_account(&mut self, name: &str, overage: &str) -> (Value, PathBuf) {
+        let home = self.account_home.with_file_name(name);
+        fs::create_dir_all(&home).unwrap();
+        let home = home.canonicalize().unwrap();
+        let account = ok(self.write(
+            "account.register",
+            json!({
+                "client":"claude_code","path":home,"kind":"subscription","label":name,
+                "overage":overage,
+            }),
+        ))["account"]["id"]
+            .clone();
+        (account, home)
+    }
+
+    fn mv_report(&mut self, tab: &Value, generation: u64, event: Option<&str>, payload: Value) {
+        let source = if event.is_some() {
+            "claude_hook"
+        } else {
+            "claude_statusline"
+        };
+        let args = json!({
+            "terminal_id":tab,"generation":generation,"source":source,
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,
+            "truncated":false,
+        });
+        self.core.write(
+            &mut *self.connection,
+            &json!({"t":"ntf","op":"adapter.report","args":args}),
+        );
+    }
+
+    fn mv_tab(&mut self, tab: &Value) -> Value {
+        self.listed()
+            .into_iter()
+            .find(|candidate| candidate["id"] == *tab)
+            .expect("the tab is listed")
+    }
+
+    fn mv_session(first: &Value) -> Value {
+        first["terminal"]["agent"]["session"]["id"].clone()
+    }
+
+    /// Bring the role to the usage limit prompt: a rate-limit failure, a
+    /// status line with a full window, then the idle prompt (accounts.md 5.2).
+    /// Returns the reset time in seconds.
+    fn mv_at_limit(&mut self, first: &Value) -> i64 {
+        let tab = first["terminal"]["id"].clone();
+        let generation = first["terminal"]["generation"].as_u64().unwrap();
+        let id = Self::mv_session(first);
+        self.mv_report(
+            &tab,
+            generation,
+            Some("StopFailure"),
+            json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":id}),
+        );
+        poll("at_limit", || {
+            (self.mv_tab(&tab)["agent"]["state"] == "at_limit").then_some(())
+        });
+        let reset = unix_seconds() + 3_600;
+        let recorded: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
+        let mut line = recorded["statusline"].clone();
+        line["session_id"] = id.clone();
+        line["prompt_id"] = json!("limit");
+        line["rate_limits"] = json!({"five_hour":{"used_percentage":100,"resets_at":reset}});
+        self.mv_report(&tab, generation, None, line);
+        poll("the usage limit", || {
+            (self.mv_tab(&tab)["agent"]["limit"]["kind"] == "usage_limit").then_some(())
+        });
+        self.mv_idle(first);
+        reset
+    }
+
+    fn mv_idle(&mut self, first: &Value) {
+        let tab = first["terminal"]["id"].clone();
+        let generation = first["terminal"]["generation"].as_u64().unwrap();
+        let id = Self::mv_session(first);
+        self.mv_report(
+            &tab,
+            generation,
+            Some("Notification"),
+            json!({"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":id}),
+        );
+        poll("confirmed idle", || {
+            (!self.mv_tab(&tab)["agent"]["idle_confirmed_at"].is_null()).then_some(())
+        });
+    }
+
+    fn mv_move(&mut self, first: &Value, generation: u64, to: &Value) -> Value {
+        self.write(
+            "account.move",
+            json!({
+                "terminal_id":first["terminal"]["id"],"expect_generation":generation,
+                "to_account_id":to,
+            }),
+        )
+    }
+
+    fn mv_get(&mut self, id: &Value) -> Value {
+        ok(self.read("account.move.get", json!({"move_id":id})))["move"].clone()
+    }
+
+    fn mv_wait(&mut self, id: &Value, state: &str) -> Value {
+        let mut last = Value::Null;
+        let bound = Instant::now() + BOUND;
+        while Instant::now() < bound {
+            last = self.mv_get(id);
+            if last["state"] == state {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the move did not reach {state}: {last}");
+    }
+
+    /// The resumed generation's `SessionStart` hook.
+    fn mv_resumed(&mut self, tab: &Value, generation: u64, id: &Value, transcript: &Path) {
+        self.mv_report(
+            tab,
+            generation,
+            Some("SessionStart"),
+            json!({"hook_event_name":"SessionStart","session_id":id,"source":"resume","transcript_path":transcript}),
+        );
+    }
+
+    fn mv_wait_generation(&mut self, tab: &Value, generation: u64) {
+        poll("the next generation", || {
+            let listed = self.mv_tab(tab);
+            (listed["generation"] == generation && listed["state"] == "running").then_some(())
+        });
+    }
+
+    fn mv_row(&self, sql: &str, params: impl rusqlite::Params) -> Option<Value> {
+        self.db()
+            .query_row(sql, params, |row| row.get::<_, Option<String>>(0))
+            .ok()
+            .flatten()
+            .map(Value::from)
+    }
+
+    fn mv_count(&self, sql: &str, params: impl rusqlite::Params) -> i64 {
+        self.db().query_row(sql, params, |row| row.get(0)).unwrap()
+    }
+
+    /// A move row a crash could have left, in `state`, for `role_key`.
+    fn mv_insert(
+        db: &Connection,
+        tab: &str,
+        role_key: &str,
+        from: &Value,
+        to: &Value,
+        state: &str,
+    ) {
+        db.execute(
+            "INSERT INTO account_moves (move_id, op_id, terminal_id, role_key, generation, client,
+               from_account_id, to_account_id, trigger, evidence, vendor_session_id, state, outcome,
+               lost, carried, failure, created_at, updated_at, finished_at)
+             VALUES (?1, NULL, ?2, ?3, 1, 'claude_code', ?4, ?5, 'manual', NULL, ?6, ?7, NULL, '[]',
+               NULL, NULL, 1, 1, NULL)",
+            params![
+                Uuid::now_v7().to_string(),
+                tab,
+                role_key,
+                from.as_str().unwrap(),
+                to.as_str().unwrap(),
+                Uuid::now_v7().to_string(),
+                state
+            ],
+        )
+        .unwrap();
+    }
+
+    /// Stop the core and start another one on the same files, as a crash and
+    /// a restart do.
+    fn mv_restart(&mut self) {
+        self.core.stop(&mut *self.connection);
+        let platform = self.machine.another_instance();
+        (self.core, self.connection) = connect(platform, &self.machine, &self.bin);
+    }
+}
+
+/// A role at the usage limit prompt on the default account, a second account
+/// with room and no overage, and the transcript the move will carry.
+struct Setup {
+    fixture: Fixture,
+    claude: Arc<Claude>,
+    first: Value,
+    source: Value,
+    target: Value,
+    target_home: PathBuf,
+    reset: i64,
+}
+
+fn at_limit() -> Option<Setup> {
+    let (mut fixture, claude) = moving(120_000)?;
+    let source = fixture.account();
+    let (target, target_home) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    let reset = fixture.mv_at_limit(&first);
+    Some(Setup {
+        fixture,
+        claude,
+        first,
+        source,
+        target,
+        target_home,
+        reset,
+    })
+}
+
+impl Setup {
+    fn generation(&self) -> u64 {
+        self.first["terminal"]["generation"].as_u64().unwrap()
+    }
+
+    fn tab(&self) -> Value {
+        self.first["terminal"]["id"].clone()
+    }
+
+    fn start_move(&mut self) -> Value {
+        let generation = self.generation();
+        let target = self.target.clone();
+        let moved = ok(self.fixture.mv_move(&self.first, generation, &target));
+        moved["move"].clone()
+    }
+
+    /// The carried transcript's path under the target home.
+    fn carried(&self) -> PathBuf {
+        let id = Fixture::mv_session(&self.first);
+        self.target_home
+            .join("projects/fixture")
+            .join(format!("{}.jsonl", id.as_str().unwrap()))
+    }
+
+    fn resume_confirmed(&mut self, generation: u64, transcript: &Path) {
+        let (tab, id) = (self.tab(), Fixture::mv_session(&self.first));
+        self.fixture.mv_resumed(&tab, generation, &id, transcript);
+    }
+}
+
+#[test]
+fn a_session_at_the_limit_prompt_moves_to_another_account() {
+    let Some(mut setup) = at_limit() else { return };
+    let (tab, id) = (setup.tab(), Fixture::mv_session(&setup.first));
+    let generation = setup.generation();
+    let op_id = Uuid::now_v7();
+    let args = json!({
+        "terminal_id":tab,"expect_generation":generation,"to_account_id":setup.target,
+    });
+    let reply = setup.fixture.write_id("account.move", args.clone(), op_id);
+    let started = ok(reply.clone())["move"].clone();
+    assert_eq!(started["state"], "waiting_turn_end");
+    assert_eq!(started["trigger"], "manual");
+    assert_eq!(started["from_account_id"], setup.source);
+    assert_eq!(started["to_account_id"], setup.target);
+    assert_eq!(started["vendor_session_id"], id);
+    assert_eq!(
+        started["evidence"]["signal"],
+        "claude_stop_failure_rate_limit"
+    );
+    assert_eq!(started["role_id"], setup.first["role"]["id"]);
+    // The same op_id answers with the same move, whatever it has done since.
+    assert_eq!(
+        ok(setup.fixture.write_id("account.move", args, op_id))["move"]["move_id"],
+        started["move_id"]
+    );
+
+    let verifying = setup.fixture.mv_wait(&started["move_id"], "verifying");
+    assert_eq!(verifying["outcome"], Value::Null);
+    // The old generation ended without closing the tab, and the next one
+    // runs on the target's home with the same session.
+    setup.fixture.mv_wait_generation(&tab, generation + 1);
+    let carried = setup.carried();
+    assert_eq!(fs::read(&carried).unwrap(), b"one\ntwo\n");
+    let launches = setup.claude.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(launches[0].config, None);
+    assert_eq!(
+        launches[1].config.as_deref(),
+        Some(setup.target_home.as_path())
+    );
+    let resume = launches[1]
+        .args
+        .iter()
+        .position(|arg| arg == "--resume")
+        .unwrap();
+    assert_eq!(launches[1].args[resume + 1], id.as_str().unwrap());
+    drop(launches);
+    // The binding changes only in the `done` transaction.
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+            [&role]
+        ),
+        0
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_departures", []),
+        0
+    );
+    assert_eq!(
+        setup.fixture.mv_tab(&tab)["accounts"][0]["account_id"],
+        setup.target
+    );
+
+    setup.resume_confirmed(generation + 1, &carried);
+    let done = setup.fixture.mv_wait(&started["move_id"], "done");
+    assert_eq!(done["outcome"], "moved");
+    assert_eq!(done["lost"], json!([]));
+    assert_eq!(done["failure"], Value::Null);
+    let binding = setup.fixture.mv_tab(&tab)["accounts"][0].clone();
+    assert_eq!(binding["account_id"], setup.target);
+    assert_eq!(binding["resolved_by"], "explicit");
+    let saved = setup.fixture.mv_row(
+        "SELECT account_id FROM role_accounts WHERE role_id = ?1",
+        [&role],
+    );
+    assert_eq!(saved, Some(setup.target.clone()));
+    let until = setup.fixture.db().query_row(
+        "SELECT until FROM account_departures WHERE role_key = ?1 AND account_id = ?2",
+        params![role, setup.source.as_str().unwrap()],
+        |row| row.get::<_, i64>(0),
+    );
+    assert_eq!(until.unwrap(), setup.reset * 1000);
+    let carried_record = setup
+        .fixture
+        .mv_row("SELECT carried FROM account_moves", [])
+        .unwrap();
+    let carried_record: Value = serde_json::from_str(carried_record.as_str().unwrap()).unwrap();
+    assert_eq!(carried_record[0]["path"], json!(carried));
+    assert_eq!(carried_record[0]["bytes"], 8);
+    assert_eq!(carried_record[0]["sha256"].as_str().unwrap().len(), 64);
+    // The source's own file stays where it was.
+    assert_eq!(
+        fs::read(setup.fixture.transcript(&setup.first)).unwrap(),
+        b"one\ntwo\n"
+    );
+}
+
+#[test]
+fn a_session_that_is_not_idle_at_the_limit_prompt_is_refused_and_not_stopped() {
+    let Some((mut fixture, _)) = moving(120_000) else {
+        return;
+    };
+    fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    let generation = first["terminal"]["generation"].as_u64().unwrap();
+    let tab = first["terminal"]["id"].clone();
+    let id = Fixture::mv_session(&first);
+    let refused = |fixture: &mut Fixture| {
+        let reply = fixture.mv_move(&first, generation, &target);
+        failed(reply, "move_not_supported", false)["reason"].clone()
+    };
+    // No verified binding yet.
+    assert_eq!(refused(&mut fixture), "no_session_id");
+    fixture.verify(&first, "startup");
+    // Waiting for input is not the limit prompt.
+    assert_eq!(refused(&mut fixture), "not_at_limit");
+    fixture.mv_report(
+        &tab,
+        generation,
+        Some("UserPromptSubmit"),
+        json!({"hook_event_name":"UserPromptSubmit","session_id":id}),
+    );
+    poll("running", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "running").then_some(())
+    });
+    assert_eq!(refused(&mut fixture), "not_idle");
+    // A rate limit without the status line's full window is a short one.
+    fixture.mv_report(
+        &tab,
+        generation,
+        Some("StopFailure"),
+        json!({"hook_event_name":"StopFailure","error":"rate_limit","session_id":id}),
+    );
+    poll("at_limit", || {
+        (fixture.mv_tab(&tab)["agent"]["state"] == "at_limit").then_some(())
+    });
+    assert_eq!(refused(&mut fixture), "not_at_limit");
+    // A usage limit whose wait may still run: no idle prompt confirmed.
+    let recorded: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
+    let mut line = recorded["statusline"].clone();
+    line["session_id"] = id.clone();
+    line["prompt_id"] = json!("limit");
+    line["rate_limits"] =
+        json!({"five_hour":{"used_percentage":100,"resets_at":unix_seconds() + 3_600}});
+    fixture.mv_report(&tab, generation, None, line);
+    poll("the usage limit", || {
+        (fixture.mv_tab(&tab)["agent"]["limit"]["kind"] == "usage_limit").then_some(())
+    });
+    assert_eq!(refused(&mut fixture), "continuation_pending");
+    // Nothing was stopped or recorded.
+    assert_eq!(fixture.mv_tab(&tab)["state"], "running");
+    assert_eq!(
+        fixture.mv_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+    // Confirmed idle makes the same request admissible.
+    fixture.mv_idle(&first);
+    let moved = ok(fixture.mv_move(&first, generation, &target));
+    assert_eq!(moved["move"]["state"], "waiting_turn_end");
+}
+
+#[test]
+fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    let source = setup.source.clone();
+    let refuse = |setup: &mut Setup, to: &Value| {
+        let reply = setup.fixture.mv_move(&setup.first, generation, to);
+        assert_eq!(reply["ok"], false, "{reply}");
+        reply
+    };
+
+    let reply = refuse(&mut setup, &source);
+    assert_eq!(reply["error"]["code"], "invalid_argument");
+    assert_eq!(reply["error"]["details"]["reason"], "same_account");
+    let reply = refuse(&mut setup, &json!(Uuid::now_v7().to_string()));
+    assert_eq!(reply["error"]["code"], "not_found");
+
+    // Metered: the owner has not said the plan has no overage.
+    let (unknown, _) = setup.fixture.mv_account("claude-unknown", "unknown");
+    let reply = refuse(&mut setup, &unknown);
+    let details = failed(reply, "metered_target", false);
+    assert_eq!(details["account_id"], unknown);
+    assert_eq!(details["missing"], json!(["enforced_cap", "confirm_spend"]));
+    // Metered: the client reports an API key for a home that says no overage.
+    setup
+        .claude
+        .method
+        .lock()
+        .unwrap()
+        .insert(setup.target_home.clone(), "api_key");
+    let target = setup.target.clone();
+    let reply = refuse(&mut setup, &target);
+    assert_eq!(
+        failed(reply, "metered_target", false)["account_id"],
+        setup.target
+    );
+    setup.claude.method.lock().unwrap().clear();
+
+    // A reading at the limit, and one that cannot be read at all.
+    let home = setup.target_home.clone();
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Full);
+    let reply = refuse(&mut setup, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    assert_eq!(
+        skipped,
+        json!({"account_id":setup.target,"reason":"reading_full"})
+    );
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Unreadable);
+    let reply = refuse(&mut setup, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    assert_eq!(skipped["reason"], "reading_unknown");
+
+    // The role left the target on a limit that has not reset.
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Room);
+    setup
+        .fixture
+        .db()
+        .execute(
+            "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, ?3)",
+            params![
+                role,
+                target.as_str().unwrap(),
+                (unix_seconds() + 3_600) * 1000
+            ],
+        )
+        .unwrap();
+    let reply = refuse(&mut setup, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    assert_eq!(skipped["reason"], "left_on_limit");
+    setup
+        .fixture
+        .db()
+        .execute("DELETE FROM account_departures", [])
+        .unwrap();
+
+    // No refusal stopped the session or recorded a move.
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+}
+
+#[test]
+fn a_target_over_its_ceiling_or_the_projects_share_is_refused() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let target = setup.target.clone();
+    // The reading of the target is 25%: a ceiling of 20% is reached.
+    setup.fixture.read_ceiling(&target, json!(20));
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    let details = failed(reply, "account_unusable", false);
+    assert_eq!(details["reason"], "ceiling_reached");
+    assert_eq!(details["account_id"], target);
+    setup.fixture.read_ceiling(&target, Value::Null);
+
+    // The project's weighted use of the target is all of it: 25% against 10%.
+    let project = setup.fixture.project.clone();
+    setup.fixture.mv_usage(&target, &project, 10);
+    ok(setup.fixture.read(
+        "account.project.set",
+        json!({"project_id":project,"auto_move":false,"allowed":[],"limit_share_percent":10}),
+    ));
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    let details = failed(reply, "account_unusable", false);
+    assert_eq!(details["reason"], "share_reached");
+    assert_eq!(details["limit_percent"], 10);
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_moves", []),
+        0
+    );
+}
+
+impl Fixture {
+    fn read_ceiling(&mut self, account: &Value, percent: Value) {
+        ok(self.read(
+            "account.update",
+            json!({"account_id":account,"limit_ceiling_percent":percent}),
+        ));
+    }
+
+    /// Weighted use of a project on the account in the current hour.
+    fn mv_usage(&self, account: &Value, project: &str, input_tokens: i64) {
+        let hour = unix_seconds() / 3600 * 3_600_000;
+        self.db().execute(
+            "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id, role_id,
+               client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source)
+             VALUES (?1, 1, '', 'fixture-model', ?2, ?3, 'fixture-role', 'claude_code', ?4, ?5, 0, 0, 0, 'transcript')",
+            params![Uuid::now_v7().to_string(), hour, project, account.as_str().unwrap(), input_tokens],
+        ).unwrap();
+    }
+
+    /// Store a reading of `account` the way the readers do.
+    fn mv_stale_reading(&self, account: &Value, age_seconds: i64) {
+        let reading = json!({
+            "source":"claude_usage_command","read_at":rfc3339(unix_seconds() - age_seconds),
+            "verdict":"room",
+            "windows":[{"name":"five_hour","used_percent":10,"resets_at":rfc3339(unix_seconds() + 3_600),
+                        "window_minutes":null,"reached":false}],
+        });
+        self.db()
+            .execute(
+                "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, 1)
+                 ON CONFLICT (account_id) DO UPDATE SET reading = excluded.reading",
+                params![account.as_str().unwrap(), reading.to_string()],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_stale_reading_of_the_target_is_read_again_before_the_move() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let target = setup.target.clone();
+    // A reading from an hour ago says room, and the client says full now.
+    setup.fixture.mv_stale_reading(&target, 3_600);
+    let home = setup.target_home.clone();
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Full);
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    assert_eq!(skipped["reason"], "reading_full");
+    assert!(setup.claude.probes(&home) >= 1);
+    // The same stale reading with a client that cannot be read: unknown, not room.
+    setup.fixture.mv_stale_reading(&target, 3_600);
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Unreadable);
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    let skipped = failed(reply, "no_move_target", false)["skipped"].clone();
+    assert_eq!(skipped["reason"], "reading_unknown");
+    // A client that reads room admits the move on the fresh reading.
+    setup.fixture.mv_stale_reading(&target, 3_600);
+    setup
+        .claude
+        .usage
+        .lock()
+        .unwrap()
+        .insert(home.clone(), Usage::Room);
+    let before = setup.claude.probes(&home);
+    let started = setup.start_move();
+    assert_eq!(started["state"], "waiting_turn_end");
+    assert!(setup.claude.probes(&home) > before);
+}
+
+#[test]
+fn a_target_home_with_another_file_for_the_session_is_refused_before_the_stop() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let target = setup.target.clone();
+    let id = Fixture::mv_session(&setup.first);
+    let name = format!("{}.jsonl", id.as_str().unwrap());
+    // The same id at another path of the target home.
+    fs::create_dir_all(setup.target_home.join("projects/elsewhere")).unwrap();
+    fs::write(
+        setup.target_home.join("projects/elsewhere").join(&name),
+        "x\n",
+    )
+    .unwrap();
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    assert_eq!(
+        failed(reply, "move_not_supported", false)["reason"],
+        "history_conflict"
+    );
+    fs::remove_dir_all(setup.target_home.join("projects/elsewhere")).unwrap();
+    // The same path with a file that is not a prefix of the source.
+    fs::create_dir_all(setup.target_home.join("projects/fixture")).unwrap();
+    fs::write(setup.carried(), "other\n").unwrap();
+    let reply = setup.fixture.mv_move(&setup.first, generation, &target);
+    assert_eq!(
+        failed(reply, "move_not_supported", false)["reason"],
+        "history_conflict"
+    );
+    assert_eq!(setup.fixture.mv_tab(&setup.tab())["state"], "running");
+    assert_eq!(setup.claude.launches(), 1);
+    // An earlier state of the same session is replaced by the carry.
+    fs::write(setup.carried(), "one\n").unwrap();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    assert_eq!(fs::read(setup.carried()).unwrap(), b"one\ntwo\n");
+}
+
+#[test]
+fn a_move_blocks_a_second_move_and_a_relaunch_of_its_role() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let current = generation + 1;
+    let tab = setup.tab();
+    let target = setup.target.clone();
+    let reply = setup.fixture.mv_move(&setup.first, current, &target);
+    assert_eq!(
+        failed(reply, "move_in_progress", false)["move_id"],
+        started["move_id"]
+    );
+    let relaunch = setup.fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id":setup.first["role"]["id"],"expect_generation":current,"session":"new",
+        }),
+    );
+    assert_eq!(failed(relaunch, "conflict", false)["state"], "moving");
+    assert_eq!(setup.fixture.mv_tab(&tab)["generation"], current);
+}
+
+#[test]
+fn a_transcript_the_resumed_generation_does_not_use_rolls_the_move_back() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let tab = setup.tab();
+    // The client reports the source home's file, not the carried copy.
+    let source_file = setup.fixture.transcript(&setup.first);
+    setup.resume_confirmed(generation + 1, &source_file);
+    // The rollback starts the source account's generation again.
+    setup.fixture.mv_wait_generation(&tab, generation + 2);
+    {
+        let launches = setup.claude.launches.lock().unwrap();
+        assert_eq!(launches.len(), 3);
+        assert_eq!(launches[2].config, None);
+        assert!(launches[2].args.contains(&"--resume".to_owned()));
+    }
+    setup.resume_confirmed(generation + 2, &source_file);
+    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["outcome"], "rolled_back");
+    assert_eq!(done["lost"], json!([]));
+    assert_eq!(done["failure"]["code"], "not_resumable");
+    // The tab shows the source again, and nothing else changed.
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["accounts"][0]["account_id"], setup.source);
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+            [&role]
+        ),
+        0
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_departures", []),
+        0
+    );
+    // The role runs again, so the next move is a new request.
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM account_moves WHERE finished_at IS NULL",
+            []
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_move_whose_confirmations_never_come_ends_old_lost_with_the_tab_exited() {
+    let Some((mut fixture, claude)) = moving(400) else {
+        return;
+    };
+    let source = fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fs::write(fixture.transcript(&first), "one\n").unwrap();
+    fixture.mv_at_limit(&first);
+    let generation = first["terminal"]["generation"].as_u64().unwrap();
+    let tab = first["terminal"]["id"].clone();
+    let started = ok(fixture.mv_move(&first, generation, &target))["move"].clone();
+    // Neither the target's generation nor the rollback's is ever confirmed.
+    let done = fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["outcome"], "old_lost");
+    assert_eq!(done["failure"]["code"], "timeout");
+    assert_eq!(done["failure"]["details"]["what"], "confirm");
+    assert_eq!(claude.launches(), 3);
+    poll("the tab to end", || {
+        (fixture.mv_tab(&tab)["state"] == "exited").then_some(())
+    });
+    assert_eq!(fixture.mv_tab(&tab)["accounts"][0]["account_id"], source);
+    assert_eq!(
+        fixture.mv_count("SELECT COUNT(*) FROM role_accounts", []),
+        0
+    );
+    assert_eq!(
+        fixture.mv_count("SELECT COUNT(*) FROM account_departures", []),
+        0
+    );
+}
+
+#[test]
+fn closing_the_role_during_a_move_ends_it_interrupted_without_a_rollback() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let tab = setup.tab();
+    let current = generation + 1;
+    ok(setup.fixture.write(
+        "agent.stop",
+        json!({"role_id":setup.first["role"]["id"],"expect_generation":current}),
+    ));
+    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["outcome"], Value::Null);
+    assert_eq!(done["failure"]["code"], "interrupted");
+    assert_eq!(done["failure"]["details"]["phase"], "verifying");
+    assert_eq!(setup.fixture.mv_tab(&tab)["state"], "exited");
+    // Nothing started after the close, and nothing was bound.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(setup.claude.launches(), 2);
+    assert_eq!(setup.fixture.mv_tab(&tab)["generation"], current);
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+            [&role]
+        ),
+        0
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_departures", []),
+        0
+    );
+}
+
+#[test]
+fn a_crash_while_the_target_is_confirmed_leaves_the_old_binding_and_the_move_interrupted() {
+    let Some(mut setup) = at_limit() else { return };
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let tab = setup.tab();
+    setup.fixture.mv_restart();
+    let moved = setup.fixture.mv_get(&started["move_id"]);
+    assert_eq!(moved["state"], "failed");
+    assert_eq!(moved["outcome"], Value::Null);
+    assert_eq!(moved["failure"]["code"], "interrupted");
+    assert_eq!(moved["failure"]["details"]["phase"], "verifying");
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "lost");
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+            [&role]
+        ),
+        0
+    );
+    assert_eq!(
+        setup
+            .fixture
+            .mv_count("SELECT COUNT(*) FROM account_departures", []),
+        0
+    );
+    // A new move is possible: nothing is left running.
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM account_moves WHERE finished_at IS NULL",
+            []
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_crash_in_each_state_of_a_move_settles_it_as_interrupted() {
+    let Some((mut fixture, _)) = moving(120_000) else {
+        return;
+    };
+    let source = fixture.account();
+    let (target, _) = fixture.mv_account("claude-second", "none");
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let tab = first["terminal"]["id"].as_str().unwrap().to_owned();
+    let states = [
+        "waiting_turn_end",
+        "stopping",
+        "preparing",
+        "starting",
+        "verifying",
+        "rolling_back",
+    ];
+    let (from, to) = (source.clone(), target.clone());
+    let state_dir = fixture.state.join("ade.sqlite3");
+    let inserted = tab.clone();
+    fixture.recover(&first, false, move || {
+        let db = Connection::open(state_dir).unwrap();
+        for state in states {
+            Fixture::mv_insert(&db, &inserted, &format!("role-{state}"), &from, &to, state);
+        }
+    });
+    let rows: Vec<(String, Option<String>, String, String, bool)> = {
+        let db = fixture.db();
+        let mut statement = db
+            .prepare(
+                "SELECT state, outcome, json_extract(failure, '$.code'),
+                        json_extract(failure, '$.details.phase'), finished_at IS NOT NULL
+                 FROM account_moves ORDER BY role_key",
+            )
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(rows.len(), states.len());
+    let mut phases: Vec<String> = rows.iter().map(|row| row.3.clone()).collect();
+    phases.sort();
+    let mut expected: Vec<String> = states.iter().map(|state| (*state).to_owned()).collect();
+    expected.sort();
+    assert_eq!(phases, expected);
+    for (state, outcome, code, _, finished) in rows {
+        assert_eq!(state, "failed");
+        assert_eq!(outcome, None);
+        assert_eq!(code, "interrupted");
+        assert!(finished);
+    }
+    // The crash ended the tab, and the old binding stays.
+    let listed = fixture.mv_tab(&first["terminal"]["id"]);
+    assert_eq!(listed["state"], "lost");
+    assert_eq!(listed["accounts"][0]["account_id"], source);
+}

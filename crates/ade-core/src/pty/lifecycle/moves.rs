@@ -1,0 +1,906 @@
+//! Moving a Claude session to another account by hand (accounts.md section 5).
+//!
+//! Admission runs in the caller's request and records the move. The steps run
+//! on a thread of their own, each under the project's role operations lock and
+//! the tab's lifecycle lock, released between steps and while the target's
+//! generation is confirmed. A step never calls `terminal.close`.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{
+    accounts::moves::TargetRequest,
+    claude::{Confirmation, Generation, StartSource, Transcript, carry},
+    store::{CarriedFile, Departure, MoveRecord},
+    wire::{
+        accounts::{
+            AccountBinding, AccountMoveEvidence, MoveArgs, MoveLoss, MoveOutcome, MoveResult,
+            MoveSignal, MoveState, MoveTrigger, parse_limit_timestamp,
+        },
+        agents::{AdapterLimitKind, AdapterState, AdapterVerification},
+        projects::ProjectOrigin,
+        terminals::Survivors,
+    },
+};
+
+use super::{roles::*, *};
+use crate::wire::{
+    accounts::ResolvedBy,
+    agents::{AccountClient, AdapterSession},
+};
+
+/// Why the steps stopped before `done`.
+enum Exit {
+    /// A close marked the move: it ends `interrupted` and starts nothing.
+    Interrupted,
+    /// The core is stopping: recovery settles the move at the next start.
+    Shutdown,
+    /// Nothing was changed past what the step reports; no outcome.
+    Failed(Failure),
+    /// Entered from `preparing`, `starting` or `verifying`: roll back.
+    Rollback(Failure),
+}
+
+type Step<T = ()> = std::result::Result<T, Exit>;
+
+fn unsupported(reason: &str) -> Failure {
+    error(
+        ErrorCode::MoveNotSupported,
+        "This session cannot be moved now",
+        false,
+        json!({"reason": reason}),
+    )
+}
+
+fn timeout(what: &str) -> Failure {
+    error(
+        ErrorCode::Timeout,
+        "The move timed out",
+        true,
+        json!({"what": what}),
+    )
+}
+
+/// A role request or a second move on a tab that is moving (accounts.md 5.4).
+pub(super) fn refuse_moving(session: &Session) -> Result<()> {
+    if session.moving().is_some() {
+        return Err(error(
+            ErrorCode::Conflict,
+            "The terminal is moving to another account",
+            true,
+            json!({"state": "moving"}),
+        ));
+    }
+    Ok(())
+}
+
+/// What a session idle at the limit prompt looks like (accounts.md 5.2).
+/// `Ok` holds the reset time the status line reports; `Err` the refusal reason.
+fn idle_at_limit(
+    adapter: &Generation,
+    running: bool,
+    last_write: Option<i64>,
+    at: i64,
+) -> std::result::Result<String, &'static str> {
+    if !running {
+        return Err("not_at_limit");
+    }
+    match adapter.binding.state {
+        AdapterState::Running | AdapterState::WaitingApproval | AdapterState::Starting => {
+            return Err("not_idle");
+        }
+        AdapterState::AtLimit => {}
+        _ => return Err("not_at_limit"),
+    }
+    let limit = adapter.binding.limit.as_ref();
+    let resets = limit
+        .filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)
+        .and_then(|limit| limit.resets_at.as_deref())
+        .filter(|reset| parse_limit_timestamp(reset).is_some_and(|reset| reset > at))
+        .ok_or("not_at_limit")?;
+    if !adapter.confirmed_idle(last_write) {
+        return Err("continuation_pending");
+    }
+    Ok(resets.to_owned())
+}
+
+/// The end of the window the departure holds until: the latest reset time of
+/// the evidence (accounts.md 5.3).
+fn departure_until(adapter: Option<&Generation>, evidence: &AccountMoveEvidence) -> Option<i64> {
+    let from_limit = adapter
+        .and_then(|adapter| adapter.binding.limit.as_ref())
+        .and_then(|limit| limit.resets_at.as_deref());
+    let from_reading = evidence.reading.iter().flat_map(|reading| {
+        reading
+            .windows
+            .iter()
+            .filter(|window| window.reached)
+            .filter_map(|window| window.resets_at.as_deref())
+    });
+    from_limit
+        .into_iter()
+        .chain(from_reading)
+        .filter_map(parse_limit_timestamp)
+        .max()
+}
+
+impl Manager {
+    /// `account.move`: admit the move, record it, and run its steps on a
+    /// thread of their own. The result is the move in `waiting_turn_end`.
+    pub(crate) fn move_account(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &MoveArgs,
+    ) -> Result<JsonObject> {
+        let (row, role, adapter, source, project, session, resume) = {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let row = terminal(&store, &args.terminal_id)?;
+            ensure_open(&row)?;
+            expect_generation(row.generation, Some(args.expect_generation))?;
+            let Some(role_id) = store.role_id(&row.id).map_err(store_failure)? else {
+                return Err(unsupported("no_session_id"));
+            };
+            let role = live_role(&store, &role_id)?;
+            let project = role_project_record(&store, &role.project_id)?;
+            match role.client {
+                AccountClient::ClaudeCode => {}
+                AccountClient::Antigravity => return Err(unsupported("single_account")),
+                _ => return Err(unsupported("client_not_yet")),
+            }
+            if project.origin == ProjectOrigin::Sandbox {
+                return Err(unsupported("no_resume"));
+            }
+            if let Some(running) = store.running_move(&role.id).map_err(store_failure)? {
+                return Err(error(
+                    ErrorCode::MoveInProgress,
+                    "This role is already moving to another account",
+                    true,
+                    json!({"move_id": running.move_id}),
+                ));
+            }
+            let resume = role
+                .session
+                .as_ref()
+                .filter(|session| {
+                    session.verification == AdapterVerification::Verified && session.id.is_some()
+                })
+                .cloned()
+                .ok_or_else(|| unsupported("no_session_id"))?;
+            let session = self.session(&row)?;
+            let process = session.running();
+            let adapter = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?;
+            let Some(adapter) = adapter else {
+                return Err(unsupported("no_session_id"));
+            };
+            let running = process
+                .as_ref()
+                .is_some_and(|process| process.generation == row.generation);
+            idle_at_limit(
+                &adapter,
+                running,
+                process.and_then(|process| process.writer.last_write()),
+                now(),
+            )
+            .map_err(unsupported)?;
+            let source = store
+                .claude_account(&row.id, row.generation)
+                .map_err(store_failure)?
+                .ok_or_else(|| unsupported("no_resume"))?;
+            (row, role, adapter, source, project, session, resume)
+        };
+        if args.to_account_id == source.account_id {
+            return Err(invalid_argument("/args/to_account_id", "same_account"));
+        }
+        let target = service.admit_move_target(&TargetRequest {
+            role_key: &role.id,
+            source: &source.account_id,
+            target: &args.to_account_id,
+            client: AccountClient::ClaudeCode,
+            cwd: row.cwd_canonical.as_path(),
+            project: Some(&role.project_id),
+            confirm_spend: args.confirm_spend.unwrap_or(false),
+        })?;
+        let id = resume.id.clone().ok_or_else(internal)?;
+        let target_home = service.account_home(&target).ok_or_else(internal)?;
+        carry::route(&adapter.home, &target_home, &id).map_err(|cause| match cause {
+            carry::CarryError::Missing => not_resumable("missing"),
+            carry::CarryError::Conflict => unsupported("history_conflict"),
+            carry::CarryError::Io(_) => internal(),
+        })?;
+        let operations = self.project_role_operations(&project.id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let record = {
+            let mut store = store.lock().expect("store poisoned");
+            // The tab can change while the target is read: look again, now
+            // that no other role operation or step can run.
+            let current = terminal(&store, &row.id)?;
+            expect_generation(current.generation, Some(args.expect_generation))?;
+            if let Some(running) = store.running_move(&role.id).map_err(store_failure)? {
+                return Err(error(
+                    ErrorCode::MoveInProgress,
+                    "This role is already moving to another account",
+                    true,
+                    json!({"move_id": running.move_id}),
+                ));
+            }
+            let process = session.running();
+            let adapter = store
+                .claude_generation(&row.id, row.generation)
+                .map_err(store_failure)?
+                .ok_or_else(internal)?;
+            let running = process
+                .as_ref()
+                .is_some_and(|process| process.generation == row.generation);
+            let resets = idle_at_limit(
+                &adapter,
+                running,
+                process.and_then(|process| process.writer.last_write()),
+                now(),
+            )
+            .map_err(unsupported)?;
+            let reading = store
+                .account(&source.account_id)
+                .map_err(store_failure)?
+                .and_then(|account| account.account.limits);
+            let at = now();
+            let record = MoveRecord {
+                move_id: Uuid::now_v7().to_string(),
+                op_id: Some(receipt.request.op_id),
+                terminal_id: row.id.clone(),
+                role_key: role.id.clone(),
+                has_role: true,
+                generation: row.generation,
+                client: AccountClient::ClaudeCode,
+                from_account_id: source.account_id.clone(),
+                to_account_id: target.account.id.clone(),
+                trigger: MoveTrigger::Manual,
+                evidence: Some(AccountMoveEvidence {
+                    signal: MoveSignal::ClaudeStopFailureRateLimit,
+                    detail: format!("status line: a usage limit window at 100%, resets {resets}"),
+                    reading,
+                }),
+                vendor_session_id: id,
+                state: MoveState::WaitingTurnEnd,
+                outcome: None,
+                lost: Vec::new(),
+                carried: None,
+                failure: None,
+                created_at: at,
+                updated_at: at,
+                finished_at: None,
+            };
+            let receipt = scoped_receipt(receipt, &row, None);
+            let progress = progress("waiting_turn_end");
+            if let Some(result) =
+                receipt.admit(&mut store, &progress, &[Change::PutMove(&record)])?
+            {
+                return Ok(result);
+            }
+            let result = object(MoveResult {
+                r#move: record.view(),
+            });
+            settle(
+                &mut store,
+                &receipt,
+                &progress,
+                &Completion::Succeeded(result),
+                &[],
+            )?;
+            publish_move(service, &record, &row.project_id);
+            publish_receipt(service, &store, &receipt)?;
+            record
+        };
+        session.begin_move(&record.move_id);
+        let result = object(MoveResult {
+            r#move: record.view(),
+        });
+        let run = Run {
+            service: service.clone(),
+            store: store.clone(),
+            session: session.clone(),
+            record,
+            project: role.project_id.clone(),
+            binding: resume,
+            target_generation: None,
+        };
+        let handle = std::thread::Builder::new()
+            .name("account-move".into())
+            .spawn(move || run.drive())
+            .map_err(|_| internal())?;
+        let mut threads = self.move_threads.lock().expect("move threads poisoned");
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(handle);
+        Ok(result)
+    }
+}
+
+impl Manager {
+    pub(super) fn join_moves(&self) {
+        let threads =
+            std::mem::take(&mut *self.move_threads.lock().expect("move threads poisoned"));
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn invalid_argument(pointer: &str, reason: &str) -> Failure {
+    error(
+        ErrorCode::InvalidArgument,
+        "Invalid argument",
+        false,
+        json!({"pointer": pointer, "reason": reason}),
+    )
+}
+
+fn publish_move(service: &Service, record: &MoveRecord, project: &Option<String>) {
+    service.hub.publish(
+        SubscriptionData::AccountMoveUpdated {
+            r#move: record.view(),
+        },
+        project.clone(),
+    );
+}
+
+/// The steps of one move, on the move's own thread.
+struct Run {
+    service: Arc<Service>,
+    store: SharedStore,
+    session: Arc<Session>,
+    record: MoveRecord,
+    project: String,
+    /// The role's verified session when the move began.
+    binding: AdapterSession,
+    /// The tab's generation the target started as.
+    target_generation: Option<u64>,
+}
+
+/// What `verifying` checks the resumed generation against (accounts.md 5.4).
+struct Expected {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+}
+
+impl Run {
+    fn manager(&self) -> &Manager {
+        &self.service.pty
+    }
+
+    fn drive(mut self) {
+        let result = self.forward();
+        let result = match result {
+            Err(Exit::Rollback(failure)) => self.roll_back(failure),
+            other => other,
+        };
+        match result {
+            Ok(()) | Err(Exit::Shutdown) => {}
+            Err(Exit::Interrupted) => self.interrupted(),
+            Err(Exit::Failed(failure) | Exit::Rollback(failure)) => self.fail(failure, None),
+        }
+        self.session.end_move();
+    }
+
+    fn forward(&mut self) -> Step {
+        self.wait_turn_end()?;
+        self.stop()?;
+        let carried = self.prepare().map_err(rollback)?;
+        let generation = self.start().map_err(rollback)?;
+        self.verify(generation, &carried).map_err(rollback)?;
+        self.done()
+    }
+
+    fn begin_step(&self) -> Step {
+        self.manager()
+            .check_stopping()
+            .map_err(|_| Exit::Shutdown)?;
+        if self
+            .session
+            .move_cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(Exit::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn enter(&mut self, state: MoveState) -> Step {
+        self.record.state = state;
+        self.save(&[])
+    }
+
+    /// Store the move and tell the subscribers.
+    fn save(&mut self, extra: &[Change<'_>]) -> Step {
+        self.record.updated_at = now();
+        {
+            let mut store = self.store.lock().expect("store poisoned");
+            let mut changes = vec![Change::PutMove(&self.record)];
+            changes.extend_from_slice(extra);
+            store
+                .apply(&changes)
+                .map_err(|_| Exit::Failed(internal()))?;
+        }
+        self.publish();
+        Ok(())
+    }
+
+    fn publish(&self) {
+        let project = self
+            .store
+            .lock()
+            .expect("store poisoned")
+            .terminal(&self.record.terminal_id)
+            .ok()
+            .flatten()
+            .and_then(|row| row.project_id);
+        publish_move(&self.service, &self.record, &project);
+    }
+
+    fn adapter(&self, generation: u64) -> Step<Generation> {
+        self.store
+            .lock()
+            .expect("store poisoned")
+            .claude_generation(&self.record.terminal_id, generation)
+            .map_err(|_| Exit::Failed(internal()))?
+            .ok_or(Exit::Failed(internal()))
+    }
+
+    /// `waiting_turn_end`: a session at the limit prompt has ended its turn.
+    /// The step ends by holding the tab's input.
+    fn wait_turn_end(&mut self) -> Step {
+        let deadline = Instant::now() + self.service.accounts.moves.turn_wait;
+        loop {
+            self.begin_step()?;
+            {
+                let operations = self.manager().project_role_operations(&self.project);
+                let _order = operations.lock().expect("role operations poisoned");
+                let _fence = self
+                    .session
+                    .lifecycle
+                    .lock()
+                    .expect("PTY lifecycle poisoned");
+                let process = self.session.running();
+                let Some(process) =
+                    process.filter(|process| process.generation == self.record.generation)
+                else {
+                    return Err(Exit::Failed(unsupported("not_at_limit")));
+                };
+                let adapter = self.adapter(self.record.generation)?;
+                let last_write = process.writer.last_write();
+                if idle_at_limit(&adapter, true, last_write, now()).is_ok()
+                    && process.writer.stop_if_unchanged(last_write)
+                {
+                    return Ok(());
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Exit::Failed(timeout("turn_end")));
+            }
+            std::thread::sleep(remaining.min(MONITOR_INTERVAL));
+        }
+    }
+
+    /// `stopping`: the orderly exit, without `terminal.close`.
+    fn stop(&mut self) -> Step {
+        self.begin_step()?;
+        self.enter(MoveState::Stopping)?;
+        let operations = self.manager().project_role_operations(&self.project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let _fence = self
+            .session
+            .lifecycle
+            .lock()
+            .expect("PTY lifecycle poisoned");
+        self.manager()
+            .stop_role_process(&self.service, &self.store, &self.session, None, None)
+            .map_err(|_| Exit::Failed(timeout("stop")))?;
+        self.ended(self.record.generation).map_err(Exit::Failed)
+    }
+
+    /// Whether the generation ended with no process of it left that could
+    /// still write the session (adapters.md I4).
+    fn ended(&self, generation: u64) -> std::result::Result<(), Failure> {
+        let record = self
+            .store
+            .lock()
+            .expect("store poisoned")
+            .generation(&self.record.terminal_id, generation)
+            .map_err(store_failure)?;
+        // A launch refused before its generation was recorded left nothing.
+        let Some(record) = record else {
+            return Ok(());
+        };
+        if record.ended_at.is_none() || record.survivors == Survivors::Possible {
+            return Err(timeout("stop"));
+        }
+        Ok(())
+    }
+
+    /// `preparing`: carry the transcript into the target home, record what
+    /// was carried and check the target again when the reading is old.
+    fn prepare(&mut self) -> Step<Expected> {
+        self.begin_step()?;
+        self.enter(MoveState::Preparing)?;
+        let adapter = self.adapter(self.record.generation)?;
+        let target = self
+            .store
+            .lock()
+            .expect("store poisoned")
+            .account(&self.record.to_account_id)
+            .map_err(|_| Exit::Failed(internal()))?
+            .ok_or(Exit::Failed(internal()))?;
+        let target_home = self
+            .service
+            .account_home(&target)
+            .ok_or(Exit::Failed(internal()))?;
+        let route = carry::route(&adapter.home, &target_home, &self.record.vendor_session_id)
+            .map_err(carry_failure)
+            .map_err(Exit::Failed)?;
+        let carried = carry::carry(&route)
+            .map_err(carry_failure)
+            .map_err(Exit::Failed)?;
+        self.record.carried = Some(vec![CarriedFile {
+            path: carried.path.to_string_lossy().into_owned(),
+            bytes: carried.bytes,
+            sha256: carried.sha256.clone(),
+        }]);
+        self.save(&[])?;
+        let fresh_ms = self.service.accounts.limits.fresh_ms;
+        if now() - self.record.created_at > fresh_ms {
+            let row = self
+                .store
+                .lock()
+                .expect("store poisoned")
+                .terminal(&self.record.terminal_id)
+                .map_err(|_| Exit::Failed(internal()))?
+                .ok_or(Exit::Failed(internal()))?;
+            self.service
+                .admit_move_target(&TargetRequest {
+                    role_key: &self.record.role_key,
+                    source: &self.record.from_account_id,
+                    target: &self.record.to_account_id,
+                    client: self.record.client,
+                    cwd: row.cwd_canonical.as_path(),
+                    project: Some(&self.project),
+                    confirm_spend: true,
+                })
+                .map_err(Exit::Failed)?;
+        }
+        Ok(Expected {
+            path: carried.path,
+            bytes: carried.bytes,
+            sha256: carried.sha256,
+        })
+    }
+
+    /// `starting`: generation n+1 in the same tab, resumed on the target.
+    fn start(&mut self) -> Step<u64> {
+        self.begin_step()?;
+        self.enter(MoveState::Starting)?;
+        let account = self.record.to_account_id.clone();
+        self.launch(&account, false)
+    }
+
+    /// Start the tab's next generation on `account`, resuming the move's
+    /// session. The role's saved account stays as it is (accounts.md 5.4).
+    fn launch(&mut self, account: &str, rollback: bool) -> Step<u64> {
+        let operations = self.manager().project_role_operations(&self.project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let service = self.service.clone();
+        let turn = repository_turn(&service, &self.store, &self.project).map_err(Exit::Failed)?;
+        let _fence = self
+            .session
+            .lifecycle
+            .lock()
+            .expect("PTY lifecycle poisoned");
+        let mut launch = {
+            let store = self.store.lock().expect("store poisoned");
+            let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
+            let row = role_terminal(&store, &role).map_err(Exit::Failed)?;
+            // A rollback resumes the binding the move began with: the target's
+            // generation may have unverified the role's current one.
+            let binding = if rollback {
+                self.binding.clone()
+            } else {
+                verified_binding(&role).map_err(Exit::Failed)?.clone()
+            };
+            if binding.id.as_deref() != Some(self.record.vendor_session_id.as_str()) {
+                return Err(Exit::Failed(not_resumable("unverified")));
+            }
+            let project = role_project_record(&store, &self.project).map_err(Exit::Failed)?;
+            let location = role_location(&self.service, &store, &self.project, &role_cwd(&row))
+                .map_err(Exit::Failed)?;
+            plan_role(
+                &self.service,
+                role,
+                row,
+                location,
+                &project,
+                LaunchOptions {
+                    account_id: Some(account),
+                    registered_role: false,
+                    prompt: None,
+                    resume: Some(&binding),
+                    gated: !rollback,
+                },
+            )
+            .map_err(Exit::Failed)?
+        };
+        launch.saves_account = false;
+        launch.rollback = rollback;
+        let generation = launch.row.generation;
+        self.target_generation = Some(generation);
+        self.manager()
+            .launch_role(
+                &self.service,
+                &self.store,
+                None,
+                &self.session,
+                (launch, turn),
+                true,
+            )
+            .map_err(Exit::Failed)?;
+        Ok(generation)
+    }
+
+    /// `verifying`: wait for the adapter's confirmation of the resumed
+    /// generation, without holding the tab's lifecycle lock, which the
+    /// adapter's own report needs.
+    fn verify(&mut self, generation: u64, expected: &Expected) -> Step {
+        self.begin_step()?;
+        if self.record.state != MoveState::RollingBack {
+            self.enter(MoveState::Verifying)?;
+        }
+        let deadline = Instant::now() + self.service.accounts.moves.confirm;
+        loop {
+            self.begin_step()?;
+            let adapter = self.adapter(generation)?;
+            match &adapter.confirmation {
+                Some(Confirmation::Confirmed(evidence))
+                    if evidence.source == StartSource::Resume =>
+                {
+                    return check_transcript(evidence.transcript_path.as_deref(), expected)
+                        .map_err(Exit::Failed);
+                }
+                Some(Confirmation::Confirmed(_) | Confirmation::Mismatch(_)) => {
+                    return Err(Exit::Failed(not_resumable("unverified")));
+                }
+                Some(Confirmation::Ended { .. }) => {
+                    return Err(Exit::Failed(not_resumable("unverified")));
+                }
+                None => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(Exit::Failed(timeout("confirm")));
+            }
+            std::thread::sleep(MONITOR_INTERVAL);
+        }
+    }
+
+    /// `done`: one transaction moves the binding, the role's saved account
+    /// and the departure.
+    fn done(&mut self) -> Step {
+        self.begin_step()?;
+        let operations = self.manager().project_role_operations(&self.project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let _fence = self
+            .session
+            .lifecycle
+            .lock()
+            .expect("PTY lifecycle poisoned");
+        self.begin_step()?;
+        let (row, role) = {
+            let mut store = self.store.lock().expect("store poisoned");
+            let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
+            let role = live_role(&store, &self.record.role_key).map_err(Exit::Failed)?;
+            let binding = AccountBinding {
+                account_id: self.record.to_account_id.clone(),
+                client: self.record.client,
+                resolved_by: ResolvedBy::Explicit,
+            };
+            let mut bindings = store
+                .terminal_accounts(&row.id)
+                .map_err(|_| Exit::Failed(internal()))?;
+            bindings.retain(|existing| existing.client != binding.client);
+            bindings.push(binding.clone());
+            let source = store
+                .claude_generation(&row.id, self.record.generation)
+                .ok()
+                .flatten();
+            let until = self
+                .record
+                .evidence
+                .as_ref()
+                .and_then(|evidence| departure_until(source.as_ref(), evidence));
+            let at = now();
+            self.record.state = MoveState::Done;
+            self.record.outcome = Some(MoveOutcome::Moved);
+            self.record.lost = Vec::new();
+            self.record.updated_at = at;
+            self.record.finished_at = Some(at);
+            let departure = self.record.evidence.is_some().then_some(Departure {
+                role_key: &self.record.role_key,
+                account_id: &self.record.from_account_id,
+                until,
+            });
+            let mut changes = vec![
+                Change::SetTerminalAccounts(&row.id, &bindings),
+                Change::PutRoleAccount {
+                    role: &role.id,
+                    binding: &binding,
+                },
+                Change::PutMove(&self.record),
+            ];
+            changes.extend(departure.map(Change::PutDeparture));
+            store
+                .apply(&changes)
+                .map_err(|_| Exit::Failed(internal()))?;
+            (row, role)
+        };
+        self.publish();
+        let store = self.store.lock().expect("store poisoned");
+        let _ = self
+            .manager()
+            .publish_updated(&self.service, &store, row.clone());
+        publish_role(&self.service, &store, row.project_id.as_deref(), &role.id);
+        Ok(())
+    }
+
+    /// `rolling_back`: end the target's generation if one started, then
+    /// start the source's again with the same session id and verify it the
+    /// same way. A rollback is never reported as success.
+    fn roll_back(&mut self, failure: Failure) -> Step {
+        let mut failure = failure;
+        failure.admitted = true;
+        self.record.failure = Some(wire_failure(failure));
+        self.begin_step()?;
+        self.enter(MoveState::RollingBack)?;
+        let restored = self.restore();
+        if matches!(restored, Err(Exit::Interrupted | Exit::Shutdown)) {
+            return restored;
+        }
+        if restored.is_err() {
+            // The old binding stays and the tab ends `exited`: a generation
+            // nobody confirmed is not left running (accounts.md 5.4).
+            let operations = self.manager().project_role_operations(&self.project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let _fence = self
+                .session
+                .lifecycle
+                .lock()
+                .expect("PTY lifecycle poisoned");
+            let _ = self.manager().stop_role_process(
+                &self.service,
+                &self.store,
+                &self.session,
+                None,
+                None,
+            );
+        }
+        let at = now();
+        self.record.state = MoveState::Failed;
+        self.record.outcome = Some(if restored.is_ok() {
+            MoveOutcome::RolledBack
+        } else {
+            MoveOutcome::OldLost
+        });
+        // Admission needs the session idle with no input since, so no text
+        // waits unsent, and it refuses a wait that would drop a continuation.
+        self.record.lost = Vec::<MoveLoss>::new();
+        self.record.updated_at = at;
+        self.record.finished_at = Some(at);
+        self.save(&[])?;
+        let store = self.store.lock().expect("store poisoned");
+        if let Ok(Some(row)) = store.terminal(&self.record.terminal_id) {
+            let _ = self.manager().publish_updated(&self.service, &store, row);
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self) -> Step {
+        if let Some(generation) = self.target_generation {
+            let operations = self.manager().project_role_operations(&self.project);
+            let _order = operations.lock().expect("role operations poisoned");
+            let _fence = self
+                .session
+                .lifecycle
+                .lock()
+                .expect("PTY lifecycle poisoned");
+            self.manager()
+                .stop_role_process(&self.service, &self.store, &self.session, None, None)
+                .map_err(Exit::Failed)?;
+            self.ended(generation).map_err(Exit::Failed)?;
+        }
+        self.begin_step()?;
+        let adapter = self.adapter(self.record.generation)?;
+        let source = Transcript::find(&adapter.home, &self.record.vendor_session_id)
+            .ok()
+            .flatten()
+            .ok_or(Exit::Failed(not_resumable("missing")))?
+            .path;
+        let path = source
+            .canonicalize()
+            .map_err(|_| Exit::Failed(not_resumable("missing")))?;
+        let (bytes, sha256) =
+            carry::digest(&path).map_err(|_| Exit::Failed(not_resumable("missing")))?;
+        let account = self.record.from_account_id.clone();
+        let generation = self.launch(&account, true)?;
+        self.verify(
+            generation,
+            &Expected {
+                path,
+                bytes,
+                sha256,
+            },
+        )
+    }
+
+    /// `failed` with no outcome and no rollback (accounts.md 5.4).
+    fn fail(&mut self, mut failure: Failure, outcome: Option<MoveOutcome>) {
+        failure.admitted = true;
+        let at = now();
+        self.record.failure = Some(wire_failure(failure));
+        self.record.state = MoveState::Failed;
+        self.record.outcome = outcome;
+        self.record.updated_at = at;
+        self.record.finished_at = Some(at);
+        let _ = self.save(&[]);
+    }
+
+    fn interrupted(&mut self) {
+        let phase = serde_json::to_value(self.record.state)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let failure = error(
+            ErrorCode::Interrupted,
+            "The move was interrupted",
+            true,
+            json!({"phase": phase}),
+        );
+        self.fail(failure, None);
+    }
+}
+
+fn rollback(exit: Exit) -> Exit {
+    match exit {
+        Exit::Failed(failure) => Exit::Rollback(failure),
+        other => other,
+    }
+}
+
+fn carry_failure(cause: carry::CarryError) -> Failure {
+    match cause {
+        carry::CarryError::Missing => not_resumable("missing"),
+        carry::CarryError::Conflict => unsupported("history_conflict"),
+        carry::CarryError::Io(_) => internal(),
+    }
+}
+
+/// The transcript the resumed generation uses is the one that was carried,
+/// and it still begins with the carried bytes (accounts.md 5.4).
+fn check_transcript(
+    reported: Option<&Path>,
+    expected: &Expected,
+) -> std::result::Result<(), Failure> {
+    let Some(reported) = reported.and_then(|path| path.canonicalize().ok()) else {
+        return Err(not_resumable("unverified"));
+    };
+    if reported != expected.path
+        || !carry::begins_with(&reported, expected.bytes, &expected.sha256).unwrap_or(false)
+    {
+        return Err(not_resumable("unverified"));
+    }
+    Ok(())
+}

@@ -65,6 +65,8 @@ pub(crate) struct Manager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     survivors: Mutex<HashMap<(String, u64), Arc<dyn ProcessTree>>>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// The threads of account moves that run (accounts.md 5.4).
+    move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
 }
 
@@ -74,6 +76,10 @@ struct Session {
     streams: Mutex<Streams>,
     lifecycle: Mutex<()>,
     running: Mutex<Option<Arc<Running>>>,
+    /// The account move that owns the tab (accounts.md 5.4).
+    moving: Mutex<Option<String>>,
+    /// A close asked the move to end at its next step.
+    move_cancelled: AtomicBool,
 }
 
 struct Running {
@@ -107,6 +113,28 @@ impl Running {
 }
 
 impl Session {
+    /// The id of the move that owns the tab now.
+    fn moving(&self) -> Option<String> {
+        self.moving.lock().expect("PTY move poisoned").clone()
+    }
+
+    fn begin_move(&self, id: &str) {
+        self.move_cancelled.store(false, Ordering::Release);
+        *self.moving.lock().expect("PTY move poisoned") = Some(id.into());
+    }
+
+    fn end_move(&self) {
+        *self.moving.lock().expect("PTY move poisoned") = None;
+        self.move_cancelled.store(false, Ordering::Release);
+    }
+
+    /// A close wins over a move: it ends at its next step (accounts.md 5.4).
+    fn cancel_move(&self) {
+        if self.moving().is_some() {
+            self.move_cancelled.store(true, Ordering::Release);
+        }
+    }
+
     fn lock_streams(&self) -> std::sync::MutexGuard<'_, Streams> {
         self.streams.lock().expect("PTY streams poisoned")
     }
@@ -288,6 +316,7 @@ impl Manager {
             sessions: Mutex::default(),
             survivors: Mutex::default(),
             role_operations: Mutex::default(),
+            move_threads: Mutex::default(),
             gate_clock: Arc::default(),
         }
     }
@@ -316,6 +345,8 @@ impl Manager {
             streams: Mutex::new(Streams::new(row.size, row.generation)),
             lifecycle: Mutex::new(()),
             running: Mutex::new(None),
+            moving: Mutex::new(None),
+            move_cancelled: AtomicBool::new(false),
         })
     }
 

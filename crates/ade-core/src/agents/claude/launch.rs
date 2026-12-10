@@ -56,21 +56,24 @@ impl LaunchAccount {
         args: &ResolveArgs,
         cwd: &Path,
         env: &Environment,
+        gated: bool,
     ) -> Result<Self, Error<ErrorCode>> {
         let executable = match args.client {
             AccountClient::ClaudeCode => "claude",
             AccountClient::Codex => "codex",
             _ => unreachable!("only implemented adapters resolve launch accounts"),
         };
-        let resolution = service.resolve_account(args).map_err(|failure| {
-            if failure.code == ErrorCode::AccountUnusable
-                && failure.details.get("reason").and_then(Value::as_str)
-                    == Some("client_not_installed")
-            {
-                return client_not_installed(args.client);
-            }
-            failure
-        })?;
+        let resolution = service
+            .resolve_account_gated(args, gated)
+            .map_err(|failure| {
+                if failure.code == ErrorCode::AccountUnusable
+                    && failure.details.get("reason").and_then(Value::as_str)
+                        == Some("client_not_installed")
+                {
+                    return client_not_installed(args.client);
+                }
+                failure
+            })?;
         let account = resolution.account;
         let home = if account.home.location == HomeLocation::ClientDefault {
             None

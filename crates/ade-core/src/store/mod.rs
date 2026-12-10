@@ -17,12 +17,14 @@ mod census;
 mod claude;
 mod database;
 mod entities;
+mod moves;
 mod operations;
 mod restoration;
 mod usage;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
+pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
 
 use crate::NotImplemented;
@@ -347,6 +349,8 @@ pub enum Change<'a> {
         at: Millis,
     },
     PutClaudeLaunch(&'a claude::PreparedLaunch),
+    PutMove(&'a MoveRecord),
+    PutDeparture(Departure<'a>),
 }
 
 /// Counts of records removed by retention (§6.6).

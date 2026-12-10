@@ -8,6 +8,7 @@ pub(crate) mod icons;
 mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
+pub(crate) mod moves;
 mod probe;
 pub mod scan;
 use probe::vendor_output;
@@ -55,6 +56,7 @@ type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) moves: moves::Policy,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
@@ -77,6 +79,7 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            moves: moves::Policy::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
@@ -254,6 +257,16 @@ impl Service {
 
     /// The selection used by both account.resolve and the agent launch path.
     pub(crate) fn resolve_account(&self, args: &ResolveArgs) -> Result<ResolveResult> {
+        self.resolve_account_gated(args, true)
+    }
+
+    /// `gated: false` skips the ceiling and the share: a move's rollback goes
+    /// back to the account it left (accounts.md 5.4).
+    pub(crate) fn resolve_account_gated(
+        &self,
+        args: &ResolveArgs,
+        gated: bool,
+    ) -> Result<ResolveResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
@@ -291,7 +304,9 @@ impl Service {
         }
         // The owner's ceiling and the project's share come after the rule that
         // named the account, with no fall-through (accounts.md 4.4).
-        self.check_start_gates(&account.binding.account_id, args.project_id.as_deref())?;
+        if gated {
+            self.check_start_gates(&account.binding.account_id, args.project_id.as_deref())?;
+        }
         Ok(account)
     }
 

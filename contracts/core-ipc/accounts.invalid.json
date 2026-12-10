@@ -262,6 +262,58 @@
       }
     },
     {
+      "name": "invalid account move request",
+      "ref": "accounts.schema.json#/$defs/move_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "expect_generation": 1,
+          "to_account_id": "019c0000-0000-7000-8000-000000000005"
+        }
+      }
+    },
+    {
+      "name": "invalid account move request without a generation",
+      "ref": "accounts.schema.json#/$defs/move_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move",
+        "op_id": "019c0000-0000-7000-8000-000000000006",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "to_account_id": "019c0000-0000-7000-8000-000000000005"
+        }
+      }
+    },
+    {
+      "name": "invalid account move get request with an op_id",
+      "ref": "accounts.schema.json#/$defs/move_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move.get",
+        "op_id": "019c0000-0000-7000-8000-000000000006",
+        "args": {
+          "move_id": "019c0000-0000-7000-8000-000000000003"
+        }
+      }
+    },
+    {
+      "name": "invalid account move get response",
+      "ref": "accounts.schema.json#/$defs/move_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
       "name": "invalid account resolve request",
       "ref": "accounts.schema.json#/$defs/resolve_request",
       "message": {

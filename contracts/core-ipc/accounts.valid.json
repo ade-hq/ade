@@ -441,6 +441,99 @@
       }
     },
     {
+      "name": "account move request",
+      "ref": "accounts.schema.json#/$defs/move_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move",
+        "op_id": "019c0000-0000-7000-8000-000000000006",
+        "args": {
+          "terminal_id": "019c0000-0000-7000-8000-000000000002",
+          "expect_generation": 1,
+          "to_account_id": "019c0000-0000-7000-8000-000000000005"
+        }
+      }
+    },
+    {
+      "name": "account move response",
+      "ref": "accounts.schema.json#/$defs/move_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "move": {
+            "move_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000004",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "to_account_id": "019c0000-0000-7000-8000-000000000005",
+            "trigger": "manual",
+            "evidence": {
+              "signal": "claude_stop_failure_rate_limit",
+              "detail": "five_hour reached 100% until 2026-01-01T05:00:00.000Z",
+              "reading": null
+            },
+            "vendor_session_id": "fixture-session",
+            "state": "waiting_turn_end",
+            "outcome": null,
+            "lost": [],
+            "failure": null,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "account move get request",
+      "ref": "accounts.schema.json#/$defs/move_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.move.get",
+        "args": {
+          "move_id": "019c0000-0000-7000-8000-000000000003"
+        }
+      }
+    },
+    {
+      "name": "account move get response",
+      "ref": "accounts.schema.json#/$defs/move_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "move": {
+            "move_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000004",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "to_account_id": "019c0000-0000-7000-8000-000000000005",
+            "trigger": "manual",
+            "evidence": {
+              "signal": "claude_stop_failure_rate_limit",
+              "detail": "five_hour reached 100% until 2026-01-01T05:00:00.000Z",
+              "reading": null
+            },
+            "vendor_session_id": "fixture-session",
+            "state": "waiting_turn_end",
+            "outcome": null,
+            "lost": [],
+            "failure": null,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
       "name": "account resolve request",
       "ref": "accounts.schema.json#/$defs/resolve_request",
       "message": {

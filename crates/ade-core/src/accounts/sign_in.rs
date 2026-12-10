@@ -191,7 +191,7 @@ impl Service {
     fn read_sign_in(&self, row: &AccountRecord, show_who: bool) -> AccountSignIn {
         let at = now();
         match row.account.client {
-            AccountClient::ClaudeCode => self.claude_status(row, at, show_who),
+            AccountClient::ClaudeCode => self.claude_status(row, at, show_who, None),
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
@@ -234,7 +234,25 @@ impl Service {
         })
     }
 
-    fn claude_status(&self, row: &AccountRecord, at: i64, show_who: bool) -> Option<AccountSignIn> {
+    /// The sign-in Claude Code reports for the home of `row` when it runs in
+    /// `cwd`, where a settings file of the project can change it (accounts.md
+    /// 5.3 check 4). Nothing is stored.
+    pub(crate) fn live_claude_sign_in(&self, row: &AccountRecord, cwd: &Path) -> AccountSignIn {
+        let at = now();
+        self.claude_status(row, at, false, Some(cwd))
+            .unwrap_or_else(|| AccountSignIn {
+                checked_at: Some(timestamp(at)),
+                ..AccountSignIn::default()
+            })
+    }
+
+    fn claude_status(
+        &self,
+        row: &AccountRecord,
+        at: i64,
+        show_who: bool,
+        cwd: Option<&Path>,
+    ) -> Option<AccountSignIn> {
         let home = row.canonical.as_path();
         if home_state(home) != HomeState::Ok {
             return None;
@@ -247,7 +265,7 @@ impl Service {
             &LaunchSpec {
                 program,
                 args: vec!["auth".into(), "status".into()],
-                cwd: home.to_owned(),
+                cwd: cwd.unwrap_or(home).to_owned(),
                 env,
                 tag: format!("account.check_sign_in:{}", uuid::Uuid::now_v7()),
                 sandbox: None,

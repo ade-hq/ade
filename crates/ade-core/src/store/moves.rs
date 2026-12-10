@@ -1,0 +1,275 @@
+//! Account moves and their departures (accounts.md 5.3, 5.4, section 7).
+
+use rusqlite::{Connection, Row, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{
+    Change, Millis, Store, StoreError,
+    entities::{
+        apply_changes, enum_text, from_json, from_text, optional_json, optional_text, read_many,
+        read_one, sqlite_integer, to_json, to_optional_json, unsigned,
+    },
+};
+use crate::{
+    supervisor::timestamp,
+    wire::{
+        accounts::{
+            AccountClient, AccountMove, AccountMoveEvidence, MoveLoss, MoveOutcome, MoveState,
+            MoveTrigger,
+        },
+        common::Error,
+    },
+};
+
+/// A file a move copied into the target home (accounts.md 5.5). The path is
+/// absolute; the length and the SHA-256 are the ones `verifying` checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedFile {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveRecord {
+    pub move_id: String,
+    pub op_id: Option<Uuid>,
+    pub terminal_id: String,
+    /// The role id, or the terminal id for a tab without a role.
+    pub role_key: String,
+    /// The move's role exists (a role tab); a plain tab is its own role key.
+    pub has_role: bool,
+    pub generation: u64,
+    pub client: AccountClient,
+    pub from_account_id: String,
+    pub to_account_id: String,
+    pub trigger: MoveTrigger,
+    pub evidence: Option<AccountMoveEvidence>,
+    pub vendor_session_id: String,
+    pub state: MoveState,
+    pub outcome: Option<MoveOutcome>,
+    pub lost: Vec<MoveLoss>,
+    pub carried: Option<Vec<CarriedFile>>,
+    pub failure: Option<Error>,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+    pub finished_at: Option<Millis>,
+}
+
+impl MoveRecord {
+    /// The wire form; `role_id` is the role key of a role tab.
+    pub fn view(&self) -> AccountMove {
+        AccountMove {
+            move_id: self.move_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            role_id: self.has_role.then(|| self.role_key.clone()),
+            client: self.client,
+            from_account_id: self.from_account_id.clone(),
+            to_account_id: self.to_account_id.clone(),
+            trigger: self.trigger,
+            evidence: self.evidence.clone(),
+            vendor_session_id: self.vendor_session_id.clone(),
+            state: self.state,
+            outcome: self.outcome,
+            lost: self.lost.clone(),
+            failure: self.failure.clone(),
+            created_at: timestamp(self.created_at),
+            updated_at: timestamp(self.updated_at),
+        }
+    }
+}
+
+/// A departure: the role left the account on a verified limit, and may not
+/// return before `until` (accounts.md 5.3).
+#[derive(Debug, Clone, Copy)]
+pub struct Departure<'a> {
+    pub role_key: &'a str,
+    pub account_id: &'a str,
+    /// `None`: until a later reading of the account shows room.
+    pub until: Option<Millis>,
+}
+
+const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
+                     FROM account_moves m";
+
+impl Store {
+    pub fn account_move(&self, id: &str) -> Result<Option<MoveRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!("{MOVES} WHERE m.move_id = ?1"),
+            [id],
+            record,
+        )
+    }
+
+    /// The move of a role that has not finished, if any: one per role.
+    pub fn running_move(&self, role_key: &str) -> Result<Option<MoveRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!("{MOVES} WHERE m.role_key = ?1 AND m.finished_at IS NULL"),
+            [role_key],
+            record,
+        )
+    }
+
+    pub fn running_moves(&self) -> Result<Vec<MoveRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            &format!("{MOVES} WHERE m.finished_at IS NULL ORDER BY m.created_at, m.move_id"),
+            [],
+            record,
+        )
+    }
+
+    pub fn moves_of(&self, terminal: &str) -> Result<Vec<MoveRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            &format!("{MOVES} WHERE m.terminal_id = ?1 ORDER BY m.created_at, m.move_id"),
+            [terminal],
+            record,
+        )
+    }
+
+    /// Whether the role left `account` on a limit whose window has not reset
+    /// at `at` (accounts.md 5.3 check 2). A departure without an end holds
+    /// until the account's reading shows room again, which the caller checks.
+    pub fn departure(
+        &self,
+        role_key: &str,
+        account: &str,
+    ) -> Result<Option<Option<Millis>>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT until FROM account_departures WHERE role_key = ?1 AND account_id = ?2",
+            [role_key, account],
+            |row| Ok(row.get::<_, Option<i64>>("until")?),
+        )
+    }
+
+    pub fn clear_departure(&mut self, role_key: &str, account: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "DELETE FROM account_departures WHERE role_key = ?1 AND account_id = ?2",
+            [role_key, account],
+        )?;
+        Ok(())
+    }
+}
+
+fn record(row: &Row<'_>) -> Result<MoveRecord, StoreError> {
+    Ok(MoveRecord {
+        move_id: row.get("move_id")?,
+        op_id: optional_uuid(row, "op_id")?,
+        terminal_id: row.get("terminal_id")?,
+        role_key: row.get("role_key")?,
+        has_role: row.get("has_role")?,
+        generation: unsigned(row.get("generation")?)?,
+        client: from_text(row, "client")?,
+        from_account_id: row.get("from_account_id")?,
+        to_account_id: row.get("to_account_id")?,
+        trigger: from_text(row, "trigger")?,
+        evidence: optional_json(row, "evidence")?,
+        vendor_session_id: row.get("vendor_session_id")?,
+        state: from_text(row, "state")?,
+        outcome: optional_text(row, "outcome")?,
+        lost: from_json(row, "lost")?,
+        carried: optional_json(row, "carried")?,
+        failure: optional_json(row, "failure")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        finished_at: row.get("finished_at")?,
+    })
+}
+
+fn optional_uuid(row: &Row<'_>, column: &str) -> Result<Option<Uuid>, StoreError> {
+    row.get::<_, Option<String>>(column)?
+        .map(|value| Uuid::parse_str(&value).map_err(|_| StoreError::InvalidData("operation id")))
+        .transpose()
+}
+
+pub(super) fn put_move(connection: &Connection, record: &MoveRecord) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO account_moves
+         (move_id, op_id, terminal_id, role_key, generation, client, from_account_id,
+          to_account_id, trigger, evidence, vendor_session_id, state, outcome, lost, carried,
+          failure, created_at, updated_at, finished_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+         ON CONFLICT(move_id) DO UPDATE SET
+          state = excluded.state, outcome = excluded.outcome, lost = excluded.lost,
+          carried = excluded.carried, failure = excluded.failure,
+          updated_at = excluded.updated_at, finished_at = excluded.finished_at",
+        params![
+            record.move_id,
+            record.op_id.map(|id| id.to_string()),
+            record.terminal_id,
+            record.role_key,
+            sqlite_integer(record.generation)?,
+            enum_text(record.client)?,
+            record.from_account_id,
+            record.to_account_id,
+            enum_text(record.trigger)?,
+            to_optional_json(record.evidence.as_ref())?,
+            record.vendor_session_id,
+            enum_text(record.state)?,
+            record.outcome.map(enum_text).transpose()?,
+            to_json(&record.lost)?,
+            to_optional_json(record.carried.as_ref())?,
+            to_optional_json(record.failure.as_ref())?,
+            record.created_at,
+            record.updated_at,
+            record.finished_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn put_departure(
+    connection: &Connection,
+    departure: &Departure<'_>,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, ?3)
+         ON CONFLICT(role_key, account_id) DO UPDATE SET until = excluded.until",
+        params![departure.role_key, departure.account_id, departure.until],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Settle every move a crash left running: failed with `interrupted`, no
+    /// outcome, and each tab that was moving `lost` with its old binding
+    /// (accounts.md 5.4). Returns the settled moves for publication.
+    pub fn interrupt_moves(&mut self, at: Millis) -> Result<Vec<MoveRecord>, StoreError> {
+        let moves = self.running_moves()?;
+        let mut settled = Vec::new();
+        for mut moved in moves {
+            let phase = enum_text(moved.state)?;
+            moved.state = MoveState::Failed;
+            moved.outcome = None;
+            moved.failure = Some(Error {
+                code: "interrupted".into(),
+                message: "The core stopped during the move".into(),
+                retryable: true,
+                admitted: true,
+                details: serde_json::json!({"phase": phase})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+            moved.updated_at = at;
+            moved.finished_at = Some(at);
+            let transaction = self.connection.transaction()?;
+            apply_changes(&transaction, &[Change::PutMove(&moved)])?;
+            // A tab whose old generation ended before the new one started is
+            // `exited`; the interrupted move leaves it `lost`, as a crash would.
+            transaction.execute(
+                "UPDATE terminals SET state = 'lost', updated_at = ?2
+                 WHERE id = ?1 AND state = 'exited'",
+                params![moved.terminal_id, at],
+            )?;
+            transaction.commit()?;
+            settled.push(moved);
+        }
+        Ok(settled)
+    }
+}

@@ -19,6 +19,8 @@ use super::{
 const DAY: Millis = 86_400_000;
 const RECEIPT_LIFETIME: Millis = 30 * DAY;
 const TERMINAL_LIFETIME: Millis = 90 * DAY;
+/// A finished account move is kept this long (accounts.md 7).
+const MOVE_LIFETIME: Millis = 90 * DAY;
 const USAGE_LIFETIME: Millis = 400 * DAY;
 
 impl Store {
@@ -208,6 +210,10 @@ impl Store {
                 SELECT 1 FROM generations WHERE terminal_id = terminals.id AND survivors <> 'none'
              )",
             [now.saturating_sub(TERMINAL_LIFETIME)],
+        )?;
+        transaction.execute(
+            "DELETE FROM account_moves WHERE finished_at IS NOT NULL AND finished_at <= ?1",
+            [now.saturating_sub(MOVE_LIFETIME)],
         )?;
         let usage_cutoff = now.saturating_sub(USAGE_LIFETIME);
         transaction.execute("DELETE FROM usage_buckets WHERE hour < ?1", [usage_cutoff])?;

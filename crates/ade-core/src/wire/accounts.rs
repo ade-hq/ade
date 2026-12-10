@@ -40,6 +40,8 @@ pub(crate) const OPS: &[&str] = &[
     "account.resolve",
     "account.project.get",
     "account.project.set",
+    "account.move",
+    "account.move.get",
     "account.client_icons",
 ];
 
@@ -537,6 +539,10 @@ fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
 
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
 args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
+args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid7 } optional {
+    confirm_spend: bool,
+});
+args!(MoveGetArgs { move_id: Uuid7 } optional {});
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetectArgs {
@@ -579,6 +585,11 @@ pub struct SignInResult {
 pub struct SetDefaultResult {
     pub account: Account,
     pub previous_default_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveResult {
+    pub r#move: AccountMove,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

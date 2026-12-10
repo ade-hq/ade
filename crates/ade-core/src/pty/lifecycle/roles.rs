@@ -20,19 +20,30 @@ use crate::{
 
 use super::*;
 
-struct RoleLaunch {
-    role: AdapterRole,
-    row: TerminalRecord,
-    plan: LaunchPlan,
-    account: Option<AccountBinding>,
-    task: Option<String>,
+pub(super) struct RoleLaunch {
+    pub(super) role: AdapterRole,
+    pub(super) row: TerminalRecord,
+    pub(super) plan: LaunchPlan,
+    pub(super) account: Option<AccountBinding>,
+    pub(super) task: Option<String>,
+    /// An explicit account becomes the role's saved account (accounts.md 3.4).
+    /// A move writes it in its own `done` transaction instead (5.4).
+    pub(super) saves_account: bool,
+    /// The start checks the ceiling and the share again before the spawn.
+    pub(super) gated: bool,
+    /// A move's rollback resumes the binding the move began with, which the
+    /// role's current one may no longer be.
+    pub(super) rollback: bool,
 }
 
-struct LaunchOptions<'a> {
-    account_id: Option<&'a str>,
-    registered_role: bool,
-    prompt: Option<&'a str>,
-    resume: Option<&'a AdapterSession>,
+pub(super) struct LaunchOptions<'a> {
+    pub(super) account_id: Option<&'a str>,
+    pub(super) registered_role: bool,
+    pub(super) prompt: Option<&'a str>,
+    pub(super) resume: Option<&'a AdapterSession>,
+    /// A start passes the gates of accounts.md 4.4. The rollback of a move
+    /// returns to the account it left, so it does not.
+    pub(super) gated: bool,
 }
 
 impl Manager {
@@ -140,11 +151,19 @@ impl Manager {
                 registered_role,
                 prompt: args.prompt.as_deref(),
                 resume: None,
+                gated: true,
             },
         )?;
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        self.launch_role(service, store, receipt, &session, (launch, turn), false)
+        self.launch_role(
+            service,
+            store,
+            Some(receipt),
+            &session,
+            (launch, turn),
+            false,
+        )
     }
 
     pub(crate) fn relaunch_role(
@@ -185,6 +204,7 @@ impl Manager {
             .unwrap_or(role.client);
         select_client(&mut role, client, args.model.clone(), args.effort.clone());
         let session = self.session(&row)?;
+        super::moves::refuse_moving(&session)?;
         let launch = plan_role(
             service,
             role,
@@ -196,6 +216,7 @@ impl Manager {
                 registered_role: true,
                 prompt: args.prompt.as_deref(),
                 resume: resume.as_ref(),
+                gated: true,
             },
         )?;
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
@@ -232,7 +253,14 @@ impl Manager {
                     ));
                 }
             }
-            self.launch_role(service, store, &receipt, &session, (launch, turn), true)
+            self.launch_role(
+                service,
+                store,
+                Some(&receipt),
+                &session,
+                (launch, turn),
+                true,
+            )
         })();
         finish_role_failure(service, store, &receipt, &progress, result)
     }
@@ -287,6 +315,8 @@ impl Manager {
             let role = live_role(&store, id)?;
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, stop.map(|args| args.expect_generation))?;
+            // A close wins over a move: it ends at its next step (accounts.md 5.4).
+            session.cancel_move();
             let task = row
                 .worktree_id
                 .as_ref()
@@ -417,11 +447,13 @@ impl Manager {
         Ok(())
     }
 
-    fn launch_role(
+    /// `receipt: None` is a launch inside a move, which has no request of its
+    /// own: its admission is the move's.
+    pub(super) fn launch_role(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
-        receipt: &Receipt,
+        receipt: Option<&Receipt>,
         session: &Arc<Session>,
         (launch, turn): (RoleLaunch, crate::git::RepositoryTurn<'_>),
         admitted: bool,
@@ -433,17 +465,23 @@ impl Manager {
             plan,
             account,
             task,
+            saves_account,
+            gated,
+            rollback,
         } = launch;
         pty_size(row.size)?;
-        let receipt = role_receipt(receipt, &row, &role, task);
-        let generation = spawning(service, &row, &receipt);
+        let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
+        let generation = spawning(service, &row, receipt.as_ref());
         let progress = progress("spawning");
         {
             let mut store = store.lock().expect("store poisoned");
-            if !admitted && let Some(result) = receipt.check(&*store)? {
+            if !admitted
+                && let Some(receipt) = &receipt
+                && let Some(result) = receipt.check(&*store)?
+            {
                 return Ok(result);
             }
-            if let Some(account) = &account {
+            if let Some(account) = account.as_ref().filter(|_| gated) {
                 let Some(record) = store.account(&account.account_id).map_err(store_failure)?
                 else {
                     return Err(not_found("account", &account.account_id));
@@ -465,7 +503,9 @@ impl Manager {
                 let current = terminal(&store, &row.id)?;
                 check_respawn(&current, row.generation - 1)?;
                 if let Some(binding) = &plan.generation.previous {
-                    check_current_resume(&store, &role.id, binding, &plan)?;
+                    if !rollback {
+                        check_current_resume(&store, &role.id, binding, &plan)?;
+                    }
                     check_lease(&store, &role, &current, binding, false)?;
                 }
             }
@@ -492,6 +532,7 @@ impl Manager {
                 Change::PutClaudeLaunch(&prepared),
             ];
             if let Some(account) = &account
+                && saves_account
                 && account.resolved_by == ResolvedBy::Explicit
             {
                 changes.push(Change::PutRoleAccount {
@@ -499,12 +540,16 @@ impl Manager {
                     binding: account,
                 });
             }
-            if admitted {
-                store
+            match &receipt {
+                None => store.apply(&changes).map_err(store_failure)?,
+                Some(receipt) if admitted => store
                     .update_operation(receipt.request.op_id, &progress, None, now(), &changes)
-                    .map_err(store_failure)?;
-            } else if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
-                return Ok(result);
+                    .map_err(store_failure)?,
+                Some(receipt) => {
+                    if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
+                        return Ok(result);
+                    }
+                }
             }
             let view = self.load_view(service, &store, row.clone())?;
             let updated = live_role(&store, &role.id)?;
@@ -527,14 +572,16 @@ impl Manager {
                     row.project_id.clone(),
                 );
             }
-            publish_receipt(service, &store, &receipt)?;
+            if let Some(receipt) = &receipt {
+                publish_receipt(service, &store, receipt)?;
+            }
         }
         drop(turn);
         let spec = plan.spec.clone();
         let result = self.spawn(
             service,
             store,
-            &receipt,
+            receipt.as_ref(),
             session,
             Spawn {
                 row,
@@ -544,7 +591,10 @@ impl Manager {
                 sign_in_account: None,
             },
         );
-        finish_role_failure(service, store, &receipt, &progress, result)
+        match &receipt {
+            Some(receipt) => finish_role_failure(service, store, receipt, &progress, result),
+            None => result,
+        }
     }
 
     fn wait_and_fence<'a>(
@@ -620,13 +670,13 @@ impl Manager {
     }
 }
 
-fn project_cwd(project: &str) -> Cwd {
+pub(super) fn project_cwd(project: &str) -> Cwd {
     Cwd::Project {
         project_id: project.into(),
     }
 }
 
-fn role_cwd(row: &TerminalRecord) -> Cwd {
+pub(super) fn role_cwd(row: &TerminalRecord) -> Cwd {
     row.worktree_id.as_ref().map_or_else(
         || project_cwd(row.project_id.as_deref().expect("role has a project")),
         |id| Cwd::Worktree {
@@ -635,7 +685,12 @@ fn role_cwd(row: &TerminalRecord) -> Cwd {
     )
 }
 
-fn role_location(service: &Service, store: &Store, project: &str, cwd: &Cwd) -> Result<Location> {
+pub(super) fn role_location(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    cwd: &Cwd,
+) -> Result<Location> {
     let location = resolve_location(service, store, cwd)?;
     if location.project.as_deref() != Some(project) {
         return Err(invalid("/args/cwd"));
@@ -643,7 +698,7 @@ fn role_location(service: &Service, store: &Store, project: &str, cwd: &Cwd) -> 
     Ok(location)
 }
 
-fn repository_turn<'a>(
+pub(super) fn repository_turn<'a>(
     service: &'a Service,
     store: &SharedStore,
     project: &str,
@@ -661,14 +716,14 @@ fn repository_turn<'a>(
         .map_err(crate::ipc::module_error)
 }
 
-fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
+pub(super) fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
     store
         .role(id)
         .map_err(store_failure)?
         .ok_or_else(|| not_found("role", id))
 }
 
-fn role_project_record(store: &Store, id: &str) -> Result<ProjectRecord> {
+pub(super) fn role_project_record(store: &Store, id: &str) -> Result<ProjectRecord> {
     store
         .project(id)
         .map_err(store_failure)?
@@ -676,11 +731,11 @@ fn role_project_record(store: &Store, id: &str) -> Result<ProjectRecord> {
         .ok_or_else(|| not_found("project", id))
 }
 
-fn role_project(store: &SharedStore, id: &str) -> Result<String> {
+pub(super) fn role_project(store: &SharedStore, id: &str) -> Result<String> {
     live_role(&store.lock().expect("store poisoned"), id).map(|role| role.project_id)
 }
 
-fn role_terminal(store: &Store, role: &AdapterRole) -> Result<TerminalRecord> {
+pub(super) fn role_terminal(store: &Store, role: &AdapterRole) -> Result<TerminalRecord> {
     let row = terminal(store, role.terminal_id.as_deref().ok_or_else(internal)?)?;
     ensure_open(&row)?;
     Ok(row)
@@ -737,7 +792,7 @@ fn select_client(
     role.effort = effort.or(role.effort.take());
 }
 
-fn plan_role(
+pub(super) fn plan_role(
     service: &Service,
     mut role: AdapterRole,
     mut row: TerminalRecord,
@@ -800,6 +855,7 @@ fn plan_role(
             },
             cwd,
             &env,
+            options.gated,
         )?;
         (account, None)
     };
@@ -859,10 +915,13 @@ fn plan_role(
         plan,
         account,
         task: location.task,
+        saves_account: true,
+        gated: options.gated,
+        rollback: false,
     })
 }
 
-fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {
+pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {
     let session = role
         .session
         .as_ref()
@@ -885,7 +944,7 @@ fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
     Ok(())
 }
 
-fn check_current_resume(
+pub(super) fn check_current_resume(
     store: &Store,
     role: &str,
     expected: &AdapterSession,
@@ -911,7 +970,7 @@ fn check_waiting_resume(
     Ok(())
 }
 
-fn check_lease(
+pub(super) fn check_lease(
     store: &Store,
     role: &AdapterRole,
     row: &TerminalRecord,
@@ -940,7 +999,7 @@ fn check_lease(
     Err(not_resumable("lease_held"))
 }
 
-fn not_resumable(reason: &str) -> Failure {
+pub(super) fn not_resumable(reason: &str) -> Failure {
     error(
         ErrorCode::NotResumable,
         "The current session cannot be resumed",

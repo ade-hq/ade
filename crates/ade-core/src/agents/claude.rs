@@ -1,5 +1,6 @@
 //! Claude Code launch and observations (adapters.md §§3–7).
 
+pub mod carry;
 mod launch;
 mod usage;
 

@@ -207,6 +207,53 @@
         }
       }
     },
+    "move_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.move"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_move_args"
+        },
+        "op_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        }
+      },
+      "required": [
+        "op_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "move_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_move_result"
+        }
+      }
+    },
+    "move_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.move.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_move_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "move_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_move_get_result"
+        }
+      }
+    },
     "resolve_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

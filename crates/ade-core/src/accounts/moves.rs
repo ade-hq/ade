@@ -1,0 +1,166 @@
+//! The admission rule of accounts.md 5.3 for a move by hand, and the
+//! evidence a move carries away from the account it leaves.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde_json::json;
+
+use super::{Result, get, invalid};
+use crate::{
+    ipc::{error, internal},
+    store::AccountRecord,
+    supervisor::{Service, now},
+    wire::{
+        accounts::{
+            AccountClient, AccountKind, AccountLimitReading, AccountOverage, HomeLocation,
+            HomeState, LimitVerdict, MoveSkipReason, SignInState,
+        },
+        common::ErrorCode,
+    },
+};
+
+/// The bounds of a move's waits (accounts.md 7).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Policy {
+    /// `move_turn_wait_ms`: how long `waiting_turn_end` waits.
+    pub(crate) turn_wait: Duration,
+    /// `move_confirm_ms`: how long `verifying` waits for the adapter.
+    pub(crate) confirm: Duration,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            turn_wait: Duration::from_millis(600_000),
+            confirm: Duration::from_millis(120_000),
+        }
+    }
+}
+
+/// What the admission rule needs to know about the move it admits.
+pub(crate) struct TargetRequest<'a> {
+    pub(crate) role_key: &'a str,
+    pub(crate) source: &'a str,
+    pub(crate) target: &'a str,
+    pub(crate) client: AccountClient,
+    /// The tab's working directory, where the sign-in is checked.
+    pub(crate) cwd: &'a Path,
+    pub(crate) project: Option<&'a str>,
+    pub(crate) confirm_spend: bool,
+}
+
+fn skipped(account: &str, reason: MoveSkipReason) -> crate::wire::common::Error<ErrorCode> {
+    error(
+        ErrorCode::NoMoveTarget,
+        "The target account cannot take this session now",
+        true,
+        json!({"skipped": {"account_id": account, "reason": reason}}),
+    )
+}
+
+/// Before S4 enforces a project cap, no cap exists and none is enforced
+/// (accounts.md 5.1), so `enforced_cap` is always missing.
+fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
+    let mut missing = vec!["enforced_cap"];
+    if !confirm_spend {
+        missing.push("confirm_spend");
+    }
+    error(
+        ErrorCode::MeteredTarget,
+        "The target account may spend money",
+        false,
+        json!({"account_id": account, "missing": missing}),
+    )
+}
+
+impl Service {
+    /// The owner's target against the four checks of accounts.md 5.3, then the
+    /// gates of 4.4. Check 4 comes before check 3, so a metered target says so
+    /// whatever its reading. The returned row is the target as it stood after
+    /// its limits were read.
+    pub(crate) fn admit_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let id = request.target;
+        let (row, departure) = {
+            let store = handle.lock().expect("store poisoned");
+            let row = get(&store, id)?;
+            let departure = store
+                .departure(request.role_key, id)
+                .map_err(super::store_error)?;
+            (row, departure)
+        };
+        if row.account.client != request.client {
+            return Err(invalid("/args/to_account_id", "client_mismatch"));
+        }
+        if id == request.source {
+            return Err(invalid("/args/to_account_id", "same_account"));
+        }
+        // 1. A live account whose home and stored sign-in can start a session.
+        let view = self.account_view(row.clone());
+        if view.home.state != HomeState::Ok {
+            return Err(skipped(id, MoveSkipReason::Home));
+        }
+        if matches!(
+            view.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        ) {
+            return Err(skipped(id, MoveSkipReason::SignedOut));
+        }
+        // 2. A departure holds until its window resets. One without an end
+        // holds until a later reading shows room, which check 3 asks for.
+        if departure.flatten().is_some_and(|until| until > now()) {
+            return Err(skipped(id, MoveSkipReason::LeftOnLimit));
+        }
+        // 4. Non-metered is a positive finding: a subscription whose owner
+        // said it has no overage, and the sign-in the client reports now.
+        if row.account.kind != AccountKind::Subscription
+            || row.account.overage != AccountOverage::None
+        {
+            return Err(metered(id, request.confirm_spend));
+        }
+        let live = self.live_claude_sign_in(&row, request.cwd);
+        if live.state != SignInState::SignedIn || live.method.as_deref() != Some("claude.ai") {
+            return Err(metered(id, request.confirm_spend));
+        }
+        // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
+        let _ = self.read_account_limits(id);
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        match self.move_verdict(row.account.limits.clone()) {
+            LimitVerdict::Room => {}
+            LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
+            LimitVerdict::Unknown => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
+        }
+        // The owner's ceiling and the project's share, with one fresh read
+        // for an unknown gate, as a start has (accounts.md 4.4).
+        self.check_start_gates(id, request.project)?;
+        Ok(row)
+    }
+
+    /// Where the client looks for a session's history under this account: its
+    /// own home, or the client's default one (accounts.md 5.5).
+    pub(crate) fn account_home(&self, row: &AccountRecord) -> Option<PathBuf> {
+        if row.account.home.location == HomeLocation::ClientDefault {
+            Some(self.platform.paths.home().join(".claude"))
+        } else {
+            row.account
+                .home
+                .canonical_path
+                .as_deref()
+                .map(PathBuf::from)
+        }
+    }
+
+    /// The verdict of a stored reading with the move's freshness limit.
+    pub(crate) fn move_verdict(&self, reading: Option<AccountLimitReading>) -> LimitVerdict {
+        let Some(mut reading) = reading else {
+            return LimitVerdict::Unknown;
+        };
+        self.accounts
+            .limits
+            .refresh_verdict(&mut reading, now(), true);
+        reading.verdict
+    }
+}

@@ -66,6 +66,7 @@ impl Call {
                 | Request::AccountCheckSignIn(_)
                 | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
+                | Request::AccountMove(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
@@ -460,6 +461,18 @@ impl Service {
             }
             Request::AccountDetect(call) => object(self.detect_accounts(&call.args)?),
             Request::AccountProbeHome(call) => object(self.probe_home(&call.args)?),
+            Request::AccountMoveGet(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let moved = store
+                    .lock()
+                    .expect("store poisoned")
+                    .account_move(&call.args.move_id)
+                    .map_err(|_| internal())?
+                    .ok_or_else(|| not_found("account_move", &call.args.move_id))?;
+                object(crate::wire::accounts::MoveResult {
+                    r#move: moved.view(),
+                })
+            }
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),
@@ -660,6 +673,11 @@ fn dispatch_module(
             .map(object),
         Request::AccountRemove(call) => {
             service.remove_account(receipt.ok_or_else(internal)?, &call.args.account_id)
+        }
+        Request::AccountMove(call) => {
+            service
+                .pty
+                .move_account(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
         Request::AccountSignIn(call) => service.pty.sign_in(
             service,

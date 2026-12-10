@@ -2,12 +2,15 @@ use std::fs;
 use std::sync::{Arc, Barrier, Mutex};
 
 use ade_core::store::{
-    Admission, Change, Completion, EndReason, GenerationRecord, GenerationState, Millis,
-    OperationLookup, OperationProgress, OperationRequest, OperationScope, OperationTarget,
-    ProjectRecord, Retention, Store, StoreError, TerminalRecord, UnitKind, WorktreeRecord,
-    hash_arguments,
+    Admission, CarriedFile, Change, Completion, EndReason, GenerationRecord, GenerationState,
+    Millis, MoveRecord, OperationLookup, OperationProgress, OperationRequest, OperationScope,
+    OperationTarget, ProjectRecord, Retention, Store, StoreError, TerminalRecord, UnitKind,
+    WorktreeRecord, hash_arguments,
 };
 use ade_core::wire::JsonObject;
+use ade_core::wire::accounts::{
+    AccountBinding, AccountClient, MoveOutcome, MoveState, MoveTrigger, ResolvedBy,
+};
 use ade_core::wire::common::{AuthScheme, Error, Principal, PrincipalKind, Size, StoreState};
 use ade_core::wire::projects::{ProjectOrigin, ProjectState};
 use ade_core::wire::terminals::{self, Shell, Survivors};
@@ -842,4 +845,146 @@ fn expiry_and_retention_keep_only_live_records_and_survivor_evidence() {
     assert!(store.generations(None).unwrap().is_empty());
     assert_eq!(store.project(&project.id).unwrap(), Some(project));
     assert_eq!(store.operations_for_recovery().unwrap().len(), 1);
+}
+
+/// An account row with only what the foreign keys of a move need.
+fn account(db: &rusqlite::Connection, id: &str, home: &str) {
+    db.execute(
+        "INSERT INTO accounts (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
+           home_location, home_origin, is_default, projection, sign_in, created_at, updated_at)
+         VALUES (?1, 'claude_code', ?1, 'subscription', 'none', ?2, ?2, ?1, 'elsewhere', 'adopted', 0,
+           'none', '{}', 1, 1)",
+        [id, home],
+    )
+    .unwrap();
+}
+
+fn running_move(state: MoveState, role_key: &str, at: Millis) -> MoveRecord {
+    MoveRecord {
+        move_id: Uuid::now_v7().to_string(),
+        op_id: None,
+        terminal_id: "terminal-id".into(),
+        role_key: role_key.into(),
+        has_role: false,
+        generation: 1,
+        client: AccountClient::ClaudeCode,
+        from_account_id: "from".into(),
+        to_account_id: "to".into(),
+        trigger: MoveTrigger::Manual,
+        evidence: None,
+        vendor_session_id: "session".into(),
+        state,
+        outcome: None,
+        lost: Vec::new(),
+        carried: (state == MoveState::Verifying).then(|| {
+            vec![CarriedFile {
+                path: "/carried".into(),
+                bytes: 8,
+                sha256: "0".repeat(64),
+            }]
+        }),
+        failure: None,
+        created_at: at,
+        updated_at: at,
+        finished_at: None,
+    }
+}
+
+#[test]
+fn a_crash_settles_a_move_in_each_state_as_interrupted_and_keeps_the_binding() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let mut tab = terminal(&project, None);
+    tab.state = terminals::State::Exited;
+    let (_guard, mut store) = fixture.open();
+    let db = rusqlite::Connection::open(fixture.platform.paths.dirs().state.join("ade.sqlite3"))
+        .unwrap();
+    account(&db, "from", "/accounts/from");
+    account(&db, "to", "/accounts/to");
+    let binding = AccountBinding {
+        account_id: "from".into(),
+        client: AccountClient::ClaudeCode,
+        resolved_by: ResolvedBy::Explicit,
+    };
+    store
+        .apply(&[
+            Change::PutProject(&project),
+            Change::PutTerminal(&tab),
+            Change::SetTerminalAccounts(&tab.id, std::slice::from_ref(&binding)),
+        ])
+        .unwrap();
+    let states = [
+        MoveState::WaitingTurnEnd,
+        MoveState::Stopping,
+        MoveState::Preparing,
+        MoveState::Starting,
+        MoveState::Verifying,
+        MoveState::RollingBack,
+    ];
+    let moves: Vec<MoveRecord> = states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| running_move(*state, &format!("role-{index}"), NOW + index as Millis))
+        .collect();
+    let mut done = running_move(MoveState::Done, "role-done", NOW);
+    done.outcome = Some(MoveOutcome::Moved);
+    done.finished_at = Some(NOW + 1);
+    for record in moves.iter().chain([&done]) {
+        store.apply(&[Change::PutMove(record)]).unwrap();
+    }
+    // One per role while it runs: a second running move of a role is refused.
+    let twin = running_move(MoveState::Starting, "role-0", NOW);
+    assert!(store.apply(&[Change::PutMove(&twin)]).is_err());
+    assert_eq!(store.running_moves().unwrap().len(), states.len());
+
+    let settled = store.interrupt_moves(NOW + 100).unwrap();
+    assert_eq!(settled.len(), states.len());
+    assert!(store.running_moves().unwrap().is_empty());
+    for (record, state) in moves.iter().zip(states) {
+        let read = store.account_move(&record.move_id).unwrap().unwrap();
+        assert_eq!(read.state, MoveState::Failed, "{state:?}");
+        assert_eq!(read.outcome, None);
+        assert_eq!(read.finished_at, Some(NOW + 100));
+        let failure = read.failure.unwrap();
+        assert_eq!(failure.code, "interrupted");
+        assert_eq!(
+            failure.details["phase"],
+            serde_json::to_value(state).unwrap(),
+            "{state:?}"
+        );
+        // What the move carried stays recorded: the prefix rule makes it harmless.
+        assert_eq!(read.carried, record.carried);
+    }
+    // A finished move is left as it was.
+    let finished = store.account_move(&done.move_id).unwrap().unwrap();
+    assert_eq!(
+        (finished.state, finished.outcome),
+        (MoveState::Done, Some(MoveOutcome::Moved))
+    );
+    // The tab is lost with its old binding.
+    assert_eq!(
+        store.terminal(&tab.id).unwrap().unwrap().state,
+        terminals::State::Lost
+    );
+    let kept: String = db
+        .query_row(
+            "SELECT account_id FROM terminal_accounts WHERE terminal_id = ?1",
+            [&tab.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, binding.account_id);
+    // A role can move again once its move has settled.
+    store
+        .apply(&[Change::PutMove(&running_move(
+            MoveState::WaitingTurnEnd,
+            "role-0",
+            NOW + 200,
+        ))])
+        .unwrap();
+    // Finished moves go 90 days after they finished.
+    store.interrupt_moves(NOW + 300).unwrap();
+    store.retain(NOW + 100 + 91 * DAY).unwrap();
+    assert!(store.account_move(&done.move_id).unwrap().is_none());
+    assert!(store.account_move(&moves[0].move_id).unwrap().is_none());
 }

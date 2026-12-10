@@ -303,6 +303,8 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
+            Change::PutMove(record) => super::moves::put_move(connection, record)?,
+            Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
         }
     }
     Ok(())

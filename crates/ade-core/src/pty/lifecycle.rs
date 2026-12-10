@@ -2,6 +2,7 @@
 //! after fencing its output and recording the platform's survivor evidence.
 
 mod gates;
+mod moves;
 mod roles;
 
 pub(crate) use gates::{GateClock, GateScope};
@@ -129,6 +130,12 @@ impl Manager {
         agents: bool,
         accounts: bool,
     ) -> Result<JsonObject> {
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            terminal(&store, &args.terminal_id)?
+        };
+        let session = self.session(&row)?;
+        moves::refuse_moving(&session)?;
         let row = {
             let store = store.lock().expect("store poisoned");
             refuse_role_tab(&store, &args.terminal_id, agents, "agent.relaunch")?;
@@ -306,7 +313,7 @@ impl Manager {
             });
         }
         let progress = progress("spawning");
-        let generation = spawning(service, &row, &receipt);
+        let generation = spawning(service, &row, Some(&receipt));
         {
             let mut store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -390,7 +397,7 @@ impl Manager {
         self.spawn(
             service,
             store,
-            &receipt,
+            Some(&receipt),
             &session,
             Spawn {
                 row,
@@ -407,7 +414,7 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
-        receipt: &Receipt,
+        receipt: Option<&Receipt>,
         session: &Arc<Session>,
         Spawn {
             mut row,
@@ -527,18 +534,25 @@ impl Manager {
                         &adapter.binding.role_id,
                     );
                 }
-                settle(
-                    &mut store,
-                    receipt,
-                    &progress,
-                    &Completion::Failed(wire_failure(failure.clone())),
-                    &[
-                        Change::PutTerminal(&row),
-                        Change::PutGeneration(&generation),
-                    ],
-                )?;
+                let changes = [
+                    Change::PutTerminal(&row),
+                    Change::PutGeneration(&generation),
+                ];
+                if let Some(receipt) = receipt {
+                    settle(
+                        &mut store,
+                        receipt,
+                        &progress,
+                        &Completion::Failed(wire_failure(failure.clone())),
+                        &changes,
+                    )?;
+                } else {
+                    store.apply(&changes).map_err(store_failure)?;
+                }
                 self.publish_updated(service, &store, row)?;
-                publish_receipt(service, &store, receipt)?;
+                if let Some(receipt) = receipt {
+                    publish_receipt(service, &store, receipt)?;
+                }
                 return Err(failure);
             }
         };
@@ -597,16 +611,21 @@ impl Manager {
             } else {
                 object(TerminalResult { terminal: view })
             };
-            if let Err(cause) = settle(
-                &mut store,
-                receipt,
-                &progress,
-                &Completion::Succeeded(result.clone()),
-                &[
-                    Change::PutGeneration(&generation),
-                    Change::PutTerminal(&row),
-                ],
-            ) {
+            let changes = [
+                Change::PutGeneration(&generation),
+                Change::PutTerminal(&row),
+            ];
+            let settled = match receipt {
+                Some(receipt) => settle(
+                    &mut store,
+                    receipt,
+                    &progress,
+                    &Completion::Succeeded(result.clone()),
+                    &changes,
+                ),
+                None => store.apply(&changes).map_err(store_failure),
+            };
+            if let Err(cause) = settled {
                 drop(store);
                 process.writer.stop();
                 let _ = process.control.close(Duration::ZERO);
@@ -616,7 +635,9 @@ impl Manager {
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
             self.publish_updated(service, &store, row.clone())?;
             publish_project(service, &store, row.project_id.as_deref());
-            publish_receipt(service, &store, receipt)?;
+            if let Some(receipt) = receipt {
+                publish_receipt(service, &store, receipt)?;
+            }
             result
         };
         // Attachments outlive a generation: the owner's wanted size, which
@@ -954,6 +975,9 @@ impl Manager {
                 });
             }
         });
+        // A move's thread ends at its next step, with nothing written: the
+        // next start settles the move (accounts.md 5.4).
+        self.join_moves();
     }
 }
 
@@ -973,18 +997,25 @@ fn refuse_role_tab(store: &Store, terminal: &str, agents: bool, operation: &str)
     Ok(())
 }
 
-fn spawning(service: &Service, row: &TerminalRecord, receipt: &Receipt) -> GenerationRecord {
+fn spawning(
+    service: &Service,
+    row: &TerminalRecord,
+    receipt: Option<&Receipt>,
+) -> GenerationRecord {
     GenerationRecord {
         terminal_id: row.id.clone(),
         n: row.generation,
-        op_id: Some(receipt.request.op_id),
+        op_id: receipt.map(|receipt| receipt.request.op_id),
         state: GenerationState::Spawning,
         boot: service.platform.processes.boot_id(),
         process: None,
         tree: None,
         unit_kind: *service.unit_kind.lock().expect("containment kind poisoned"),
         cwd_canonical: row.cwd_canonical.clone(),
-        core_instance: receipt.request.core_instance.clone(),
+        core_instance: receipt.map_or_else(
+            || service.status_data().core.instance_id.to_string(),
+            |receipt| receipt.request.core_instance.clone(),
+        ),
         started_at: now(),
         ended_at: None,
         end_reason: None,

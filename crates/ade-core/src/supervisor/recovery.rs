@@ -24,6 +24,19 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
         let mut store = store.lock().expect("store poisoned");
         recover_processes(service, &mut store)?;
         store.recover_claude()?;
+        // A move the crash left running is settled before the tabs are
+        // looked at again (accounts.md 5.4).
+        for moved in store.interrupt_moves(now())? {
+            let project = store
+                .terminal(&moved.terminal_id)?
+                .and_then(|row| row.project_id);
+            service.hub.publish(
+                crate::wire::events::SubscriptionData::AccountMoveUpdated {
+                    r#move: moved.view(),
+                },
+                project,
+            );
+        }
         for generation in store.generations(None)? {
             if generation.ended_at.is_some() && generation.survivors == Survivors::None {
                 store.clean_claude_directory(

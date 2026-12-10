@@ -204,6 +204,10 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/resolve_response" => {
             round_trip::<Success<accounts::ResolveResult>>(example)
         }
+        "accounts.schema.json#/$defs/move_response"
+        | "accounts.schema.json#/$defs/move_get_response" => {
+            round_trip::<Success<accounts::MoveResult>>(example)
+        }
         "accounts.schema.json#/$defs/project_get_response"
         | "accounts.schema.json#/$defs/project_set_response" => {
             round_trip::<Success<accounts::AccountProjectResult>>(example)

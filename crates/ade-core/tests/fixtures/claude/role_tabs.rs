@@ -25,6 +25,9 @@ mod codex;
 #[path = "limit_gates.rs"]
 mod limit_gates;
 
+#[path = "move_by_hand.rs"]
+mod move_by_hand;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 struct FixtureShells {
