@@ -27,7 +27,7 @@ function RootEditor(props: { core: CoreActions; root: string }) {
     event.preventDefault();
     const path = draft();
     if (!path || action.running()) return;
-    if (await action.run(() => props.core.setProjectsRoot(path))) {
+    if (await action.run(() => props.core.setProjectsRoot(props.root))) {
       setDraft(null);
       setSaved(true);
     }
