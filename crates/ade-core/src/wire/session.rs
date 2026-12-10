@@ -214,6 +214,7 @@ pub struct OperationGetResult {
 }
 
 pub type StatusResponse = Success<StatusResult>;
+pub type SetProjectsRootResponse = Success<SetProjectsRootResult>;
 pub type ReloadEnvironmentResponse = Success<ReloadEnvironmentResult>;
 pub type SubscribeResponse = Success<SubscribeResult>;
 pub type UnsubscribeResponse = Success<UnsubscribeResult>;

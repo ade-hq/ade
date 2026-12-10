@@ -639,7 +639,8 @@
                   "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
                   "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
                   "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
-                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged", "pairing_code_invalid"
+                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged", "pairing_code_invalid",
+                  "projects_root_not_writable", "projects_root_inside_project"
                 ]
               }
             }

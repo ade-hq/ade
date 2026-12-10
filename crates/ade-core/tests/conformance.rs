@@ -179,6 +179,9 @@ fn response(example: &Example) -> Value {
         "session.schema.json#/$defs/status_response" => {
             round_trip::<session::StatusResponse>(example)
         }
+        "session.schema.json#/$defs/set_projects_root_response" => {
+            round_trip::<session::SetProjectsRootResponse>(example)
+        }
         "session.schema.json#/$defs/reload_env_response" => {
             round_trip::<session::ReloadEnvironmentResponse>(example)
         }
@@ -837,6 +840,11 @@ fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
         match op.as_str() {
             "core.status" if request.get("trace").is_some() => {
                 expected_error = Some("invalid_argument")
+            }
+            "core.set_projects_root" => {
+                let folder = root.path().join("new-projects-root");
+                fs::create_dir(&folder).unwrap();
+                request["args"]["path"] = json!(folder);
             }
             "events.subscribe" if request["args"].get("cursor").is_some() => {
                 // Supply the live epoch and head. The fixture's project id is

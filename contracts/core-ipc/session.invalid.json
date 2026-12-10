@@ -17,6 +17,8 @@
      "message": { "t": "welcome", "protocol": 1, "core": { "version": "0.1.0", "instance_id": "01a254bc-f780-7000-8000-5eed00000000", "boot": "6b0f6d2e-61b1-4b8d-9d0f-3c9f0e3f4a11", "state": "ready", "started_at": "2026-12-08T08:20:00.000Z" }, "features": [], "limits": { "max_frame_bytes": 4194304, "max_inflight": 64, "max_input_bytes": 65536, "input_queue_bytes": 1048576, "max_snapshot_bytes": 2097152, "journal_events": 10000, "journal_ms": 600000, "max_sub_pending": 2000, "max_outbound_bytes": 16777216, "hello_timeout_ms": 5000 }, "principal": { "kind": "phone", "via": "phone-session" }, "grants": [{ "ops": ["*"], "scope": { "kind": "all" } }] }},
     {"name": "core.status with an argument", "ref": "session.schema.json#/$defs/status_request", "why": "args must be empty",
      "message": { "t": "req", "id": 1, "op": "core.status", "args": { "verbose": true } }},
+    {"name": "change projects folder without a path", "ref": "session.schema.json#/$defs/set_projects_root_request", "why": "path is required",
+     "message": { "t": "req", "id": 16, "op": "core.set_projects_root", "args": {} }},
     {"name": "core.reload_environment with an op_id", "ref": "session.schema.json#/$defs/reload_env_request", "why": "by-value control operation, no op_id",
      "message": { "t": "req", "id": 3, "op": "core.reload_environment", "op_id": "01a254c1-8b60-7102-8102-5eed00000102", "args": {} }},
     {"name": "core.reload_environment response without environment", "ref": "session.schema.json#/$defs/reload_env_response", "why": "environment is required",
