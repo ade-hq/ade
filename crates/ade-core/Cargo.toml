@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+default-run = "ade-core"
 license-file = "../../LICENSE"
+
+[[bin]]
+name = "ade-replay"
+path = "src/bin/ade-replay.rs"
+test = false
 
 [features]
 test-loopback = []

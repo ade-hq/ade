@@ -1,0 +1,21 @@
+{
+  "name": "Ordinary task",
+  "pace_ms": 750,
+  "steps": [
+    { "kind": "prompt", "text": "Document the sandbox greeting." },
+    { "kind": "approval", "path": "greeting.txt" },
+    { "kind": "edit", "path": "greeting.txt", "text": "Hello from the sandbox.\n" },
+    { "kind": "commit", "path": "greeting.txt", "message": "Document sandbox greeting" },
+    {
+      "kind": "reply",
+      "text": "The greeting is documented and committed.",
+      "usage": {
+        "input_tokens": 32,
+        "cache_read_input_tokens": 4,
+        "cache_creation_input_tokens": 3,
+        "output_tokens": 5
+      }
+    },
+    { "kind": "idle" }
+  ]
+}

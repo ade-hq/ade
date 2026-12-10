@@ -1,0 +1,22 @@
+{
+  "name": "Red CI then green",
+  "pace_ms": 750,
+  "steps": [
+    { "kind": "prompt", "text": "Repair the failing sandbox greeting check." },
+    { "kind": "output", "text": "Mock CI: FAIL (greeting lacks punctuation)" },
+    { "kind": "edit", "path": "greeting.txt", "text": "Hello!\n" },
+    { "kind": "commit", "path": "greeting.txt", "message": "Fix greeting punctuation" },
+    { "kind": "output", "text": "Mock CI: PASS (greeting ends with an exclamation mark)" },
+    {
+      "kind": "reply",
+      "text": "The greeting check is green.",
+      "usage": {
+        "input_tokens": 61,
+        "cache_read_input_tokens": 12,
+        "cache_creation_input_tokens": 6,
+        "output_tokens": 17
+      }
+    },
+    { "kind": "idle" }
+  ]
+}

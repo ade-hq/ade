@@ -1,0 +1,32 @@
+{
+  "name": "Review with findings",
+  "pace_ms": 750,
+  "steps": [
+    { "kind": "prompt", "text": "Review the sandbox export." },
+    {
+      "kind": "reply",
+      "text": "Review finding: the export needs a header before the first row.",
+      "usage": {
+        "input_tokens": 44,
+        "cache_read_input_tokens": 8,
+        "cache_creation_input_tokens": 2,
+        "output_tokens": 13
+      }
+    },
+    { "kind": "idle" },
+    { "kind": "prompt", "text": "Add the missing header and review again." },
+    { "kind": "edit", "path": "export.csv", "text": "name,status\nsample,ready\n" },
+    { "kind": "commit", "path": "export.csv", "message": "Add export header" },
+    {
+      "kind": "reply",
+      "text": "Second review: the header matches the sample row. Approved.",
+      "usage": {
+        "input_tokens": 26,
+        "cache_read_input_tokens": 16,
+        "cache_creation_input_tokens": 0,
+        "output_tokens": 9
+      }
+    },
+    { "kind": "idle" }
+  ]
+}

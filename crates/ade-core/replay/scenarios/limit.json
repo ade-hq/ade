@@ -1,0 +1,19 @@
+{
+  "name": "Usage limit reached",
+  "pace_ms": 750,
+  "steps": [
+    { "kind": "prompt", "text": "Draft the sample release notes." },
+    {
+      "kind": "reply",
+      "text": "The initial outline is ready.",
+      "usage": {
+        "input_tokens": 22,
+        "cache_read_input_tokens": 2,
+        "cache_creation_input_tokens": 3,
+        "output_tokens": 8
+      }
+    },
+    { "kind": "prompt", "text": "Continue with the full draft." },
+    { "kind": "limit", "reset_after_secs": 3600 }
+  ]
+}
