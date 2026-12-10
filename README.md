@@ -20,6 +20,8 @@ Code, packages and binaries still use the earlier name `ade`. The UI bundle is i
 `target/release/ade-core` and `target/release/ade-desktop`. The two core
 commands are `--version` and `--health`.
 
+From the source tree matching a released core, run `bash scripts/publish-phone-ui.sh <core-build-id> <ssh-destination>` to publish its phone UI to the static host.
+
 ## Checks
 
 `npm run check` runs source checks and a UI build before Clippy. With the
