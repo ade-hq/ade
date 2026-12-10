@@ -1,0 +1,10 @@
+{"stage":"seed","live":5,"roles":5}
+{"stage":"extend","live":5,"roles":5}
+{"stage":"relaunched","running":true,"generation":2}
+{"stage":"relaunched","running":true,"generation":2}
+{"stage":"relaunched","running":true,"generation":2}
+{"stage":"relaunched","running":true,"generation":2}
+{"stage":"relaunched","running":true,"generation":2}
+{"stage":"active","live":5,"roles":5}
+{"stage":"relaunched","running":true,"generation":3}
+{"stage":"status","live":5,"roles":5}
