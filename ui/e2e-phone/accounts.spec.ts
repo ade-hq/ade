@@ -1100,8 +1100,10 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
     codexRow.getByText("Вход выполнен", { exact: true }),
   ).toBeVisible();
   await shots(page, screen, info, "accounts-scan-found");
-  // ADE-73: the whole window beside the owner's screenshot of this screen.
-  await page.screenshot({ path: info.outputPath("accounts-window-1440.png") });
+  // ADE-73: the whole window at the size of the owner's screenshot of it.
+  await page.setViewportSize({ width: 1419, height: 1381 });
+  await page.screenshot({ path: info.outputPath("accounts-window-1419.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   await work.click();
   const form = claude.locator("form");
