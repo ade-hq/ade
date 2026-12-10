@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use serde_json::Value;
@@ -52,23 +52,28 @@ impl Generation {
         let Some(reported) = reported else {
             return Ok(None);
         };
+        if !reported.is_absolute() {
+            return Err(invalid_transcript_path());
+        }
+        let projects = self.home.canonicalize()?.join("projects");
+        let name = format!("{id}.jsonl");
         let path = match reported.canonicalize() {
             Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let configured = self.home.join("projects");
+                if session_relative(reported, &projects, &name).is_some()
+                    || session_relative(reported, &configured, &name).is_some()
+                {
+                    return Ok(None);
+                }
+                return Err(invalid_transcript_path());
+            }
             Err(error) => return Err(error),
         };
-        let projects = self.home.canonicalize()?.join("projects");
-        let Ok(relative) = path.strip_prefix(projects) else {
-            return Ok(None);
-        };
-        let name = format!("{id}.jsonl");
-        if relative.components().count() != 2
-            || relative
-                .file_name()
-                .is_none_or(|file| file != name.as_str())
-            || !path.is_file()
-        {
-            return Ok(None);
+        let relative =
+            session_relative(&path, &projects, &name).ok_or_else(invalid_transcript_path)?;
+        if !path.is_file() {
+            return Err(invalid_transcript_path());
         }
         // Keep the key identical to the one used by the pre-spawn resume boundary.
         Ok(Some(Transcript {
@@ -76,6 +81,26 @@ impl Generation {
             session_id: id.clone(),
         }))
     }
+}
+
+fn session_relative<'a>(path: &'a Path, projects: &Path, name: &str) -> Option<&'a Path> {
+    let relative = path.strip_prefix(projects).ok()?;
+    let mut parts = relative.components();
+    if matches!(parts.next(), Some(Component::Normal(_)))
+        && matches!(parts.next(), Some(Component::Normal(file)) if file == name)
+        && parts.next().is_none()
+    {
+        Some(relative)
+    } else {
+        None
+    }
+}
+
+fn invalid_transcript_path() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Claude transcript path does not match the session under the selected home",
+    )
 }
 
 impl Transcript {

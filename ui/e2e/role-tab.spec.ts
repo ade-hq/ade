@@ -279,6 +279,10 @@ for (const width of [390, 1440]) {
     );
     await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
     await expect(
+      header.getByText("Токены за запуск", { exact: true }),
+    ).toBeVisible();
+    await expect(header.getByText("12 500", { exact: true })).toBeVisible();
+    await expect(
       header.getByRole("button", { name: "Заменить агент" }),
     ).toBeDisabled();
     await expect(

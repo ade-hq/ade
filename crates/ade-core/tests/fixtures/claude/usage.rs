@@ -77,6 +77,23 @@ impl Fixture {
         generation: u64,
         resume: Option<&AdapterSession>,
     ) -> Generation {
+        self.launch_from(
+            store,
+            generation,
+            resume,
+            None,
+            "01a254bc-f780-7003-8003-5eed00000003",
+        )
+    }
+
+    fn launch_from(
+        &self,
+        store: &mut Store,
+        generation: u64,
+        resume: Option<&AdapterSession>,
+        home: Option<PathBuf>,
+        account_id: &str,
+    ) -> Generation {
         let generation_sql = i64::try_from(generation).unwrap();
         self.db
             .execute(
@@ -87,11 +104,11 @@ impl Fixture {
         self.db.execute("INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,core_instance,started_at)
             VALUES (?1,?2,'running','known','unknown',?3,'instance',1)", params![TERMINAL,generation_sql,self.root.to_str()]).unwrap();
         let account = LaunchAccount {
-            account_id: "01a254bc-f780-7003-8003-5eed00000003".into(),
+            account_id: account_id.into(),
             resolved_by: ade_core::wire::accounts::ResolvedBy::ClientDefault,
             kind: ade_core::wire::accounts::AccountKind::Subscription,
             program: self.root.join("claude"),
-            home: None,
+            home,
             client_version: Some("2.1.341".into()),
         };
         let plan = LaunchPlan::build(
@@ -157,20 +174,188 @@ impl Fixture {
     }
 }
 
-fn row(id: &str, input: u32) -> Value {
+pub(super) fn row(id: &str, input: u32) -> Value {
     let mut record: Value = serde_json::from_str(include_str!("recorded-response.json")).unwrap();
     record["message"]["id"] = json!(id);
     record["message"]["usage"]["input_tokens"] = json!(input);
     record
 }
 
-fn append(path: &Path, record: Value) {
+pub(super) fn append(path: &Path, record: Value) {
     let mut file = fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(path)
         .unwrap();
     writeln!(file, "{record}").unwrap();
+}
+
+#[test]
+fn a_failed_batch_rolls_back_and_startup_drains_it_before_resume() {
+    let fixture = Fixture::new();
+    let transcript;
+    {
+        let (mut store, _guard) = fixture.store();
+        let mut state = fixture.launch(&mut store, 1, None);
+        transcript = fixture.verify(&mut state, false);
+        append(&transcript, row("unfinished-batch", 11));
+        append(&transcript, row("unfinished-batch", 11));
+        fixture
+            .db
+            .execute_batch(
+                "CREATE TRIGGER fail_cursor_advance BEFORE UPDATE OF read_bytes ON adapter_cursors
+             BEGIN SELECT RAISE(ABORT, 'fixture interrupted batch'); END;",
+            )
+            .unwrap();
+        assert!(store.sync_claude_usage(TERMINAL, &mut state, true).is_err());
+        let counts: (i64, i64, i64) = fixture
+            .db
+            .query_row(
+                "SELECT (SELECT count(*) FROM usage_records), (SELECT count(*) FROM usage_buckets),
+                    (SELECT read_bytes FROM adapter_cursors)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            counts,
+            (0, 0, 0),
+            "the interrupted batch left partial writes"
+        );
+        fixture
+            .db
+            .execute_batch("DROP TRIGGER fail_cursor_advance")
+            .unwrap();
+        // Leave the generation running on disk as an abrupt exit would.
+    }
+    let mut core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    let mut client = core.connect();
+    core.greet(&mut *client);
+    let status = core.wait_initialized(&mut *client);
+    assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
+    assert_eq!(
+        fixture.totals(),
+        [(1, 11, 4, 3, 5)],
+        "startup did not settle the old batch once"
+    );
+    core.stop(&mut *client);
+
+    let (mut store, _guard) = fixture.store();
+    let old = store.claude_generation(TERMINAL, 1).unwrap().unwrap();
+    let mut resumed = fixture.launch(&mut store, 2, Some(&old.binding.session));
+    assert_eq!(fixture.verify(&mut resumed, true), transcript);
+    append(&transcript, row("unfinished-batch", 11));
+    append(&transcript, row("after-resume", 19));
+    store
+        .sync_claude_usage(TERMINAL, &mut resumed, true)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5), (2, 19, 4, 3, 5)]);
+}
+
+#[test]
+fn carried_transcript_keeps_the_original_bucket_account() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut state = fixture.launch(&mut store, 1, None);
+    let transcript = fixture.verify(&mut state, false);
+    append(&transcript, row("carried", 11));
+    store.sync_claude_usage(TERMINAL, &mut state, true).unwrap();
+    let binding = state.binding.session.clone();
+    fixture.end(state);
+
+    let new_home = fixture.root.join("carried-home");
+    let new_project = new_home.join("projects/fixture");
+    fs::create_dir_all(&new_project).unwrap();
+    let carried = new_project.join(transcript.file_name().unwrap());
+    fs::copy(transcript, &carried).unwrap();
+    let new_account = "01a254bc-f780-7004-8004-5eed00000004";
+    let mut resumed =
+        fixture.launch_from(&mut store, 2, Some(&binding), Some(new_home), new_account);
+    fixture.verify_path(&mut resumed, true, &carried);
+    append(&carried, row("carried", 11));
+    append(&carried, row("new-home", 19));
+    store
+        .sync_claude_usage(TERMINAL, &mut resumed, true)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5), (2, 19, 4, 3, 5)]);
+    let accounts = fixture
+        .db
+        .prepare("SELECT account_id FROM usage_buckets ORDER BY generation")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        accounts,
+        ["01a254bc-f780-7003-8003-5eed00000003", new_account]
+    );
+}
+
+#[test]
+fn retention_prunes_usage_after_400_days_even_when_the_tab_history_is_gone() {
+    const DAY_MS: i64 = 86_400_000;
+    let fixture = Fixture::new();
+    let cutoff = 1_750_000_000_000_i64.div_euclid(DAY_MS) * DAY_MS;
+    let now = cutoff + 400 * DAY_MS;
+    fixture
+        .db
+        .execute(
+            "UPDATE terminals SET state='closed', closed_at=?2 WHERE id=?1",
+            params![TERMINAL, now - 91 * DAY_MS],
+        )
+        .unwrap();
+    for (id, at) in [
+        ("old", cutoff - DAY_MS),
+        ("keep", cutoff),
+        ("new", cutoff + DAY_MS),
+    ] {
+        fixture
+            .db
+            .execute(
+                "INSERT INTO usage_records VALUES ('claude_code','fixture-session',?1,?2)",
+                params![id, at],
+            )
+            .unwrap();
+        fixture
+            .db
+            .execute(
+                "INSERT INTO usage_buckets (terminal_id,generation,hour,project_id,role_id,client,
+                input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,source)
+             VALUES (?1,1,?2,'p',?3,'claude_code',1,0,0,0,'transcript')",
+                params![TERMINAL, at, ROLE],
+            )
+            .unwrap();
+    }
+    let (mut store, _guard) = fixture.store();
+    assert_eq!(store.retain(now).unwrap().terminals, 1);
+    let hours = fixture
+        .db
+        .prepare("SELECT hour FROM usage_buckets ORDER BY hour")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let ids = fixture
+        .db
+        .prepare("SELECT record_id FROM usage_records ORDER BY counted_at")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        (hours, ids),
+        (
+            vec![cutoff, cutoff + DAY_MS],
+            vec!["keep".to_owned(), "new".to_owned()]
+        ),
+        "usage buckets and records must expire together at their respective 400-day cutoffs"
+    );
 }
 
 #[test]
@@ -348,6 +533,13 @@ fn the_session_start_path_selects_the_transcript_before_a_cursor_exists() {
         .unwrap();
     assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
     assert!(!outside.binding.session.resumable);
+    assert!(
+        outside
+            .binding
+            .notes
+            .contains(&AdapterNote::UsageUnreadable),
+        "an out-of-home transcript must report unreadable usage"
+    );
 }
 
 #[test]

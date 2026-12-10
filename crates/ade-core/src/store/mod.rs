@@ -17,6 +17,7 @@ mod database;
 mod entities;
 mod operations;
 mod restoration;
+mod usage;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;

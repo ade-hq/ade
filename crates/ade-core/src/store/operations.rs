@@ -19,6 +19,7 @@ use super::{
 const DAY: Millis = 86_400_000;
 const RECEIPT_LIFETIME: Millis = 30 * DAY;
 const TERMINAL_LIFETIME: Millis = 90 * DAY;
+const USAGE_LIFETIME: Millis = 400 * DAY;
 
 impl Store {
     /// Admissions of a paired device's operations pass `fence` (core IPC §4.7).
@@ -195,8 +196,7 @@ impl Store {
         Ok(())
     }
 
-    /// Delete expired receipts and closed terminal history while preserving
-    /// survivor evidence (§2.8, §6.6).
+    /// Delete expired receipts, closed terminal history and usage (§2.8, §6.6, §13.4).
     pub fn retain(&mut self, now: Millis) -> Result<Retention, StoreError> {
         let transaction = self.connection.transaction()?;
         let operations = transaction.execute(
@@ -208,6 +208,12 @@ impl Store {
                 SELECT 1 FROM generations WHERE terminal_id = terminals.id AND survivors <> 'none'
              )",
             [now.saturating_sub(TERMINAL_LIFETIME)],
+        )?;
+        let usage_cutoff = now.saturating_sub(USAGE_LIFETIME);
+        transaction.execute("DELETE FROM usage_buckets WHERE hour < ?1", [usage_cutoff])?;
+        transaction.execute(
+            "DELETE FROM usage_records WHERE counted_at < ?1",
+            [usage_cutoff],
         )?;
         transaction.commit()?;
         Ok(Retention {

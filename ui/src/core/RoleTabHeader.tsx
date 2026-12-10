@@ -60,6 +60,7 @@ export function RoleTabHeader(props: {
   const relaunch = (session: "new" | "resume") =>
     props.controls.mutateRole("agent.relaunch", { ...target(), session });
   const total = () => {
+    if (agent().notes.includes("usage_unreadable")) return text.usageIncomplete;
     const usage = agent().usage;
     return usage
       ? strings.number(

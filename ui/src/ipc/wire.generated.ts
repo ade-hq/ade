@@ -1323,6 +1323,7 @@ export type Common_AdapterRole = {
   session: Common_AdapterSession | null;
   history: Common_AdapterSession[];
   state: Common_AdapterState | "never_started";
+  usage?: Common_AdapterTokens;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
   removed_at: Common_Timestamp | null;

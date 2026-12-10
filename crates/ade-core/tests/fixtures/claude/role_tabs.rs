@@ -63,6 +63,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(containment: FakeContainment) -> Self {
+        Self::with_stop_record(containment, None)
+    }
+
+    fn with_stop_record(containment: FakeContainment, stop_record: Option<Value>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let mut config = FakeConfig::new(root_path);
@@ -101,8 +105,21 @@ impl Fixture {
                     process.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
+                if stop_record.is_some() {
+                    process.catch_signals();
+                }
                 process.write_out(b"ADE role fixture\n").unwrap();
-                let _ = process.sleep(Duration::from_secs(60));
+                let signal = process.sleep(Duration::from_secs(60));
+                if let Some(record) = &stop_record
+                    && matches!(signal, Ok(Some(_)))
+                    && let Some(id) = args.windows(2).find(|pair| pair[0] == "--session-id")
+                {
+                    let path = status_home
+                        .join("projects/fixture")
+                        .join(&id[1])
+                        .with_extension("jsonl");
+                    super::usage::append(&path, record.clone());
+                }
             }),
         );
         machine.register_program(
@@ -181,13 +198,19 @@ impl Fixture {
             .clone()
     }
 
+    fn transcript(&self, result: &Value) -> PathBuf {
+        let id = result["terminal"]["agent"]["session"]["id"]
+            .as_str()
+            .unwrap();
+        self.account_home
+            .join("projects/fixture")
+            .join(format!("{id}.jsonl"))
+    }
+
     fn verify(&mut self, result: &Value, source: &str) {
         let terminal = &result["terminal"];
         let id = terminal["agent"]["session"]["id"].as_str().unwrap();
-        let transcript = self
-            .account_home
-            .join("projects/fixture")
-            .join(format!("{id}.jsonl"));
+        let transcript = self.transcript(result);
         if !transcript.exists() {
             fs::write(&transcript, "").unwrap();
         }
@@ -244,7 +267,7 @@ impl Fixture {
 
     /// Recreate the durable running record a stopped process leaves on an abrupt exit.
     /// The real recovery path reads it when a new core starts.
-    fn recover(&mut self, result: &Value, reboot: bool) {
+    fn recover(&mut self, result: &Value, reboot: bool, before_start: impl FnOnce()) {
         self.core.stop(&mut *self.connection);
         let terminal = result["terminal"]["id"].as_str().unwrap();
         let n = result["terminal"]["generation"].as_i64().unwrap();
@@ -260,6 +283,7 @@ impl Fixture {
         if reboot {
             self.machine.set_boot(BootId::parse("fixture-reboot"));
         }
+        before_start();
         let platform = self.machine.another_instance();
         (self.core, self.connection) = connect(platform, &self.machine, &self.bin);
     }
@@ -452,14 +476,21 @@ fn generic_terminal_mutations_refuse_role_tabs() {
 
 #[test]
 fn resume_after_clean_stop_reuses_the_tab() {
-    let mut fixture = Fixture::new(FakeContainment::Cgroup);
-    fixture.account();
+    let mut fixture = Fixture::with_stop_record(
+        FakeContainment::Cgroup,
+        Some(super::usage::row("on-stop", 11)),
+    );
+    let account = fixture.account();
     let first = fixture.start();
     fixture.verify(&first, "startup");
     let stop_id = Uuid::now_v7();
     let stopped = ok(fixture.write_id("agent.stop", target(&first), stop_id));
     assert_eq!(stopped["terminal"]["state"], "exited");
     assert_eq!(stopped["terminal"]["survivors"], "none");
+    assert_eq!(
+        stopped["terminal"]["agent"]["usage"]["input_tokens"], 11,
+        "stop did not drain the last response before replying"
+    );
     assert_eq!(
         ok(fixture.write_id("agent.stop", target(&first), stop_id)),
         stopped
@@ -473,6 +504,133 @@ fn resume_after_clean_stop_reuses_the_tab() {
         first["terminal"]["agent"]["session"]["id"]
     );
     fixture.verify(&resumed, "resume");
+    let role = first["role"]["id"].clone();
+    let usage = ok(fixture.read(
+        "agent.usage",
+        json!({"from":"2026-12-09T08:00:00.000Z","role_id":role}),
+    ));
+    assert_eq!(usage["buckets"].as_array().unwrap().len(), 1);
+    assert_eq!(usage["buckets"][0]["account_id"], account);
+    assert_eq!(usage["buckets"][0]["generation"], 1);
+    assert!(fixture.listed()[0]["agent"]["usage"].is_null());
+}
+
+#[test]
+fn a_usage_only_change_publishes_role_and_terminal_totals() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let mut subscriber = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents"]);
+    fixture.core.write(&mut *subscriber, &greeting);
+    assert_eq!(fixture.core.read(&mut *subscriber)["t"], "welcome");
+    let subscribed = fixture.core.request(
+        &mut *subscriber,
+        20,
+        "events.subscribe",
+        json!({"topics":["roles"],"project_id":fixture.project}),
+    );
+    assert_eq!(subscribed["ok"], true, "{subscribed}");
+
+    super::usage::append(
+        &fixture.transcript(&first),
+        super::usage::row("live-usage", 23),
+    );
+    let event = fixture.core.read(&mut *subscriber);
+    assert_eq!(event["name"], "role.updated", "{event}");
+    assert_eq!(event["data"]["role"]["state"], "waiting_input");
+    let expected = json!({"input_tokens":23,"cache_read_tokens":4,"cache_write_tokens":3,"output_tokens":5,"reasoning_tokens":null});
+    assert_eq!(
+        event["data"]["role"]["usage"], expected,
+        "role.updated omitted current generation totals"
+    );
+    assert_eq!(fixture.listed()[0]["agent"]["usage"], expected);
+    assert_eq!(
+        ok(fixture.read("role.list", json!({})))["roles"][0]["usage"],
+        expected
+    );
+}
+
+#[test]
+fn usage_pages_by_the_full_key_inside_the_requested_scope_and_hours() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let role = Uuid::now_v7().to_string();
+    let terminal = Uuid::now_v7().to_string();
+    let other_terminal = Uuid::now_v7().to_string();
+    let other_role = Uuid::now_v7().to_string();
+    let other_project = Uuid::now_v7().to_string();
+    let hour = chrono::DateTime::parse_from_rfc3339("2026-12-09T08:00:00.000Z")
+        .unwrap()
+        .timestamp_millis();
+    let db = fixture.db();
+    db.execute(
+        "WITH RECURSIVE records(n) AS (VALUES (0) UNION ALL SELECT n + 1 FROM records WHERE n < 10000)
+         INSERT INTO usage_buckets
+           (terminal_id,generation,session_id,model,hour,project_id,role_id,client,
+            input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,source)
+         SELECT ?1, 1 + n/1000, CASE WHEN n/100%10 = 0 THEN '' ELSE printf('session-%d', n/100%10) END,
+            CASE WHEN n%100 = 0 THEN '' ELSE printf('model-%02d', n%100) END,
+            ?2, ?3, ?4, 'claude_code', n, 0, 0, 0, 'transcript' FROM records",
+        params![terminal, hour, fixture.project, role],
+    ).unwrap();
+    for (project, role, hour, generation) in [
+        (&fixture.project, &other_role, hour, 1),
+        (&other_project, &role, hour, 2),
+        (&fixture.project, &role, hour + 3_600_000, 3),
+        (&fixture.project, &role, hour - 3_600_000, 4),
+    ] {
+        db.execute(
+            "INSERT INTO usage_buckets (terminal_id,generation,hour,project_id,role_id,client,
+                 input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,source)
+             VALUES (?1,?2,?3,?4,?5,'claude_code',90000,0,0,0,'transcript')",
+            params![other_terminal, generation, hour, project, role],
+        )
+        .unwrap();
+    }
+    let mut args = json!({"project_id":fixture.project,"role_id":role,
+        "from":"2026-12-09T08:00:00.000Z","to":"2026-12-09T09:00:00.000Z"});
+    let mut counts = Vec::new();
+    for page_number in 0..3 {
+        let page = ok(fixture.read("agent.usage", args.clone()));
+        let buckets = page["buckets"].as_array().unwrap();
+        assert!(buckets.len() <= 10_000);
+        if page_number == 0 {
+            assert!(page["next"].is_object(), "the first page needs a cursor");
+            assert!(buckets[0]["model"].is_null() && buckets[0]["session_id"].is_null());
+        }
+        counts.extend(
+            buckets
+                .iter()
+                .map(|b| b["tokens"]["input_tokens"].as_u64().unwrap()),
+        );
+        let last = buckets.last().unwrap();
+        if page["next"].is_null() {
+            break;
+        }
+        assert_eq!(
+            page["next"],
+            json!({"hour":last["hour"],"terminal_id":last["terminal_id"],
+            "generation":last["generation"],"session_id":last["session_id"].as_str().unwrap_or_default(),
+            "model":last["model"].as_str().unwrap_or_default()})
+        );
+        args["after"] = page["next"].clone();
+    }
+    assert_eq!(
+        counts.len(),
+        10_001,
+        "paging crossed the scope or lost buckets"
+    );
+    assert!(
+        counts.into_iter().eq(0..=10_000),
+        "same-hour paging repeated or reordered buckets"
+    );
+
+    let unscoped = ok(fixture.read("agent.usage", json!({"from":"2026-12-09T09:00:00.000Z"})));
+    assert_eq!(unscoped["buckets"].as_array().unwrap().len(), 1);
+    assert_eq!(unscoped["buckets"][0]["terminal_id"], other_terminal);
+    assert!(unscoped["next"].is_null());
 }
 
 #[test]
@@ -527,7 +685,7 @@ fn crash_recovers_the_role_tab_and_keeps_the_unproven_lease() {
     fixture.account();
     let first = fixture.start();
     fixture.verify(&first, "startup");
-    fixture.recover(&first, false);
+    fixture.recover(&first, false, || {});
     let tab = fixture.listed().remove(0);
     fixture.assert_identity(&first, &json!({"terminal":tab}));
     assert_eq!(tab["state"], "lost");
@@ -551,13 +709,30 @@ fn reboot_recovers_the_role_tab_and_releases_the_lease() {
     fixture.account();
     let first = fixture.start();
     fixture.verify(&first, "startup");
-    fixture.recover(&first, true);
+    let transcript = fixture.transcript(&first);
+    fixture.recover(&first, true, || {
+        super::usage::append(&transcript, super::usage::row("unobserved-tail", 11))
+    });
     let tab = fixture.listed().remove(0);
     fixture.assert_identity(&first, &json!({"terminal":tab}));
     assert_eq!(tab["state"], "lost");
     assert_eq!(tab["exit"]["reason"], "reboot");
     assert_eq!(tab["agent"]["session"]["resumable"], true);
     assert_eq!(tab["survivors"], "none");
+    assert!(
+        tab["agent"]["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("usage_unreadable"))
+    );
     let resumed = ok(fixture.relaunch(&first, "resume", json!({})));
     fixture.assert_identity(&first, &resumed);
+    fixture.verify(&resumed, "resume");
+    assert!(
+        !fixture.listed()[0]["agent"]["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("usage_unreadable")),
+        "a lost tail belongs to the generation that lost it"
+    );
 }

@@ -1087,6 +1087,7 @@
         "session": { "oneOf": [{ "$ref": "#/$defs/AdapterSession" }, { "type": "null" }] },
         "history": { "description": "Earlier vendor sessions, newest first, for display; resuming one is card S2-11 (adapters.md I5).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/AdapterSession" } },
         "state": { "oneOf": [{ "$ref": "#/$defs/AdapterState" }, { "const": "never_started" }] },
+        "usage": { "description": "The current generation's recorded token totals. Absent before the first reading.", "$ref": "#/$defs/AdapterTokens" },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" },
         "removed_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }

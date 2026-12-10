@@ -106,6 +106,7 @@ impl Manager {
                 session: None,
                 history: Vec::new(),
                 state: AdapterRoleState::NeverStarted,
+                usage: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
                 removed_at: None,

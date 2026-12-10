@@ -367,14 +367,7 @@ impl Manager {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);
             }
-            if !adapter
-                .binding
-                .notes
-                .contains(&AdapterNote::UsageUnreadable)
-                && store.has_unreadable_prior_claude_usage(&terminal.id, terminal.generation)?
-            {
-                adapter.binding.notes.push(AdapterNote::UsageUnreadable);
-            }
+            binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);

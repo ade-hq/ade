@@ -346,8 +346,7 @@ impl Run {
         terminal
     }
 
-    fn usage(&self, session: &str, expected: (i64, i64, i64, i64)) {
-        // ADE-53 persists usage. The public agent.usage projection lands in S2-6.
+    fn usage(&mut self, session: &str, expected: (i64, i64, i64, i64)) {
         let totals: (i64, i64, i64, i64) = self.db.query_row(
             "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(output_tokens)
              FROM usage_buckets WHERE terminal_id = ?1 AND session_id = ?2 AND model = ?3",
@@ -355,6 +354,38 @@ impl Run {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).unwrap();
         assert_eq!(totals, expected, "scenario usage");
+        let response = self.core.request(
+            &mut *self.stream,
+            5,
+            "agent.usage",
+            json!({
+                "from": "1970-01-01T00:00:00.000Z", "role_id": self.role,
+            }),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(response["result"]["next"].is_null());
+        let buckets = response["result"]["buckets"].as_array().unwrap();
+        let sum = |field| {
+            buckets
+                .iter()
+                .map(|bucket| bucket["tokens"][field].as_i64().unwrap())
+                .sum::<i64>()
+        };
+        assert!(
+            buckets
+                .iter()
+                .all(|bucket| bucket["session_id"] == session && bucket["model"] == MODEL)
+        );
+        assert_eq!(
+            (
+                sum("input_tokens"),
+                sum("cache_read_tokens"),
+                sum("cache_write_tokens"),
+                sum("output_tokens")
+            ),
+            expected,
+            "scenario usage through IPC"
+        );
     }
 
     fn commit(&self, message: &str, path: &str, content: &str) -> String {

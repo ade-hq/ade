@@ -382,7 +382,7 @@ Rules for all adapters:
 4. Durable deduplication. `usage_records (client, session_id, record_id)` (core-ipc 13.4) holds every record counted. A record already there is skipped, whatever generation, file or home it is read from. This covers a resume that rereads, a carried copy, and a replay after a crash.
 5. One transaction. The record ids, the bucket additions and the cursor advance commit together. A crash before the commit replays the same records at the drain of rule 3, and rule 4 drops those already counted.
 6. Attribution. A record counts under its own model (Claude `message.model`, Codex `TokenUsageRecord.model`, else the generation's launch model), in the UTC hour of its timestamp (else of reading), for the generation's account binding.
-7. A record the adapter cannot parse yields `Unreadable`, which the role shows as "usage unknown since …", and never a guessed number. Event this avoids: an agent CLI update changing a field, and «Расход» showing a wrong total without anyone noticing.
+7. A record the adapter cannot parse yields `Unreadable`. A Claude `SessionStart` that points outside the selected home's `projects` folder also yields `Unreadable`. For a lost generation, any bytes beyond its last observed length have uncertain attribution and are left uncounted. Its `usage_unreadable` note stays on that generation. Later generations report their own usage and notes.
 
 Claude Code fields: `message.usage` with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. The vendor says the entry format "is internal to Claude Code and changes between versions" [cc-sessions "Where transcripts are stored"]; risk R1. The documented alternative is the OpenTelemetry event `claude_code.api_request` with `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `cost_usd` and `session.id` [cc-monitoring "API request event"]. It needs an OTLP receiver in the core and the `OTEL_*` variables in the child, and it would redirect telemetry the owner may have configured. O-1 compares the two after S2-2.
 
@@ -410,7 +410,7 @@ The wire names below are enabled by the feature `agents` (core-ipc 2.7, 13.1). A
 | `role.list` | `adapter_role_list_args` / `adapter_role_list_result` | The project's roles with their tab ids. |
 | `role.remove` (`op_id`) | `adapter_role_remove_args` / `adapter_role_remove_result` | Stops the generation if it runs, closes the tab, as `terminal.close` does, and marks the role removed. The vendor sessions stay in the agent CLI's home. |
 | `adapter.report` (`ntf`) | `adapter_report_args` | The forwarder's report (section 3). Never answered. |
-| `agent.usage` | `adapter_usage_args` / `adapter_usage_result` | Usage buckets for a project or role in `[from, to)` (section 7), ordered by the bucket key (`AdapterUsageKey`: hour, terminal, generation, session, model), at most 10,000 per answer. `next` is the key to pass as `after` for the following page, or null at the end. The hour alone would be ambiguous, since many buckets share one hour. |
+| `agent.usage` | `adapter_usage_args` / `adapter_usage_result` | Usage buckets in `[from, to)` (section 7). Each given project or role id filters the result. Omit `to` for an open end. Buckets are ordered by `AdapterUsageKey` (hour, terminal, generation, session, model), up to 10,000 per answer within the frame limit. `next` is the last returned key to pass as exclusive `after`, or null at the end. Several buckets may share one hour. |
 
 `terminal.close` on a role tab is refused with `role_tab` (use `role.remove`), and `terminal.respawn` on a role tab is refused the same way (use `agent.relaunch`). Event this stops: closing the role's tab from the tab strip and leaving a role without a tab, which I3 forbids. Plain shell tabs keep every S1 operation.
 
@@ -420,7 +420,7 @@ Errors added (`AdapterErrorCode`, core-ipc 13.3): `role_running`, `single_agent_
 
 ADE-14's move of a session to another account (`account.move`, accounts.md 5.4) uses the confirmed idle, orderly exit and identity check of 5.3, and starts the resumed generation in the same tab with the target account, as `agent.relaunch` with `session: "resume"` does. A moved session therefore stays in its tab (I2).
 
-Events: the topic `roles` (`AdapterTopic`) with `role.added`, `role.updated` (`adapter_role_data`), `role.removed` (`adapter_role_removed_data`). Every state, session or usage-total change publishes `terminal.updated` for the tab (its `agent` field) and `role.updated`. State changes are coalesced to at most four per second per role, as titles are (core-ipc 7.1).
+Events: the topic `roles` (`AdapterTopic`) with `role.added`, `role.updated` (`adapter_role_data`), `role.removed` (`adapter_role_removed_data`). Every state, session or usage-total change publishes `terminal.updated` for the tab (its `agent` field) and `role.updated`. `role.usage` and `terminal.agent.usage` sum the current generation's recorded buckets. State and usage updates are coalesced to at most four per second per role, as titles are (core-ipc 7.1).
 
 ## 9. Single-agent mode
 

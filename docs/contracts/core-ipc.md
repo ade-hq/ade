@@ -1427,11 +1427,11 @@ The migration gives every existing project `agent_mode = 'single'` and creates n
 
 Invariant for `role_accounts`: in schema version 3 only an S2 role or a role's account move writes it (accounts.md 3.4, 5.4), and no role exists before this step. Before the rebuild the step runs `SELECT EXISTS (SELECT 1 FROM role_accounts)`. If a row exists, the migration fails like any failed step of 6.4: the transaction rolls back, the store stays at version 3 and the core is degraded. No rows are filtered away. S2-1 tests this with a populated version 3 store, and with a version 3 store whose `role_accounts` has a row.
 
-One transaction per batch adds the `usage_records` rows, adds to `usage_buckets` and advances `adapter_cursors.read_bytes` (adapters.md 7 rule 5). A generation's reader covers its file from its `boundary` to the next generation's `boundary` on the same path, or to the end of the file for the current one. The final drain (adapters.md 7 rule 3) reads the rest of that range before the next `boundary` is recorded, when a generation ends, and at start-up for `lost` generations; a cursor whose range is not fully read is retried at each start-up.
+One transaction per batch adds the `usage_records` rows, adds to `usage_buckets` and advances `adapter_cursors.read_bytes` (adapters.md 7 rule 5). The reader starts at its generation's `boundary`. A final drain (adapters.md 7 rule 3) runs before the next `boundary` is recorded, when a generation ends, and at start-up for `lost` generations. An ended generation's reader stops at its last observed length or the next generation's `boundary` on the same path, whichever comes first. Start-up retries incomplete observed ranges.
 
 Retention:
 
-- `usage_buckets` and `usage_records` rows stay 400 days, independent of the 90 days of closed terminals (6.6), because «Расход» compares months.
+- `usage_buckets` rows stay 400 days from their UTC hour and `usage_records` rows stay 400 days from `counted_at`, independent of the 90 days of closed terminals (6.6), because «Расход» compares months.
 - `adapter_cursors` rows go with their generation (the foreign key). A role tab is not closed while its role exists (adapters.md I3), so 6.6 never deletes it early.
 
 ### 13.5 Locations

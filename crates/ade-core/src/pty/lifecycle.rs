@@ -30,7 +30,7 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
-        agents::{LaunchResult, StopOutcome, StopResult},
+        agents::{AdapterNote, LaunchResult, StopOutcome, StopResult},
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -797,6 +797,13 @@ impl Manager {
                 .is_err()
             {
                 service.trace("adapter.usage.drain_failed");
+                if !adapter
+                    .binding
+                    .notes
+                    .contains(&AdapterNote::UsageUnreadable)
+                {
+                    adapter.binding.notes.push(AdapterNote::UsageUnreadable);
+                }
             }
             adapter.end(at);
             store
@@ -970,9 +977,7 @@ fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
 }
 
 fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
-    if let Ok(roles) = store.roles(project, false)
-        && let Some(role) = roles.into_iter().find(|role| role.id == role_id)
-    {
+    if let Ok(Some(role)) = store.role(role_id) {
         service.hub.publish(
             SubscriptionData::RoleUpdated { role },
             project.map(str::to_owned),
@@ -1103,6 +1108,9 @@ fn update_adapter(
     }
     store
         .sync_claude_usage(&session.id, &mut adapter, false)
+        .map_err(store_failure)?;
+    adapter.binding.usage = store
+        .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
     if adapter != before {
         store

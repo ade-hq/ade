@@ -197,21 +197,6 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn has_unreadable_prior_claude_usage(
-        &self,
-        terminal: &str,
-        generation: u64,
-    ) -> Result<bool, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(
-               SELECT 1 FROM generations g, json_each(g.launch, '$.adapter.binding.notes') note
-               WHERE g.terminal_id = ?1 AND g.n < ?2 AND note.value = 'usage_unreadable'
-             )",
-            params![terminal, sqlite_integer(generation)?],
-            |row| row.get(0),
-        )?)
-    }
-
     pub fn sync_claude_usage(
         &mut self,
         terminal: &str,
@@ -227,16 +212,9 @@ impl Store {
             path.file_stem().is_some_and(|stem| stem == id)
                 && Transcript::session_path(path).as_ref() == Some(path)
         });
-        let transcript = match cached {
-            Some(path) => Ok(Some(Transcript {
-                path: path.clone(),
-                session_id: id.into(),
-            })),
-            None => state.transcript(),
-        };
-        let (discovered, mut unreadable) = match transcript {
-            Ok(Some(main)) => {
-                state.binding.session.resumable = main.path.is_file();
+        let (discovered, mut unreadable) = match state.transcript() {
+            Ok(Some(main)) if cached.is_none_or(|path| *path == main.path) => {
+                state.binding.session.resumable = true;
                 let (mut paths, failed) = match main.subagents() {
                     Ok(paths) => (paths, false),
                     Err(_) => (Vec::new(), true),
@@ -248,7 +226,7 @@ impl Store {
                 state.binding.session.resumable = false;
                 (Vec::new(), false)
             }
-            Err(_) => {
+            Ok(Some(_)) | Err(_) => {
                 state.binding.session.resumable = false;
                 (Vec::new(), true)
             }
@@ -264,6 +242,8 @@ impl Store {
                     0,
                 )?;
                 state.usage_ends.insert(transcript.path, metadata.len());
+            } else {
+                unreadable = true;
             }
         }
         if state.usage_ends != before {
@@ -355,7 +335,8 @@ impl Store {
         if !state.usage_ends.is_empty()
             && matches!(&state.confirmation, Some(Confirmation::Confirmed(_)))
         {
-            let unreadable = self.drain_observed_usage(terminal, &state, true)?;
+            let unreadable =
+                self.drain_observed_usage(terminal, &state, true)? || state.transcript().is_err();
             let before = state.binding.notes.clone();
             set_unreadable(&mut state, unreadable);
             if state.binding.notes != before {
@@ -375,7 +356,7 @@ impl Store {
                      JOIN json_each(g.launch, '$.adapter.usage_ends') observed ON observed.key = c.path
                      WHERE c.terminal_id = g.terminal_id AND c.generation = g.n
                        AND c.read_bytes < observed.value
-                   ))",
+                   )) ORDER BY terminal_id, n",
             )?;
             query
                 .query_map([], |row| {
@@ -394,7 +375,8 @@ impl Store {
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
                 state.usage_incomplete = has_unobserved_usage(&state);
-                let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable);
+                let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable)
+                    || state.transcript().is_err();
                 set_unreadable(&mut state, unreadable);
                 state.end(at);
                 self.save_claude(&terminal, &state)?;

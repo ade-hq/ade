@@ -25,7 +25,7 @@ impl Store {
             role,
         )?
         .into_iter()
-        .map(|role| self.role_with_lease(role))
+        .map(|role| self.project_role(role))
         .collect()
     }
 
@@ -37,11 +37,14 @@ impl Store {
             [id],
             role,
         )?
-        .map(|role| self.role_with_lease(role))
+        .map(|role| self.project_role(role))
         .transpose()
     }
 
-    fn role_with_lease(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+    fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        if let Some(terminal) = &role.terminal_id {
+            role.usage = self.generation_usage(terminal, None)?;
+        }
         if let Some(session) = &mut role.session
             && session.client == AccountClient::ClaudeCode
             && session.resumable
@@ -300,6 +303,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         session: optional_json(row, "session")?,
         history: from_json(row, "history")?,
         state: from_text(row, "state")?,
+        usage: None,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
         removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),

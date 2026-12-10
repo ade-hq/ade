@@ -178,6 +178,8 @@ pub struct AdapterRole {
     pub session: Option<AdapterSession>,
     pub history: Vec<AdapterSession>,
     pub state: AdapterRoleState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AdapterTokens>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub removed_at: Option<Timestamp>,

@@ -475,13 +475,26 @@ impl Service {
                     .map_err(|_| internal())?;
                 object(RoleListResult { roles })
             }
-            Request::AgentUsage(_) => {
-                return Err(error(
-                    ErrorCode::Unsupported,
-                    "This core does not implement the agent operation yet",
-                    false,
-                    json!({"what": op}),
-                ));
+            Request::AgentUsage(call) => {
+                let args = &call.args;
+                let from = usage_timestamp(&args.from, "/args/from")?;
+                let to = args
+                    .to
+                    .as_deref()
+                    .map(|to| usage_timestamp(to, "/args/to"))
+                    .transpose()?;
+                let after = args
+                    .after
+                    .as_ref()
+                    .map(|key| usage_timestamp(&key.hour, "/args/after/hour"))
+                    .transpose()?;
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                object(
+                    store
+                        .usage(args, from, to, after, self.limits.max_frame_bytes)
+                        .map_err(|_| internal())?,
+                )
             }
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -731,6 +744,19 @@ fn dispatch_module(
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {
     result.map(object).map_err(module_error)
+}
+
+fn usage_timestamp(value: &str, pointer: &str) -> Result<i64, Error<ErrorCode>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|date| date.timestamp_millis())
+        .map_err(|_| {
+            error(
+                ErrorCode::InvalidArgument,
+                "Invalid usage timestamp",
+                false,
+                json!({"pointer": pointer}),
+            )
+        })
 }
 
 pub(crate) fn module_error(cause: Error) -> Error<ErrorCode> {

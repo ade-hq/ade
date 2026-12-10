@@ -102,7 +102,6 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
         .get("transcript_path")
         .and_then(Value::as_str)
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
 }
 
 impl Generation {
