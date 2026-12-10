@@ -1,0 +1,177 @@
+use std::{
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::Generation;
+use crate::wire::agents::{AdapterTokens, AdapterVerification};
+
+const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
+const BATCH_LINES: usize = 256;
+
+#[derive(Debug)]
+pub struct UsageRecord {
+    pub id: String,
+    pub model: String,
+    pub hour: i64,
+    pub tokens: AdapterTokens,
+}
+
+pub struct Transcript {
+    pub path: PathBuf,
+    pub session_id: String,
+}
+
+pub struct Batch {
+    pub records: Vec<UsageRecord>,
+    pub read_bytes: u64,
+    pub unreadable: bool,
+    pub more: bool,
+}
+
+impl Generation {
+    pub fn transcript(&self) -> io::Result<Option<Transcript>> {
+        let session = &self.binding.session;
+        if session.verification != AdapterVerification::Verified {
+            return Ok(None);
+        }
+        let Some(id) = &session.id else {
+            return Ok(None);
+        };
+        Transcript::find(&self.home, id)
+    }
+}
+
+impl Transcript {
+    /// Session ids can be found in any project in this home. A duplicate is ambiguous.
+    pub fn find(home: &Path, id: &str) -> io::Result<Option<Self>> {
+        if Uuid::parse_str(id).is_err() {
+            return Ok(None);
+        }
+        let paths = match fs::read_dir(home.join("projects")) {
+            Ok(paths) => paths,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let name = format!("{id}.jsonl");
+        let mut found = None;
+        for project in paths {
+            let project = project?;
+            if !project.file_type()?.is_dir() {
+                continue;
+            }
+            let path = project.path().join(&name);
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                if found.is_some() {
+                    return Err(io::Error::other(
+                        "multiple transcripts for the same Claude session",
+                    ));
+                }
+                found = Some(Self {
+                    path,
+                    session_id: id.into(),
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn batch(
+        &self,
+        start: u64,
+        end: Option<u64>,
+        model: Option<&str>,
+        at: i64,
+    ) -> io::Result<Batch> {
+        let mut file = File::open(&self.path)?;
+        let end = end.unwrap_or(file.metadata()?.len());
+        if start > end {
+            return Err(io::Error::other("Claude transcript was shortened"));
+        }
+        file.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(file.take(end - start));
+        let mut batch = Batch {
+            records: Vec::new(),
+            read_bytes: start,
+            unreadable: false,
+            more: false,
+        };
+        let mut line = Vec::new();
+        for _ in 0..BATCH_LINES {
+            line.clear();
+            let read = (&mut reader)
+                .take(MAX_RECORD_BYTES + 1)
+                .read_until(b'\n', &mut line)?;
+            if read as u64 > MAX_RECORD_BYTES {
+                batch.unreadable = true;
+                return Ok(batch);
+            }
+            if line.last() != Some(&b'\n') {
+                return Ok(batch);
+            }
+            match decode(&line, model, at) {
+                Ok(record) => batch.records.extend(record),
+                Err(()) => {
+                    batch.unreadable = true;
+                    return Ok(batch);
+                }
+            }
+            batch.read_bytes += read as u64;
+        }
+        batch.more = batch.read_bytes < end;
+        Ok(batch)
+    }
+}
+
+fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<UsageRecord>, ()> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let row: Value = serde_json::from_slice(line).map_err(|_| ())?;
+    if !row.is_object() {
+        return Err(());
+    }
+    if row["type"] != "assistant" {
+        return Ok(None);
+    }
+    let message = &row["message"];
+    let model = message["model"]
+        .as_str()
+        .or(launch_model)
+        .unwrap_or_default();
+    if model == "<synthetic>" {
+        return Ok(None);
+    }
+    let usage = &message["usage"];
+    let required = |key| usage[key].as_u64().ok_or(());
+    let optional = |key| {
+        usage
+            .get(key)
+            .map_or(Ok(0), |value: &Value| value.as_u64().ok_or(()))
+    };
+    let tokens = AdapterTokens {
+        input_tokens: required("input_tokens")?,
+        cache_read_tokens: optional("cache_read_input_tokens")?,
+        cache_write_tokens: optional("cache_creation_input_tokens")?,
+        output_tokens: required("output_tokens")?,
+        reasoning_tokens: None,
+    };
+    let millis = row["timestamp"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map_or(at, |date| date.timestamp_millis());
+    Ok(Some(UsageRecord {
+        id: message["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(())?
+            .into(),
+        model: model.into(),
+        hour: millis.div_euclid(3_600_000) * 3_600_000,
+        tokens,
+    }))
+}

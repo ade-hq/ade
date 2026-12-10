@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    io::{Read, stdin},
+    io::{self, Read, stdin},
     process::{Command, Stdio},
     sync::{
         Arc,
@@ -10,6 +10,8 @@ use std::{
     },
     time::Duration,
 };
+
+pub mod claude;
 
 use ade_platform::{PlatformConfig, Stage};
 use serde_json::{Value, json};
@@ -35,39 +37,54 @@ pub(crate) const TEST_HOOK_ROOT: &str = "ADE_TEST_HOOK_ROOT";
 pub(crate) const TEST_HOOK_INSTANCE: &str = "ADE_TEST_HOOK_INSTANCE";
 
 pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
-    let (Ok(terminal_id), Ok(generation)) = (
-        std::env::var("ADE_TERMINAL_ID"),
-        std::env::var("ADE_GENERATION"),
-    ) else {
-        return;
-    };
-    let Ok(generation) = generation.parse::<u64>() else {
-        return;
-    };
-    if generation == 0
-        || !uuid::Uuid::parse_str(&terminal_id).is_ok_and(|id| id.get_version_num() == 7)
-    {
-        return;
-    }
     let Some(source) = args.next().and_then(|source| {
         serde_json::from_value::<AdapterReportSource>(Value::String(source.into_string().ok()?))
             .ok()
     }) else {
         return;
     };
+    if source == AdapterReportSource::ClaudeStatusline {
+        let mut remaining = stdin().lock();
+        let mut bytes = Vec::new();
+        if (&mut remaining)
+            .take((MAX_REPORT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_ok()
+        {
+            if let Some((terminal_id, generation)) = hook_generation() {
+                send_report(terminal_id, generation, source, None, &bytes);
+            }
+            if let Some(command) = std::env::var_os("ADE_CHAIN_STATUSLINE") {
+                chain_statusline(command, bytes.as_slice().chain(remaining));
+            }
+        }
+        return;
+    }
+    let Some((terminal_id, generation)) = hook_generation() else {
+        return;
+    };
     let mut extra = args.collect::<Vec<_>>();
-    let (event, bytes, codex_payload) = if source == AdapterReportSource::CodexNotify {
+    if source == AdapterReportSource::CodexNotify {
         let Some(payload) = extra.pop() else { return };
         let Some(text) = payload.to_str() else { return };
-        (
+        let bytes = text.as_bytes();
+        if send_report(
+            terminal_id,
+            generation,
+            source,
             None,
-            text.as_bytes()
-                .iter()
-                .copied()
-                .take(MAX_REPORT_BYTES + 1)
-                .collect(),
-            Some(payload),
-        )
+            &bytes[..bytes.len().min(MAX_REPORT_BYTES + 1)],
+        ) && bytes.len() <= MAX_REPORT_BYTES
+            && let Some((program, args)) = extra.split_first()
+        {
+            let _ = Command::new(program)
+                .args(args)
+                .arg(payload)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     } else {
         let event = match extra.as_slice() {
             [] => None,
@@ -81,18 +98,42 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
         if stdin()
             .take((MAX_REPORT_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
-            .is_err()
+            .is_ok()
         {
-            return;
+            send_report(terminal_id, generation, source, event, &bytes);
         }
-        (event, bytes, None)
+    }
+}
+
+fn hook_generation() -> Option<(String, u64)> {
+    let (Ok(terminal_id), Ok(generation)) = (
+        std::env::var("ADE_TERMINAL_ID"),
+        std::env::var("ADE_GENERATION"),
+    ) else {
+        return None;
     };
+    let generation = generation.parse::<u64>().ok()?;
+    if generation == 0
+        || !uuid::Uuid::parse_str(&terminal_id).is_ok_and(|id| id.get_version_num() == 7)
+    {
+        return None;
+    }
+    Some((terminal_id, generation))
+}
+
+fn send_report(
+    terminal_id: String,
+    generation: u64,
+    source: AdapterReportSource,
+    event: Option<String>,
+    bytes: &[u8],
+) -> bool {
     let truncated = bytes.len() > MAX_REPORT_BYTES;
     let payload = if truncated {
         JsonObject::new()
     } else {
-        let Ok(payload) = serde_json::from_slice::<JsonObject>(&bytes) else {
-            return;
+        let Ok(payload) = serde_json::from_slice::<JsonObject>(bytes) else {
+            return false;
         };
         payload
     };
@@ -118,17 +159,28 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
         });
     }
 
-    // Preserve the notification command configured by the user in Codex.
-    if let (Some(payload), Some((program, args))) = (codex_payload, extra.split_first())
-        && !truncated
-    {
-        let _ = Command::new(program)
-            .args(args)
-            .arg(payload)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    true
+}
+
+fn chain_statusline(command: OsString, mut payload: impl Read) {
+    #[cfg(windows)]
+    let mut child = {
+        use std::os::windows::process::CommandExt;
+        let mut child = Command::new("cmd.exe");
+        child.args(["/D", "/S", "/C"]).raw_arg(command);
+        child
+    };
+    #[cfg(not(windows))]
+    let mut child = {
+        let mut child = Command::new("/bin/sh");
+        child.arg("-c").arg(command);
+        child
+    };
+    if let Ok(mut child) = child.stdin(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = io::copy(&mut payload, &mut stdin);
+        }
+        let _ = child.wait();
     }
 }
 
@@ -176,6 +228,7 @@ pub(crate) enum ReportOutcome {
     Ended,
     HookNotInstalled,
     WrongClient,
+    UnverifiedSession,
     StoreUnavailable,
 }
 
@@ -191,6 +244,7 @@ impl ReportOutcome {
             Self::Ended => "adapter.report.refused.ended",
             Self::HookNotInstalled => "adapter.report.refused.hook_not_installed",
             Self::WrongClient => "adapter.report.refused.wrong_client",
+            Self::UnverifiedSession => "adapter.report.refused.unverified_session",
             Self::StoreUnavailable => "adapter.report.refused.store_unavailable",
         }
     }

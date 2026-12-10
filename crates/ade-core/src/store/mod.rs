@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod accounts;
 mod arguments;
+mod claude;
 mod database;
 mod entities;
 mod operations;

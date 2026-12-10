@@ -25,4 +25,5 @@ impl std::error::Error for NotImplemented {}
 
 mod notifications;
 
+pub use agents::claude;
 pub use agents::hook_main;

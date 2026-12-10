@@ -1,0 +1,424 @@
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
+};
+
+use ade_platform::{
+    Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, PlatformError, Signal, Stage,
+    quote_hook_argument,
+};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::Generation;
+use crate::{
+    supervisor::timestamp,
+    wire::agents::{
+        AccountClient, AdapterBinding, AdapterNote, AdapterSession, AdapterSessionMode,
+        AdapterState, AdapterVerification,
+    },
+};
+
+pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
+const SETTINGS_FILE: &str = "claude-settings.json";
+const EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+    "StopFailure",
+    "Notification",
+    "SessionEnd",
+];
+
+pub struct LaunchAccount {
+    pub account_id: Option<String>,
+    pub resolved_by: &'static str,
+    pub program: PathBuf,
+    /// `None` selects the documented client default.
+    pub home: Option<PathBuf>,
+    pub client_version: Option<String>,
+}
+
+impl LaunchAccount {
+    /// S10-a supplies these fields from the account resolver before planning the launch.
+    pub fn client_default(
+        platform: &Platform,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<Self, PlatformError> {
+        let program = platform.shells.resolve_program(OsStr::new("claude"), env)?;
+        let client_version = detect_version(platform, &program, cwd, env);
+        Ok(Self {
+            account_id: None,
+            resolved_by: "client_default",
+            program,
+            home: None,
+            client_version,
+        })
+    }
+}
+
+fn detect_version(
+    platform: &Platform,
+    program: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Option<String> {
+    const BOUND: Duration = Duration::from_secs(2);
+    let spec = LaunchSpec {
+        program: program.to_owned(),
+        args: vec!["--version".into()],
+        cwd: cwd.to_owned(),
+        env: env.clone(),
+        tag: "claude-version".into(),
+        sandbox: None,
+    };
+    let child = platform
+        .processes
+        .spawn_piped(
+            &spec,
+            PipedStdio {
+                stdin: false,
+                stdout: true,
+                stderr: false,
+            },
+        )
+        .ok()?;
+    let (send, receive) = mpsc::sync_channel(1);
+    let stdout = child.stdout?;
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if stdout.take(4096).read_to_string(&mut text).is_ok() {
+            let _ = send.send(text);
+        }
+    });
+    if !matches!(
+        child.tree.wait(BOUND),
+        Ok(Some(
+            ExitStatus::UnixCode { code: 0 } | ExitStatus::WindowsCode { code: 0 }
+        ))
+    ) {
+        let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
+        return None;
+    }
+    let output = receive.recv_timeout(BOUND).ok();
+    if output.is_none() {
+        let _ = child.tree.stop(Signal::Terminate, Duration::ZERO);
+    }
+    output
+}
+
+pub struct LaunchRequest<'a> {
+    pub terminal_id: &'a str,
+    pub role_id: &'a str,
+    pub generation: u64,
+    pub cwd: &'a Path,
+    pub owner_home: &'a Path,
+    pub account: &'a LaunchAccount,
+    /// A verified current binding for a resume, or `None` for a new session.
+    pub resume: Option<&'a AdapterSession>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    pub title: &'a str,
+    pub forwarder: &'a Path,
+    pub generation_dir: &'a Path,
+}
+
+pub struct LaunchPlan {
+    pub spec: LaunchSpec,
+    pub generation: Generation,
+    pub settings: Option<Value>,
+    pub recorded: Value,
+}
+
+impl LaunchPlan {
+    pub fn build(request: LaunchRequest<'_>, mut env: Environment, at: i64) -> io::Result<Self> {
+        let LaunchRequest {
+            terminal_id,
+            role_id,
+            generation,
+            cwd,
+            owner_home,
+            account,
+            resume,
+            model,
+            effort,
+            prompt,
+            title,
+            forwarder,
+            generation_dir,
+        } = request;
+        let (mode, option, id) = if let Some(session) = resume {
+            let id = session
+                .id
+                .as_ref()
+                .filter(|id| Uuid::parse_str(id).is_ok())
+                .filter(|_| {
+                    session.verification == AdapterVerification::Verified
+                        && session.client == AccountClient::ClaudeCode
+                })
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Claude resume requires a verified session",
+                    )
+                })?;
+            (AdapterSessionMode::Resume, "--resume", id.clone())
+        } else {
+            (AdapterSessionMode::New, "--session-id", random_uuid()?)
+        };
+        let home = account
+            .home
+            .clone()
+            .unwrap_or_else(|| owner_home.join(".claude"));
+        let paths = [
+            cwd.join(".claude/settings.local.json"),
+            cwd.join(".claude/settings.json"),
+            home.join("settings.json"),
+        ];
+        let user_settings: Vec<Value> = paths.iter().filter_map(|path| load(path)).collect();
+        let managed = managed_settings(&env);
+        let disabled = managed.as_ref().is_some_and(|settings| {
+            settings["allowManagedHooksOnly"] == true || settings["disableAllHooks"] == true
+        }) || user_settings
+            .iter()
+            .find_map(|settings| settings["disableAllHooks"].as_bool())
+            == Some(true);
+        let supported = account
+            .client_version
+            .as_deref()
+            .is_some_and(supported_version);
+        if resume.is_some() && (!supported || disabled) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Claude resume requires enabled hooks and a supported version",
+            ));
+        }
+        let mut args = vec![option.into(), id.clone(), "--name".into(), title.into()];
+        if let Some(model) = model {
+            args.extend(["--model".into(), model.into()]);
+        }
+        if let Some(effort) = effort {
+            args.extend(["--effort".into(), effort.into()]);
+            env.remove(OsStr::new("CLAUDE_CODE_EFFORT_LEVEL"));
+        }
+        if let Some(home) = &account.home {
+            env.set("CLAUDE_CONFIG_DIR", home.as_os_str());
+        } else {
+            env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
+        }
+        env.set("ADE_TERMINAL_ID", terminal_id);
+        env.set("ADE_GENERATION", generation.to_string());
+        env.set("ADE_ROLE_ID", role_id);
+        env.remove(OsStr::new("ADE_CHAIN_STATUSLINE"));
+        let mut notes = Vec::new();
+        let mut state = AdapterState::Unknown;
+        let settings = if !supported {
+            notes.push(AdapterNote::UnsupportedVersion);
+            None
+        } else if disabled {
+            notes.push(AdapterNote::HooksDisabled);
+            None
+        } else {
+            notes.extend([AdapterNote::HooksPending, AdapterNote::SessionPending]);
+            let owner_line = user_settings
+                .iter()
+                .find_map(|settings| settings.get("statusLine"));
+            if let Some(command) = owner_line.and_then(|line| line["command"].as_str()) {
+                env.set("ADE_CHAIN_STATUSLINE", command);
+            }
+            let settings_path = generation_dir.join(SETTINGS_FILE);
+            args.extend(["--settings".into(), utf8(&settings_path)?.into()]);
+            state = AdapterState::Starting;
+            Some(settings(utf8(forwarder)?, owner_line))
+        };
+        let mut recorded_args = args.clone();
+        if let Some(prompt) = prompt {
+            if prompt.len() > 64 * 1024 || prompt.contains('\0') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid Claude prompt",
+                ));
+            }
+            args.extend(["--".into(), prompt.into()]);
+            recorded_args.extend(["--".into(), "<prompt>".into()]);
+        }
+        let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
+        let recorded = json!({
+            "client": AccountClient::ClaudeCode, "account_id": account.account_id,
+            "resolved_by": account.resolved_by, "program": account.program, "args": recorded_args,
+            "env_names": names, "model": model, "effort": effort, "session_mode": mode, "session_id": id,
+        });
+        Ok(Self {
+            spec: LaunchSpec {
+                program: account.program.clone(),
+                args: args.into_iter().map(Into::into).collect(),
+                cwd: cwd.into(),
+                env,
+                tag: format!("{terminal_id}:{generation}"),
+                sandbox: None,
+            },
+            generation: Generation {
+                binding: AdapterBinding {
+                    role_id: role_id.into(),
+                    client: AccountClient::ClaudeCode,
+                    session_mode: mode,
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                    session: AdapterSession {
+                        client: AccountClient::ClaudeCode,
+                        id: Some(id),
+                        bound_by: None,
+                        verification: AdapterVerification::Pending,
+                        resumable: false,
+                        bound_at: None,
+                    },
+                    state,
+                    state_since: timestamp(at),
+                    idle_confirmed_at: None,
+                    limit: None,
+                    last_error: None,
+                    usage: None,
+                    notes,
+                },
+                generation,
+                home,
+                confirmation: None,
+                previous: resume.cloned(),
+                prompt_passed: prompt.is_some(),
+                reports_enabled: settings.is_some(),
+                clear_pending: false,
+                last_input: None,
+                last_status: None,
+            },
+            settings,
+            recorded,
+        })
+    }
+
+    /// The caller owns the generation directory's lifetime.
+    pub fn write_settings(&self, platform: &Platform, dir: &Path) -> io::Result<()> {
+        if let Some(settings) = &self.settings {
+            crate::lan::records::save_json(
+                platform.paths.as_ref(),
+                &dir.join(SETTINGS_FILE),
+                settings,
+            )
+            .map_err(|_| io::Error::other("could not write the private Claude settings file"))?;
+        } else {
+            let reason = if self
+                .generation
+                .binding
+                .notes
+                .contains(&AdapterNote::HooksDisabled)
+            {
+                "adapter.claude.hooks_disabled"
+            } else {
+                "adapter.claude.unsupported_version"
+            };
+            platform
+                .trace
+                .emit(&self.spec.tag, None, Stage::Core(reason));
+        }
+        Ok(())
+    }
+}
+
+fn random_uuid() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| io::Error::other("could not generate a Claude session id"))?;
+    Ok(uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string())
+}
+
+fn supported_version(value: &str) -> bool {
+    let Some(version) = value.split_whitespace().next() else {
+        return false;
+    };
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    (major, minor, patch) >= MIN_VERSION
+}
+
+fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {
+    let command = quote_hook_argument(forwarder);
+    let hooks = EVENTS
+        .iter()
+        .map(|event| {
+            let hook = format!("{command} --ade-hook claude_hook {event}");
+            (
+                (*event).into(),
+                json!([{ "hooks": [{ "type": "command", "command": hook }] }]),
+            )
+        })
+        .collect::<Map<_, _>>();
+    let mut line =
+        json!({ "type": "command", "command": format!("{command} --ade-hook claude_statusline") });
+    for field in ["padding", "refreshInterval"] {
+        if let Some(value) = owner_line.and_then(|line| line.get(field)) {
+            line[field] = value.clone();
+        }
+    }
+    json!({ "hooks": hooks, "statusLine": line })
+}
+
+fn load(path: &Path) -> Option<Value> {
+    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn managed_settings(env: &Environment) -> Option<Value> {
+    let dir: PathBuf = match std::env::consts::OS {
+        "linux" => "/etc/claude-code".into(),
+        "macos" => "/Library/Application Support/ClaudeCode".into(),
+        "windows" => Path::new(env.get(OsStr::new("ProgramFiles"))?).join("ClaudeCode"),
+        _ => return None,
+    };
+    let mut settings = load(&dir.join("managed-settings.json")).unwrap_or_else(|| json!({}));
+    let mut drop_ins: Vec<_> = fs::read_dir(dir.join("managed-settings.d"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
+        })
+        .collect();
+    drop_ins.sort_unstable();
+    for file in drop_ins {
+        if let Some(overlay) = load(&file) {
+            for key in ["allowManagedHooksOnly", "disableAllHooks"] {
+                if let Some(value) = overlay.get(key) {
+                    settings[key] = value.clone();
+                }
+            }
+        }
+    }
+    Some(settings)
+}
+
+fn utf8(path: &Path) -> io::Result<&str> {
+    path.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Claude launch requires UTF-8 settings and hook paths",
+        )
+    })
+}

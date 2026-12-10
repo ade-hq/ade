@@ -3,7 +3,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,7 @@ pub(super) struct Writer {
     state: Mutex<Queue>,
     ready: Condvar,
     limit: usize,
+    last_write: AtomicI64,
 }
 
 #[derive(Default)]
@@ -54,6 +58,7 @@ impl Writer {
             state: Mutex::default(),
             ready: Condvar::new(),
             limit,
+            last_write: AtomicI64::new(i64::MIN),
         });
         let worker = writer.clone();
         std::thread::spawn(move || worker.run(input.as_mut(), &tag, trace.as_ref()));
@@ -105,6 +110,11 @@ impl Writer {
         self.state.lock().expect("PTY input poisoned").unsettled
     }
 
+    pub fn last_write(&self) -> Option<i64> {
+        let at = self.last_write.load(Ordering::Acquire);
+        (at != i64::MIN).then_some(at)
+    }
+
     pub fn stop(&self) {
         self.finish(ended(0), false);
     }
@@ -148,7 +158,7 @@ impl Writer {
                 let Some(item) = item else { return };
                 item
             };
-            let result = write(input, &item.data);
+            let result = write(input, &item.data, &self.last_write);
             if let Err(cause) = &result {
                 if cause.details.contains_key("unsettled") {
                     self.finish(
@@ -174,7 +184,7 @@ impl Writer {
     }
 }
 
-fn write(input: &mut dyn PtyInput, data: &[u8]) -> Result {
+fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Result {
     let mut written = 0;
     let mut deadline = Instant::now() + NO_PROGRESS;
     while written < data.len() {
@@ -190,6 +200,7 @@ fn write(input: &mut dyn PtyInput, data: &[u8]) -> Result {
         match input.write(&data[written..], remaining.min(SLICE)) {
             Ok(0) => {}
             Ok(count) => {
+                last_write.store(crate::supervisor::now(), Ordering::Release);
                 written += count;
                 deadline = Instant::now() + NO_PROGRESS;
             }

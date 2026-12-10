@@ -346,6 +346,7 @@ impl Manager {
             ),
             resize: Mutex::new(()),
             agent,
+            adapter_dirty: false.into(),
         });
         row.state = State::Running;
         row.updated_at = now();
@@ -354,7 +355,7 @@ impl Manager {
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
             let view = self
-                .view(service, row.clone(), &[generation.clone()])
+                .view(service, &store, row.clone(), &[generation.clone()])
                 .map_err(store_failure)?;
             let result = object(TerminalResult { terminal: view });
             if let Err(cause) = settle(
@@ -455,7 +456,7 @@ impl Manager {
             row.closed_at = Some(at);
         }
         let mut view = self
-            .view(service, row.clone(), &generations)
+            .view(service, &store, row.clone(), &generations)
             .map_err(store_failure)?;
         view.attached = 0;
         let result = object(CloseResult {
@@ -553,6 +554,24 @@ impl Manager {
             return Ok(());
         }
         let at = now();
+        if let Some(mut adapter) = store
+            .claude_generation(&row.id, process.generation)
+            .map_err(store_failure)?
+        {
+            if let Some(input_at) = process.writer.last_write() {
+                adapter.input(input_at);
+            }
+            if store
+                .sync_claude_usage(&row.id, &mut adapter, true)
+                .is_err()
+            {
+                service.trace("adapter.usage.drain_failed");
+            }
+            adapter.end(at);
+            store
+                .save_claude(&row.id, &adapter)
+                .map_err(store_failure)?;
+        }
         apply_end(&mut generation, end, reason, final_seq, at);
         row.state = if reason == EndReason::CoreStop {
             State::Lost
@@ -567,6 +586,13 @@ impl Manager {
             ])
             .map_err(store_failure)?;
         self.remember(session, &generation, process);
+        if generation.survivors == Survivors::None {
+            store.clean_claude_directory(
+                &service.platform.paths.dirs().state,
+                &row.id,
+                generation.n,
+            );
+        }
         let view = self.load_view(service, &store, row)?;
         service.hub.publish(
             SubscriptionData::TerminalUpdated {
@@ -575,6 +601,9 @@ impl Manager {
             view.project_id.clone(),
         );
         publish_exit(service, &view, final_seq);
+        if let Some(agent) = &view.agent {
+            publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
+        }
         publish_project(service, &store, view.project_id.as_deref());
         Ok(())
     }
@@ -608,12 +637,24 @@ impl Manager {
     }
 }
 
+fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
+    if let Ok(roles) = store.roles(project, false)
+        && let Some(role) = roles.into_iter().find(|role| role.id == role_id)
+    {
+        service.hub.publish(
+            SubscriptionData::RoleUpdated { role },
+            project.map(str::to_owned),
+        );
+    }
+}
+
 fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, process: Arc<Running>) {
     tokio::spawn(async move {
         let mut exit = None;
         let mut next_record = Instant::now() + RECORD_INTERVAL;
         let mut published_title = None;
         let mut next_title = Instant::now();
+        let mut next_adapter = Instant::now();
         loop {
             tokio::select! {
                 _ = session.ring.wake.notified() => {}
@@ -626,7 +667,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
-                    return Some((exit, next_record, published_title, next_title));
+                    return Some((exit, next_record, published_title, next_title, next_adapter));
                 };
                 if session
                     .running()
@@ -658,6 +699,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 if time >= next_record {
                     refresh_record(&store, &session, &process);
                     next_record = time + RECORD_INTERVAL;
+                }
+                if time >= next_adapter {
+                    if update_adapter(&service, &store, &session, &process).is_err() {
+                        service.trace("adapter.update_failed");
+                    }
+                    next_adapter = time + Duration::from_millis(250);
                 }
                 if exit.is_none()
                     && let Ok(Some(status)) = process.tree.try_wait()
@@ -692,13 +739,55 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     }
                     return None;
                 }
-                Some((exit, next_record, published_title, next_title))
+                Some((exit, next_record, published_title, next_title, next_adapter))
             })
             .await;
             let Ok(Some(next)) = result else { break };
-            (exit, next_record, published_title, next_title) = next;
+            (exit, next_record, published_title, next_title, next_adapter) = next;
         }
     });
+}
+
+fn update_adapter(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: &Running,
+) -> Result<()> {
+    let mut store = store.lock().expect("store poisoned");
+    let Some(mut adapter) = store
+        .claude_generation(&session.id, process.generation)
+        .map_err(store_failure)?
+    else {
+        return Ok(());
+    };
+    let before = adapter.clone();
+    if let Some(at) = process.writer.last_write() {
+        adapter.input(at);
+    }
+    store
+        .sync_claude_usage(&session.id, &mut adapter, false)
+        .map_err(store_failure)?;
+    if adapter != before {
+        store
+            .save_claude(&session.id, &adapter)
+            .map_err(store_failure)?;
+    }
+    if process
+        .adapter_dirty
+        .swap(false, std::sync::atomic::Ordering::AcqRel)
+        || adapter.binding != before.binding
+    {
+        let row = terminal(&store, &session.id)?;
+        publish_role(
+            service,
+            &store,
+            row.project_id.as_deref(),
+            &adapter.binding.role_id,
+        );
+        service.pty.publish_updated(service, &store, row)?;
+    }
+    Ok(())
 }
 
 fn apply_settlements(

@@ -1,0 +1,140 @@
+{
+  "UserPromptSubmit": {
+    "hook_event_name": "UserPromptSubmit",
+    "permission_mode": "default",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "PostToolUse": {
+    "hook_event_name": "PostToolUse",
+    "permission_mode": "auto",
+    "effort": {
+      "level": "high"
+    },
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "Stop": {
+    "hook_event_name": "Stop",
+    "permission_mode": "default",
+    "stop_hook_active": false,
+    "effort": {
+      "level": "high"
+    },
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "StopFailure": {
+    "hook_event_name": "StopFailure",
+    "effort": {
+      "level": "high"
+    },
+    "error": "unknown",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "SessionStart": {
+    "hook_event_name": "SessionStart",
+    "source": "startup",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "SessionEnd": {
+    "hook_event_name": "SessionEnd",
+    "reason": "other",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "start_clear": {
+    "hook_event_name": "SessionStart",
+    "source": "clear",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "start_fork": {
+    "hook_event_name": "SessionStart",
+    "source": "fork",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "end_clear": {
+    "hook_event_name": "SessionEnd",
+    "reason": "clear",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "end_prompt_input_exit": {
+    "hook_event_name": "SessionEnd",
+    "reason": "prompt_input_exit",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "end_resume": {
+    "hook_event_name": "SessionEnd",
+    "reason": "resume",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "idle_prompt": {
+    "hook_event_name": "Notification",
+    "notification_type": "idle_prompt",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "statusline": {
+    "session_id": "SESSION",
+    "prompt_id": "first-prompt",
+    "transcript_path": "TRANSCRIPT",
+    "cost": {
+      "total_api_duration_ms": 19
+    },
+    "effort": {
+      "level": "high"
+    }
+  },
+  "PermissionRequest": {
+    "hook_event_name": "PermissionRequest",
+    "permission_mode": "auto",
+    "effort": {
+      "level": "high"
+    },
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "permission_prompt": {
+    "hook_event_name": "Notification",
+    "notification_type": "permission_prompt",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "start_resume": {
+    "hook_event_name": "SessionStart",
+    "source": "resume",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "start_compact": {
+    "hook_event_name": "SessionStart",
+    "source": "compact",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "elicitation_dialog": {
+    "hook_event_name": "Notification",
+    "notification_type": "elicitation_dialog",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "elicitation_response": {
+    "hook_event_name": "Notification",
+    "notification_type": "elicitation_response",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  },
+  "elicitation_url_dialog": {
+    "hook_event_name": "Notification",
+    "notification_type": "elicitation_url_dialog",
+    "session_id": "SESSION",
+    "transcript_path": "TRANSCRIPT"
+  }
+}

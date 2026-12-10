@@ -1,0 +1,372 @@
+//! Claude Code launch and observations (adapters.md §§3–7).
+
+mod launch;
+mod usage;
+
+pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
+pub use usage::{Transcript, UsageRecord};
+
+use std::{path::PathBuf, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::{
+    supervisor::timestamp,
+    wire::agents::{
+        AccountClient, AdapterBinding, AdapterBoundBy, AdapterLimit, AdapterLimitKind,
+        AdapterLimitSource, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
+        AdapterState, AdapterVerification, ReportArgs,
+    },
+};
+
+pub const MOVE_CONFIRM_MS: u64 = 120_000;
+const IDLE_INPUT_GUARD: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartSource {
+    Startup,
+    Resume,
+    Clear,
+    Compact,
+    Fork,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionStartEvidence {
+    pub generation: u64,
+    pub source: StartSource,
+    pub session_id: String,
+    pub transcript_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Confirmation {
+    Confirmed(SessionStartEvidence),
+    Mismatch(SessionStartEvidence),
+    Ended { generation: u64, input_seen: bool },
+}
+
+/// The move owns the deadline and the rollback. Ordinary launches only observe.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct MoveConfig {
+    #[serde(default = "default_move_confirm_ms")]
+    pub move_confirm_ms: u64,
+}
+
+impl Default for MoveConfig {
+    fn default() -> Self {
+        Self {
+            move_confirm_ms: MOVE_CONFIRM_MS,
+        }
+    }
+}
+
+fn default_move_confirm_ms() -> u64 {
+    MOVE_CONFIRM_MS
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generation {
+    pub binding: AdapterBinding,
+    pub generation: u64,
+    pub confirmation: Option<Confirmation>,
+    pub(crate) home: PathBuf,
+    previous: Option<AdapterSession>,
+    prompt_passed: bool,
+    reports_enabled: bool,
+    clear_pending: bool,
+    last_input: Option<i64>,
+    last_status: Option<(Option<String>, Option<u64>)>,
+}
+
+impl Generation {
+    pub fn input(&mut self, at: i64) {
+        if self.last_input != Some(at) {
+            self.last_input = Some(at);
+            self.binding.idle_confirmed_at = None;
+        }
+    }
+
+    /// True when the report can also feed this generation's notification episode.
+    pub fn report(&mut self, report: &ReportArgs, at: i64) -> bool {
+        if !self.reports_enabled
+            || report.generation != self.generation
+            || report.source.client() != AccountClient::ClaudeCode
+            || self.binding.state == AdapterState::Ended
+        {
+            return false;
+        }
+        let hook = report.source == AdapterReportSource::ClaudeHook;
+        let event = report.event.as_deref();
+        let kind = report
+            .payload
+            .get("notification_type")
+            .and_then(Value::as_str);
+        let idle = hook && event == Some("Notification") && kind == Some("idle_prompt");
+        if hook && (!idle || report.truncated) {
+            self.binding.idle_confirmed_at = None;
+        }
+        if report.truncated {
+            return false;
+        }
+        let seen = report.payload.get("session_id").and_then(Value::as_str);
+        let source = || {
+            report
+                .payload
+                .get("source")
+                .cloned()
+                .and_then(|source| serde_json::from_value(source).ok())
+                .unwrap_or(StartSource::Other)
+        };
+        if self.confirmation.is_none() {
+            if hook && event == Some("SessionStart") {
+                let evidence = SessionStartEvidence {
+                    generation: self.generation,
+                    source: source(),
+                    session_id: seen.unwrap_or_default().into(),
+                    transcript_path: report
+                        .payload
+                        .get("transcript_path")
+                        .and_then(Value::as_str)
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute()),
+                };
+                let expected_source = match self.binding.session_mode {
+                    AdapterSessionMode::New => StartSource::Startup,
+                    AdapterSessionMode::Resume => StartSource::Resume,
+                };
+                if seen != self.binding.session.id.as_deref() || evidence.source != expected_source
+                {
+                    self.confirmation = Some(Confirmation::Mismatch(evidence));
+                    self.unverify(at);
+                    if self.binding.session_mode == AdapterSessionMode::Resume {
+                        self.binding.notes.push(AdapterNote::ResumeUnconfirmed);
+                    }
+                    return false;
+                }
+                self.confirmation = Some(Confirmation::Confirmed(evidence));
+                self.bind(
+                    seen.expect("launch has an expected id"),
+                    AdapterBoundBy::Launch,
+                    at,
+                );
+                self.state(
+                    if self.prompt_passed {
+                        AdapterState::Running
+                    } else {
+                        AdapterState::WaitingInput
+                    },
+                    at,
+                );
+                return true;
+            }
+        } else {
+            if self.binding.session.verification != AdapterVerification::Verified {
+                return false;
+            }
+            if hook && event == Some("SessionStart") {
+                match source() {
+                    StartSource::Clear
+                        if self.clear_pending && seen != self.binding.session.id.as_deref() =>
+                    {
+                        if let Some(id) = seen.filter(|id| Uuid::parse_str(id).is_ok()) {
+                            self.bind(id, AdapterBoundBy::Transition, at);
+                            self.last_status = None;
+                            self.binding.limit = None;
+                            self.binding.last_error = None;
+                            self.state(AdapterState::WaitingInput, at);
+                            return true;
+                        }
+                    }
+                    StartSource::Compact if seen == self.binding.session.id.as_deref() => {
+                        return true;
+                    }
+                    _ => {}
+                }
+                self.unverify(at);
+                return false;
+            }
+            if seen != self.binding.session.id.as_deref() {
+                self.unverify(at);
+                return false;
+            }
+            if hook && event == Some("SessionEnd") {
+                match report.payload.get("reason").and_then(Value::as_str) {
+                    Some("clear") => self.clear_pending = true,
+                    Some("resume" | "fork" | "background") => {
+                        self.unverify(at);
+                        return false;
+                    }
+                    _ => self.clear_pending = false,
+                }
+                return true;
+            }
+            if hook {
+                self.clear_pending = false;
+            }
+        }
+        if hook {
+            self.hook(event, kind, report, at);
+        } else {
+            self.statusline(report, at);
+        }
+        true
+    }
+
+    fn hook(&mut self, event: Option<&str>, kind: Option<&str>, report: &ReportArgs, at: i64) {
+        use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        let state = match event {
+            Some("UserPromptSubmit") => Running,
+            Some("PermissionRequest") => WaitingApproval,
+            Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
+            Some("Stop") => WaitingInput,
+            Some("StopFailure") => {
+                let error = report.payload.get("error").and_then(Value::as_str);
+                if error == Some("rate_limit") {
+                    self.binding.limit = Some(AdapterLimit {
+                        kind: AdapterLimitKind::RateLimit,
+                        resets_at: None,
+                        source: AdapterLimitSource::Forwarder,
+                    });
+                    AtLimit
+                } else {
+                    self.binding.last_error = error.map(str::to_owned);
+                    WaitingInput
+                }
+            }
+            Some("Notification") => match kind {
+                Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
+                Some("quota_auto_resume_fired") => {
+                    self.binding.limit = None;
+                    Running
+                }
+                Some("idle_prompt") => {
+                    if self.binding.session.verification == AdapterVerification::Verified
+                        && self.last_input.is_none_or(|input| {
+                            at.saturating_sub(input) >= IDLE_INPUT_GUARD.as_millis() as i64
+                        })
+                    {
+                        self.binding.idle_confirmed_at = Some(timestamp(at));
+                    }
+                    return;
+                }
+                _ => return,
+            },
+            _ => return,
+        };
+        self.state(state, at);
+    }
+
+    fn statusline(&mut self, report: &ReportArgs, at: i64) {
+        let body = &report.payload;
+        let fields = (
+            body.get("prompt_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            body.get("cost")
+                .and_then(|cost| cost["total_api_duration_ms"].as_u64()),
+        );
+        if self
+            .last_status
+            .as_ref()
+            .is_some_and(|last| last != &fields)
+        {
+            self.binding.idle_confirmed_at = None;
+        }
+        self.last_status = Some(fields);
+        if self.binding.session.verification == AdapterVerification::Verified
+            && let Some(effort) = body.get("effort").and_then(|value| value["level"].as_str())
+        {
+            self.binding.effort = Some(effort.into());
+        }
+        if self.binding.state == AdapterState::AtLimit
+            && let Some(resets_at) = ["five_hour", "seven_day"]
+                .into_iter()
+                .filter_map(|key| {
+                    let window = &body.get("rate_limits")?[key];
+                    if window["used_percentage"].as_f64()? < 100.0 {
+                        return None;
+                    }
+                    window["resets_at"]
+                        .as_i64()?
+                        .checked_mul(1000)
+                        .filter(|reset| *reset > at)
+                })
+                .max()
+        {
+            self.binding.limit = Some(AdapterLimit {
+                kind: AdapterLimitKind::UsageLimit,
+                resets_at: Some(timestamp(resets_at)),
+                source: AdapterLimitSource::Forwarder,
+            });
+        }
+    }
+
+    pub fn end(&mut self, at: i64) {
+        if self.binding.state == AdapterState::Ended {
+            return;
+        }
+        if self.confirmation.is_none() {
+            let input_seen = self.last_input.is_some();
+            self.confirmation = Some(Confirmation::Ended {
+                generation: self.generation,
+                input_seen,
+            });
+            if input_seen {
+                self.unverify(at);
+            } else if let Some(previous) = self.previous.take() {
+                self.binding.session = previous;
+                self.binding.notes.clear();
+                self.binding.notes.push(AdapterNote::ResumeFailed);
+            }
+        }
+        self.binding.idle_confirmed_at = None;
+        self.binding.limit = None;
+        self.state(AdapterState::Ended, at);
+    }
+
+    fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.binding.session = AdapterSession {
+            id: Some(id.into()),
+            client: AccountClient::ClaudeCode,
+            bound_by: Some(by),
+            verification: AdapterVerification::Verified,
+            resumable: false,
+            bound_at: Some(Some(timestamp(at))),
+        };
+        self.clear_pending = false;
+        self.binding.notes.retain(|note| {
+            !matches!(
+                note,
+                AdapterNote::HooksPending | AdapterNote::SessionPending
+            )
+        });
+    }
+
+    fn unverify(&mut self, at: i64) {
+        self.binding.session.verification = AdapterVerification::Unverified;
+        self.binding.session.resumable = false;
+        self.binding.idle_confirmed_at = None;
+        self.binding.limit = None;
+        self.binding.notes.retain(|note| {
+            !matches!(
+                note,
+                AdapterNote::HooksPending | AdapterNote::SessionPending
+            )
+        });
+        self.binding.notes.push(AdapterNote::SessionUnverified);
+        self.state(AdapterState::Unknown, at);
+    }
+
+    fn state(&mut self, state: AdapterState, at: i64) {
+        if self.binding.state != state {
+            self.binding.state = state;
+            self.binding.state_since = timestamp(at);
+        }
+    }
+}

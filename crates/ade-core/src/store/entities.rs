@@ -321,11 +321,11 @@ fn optional_uuid(row: &Row<'_>, column: &str) -> Result<Option<Uuid>, StoreError
         .transpose()
 }
 
-fn sqlite_integer(value: u64) -> Result<i64, StoreError> {
+pub(super) fn sqlite_integer(value: u64) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::InvalidData("value exceeds SQLite integer range"))
 }
 
-fn unsigned(value: i64) -> Result<u64, StoreError> {
+pub(super) fn unsigned(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError::InvalidData("negative value in an unsigned field"))
 }
 

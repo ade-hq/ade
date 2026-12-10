@@ -72,6 +72,7 @@ struct Running {
     tree: Arc<dyn ProcessTree>,
     resize: Mutex<()>,
     agent: Option<crate::notifications::Agent>,
+    adapter_dirty: AtomicBool,
 }
 
 impl Session {
@@ -103,8 +104,8 @@ impl Manager {
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
         let running = session.as_ref().and_then(|session| session.running());
         let agent = running.as_ref().and_then(|running| running.agent.as_ref());
-        {
-            let store = store.lock().expect("store poisoned");
+        let role_report = {
+            let mut store = store.lock().expect("store poisoned");
             let terminal = match store.terminal(id) {
                 Ok(Some(terminal)) => terminal,
                 Ok(None) => return ReportOutcome::UnknownTerminal,
@@ -120,11 +121,12 @@ impl Manager {
             {
                 return ReportOutcome::Ended;
             }
-            let client = match store.role_generation_client(id, report.generation) {
-                Ok(Some(client)) => client,
-                Ok(None) => agent.and_then(crate::notifications::Agent::installed_client),
+            let role_client = match store.role_generation_client(id, report.generation) {
+                Ok(client) => client,
                 Err(_) => return ReportOutcome::StoreUnavailable,
             };
+            let client = role_client
+                .unwrap_or_else(|| agent.and_then(crate::notifications::Agent::installed_client));
             match client {
                 None => return ReportOutcome::HookNotInstalled,
                 Some(client) if client != report.source.client() => {
@@ -132,14 +134,54 @@ impl Manager {
                 }
                 Some(_) => {}
             }
-        }
+            if role_client.is_some()
+                && let Some(process) = &running
+            {
+                match Self::observe_claude_report(&mut store, process, report) {
+                    Ok(true) => {}
+                    Ok(false) => return ReportOutcome::UnverifiedSession,
+                    Err(_) => return ReportOutcome::StoreUnavailable,
+                }
+            }
+            role_client.is_some()
+        };
         if let Some(agent) = agent
-            && agent.installed_client() == Some(report.source.client())
+            && (role_report || agent.installed_client() == Some(report.source.client()))
             && let Some(session) = &session
         {
             agent.report(service, report, session.ring.head());
         }
         ReportOutcome::Accepted
+    }
+
+    fn observe_claude_report(
+        store: &mut Store,
+        process: &Running,
+        report: &ReportArgs,
+    ) -> std::result::Result<bool, StoreError> {
+        if report.source.client() != crate::wire::agents::AccountClient::ClaudeCode {
+            return Ok(true);
+        }
+        let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
+        else {
+            return Ok(false);
+        };
+        let before = state.clone();
+        if let Some(at) = process.writer.last_write() {
+            state.input(at);
+        }
+        let accepted = state.report(report, now());
+        if state.binding.session.id != before.binding.session.id {
+            let mut previous = before.clone();
+            store.sync_claude_usage(&report.terminal_id, &mut previous, true)?;
+        }
+        if state != before {
+            store.save_claude(&report.terminal_id, &state)?;
+            if state.binding != before.binding {
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
+        }
+        Ok(accepted || report.truncated)
     }
 
     pub(crate) fn new(ring_bytes: usize, snapshot_lines: usize, grace: Duration) -> Self {
@@ -232,7 +274,10 @@ impl Manager {
             )
             .map_err(store_failure)?
             .into_iter()
-            .map(|row| self.view(service, row, &generations).map_err(store_failure))
+            .map(|row| {
+                self.view(service, &store, row, &generations)
+                    .map_err(store_failure)
+            })
             .collect::<Result<_>>()?;
         Ok(ListResult { terminals })
     }
@@ -240,16 +285,26 @@ impl Manager {
     pub(crate) fn view(
         &self,
         service: &Service,
+        store: &Store,
         row: TerminalRecord,
         generations: &[GenerationRecord],
     ) -> std::result::Result<Terminal, StoreError> {
         let mut terminal = terminal_view(row, generations)?;
+        let mut adapter = store.claude_generation(&terminal.id, terminal.generation)?;
         let epoch = service.status_data().core.instance_id;
         if terminal.output_epoch != epoch {
             terminal.output_epoch = epoch;
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            if let Some(adapter) = &mut adapter
+                && let Some(running) = session
+                    .running()
+                    .filter(|running| running.generation == terminal.generation)
+                && let Some(at) = running.writer.last_write()
+            {
+                adapter.input(at);
+            }
             let streams = session.lock_streams();
             terminal.attached = streams.count();
             terminal.seq_head = session.ring.head();
@@ -262,6 +317,12 @@ impl Manager {
                 terminal.title = title.clone();
             }
         }
+        terminal.agent = adapter.map(|mut adapter| {
+            if terminal.survivors == Survivors::Possible {
+                adapter.binding.session.resumable = false;
+            }
+            adapter.binding
+        });
         Ok(terminal)
     }
 
@@ -520,7 +581,8 @@ impl Manager {
 
     fn load_view(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<Terminal> {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
-        self.view(service, row, &generations).map_err(store_failure)
+        self.view(service, store, row, &generations)
+            .map_err(store_failure)
     }
 
     fn publish_updated(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<()> {
@@ -610,6 +672,11 @@ impl Manager {
                 store
                     .apply(&[Change::PutGeneration(&row)])
                     .map_err(|_| wire_failure(internal()))?;
+                store.clean_claude_directory(
+                    &service.platform.paths.dirs().state,
+                    &row.terminal_id,
+                    row.n,
+                );
                 self.survivors
                     .lock()
                     .expect("PTY survivors poisoned")

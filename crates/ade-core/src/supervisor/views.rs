@@ -66,7 +66,7 @@ pub(crate) fn snapshot(
         let generations = store.generations(None)?;
         result.terminals = Some(
             rows.into_iter()
-                .map(|row| service.pty.view(service, row, &generations))
+                .map(|row| service.pty.view(service, store, row, &generations))
                 .collect::<Result<_, _>>()?,
         );
     }

@@ -23,6 +23,16 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     {
         let mut store = store.lock().expect("store poisoned");
         recover_processes(service, &mut store)?;
+        store.recover_claude()?;
+        for generation in store.generations(None)? {
+            if generation.ended_at.is_some() && generation.survivors == Survivors::None {
+                store.clean_claude_directory(
+                    &service.platform.paths.dirs().state,
+                    &generation.terminal_id,
+                    generation.n,
+                );
+            }
+        }
     }
 
     service.trace("projects.reconcile");
