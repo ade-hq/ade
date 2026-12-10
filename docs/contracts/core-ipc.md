@@ -265,7 +265,7 @@ Unless the table says otherwise, `admitted` is false.
 | `not_found` | no | `kind`, `id`. |
 | `already_exists` | no | `kind`, `id` of the existing entity. |
 | `conflict` | no | The entity's state does not allow the operation. `state`. |
-| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
+| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, and for an account move `turn_end` and `confirm`, accounts.md 5.4), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
 | `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). |
 | `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
