@@ -47,7 +47,7 @@ pub(crate) fn launch(
     env.set("ADE_GENERATION", request.generation.to_string());
     env.set("ADE_ROLE_ID", request.role_id);
 
-    let mut args = vec!["--no-daemon".to_owned()];
+    let mut args = vec!["--inline".to_owned()];
     if let Some(model) = request.model {
         args.extend(["--model".into(), model.into()]);
     }

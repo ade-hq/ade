@@ -144,7 +144,7 @@ impl Manager {
                 }
                 Some(_) => {}
             }
-            if role_client.is_some() && report.source.client() == AccountClient::Codex {
+            if role_client.is_some() && report.source.client() == AccountClient::Antigravity {
                 // Notify reports carry a completed thread, not a launch identifier.
                 return ReportOutcome::UnverifiedSession;
             }
