@@ -203,7 +203,7 @@ impl Service {
             .paths
             .canonicalize(Path::new(&status.config_directory?))
             .ok();
-        if reported.as_ref() != Some(&row.canonical) {
+        if reported.is_none() {
             self.trace("account.claude_config_directory_mismatch");
             return None;
         }

@@ -154,6 +154,8 @@ impl Service {
         env: &mut Environment,
         bindings: Vec<AccountBinding>,
         signing_in: bool,
+        legacy_implicit_create: bool,
+        respawning: bool,
     ) -> Result<Vec<AccountBinding>> {
         let mut applied = Vec::with_capacity(bindings.len());
         for binding in bindings {
@@ -166,7 +168,12 @@ impl Service {
                 })
             };
             let row = match result {
-                Err(error) if skip_unusable(&binding, error.code) => {
+                Err(error)
+                    if (legacy_implicit_create && skip_unusable(&binding, error.code))
+                        || (respawning
+                            && binding.resolved_by == ResolvedBy::Explicit
+                            && error.code == ErrorCode::AccountUnusable) =>
+                {
                     let tag = serde_json::json!({
                         "account_id": binding.account_id, "reason": error.details["reason"],
                     });
