@@ -4,7 +4,14 @@
 // what the launch order picks (accounts.md 3.1), so with one account the
 // owner presses one button. Then the role tab's header, its actions and its
 // terminal. Plain terminals stay in the Worktree tab.
-import { For, Show, createMemo, createUniqueId, lazy } from "solid-js";
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  lazy,
+} from "solid-js";
 import { createStarts } from "../accounts/StartAccounts";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -17,14 +24,14 @@ const TerminalView = lazy(async () => ({
 }));
 const text = strings.terminal.single;
 
-/** Every agent CLI the account record knows; S2 has an adapter for Claude Code only. */
+/** Every agent CLI the account record knows. */
 const offered: readonly Common_AccountClient[] = [
   "claude_code",
   "codex",
   "qwen_code",
   "antigravity",
 ];
-const startClient: Common_AccountClient = "claude_code";
+const supported: readonly Common_AccountClient[] = ["claude_code", "codex"];
 
 export function SingleAgent(props: {
   controls: ProjectTerminalActions;
@@ -77,6 +84,7 @@ export function SingleAgent(props: {
 }
 
 function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
+  const [client, setClient] = createSignal<Common_AccountClient>("claude_code");
   const ids = {
     client: createUniqueId(),
     account: createUniqueId(),
@@ -86,16 +94,15 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
   const starts = createStarts(
     props.controls.accounts,
     props.controls.projectId,
-    [startClient],
+    supported,
     () => props.open,
   );
   const resolved = () =>
-    starts.starts()?.find((entry) => entry.client === startClient)?.start;
-  const accounts = createMemo(() =>
+    starts.starts()?.find((entry) => entry.client === client())?.start;
+  const accounts = (selected: Common_AccountClient) =>
     (props.controls.accounts()?.list() ?? []).filter(
-      (account) => account.client === startClient,
-    ),
-  );
+      (account) => account.client === selected,
+    );
   const launchOrder = () => {
     const start = resolved();
     return start?.kind === "account"
@@ -106,7 +113,7 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
   const blocked = () => {
     const start = resolved();
     if (start?.kind === "notInstalled") return text.notInstalled;
-    if (start?.kind === "none" && accounts().length === 0)
+    if (start?.kind === "none" && accounts(client()).length === 0)
       return text.noAccount;
     return undefined;
   };
@@ -120,10 +127,17 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
         const values = new FormData(event.currentTarget);
         const account = String(values.get("account") ?? "");
         const model = String(values.get("model") ?? "").trim();
+        const selected = client();
         props.controls.mutateRole("agent.start", {
           project_id: props.controls.projectId(),
-          role: { key: "agent", title: strings.terminal.role.title },
-          client: startClient,
+          role: {
+            key: "agent",
+            title:
+              selected === "codex"
+                ? strings.accounts.clients.codex
+                : strings.terminal.role.title,
+          },
+          client: selected,
           cwd: { kind: "project" },
           ...(account ? { account_id: account } : {}),
           ...(model ? { model } : {}),
@@ -132,37 +146,51 @@ function StartForm(props: { controls: ProjectTerminalActions; open: boolean }) {
     >
       <p class="muted">{text.lead}</p>
       <label for={ids.client}>{text.client}</label>
-      <select id={ids.client} name="client" disabled={busy()}>
+      <select
+        id={ids.client}
+        name="client"
+        value={client()}
+        disabled={busy()}
+        onChange={(event) => {
+          const selected = event.currentTarget.value;
+          if (selected === "claude_code" || selected === "codex")
+            setClient(selected);
+        }}
+      >
         <For each={offered}>
           {(client) => (
-            <option
-              value={client}
-              selected={client === startClient}
-              disabled={client !== startClient}
-            >
-              {client === startClient
+            <option value={client} disabled={!supported.includes(client)}>
+              {supported.includes(client)
                 ? strings.accounts.clients[client]
                 : text.noAdapter(strings.accounts.clients[client])}
             </option>
           )}
         </For>
       </select>
-      <label for={ids.account}>{text.account}</label>
-      <select id={ids.account} name="account" disabled={busy()}>
-        <option value="">{launchOrder()}</option>
-        <For each={accounts()}>
-          {(account) => <option value={account.id}>{account.label}</option>}
-        </For>
-      </select>
-      <label for={ids.model}>{text.model}</label>
-      <input
-        id={ids.model}
-        name="model"
-        maxlength={200}
-        autocomplete="off"
-        placeholder={text.modelDefault}
-        disabled={busy()}
-      />
+      <Show when={client()} keyed>
+        {(selected) => (
+          <>
+            <label for={ids.account}>{text.account}</label>
+            <select id={ids.account} name="account" disabled={busy()}>
+              <option value="">{launchOrder()}</option>
+              <For each={accounts(selected)}>
+                {(account) => (
+                  <option value={account.id}>{account.label}</option>
+                )}
+              </For>
+            </select>
+            <label for={ids.model}>{text.model}</label>
+            <input
+              id={ids.model}
+              name="model"
+              maxlength={200}
+              autocomplete="off"
+              placeholder={text.modelDefault}
+              disabled={busy()}
+            />
+          </>
+        )}
+      </Show>
       <div class="core-form-actions">
         <button
           type="submit"
