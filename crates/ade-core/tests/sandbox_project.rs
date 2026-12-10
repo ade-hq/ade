@@ -33,12 +33,16 @@ struct SandboxCore {
 
 impl SandboxCore {
     fn start() -> Option<Self> {
+        Self::start_with_projects(None)
+    }
+
+    fn start_with_projects(projects: Option<&Path>) -> Option<Self> {
         if std::env::consts::OS != "linux" {
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
-        let projects = root.join("projects");
+        let projects = projects.map_or_else(|| root.join("projects"), Path::to_path_buf);
         let home = root.join("home");
         let xdg = root.join("xdg");
         let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
@@ -296,6 +300,149 @@ fn an_ordinary_project_cannot_launch_the_team_or_use_sandbox_removal() {
         "{response}"
     );
     assert!(checkout.join(".git").is_dir());
+}
+
+#[test]
+fn retries_removal_after_the_checkout_loses_its_git_marker() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let checkout = core.projects.join(CHECKOUT);
+    let blocked = checkout.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("file"), "sandbox data").unwrap();
+    chmod(&blocked, "000");
+    let interrupted = core.remove(&project);
+    let tombstone = core.projects.join(format!(
+        ".ade-sandbox-removing-{}",
+        project["id"].as_str().unwrap()
+    ));
+    let leftover = if tombstone.is_dir() {
+        &tombstone
+    } else {
+        &checkout
+    };
+    chmod(&leftover.join("blocked"), "700");
+    assert_eq!(interrupted["error"]["code"], "os_error", "{interrupted}");
+    let git = leftover.join(".git");
+    if git.is_dir() {
+        fs::remove_dir_all(git).unwrap();
+    }
+
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!tombstone.exists());
+    assert!(!checkout.exists());
+    assert!(!core.projects.join(SIBLINGS).exists());
+    assert_eq!(
+        core.call("project.list", json!({}), None)["result"]["projects"],
+        json!([])
+    );
+}
+
+#[test]
+fn adopts_the_marked_folders_of_an_unregistered_sandbox() {
+    let projects = tempfile::tempdir().unwrap();
+    let projects = projects.path().canonicalize().unwrap();
+    let Some(mut original) = SandboxCore::start_with_projects(Some(&projects)) else {
+        return;
+    };
+    let seeded = original.create();
+    drop(original);
+
+    // Keep the seeded folders and their file IDs, but start with an empty registry.
+    let mut core = SandboxCore::start_with_projects(Some(&projects)).unwrap();
+    assert_eq!(
+        core.call("project.list", json!({}), None)["result"]["projects"],
+        json!([])
+    );
+    let recovered = core.create();
+    assert_eq!(recovered["id"], seeded["id"]);
+    assert_eq!(recovered["sandbox"], true);
+    let removed = core.remove(&recovered);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+#[test]
+fn names_unmarked_sandbox_folders_and_leaves_them_untouched() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let checkout = core.projects.join(CHECKOUT);
+    let sibling = core.projects.join(SIBLINGS);
+    init(&checkout);
+    fs::create_dir_all(&sibling).unwrap();
+    let files = [checkout.join("keep"), sibling.join("keep")];
+    for file in &files {
+        fs::write(file, "keep this").unwrap();
+    }
+
+    let response = core.mutate("project.create_sandbox", json!({}));
+    for path in [&checkout, &sibling] {
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(path.to_str().unwrap())),
+            "{response}"
+        );
+    }
+    assert_eq!(response["error"]["code"], "already_exists", "{response}");
+    assert_eq!(
+        response["error"]["details"]["paths"],
+        json!([checkout, sibling])
+    );
+    for file in files {
+        assert_eq!(fs::read_to_string(file).unwrap(), "keep this");
+    }
+}
+
+#[test]
+fn refuses_worktree_create_for_the_sandbox() {
+    let Some(mut core) = SandboxCore::start() else {
+        return;
+    };
+    let project = core.create();
+    let response = core.mutate(
+        "worktree.create",
+        json!({
+            "project_id": project["id"],
+            "task": "extra",
+            "branch": {"mode": "new", "name": "extra"},
+            "base": {"ref": "HEAD"},
+        }),
+    );
+    assert_eq!(response["error"]["code"], "unsupported", "{response}");
+    assert_eq!(
+        response["error"]["details"]["what"], "sandbox_worktree_create",
+        "{response}"
+    );
+    assert!(!core.projects.join(SIBLINGS).join("extra").exists());
+    let removed = core.remove(&project);
+    assert_eq!(removed["ok"], true, "{removed}");
+}
+
+#[test]
+fn sandbox_operations_are_outside_the_base_operation_enum() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contracts/core-ipc/common.schema.json"
+    ))
+    .unwrap();
+    let operations = schema["$defs"]["OpName"]["enum"].as_array().unwrap();
+    for operation in ["project.create_sandbox", "project.remove_sandbox"] {
+        assert!(!operations.contains(&json!(operation)), "{operation}");
+    }
+}
+
+fn chmod(path: &Path, mode: &str) {
+    assert!(
+        Command::new("chmod")
+            .arg(mode)
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 fn init(path: &Path) {
