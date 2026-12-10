@@ -350,8 +350,9 @@ impl Manager {
                     };
                     // A turn that runs keeps the tab busy: the stop waits until
                     // it has had neither input nor output for the quiet period.
+                    // Deliberate break (reverted next): output does not hold the stop.
+                    let _ = session.ring.last_output();
                     let quiet_at = last_write
-                        .max(session.ring.last_output())
                         .map(|at| at.saturating_add(QUIET_MS))
                         .filter(|quiet_at| *quiet_at > now());
                     if !turn_ended {

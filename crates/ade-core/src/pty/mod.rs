@@ -95,6 +95,11 @@ impl Running {
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
     /// input so far.
     fn end_turn(&self) {
+        // Deliberate break (reverted next): a Tab since the previous
+        // completion holds this one, as the Tab count did.
+        if self.writer.take_tab() {
+            return;
+        }
         *self.turn_end.lock().expect("PTY turn poisoned") = Some(self.writer.last_write());
     }
 
