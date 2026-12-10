@@ -67,27 +67,14 @@ impl LaunchAccount {
                 json!({"path": "/args/client"}),
             ));
         }
-        let (account_id, resolved_by, kind, home) = match service.resolve_account(args) {
-            Ok(resolution) => {
-                let account = resolution.account;
-                let home = if account.home.location == HomeLocation::ClientDefault {
-                    None
-                } else {
-                    Some(PathBuf::from(
-                        account.home.canonical_path.ok_or_else(internal)?,
-                    ))
-                };
-                (
-                    Some(resolution.binding.account_id),
-                    resolution.binding.resolved_by,
-                    Some(account.kind),
-                    home,
-                )
-            }
-            Err(cause) if cause.code == ErrorCode::NoAccount => {
-                (None, ResolvedBy::ClientDefault, None, None)
-            }
-            Err(cause) => return Err(cause),
+        let resolution = service.resolve_account(args)?;
+        let account = resolution.account;
+        let home = if account.home.location == HomeLocation::ClientDefault {
+            None
+        } else {
+            Some(PathBuf::from(
+                account.home.canonical_path.ok_or_else(internal)?,
+            ))
         };
         let platform = &service.platform;
         let program = platform
@@ -103,11 +90,11 @@ impl LaunchAccount {
             })?;
         let client_version = detect_version(platform, &program, cwd, env);
         Ok(Self {
-            account_id,
-            resolved_by,
+            account_id: Some(resolution.binding.account_id),
+            resolved_by: resolution.binding.resolved_by,
             program,
             home,
-            kind,
+            kind: Some(account.kind),
             client_version,
         })
     }
@@ -353,8 +340,10 @@ impl LaunchPlan {
                 generation,
                 home,
                 confirmation: None,
+                clear_transcript_path: None,
                 previous: resume.cloned(),
                 usage_ends: Default::default(),
+                usage_incomplete: false,
                 prompt_passed: prompt.is_some(),
                 reports_enabled: settings.is_some(),
                 clear_pending: false,

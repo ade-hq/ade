@@ -124,6 +124,12 @@ impl Fixture {
     fn verify(&self, state: &mut Generation, resume: bool) -> PathBuf {
         let id = state.binding.session.id.as_deref().unwrap();
         let transcript = self.transcripts.join(format!("{id}.jsonl"));
+        self.verify_path(state, resume, &transcript);
+        transcript
+    }
+
+    fn verify_path(&self, state: &mut Generation, resume: bool, transcript: &Path) {
+        let id = state.binding.session.id.as_deref().unwrap();
         let payload = json!({"session_id":id,"transcript_path":transcript,"source":if resume {"resume"} else {"startup"}});
         assert!(state.report(
             &ReportArgs {
@@ -137,7 +143,6 @@ impl Fixture {
             },
             12
         ));
-        transcript
     }
 
     fn end(&self, mut state: Generation) {
@@ -264,6 +269,85 @@ fn recovery_retries_only_unfinished_bytes_observed_before_end() {
         (fixture.totals(), unreadable),
         (vec![(1, 11, 4, 3, 5), (2, 19, 4, 3, 5)], [false, false])
     );
+}
+
+#[test]
+fn recovery_marks_the_unobserved_tail_of_a_lost_generation() {
+    let fixture = Fixture::new();
+    {
+        let (mut store, _guard) = fixture.store();
+        let mut state = fixture.launch(&mut store, 1, None);
+        let transcript = fixture.verify(&mut state, false);
+        append(&transcript, row("observed", 11));
+        store
+            .sync_claude_usage(TERMINAL, &mut state, false)
+            .unwrap();
+        append(&transcript, row("unobserved", 700));
+        // The PTY generation is still recorded as running when the core reopens the store.
+    }
+    let mut core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    let mut client = core.connect();
+    core.greet(&mut *client);
+    let status = core.wait_initialized(&mut *client);
+    assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
+    core.stop(&mut *client);
+
+    let (mut store, _guard) = fixture.store();
+    let lost = store.claude_generation(TERMINAL, 1).unwrap().unwrap();
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
+    assert!(
+        lost.binding.notes.contains(&AdapterNote::UsageUnreadable),
+        "the reported total hid an unobserved tail after a core crash"
+    );
+    fixture.launch(&mut store, 2, Some(&lost.binding.session));
+    let old = store.claude_generation(TERMINAL, 1).unwrap().unwrap();
+    assert!(old.binding.notes.contains(&AdapterNote::UsageUnreadable));
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
+}
+
+#[test]
+fn the_session_start_path_selects_the_transcript_before_a_cursor_exists() {
+    let fixture = Fixture::new();
+    let (mut store, _guard) = fixture.store();
+    let mut state = fixture.launch(&mut store, 1, None);
+    let transcript = fixture.verify(&mut state, false);
+    let elsewhere = fixture.transcripts.with_file_name("another-project");
+    fs::create_dir_all(&elsewhere).unwrap();
+    append(
+        &elsewhere.join(transcript.file_name().unwrap()),
+        row("decoy", 700),
+    );
+    store
+        .sync_claude_usage(TERMINAL, &mut state, false)
+        .unwrap();
+    assert!(
+        fixture.totals().is_empty(),
+        "read a file absent from SessionStart"
+    );
+    assert!(!state.binding.session.resumable);
+    append(&transcript, row("confirmed", 11));
+    store
+        .sync_claude_usage(TERMINAL, &mut state, false)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
+    assert!(state.binding.session.resumable);
+
+    fixture.end(state);
+    let mut outside = fixture.launch(&mut store, 2, None);
+    let external = fixture.root.join(format!(
+        "{}.jsonl",
+        outside.binding.session.id.as_deref().unwrap()
+    ));
+    fixture.verify_path(&mut outside, false, &external);
+    append(&external, row("outside-projects", 800));
+    store
+        .sync_claude_usage(TERMINAL, &mut outside, false)
+        .unwrap();
+    assert_eq!(fixture.totals(), [(1, 11, 4, 3, 5)]);
+    assert!(!outside.binding.session.resumable);
 }
 
 #[test]

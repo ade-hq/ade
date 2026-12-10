@@ -7,8 +7,8 @@ use std::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::Generation;
-use crate::wire::agents::{AdapterTokens, AdapterVerification};
+use super::{Confirmation, Generation};
+use crate::wire::agents::{AdapterBoundBy, AdapterTokens, AdapterVerification};
 
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 const BATCH_LINES: usize = 256;
@@ -42,7 +42,39 @@ impl Generation {
         let Some(id) = &session.id else {
             return Ok(None);
         };
-        Transcript::find(&self.home, id)
+        let reported = match (&session.bound_by, &self.confirmation) {
+            (Some(AdapterBoundBy::Transition), _) => self.clear_transcript_path.as_deref(),
+            (_, Some(Confirmation::Confirmed(evidence))) if evidence.session_id == *id => {
+                evidence.transcript_path.as_deref()
+            }
+            _ => None,
+        };
+        let Some(reported) = reported else {
+            return Ok(None);
+        };
+        let path = match reported.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let projects = self.home.canonicalize()?.join("projects");
+        let Ok(relative) = path.strip_prefix(projects) else {
+            return Ok(None);
+        };
+        let name = format!("{id}.jsonl");
+        if relative.components().count() != 2
+            || relative
+                .file_name()
+                .is_none_or(|file| file != name.as_str())
+            || !path.is_file()
+        {
+            return Ok(None);
+        }
+        // Keep the key identical to the one used by the pre-spawn resume boundary.
+        Ok(Some(Transcript {
+            path: self.home.join("projects").join(relative),
+            session_id: id.clone(),
+        }))
     }
 }
 

@@ -310,6 +310,9 @@ impl Store {
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
+                state.usage_incomplete = has_unobserved_usage(&state);
+                let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable);
+                set_unreadable(&mut state, unreadable);
                 state.end(at);
                 self.save_claude(&terminal, &state)?;
             }
@@ -397,12 +400,26 @@ impl Store {
     }
 }
 
+fn has_unobserved_usage(state: &Generation) -> bool {
+    let grew = |path: &Path| {
+        let end = state.usage_ends.get(path).copied().unwrap_or_default();
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > end)
+    };
+    state.usage_ends.keys().any(|path| grew(path))
+        || state.transcript().ok().flatten().is_some_and(|main| {
+            grew(&main.path)
+                || main
+                    .subagents()
+                    .is_ok_and(|paths| paths.iter().any(|transcript| grew(&transcript.path)))
+        })
+}
+
 fn set_unreadable(state: &mut Generation, unreadable: bool) {
     state
         .binding
         .notes
         .retain(|note| *note != AdapterNote::UsageUnreadable);
-    if unreadable {
+    if unreadable || state.usage_incomplete {
         state.binding.notes.push(AdapterNote::UsageUnreadable);
     }
 }

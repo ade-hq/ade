@@ -75,15 +75,28 @@ pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
     pub confirmation: Option<Confirmation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clear_transcript_path: Option<PathBuf>,
     pub(crate) home: PathBuf,
     pub(crate) previous: Option<AdapterSession>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) usage_ends: BTreeMap<PathBuf, u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) usage_incomplete: bool,
     prompt_passed: bool,
     reports_enabled: bool,
     clear_pending: bool,
     last_input: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
+}
+
+fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
+    report
+        .payload
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 impl Generation {
@@ -131,12 +144,7 @@ impl Generation {
                     generation: self.generation,
                     source: source(),
                     session_id: seen.unwrap_or_default().into(),
-                    transcript_path: report
-                        .payload
-                        .get("transcript_path")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .filter(|path| path.is_absolute()),
+                    transcript_path: transcript_path(report),
                 };
                 let expected_source = match self.binding.session_mode {
                     AdapterSessionMode::New => StartSource::Startup,
@@ -178,6 +186,7 @@ impl Generation {
                     {
                         if let Some(id) = seen.filter(|id| Uuid::parse_str(id).is_ok()) {
                             self.bind(id, AdapterBoundBy::Transition, at);
+                            self.clear_transcript_path = transcript_path(report);
                             self.last_status = None;
                             self.binding.limit = None;
                             self.binding.last_error = None;
