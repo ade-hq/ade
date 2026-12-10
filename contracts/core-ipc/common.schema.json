@@ -1454,7 +1454,7 @@
       "required": ["name", "used_percent", "resets_at", "window_minutes", "reached"],
       "properties": {
         "name": { "description": "The client's name for the window or bucket, such as five_hour, seven_day, codex or a model group.", "type": "string", "minLength": 1, "maxLength": 64 },
-        "used_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 101 },
+        "used_percent": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
         "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
         "window_minutes": { "type": ["integer", "null"], "minimum": 1 },
         "reached": { "type": "boolean" }
