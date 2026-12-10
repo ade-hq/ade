@@ -271,6 +271,32 @@ test("moves the default to another account and shows it beside the start", async
   await page.screenshot({ path: info.outputPath("project-start-390.png") });
 });
 
+test("warns that new tabs get no account once the default is removed", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  const first = await create(codex, "Codex первый");
+  await expect(defaultBadge(first)).toBeVisible();
+  await create(codex, "Codex второй");
+  await first
+    .getByRole("button", { name: "Убрать из adehq: Codex первый" })
+    .click();
+  await first
+    .getByRole("group", { name: "Убрать из adehq: Codex первый" })
+    .getByRole("button", { name: "Да, убрать" })
+    .click();
+  await expect(first).toHaveCount(0);
+  // 1.6: removing the default leaves the client without one.
+  await expect(
+    codex.getByText(
+      "Аккаунта по умолчанию нет: если у проекта нет своего аккаунта, новые вкладки откроются без аккаунта этого клиента. Сделайте один из аккаунтов аккаунтом по умолчанию.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
 test("removes an account from the list and keeps its folder", async ({
   page,
   request,
@@ -445,7 +471,7 @@ test("wraps a long unbroken account name at phone width", async ({
   });
 });
 
-test("starts Claude and Codex on the accounts shown beside the start", async ({
+test("starts Claude in the home of the account shown beside the start", async ({
   page,
   request,
 }, info) => {
@@ -474,20 +500,53 @@ test("starts Claude and Codex on the accounts shown beside the start", async ({
   await expect(screenText).toContainText(
     `ADE57 CLAUDE_CONFIG_DIR=${claudeHome}`,
   );
-  // The tab carries one binding per client with an account (3.3).
+  await terminals.screenshot({
+    path: info.outputPath("project-launch-390.png"),
+  });
+});
+
+test("starts Codex in the home of the account shown beside the start", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  await readTerminals(page);
+  const codex = await create(client(screen, "Codex"), "Codex рабочий");
+  const codexHome = (await codex.locator(".path").textContent())?.trim();
+  expect(codexHome).toContain("/accounts/codex/");
+
+  const terminals = await openProjectTerminals(page);
+  await expect(
+    terminals
+      .getByRole("list", { name: "Аккаунты для запуска" })
+      .getByRole("listitem")
+      .last(),
+  ).toHaveText("Codex: «Codex рабочий», по умолчанию");
+  // The fake codex prints the home it was started with (3.2).
+  await terminals.getByRole("button", { name: "Запустить Codex" }).click();
+  await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
+    `ADE57 CODEX_HOME=${codexHome}`,
+  );
+});
+
+test("shows the accounts a new tab was given", async ({ page, request }) => {
+  const screen = await openAccounts(page, request);
+  await create(client(screen, "Claude Code"), "Claude рабочий");
+  await create(client(screen, "Codex"), "Codex рабочий");
+
+  // 3.3: any new tab carries one binding per client with an account, and
+  // the tab shows them.
+  const terminals = await openProjectTerminals(page);
+  await terminals.getByRole("button", { name: "Новый терминал" }).click();
   await expect(terminals.locator(".tab-accounts")).toHaveText(
     "Аккаунты вкладки: Claude Code «Claude рабочий», Codex «Codex рабочий»",
   );
-  await page.screenshot({ path: info.outputPath("project-launch-390.png") });
-
-  await terminals.getByRole("button", { name: "Запустить Codex" }).click();
-  await expect(screenText).toContainText(`ADE57 CODEX_HOME=${codexHome}`);
 });
 
 test("opens the tab without a signed-out account it picked itself", async ({
   page,
   request,
-}) => {
+}, info) => {
   // The harness's fake claude reports this home signed out (1.5).
   const home = `${fixture.home}/claude-signed-out`;
   const screen = await openAccounts(page, request);
@@ -522,4 +581,5 @@ test("opens the tab without a signed-out account it picked itself", async ({
     "ADE57 CLAUDE_CONFIG_DIR=(unset)",
   );
   await expect(terminals.locator(".tab-accounts")).toHaveCount(0);
+  await terminals.screenshot({ path: info.outputPath("project-skip-390.png") });
 });
