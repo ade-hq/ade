@@ -8,18 +8,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_core::{
-    claude::{LaunchAccount, LaunchPlan, LaunchRequest},
-    store::Store,
-    wire::{accounts::ResolvedBy, agents::AdapterSession},
-};
+use ade_core::store::Store;
 use ade_platform::{
-    IpcStream, LaunchSpec, OutputEnd, Platform, PlatformConfig, PlatformError, PtyChild, PtyOutput,
-    PtySize, PtySystem, Settled,
-    fake::{self, FakeConfig},
+    BaseEnvironment, BootId, Environment, IpcStream, LaunchSpec, OutputEnd, Platform,
+    PlatformConfig, PlatformError, PtyChild, PtyOutput, PtySize, PtySystem, Settled, ShellInfo,
+    Shells,
+    fake::{self, FakeConfig, FakeHandle},
     portable::names::PRODUCT_DIR_LOWER,
+    quote_hook_argument,
 };
-use chrono::Utc;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -34,107 +31,72 @@ const PROMPT: &str = "--sandbox launch prompt";
 const MODEL: &str = "replay-sonnet";
 const EFFORT: &str = "medium";
 
+struct ReplayShells(Arc<dyn Shells>);
+
+impl Shells for ReplayShells {
+    fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        self.0.base_environment(refresh)
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        if name == "claude" {
+            Ok(PathBuf::from(REPLAY))
+        } else {
+            self.0.resolve_program(name, env)
+        }
+    }
+
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        self.0.default_shell()
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        self.0.available()
+    }
+}
+
 struct ReplayPty {
     native: Platform,
     root: PathBuf,
-    db: PathBuf,
-    role: String,
     scenario: PathBuf,
-    version: String,
-    initial_prompt: Option<&'static str>,
-    resume: Mutex<Option<AdapterSession>>,
     output: Arc<Mutex<Vec<u8>>>,
 }
 
-// Make the ADE-53 plan at plain-tab spawn admission. ADE-58 will own this
-// attachment in production. Only the test supplies the role/launch metadata.
 impl PtySystem for ReplayPty {
     fn spawn(
         &self,
-        plain: &LaunchSpec,
+        planned: &LaunchSpec,
         size: PtySize,
         sink: Arc<dyn PtyOutput>,
     ) -> Result<PtyChild, PlatformError> {
-        let terminal = plain
-            .env
-            .get(OsStr::new("ADE_TERMINAL_ID"))
-            .unwrap()
-            .to_str()
+        let mut spec = planned.clone();
+        spec.env.set("XDG_RUNTIME_DIR", self.root.join("xdg"));
+        spec.env.set("ADE_REPLAY_SCENARIO", &self.scenario);
+
+        // The core runs in the test process. Route the generated hooks through the real binary.
+        let settings = spec
+            .args
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--settings").then(|| Path::new(&pair[1])))
             .unwrap();
-        let generation: u64 = plain
-            .env
-            .get(OsStr::new("ADE_GENERATION"))
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        let dir = self.root.join("generations").join(generation.to_string());
-        self.native.paths.ensure_private_dir(&dir).unwrap();
-        let account = LaunchAccount {
-            account_id: None,
-            resolved_by: ResolvedBy::ClientDefault,
-            kind: None,
-            program: plain.program.clone(),
-            home: Some(self.root.join("replay-home")),
-            client_version: Some(self.version.clone()),
+        let test_exe = std::env::current_exe().unwrap();
+        let from = quote_hook_argument(test_exe.to_str().unwrap());
+        let to = quote_hook_argument(FORWARDER);
+        let mut settings_json: Value =
+            serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        let replace_forwarder = |hook: &mut Value| {
+            let command = hook["command"].as_str().unwrap();
+            let args = command.strip_prefix(&from).unwrap();
+            hook["command"] = json!(format!("{to}{args}"));
         };
-        let mut env = plain.env.clone();
-        env.set("XDG_RUNTIME_DIR", self.root.join("xdg"));
-        env.set("ADE_REPLAY_SCENARIO", &self.scenario);
-        let resume = self.resume.lock().unwrap().take();
-        let plan = LaunchPlan::build(
-            LaunchRequest {
-                terminal_id: terminal,
-                role_id: &self.role,
-                generation,
-                cwd: &plain.cwd,
-                owner_home: self.native.paths.home(),
-                account: &account,
-                resume: resume.as_ref(),
-                model: Some(MODEL),
-                effort: Some(EFFORT),
-                prompt: if resume.is_some() {
-                    None
-                } else {
-                    self.initial_prompt
-                },
-                title: "Sandbox agent",
-                forwarder: Path::new(FORWARDER),
-                generation_dir: &dir,
-            },
-            env,
-            Utc::now().timestamp_millis(),
-        )
-        .unwrap();
-        plan.write_settings(&self.native, &dir).unwrap();
-        let mut recorded = plan.recorded;
-        recorded["adapter"] = serde_json::to_value(&plan.generation).unwrap();
-        let mut db = database(&self.db);
-        let tx = db.transaction().unwrap();
-        assert_eq!(
-            tx.execute(
-                "UPDATE terminals SET role_id = ?1 WHERE id = ?2",
-                params![self.role, terminal]
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            tx.execute(
-                "UPDATE generations SET launch = ?3 WHERE terminal_id = ?1 AND n = ?2",
-                params![
-                    terminal,
-                    i64::try_from(generation).unwrap(),
-                    recorded.to_string()
-                ],
-            )
-            .unwrap(),
-            1
-        );
-        tx.commit().unwrap();
+        for event in settings_json["hooks"].as_object_mut().unwrap().values_mut() {
+            replace_forwarder(&mut event[0]["hooks"][0]);
+        }
+        replace_forwarder(&mut settings_json["statusLine"]);
+        fs::write(settings, serde_json::to_vec(&settings_json).unwrap()).unwrap();
+
         self.native.pty.spawn(
-            &plan.spec,
+            &spec,
             size,
             Arc::new(TerminalOutput {
                 sink,
@@ -168,8 +130,10 @@ struct Run {
     stream: Box<dyn IpcStream>,
     core: Core,
     terminal: String,
+    role: String,
     project: String,
     db: Connection,
+    machine: FakeHandle,
     pty: Arc<ReplayPty>,
     repo: PathBuf,
     cwd: PathBuf,
@@ -185,8 +149,7 @@ impl Run {
         }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
-        let (mut platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
-        let mut client = machine.another_instance();
+        let (platform, machine) = fake::platform(FakeConfig::new(&root)).unwrap();
         let suffix = Uuid::now_v7().simple().to_string();
         let native = ade_platform::native(PlatformConfig {
             root_override: Some(root.clone()),
@@ -196,8 +159,6 @@ impl Run {
         })
         .unwrap();
         machine.set_user(native.processes.current_user());
-        platform.ipc = native.ipc.clone();
-        client.ipc = native.ipc.clone();
         let xdg = root.join("xdg");
         platform.paths.ensure_private_dir(&xdg).unwrap();
         assert!(
@@ -244,38 +205,46 @@ impl Run {
         };
         let version = Command::new(REPLAY).arg("--version").output().unwrap();
         assert!(version.status.success());
+        machine.register_program(
+            REPLAY,
+            Arc::new(move |process, _| {
+                process.write_out(&version.stdout).unwrap();
+            }),
+        );
+        let home = root.join("replay-home");
+        fs::create_dir(&home).unwrap();
         let pty = Arc::new(ReplayPty {
             native,
             root,
-            db: path,
-            role,
             scenario: Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("replay/scenarios")
                 .join(scenario),
-            version: String::from_utf8(version.stdout).unwrap(),
-            initial_prompt: prompt,
-            resume: Mutex::new(None),
             output: Arc::new(Mutex::new(Vec::new())),
         });
-        platform.pty = pty.clone();
-        let core = Core::start(platform, client);
+        let core = replay_core(&machine, &pty);
         let mut legacy = core.connect();
         assert_eq!(core.greet(&mut *legacy)["features"], json!([]));
         drop(legacy);
-        let mut stream = core.connect();
-        let mut greeting = hello();
-        greeting["features"] = json!(["agents"]);
-        core.write(&mut *stream, &greeting);
-        assert_eq!(core.read(&mut *stream)["features"], json!(["agents"]));
-        assert_eq!(
-            core.wait_initialized(&mut *stream)["result"]["core"]["state"],
-            "ready"
-        );
+        let mut stream = connect(&core);
         core.write(
             &mut *stream,
-            &json!({"t":"req","id":2,"op":"terminal.create","op_id":Uuid::now_v7(),"args":{
-                "cwd":{"kind":"project","project_id":project},"shell":{"program":REPLAY}
+            &json!({"t":"req","id":2,"op":"account.register","op_id":Uuid::now_v7(),"args":{
+                "client":"claude_code","kind":"subscription","path":home,"label":"Replay"
             }}),
+        );
+        let account = core.read(&mut *stream);
+        assert_eq!(account["ok"], true, "{account}");
+        let mut args = json!({
+            "project_id":project,"role":{"key":"agent","title":"Agent"},
+            "client":"claude_code","account_id":account["result"]["account"]["id"],
+            "model":MODEL,"effort":EFFORT
+        });
+        if let Some(prompt) = prompt {
+            args["prompt"] = json!(prompt);
+        }
+        core.write(
+            &mut *stream,
+            &json!({"t":"req","id":2,"op":"agent.start","op_id":Uuid::now_v7(),"args":args}),
         );
         let created = core.read(&mut *stream);
         assert_eq!(created["ok"], true, "{created}");
@@ -284,8 +253,10 @@ impl Run {
             stream,
             core,
             terminal,
+            role,
             project,
             db,
+            machine,
             pty,
             repo,
             cwd,
@@ -341,6 +312,10 @@ impl Run {
         });
         assert_eq!(terminal["agent"]["state"], "ended");
         assert_eq!(terminal["exit"]["status"]["code"], 0, "{}", self.output());
+        assert_eq!(
+            terminal["agent"]["session"]["resumable"],
+            terminal["survivors"] == "none"
+        );
         terminal
     }
 
@@ -378,12 +353,19 @@ impl Run {
         String::from_utf8_lossy(&self.pty.output.lock().unwrap()).into_owned()
     }
 
-    fn resume(&mut self, session: AdapterSession) {
-        *self.pty.resume.lock().unwrap() = Some(session);
+    fn resume(&mut self, ended: &Value) {
+        if ended["survivors"] == "possible" {
+            // Session containment keeps the lease until recovery has reboot evidence.
+            self.core.stop(&mut *self.stream);
+            self.machine
+                .set_boot(BootId::parse("replay-fixture-reboot"));
+            self.core = replay_core(&self.machine, &self.pty);
+            self.stream = connect(&self.core);
+        }
         self.core.write(
             &mut *self.stream,
-            &json!({"t":"req","id":4,"op":"terminal.respawn","op_id":Uuid::now_v7(),"args":{
-                "terminal_id":self.terminal,"expect_generation":1
+            &json!({"t":"req","id":4,"op":"agent.relaunch","op_id":Uuid::now_v7(),"args":{
+                "role_id":self.role,"expect_generation":1,"session":"resume"
             }}),
         );
         let result = self.core.read(&mut *self.stream);
@@ -393,6 +375,29 @@ impl Run {
     fn stop(mut self) {
         self.core.stop(&mut *self.stream);
     }
+}
+
+fn replay_core(machine: &FakeHandle, pty: &Arc<ReplayPty>) -> Core {
+    let mut platform = machine.another_instance();
+    let mut client = machine.another_instance();
+    platform.ipc = pty.native.ipc.clone();
+    client.ipc = pty.native.ipc.clone();
+    platform.shells = Arc::new(ReplayShells(platform.shells));
+    platform.pty = pty.clone();
+    Core::start(platform, client)
+}
+
+fn connect(core: &Core) -> Box<dyn IpcStream> {
+    let mut stream = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    core.write(&mut *stream, &greeting);
+    assert_eq!(core.read(&mut *stream)["features"], greeting["features"]);
+    assert_eq!(
+        core.wait_initialized(&mut *stream)["result"]["core"]["state"],
+        "ready"
+    );
+    stream
 }
 
 fn database(path: &Path) -> Connection {
@@ -452,7 +457,7 @@ fn ordinary_replay_binds_works_waits_for_approval_reaches_idle_and_resumes() {
         "greeting.txt",
         "Hello from the sandbox.\n",
     );
-    run.resume(serde_json::from_value(ended["agent"]["session"].clone()).unwrap());
+    run.resume(&ended);
     let resumed = run.wait("verified resume", |terminal| {
         terminal["generation"] == 2 && terminal["agent"]["session"]["verification"] == "verified"
     });
