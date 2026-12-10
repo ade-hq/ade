@@ -194,6 +194,9 @@ test("the device in use sets the PTY's size and the other one follows without fi
     await expect
       .poll(async () => (await grid(phone)).cols)
       .toBeLessThan(wide.cols - 20);
+    // The claim applies the size the phone wanted while it followed, and its
+    // exact fit at the full font follows; read the size once that has settled.
+    await settled(request);
     const narrow = await grid(phone);
     await expect.poll(() => grid(desktop)).toEqual(narrow);
     await expect
