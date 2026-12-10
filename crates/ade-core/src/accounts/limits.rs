@@ -57,7 +57,7 @@ impl Policy {
         at: i64,
     ) -> AccountLimitReading {
         let verdict = if windows.iter().any(|window| {
-            window.reached || used(window).is_some_and(|used| used >= f64::from(self.room_percent))
+            window.reached || used(window).is_some_and(|used| used > f64::from(self.room_percent))
         }) {
             LimitVerdict::Full
         } else if complete
@@ -111,7 +111,7 @@ impl Service {
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
                 reading
                     .age_ms(at)
-                    .is_some_and(|age| age > self.accounts.limits.min_interval_ms)
+                    .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             });
             if row.account.client != AccountClient::Codex || cached {
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -206,7 +206,7 @@ fn claude_windows(rate_limits: Option<&Value>) -> (Vec<AccountLimitWindow>, bool
         let mut reached = false;
         match used_percent.as_ref().and_then(Number::as_f64) {
             Some(value) if name == "spend_limit" && value > 100.0 => {
-                used_percent = Some(Number::from(99));
+                used_percent = Some(Number::from(100));
                 reached = true;
             }
             Some(value) if (0.0..=100.0).contains(&value) => reached = value == 100.0,
