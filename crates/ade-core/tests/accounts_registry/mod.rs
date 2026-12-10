@@ -433,7 +433,7 @@ fn create_and_default_changes_publish_committed_accounts() {
     assert_eq!(first["projection"], "ade");
     assert_eq!(first["home"]["origin"], "created");
     assert_eq!(first["home"]["location"], "ade");
-    let path = fx.data.join("accounts/codex").join(id);
+    let path = fx.data.join("accounts").join("codex").join(id);
     assert_eq!(first["home"]["path"], json!(path));
     assert_eq!(fs::read_dir(path).unwrap().count(), 0);
     assert_eq!(fx.core.read(&mut *watch)["name"], "account.added");
