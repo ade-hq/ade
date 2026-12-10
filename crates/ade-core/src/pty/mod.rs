@@ -368,13 +368,6 @@ impl Manager {
                 binding.notes.push(AdapterNote::LeaseHeld);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
-            if terminal.generation > 1
-                && let Some(prior) =
-                    store.claude_generation(&terminal.id, terminal.generation - 1)?
-                && prior.binding.notes.contains(&AdapterNote::UsageUnreadable)
-            {
-                binding.notes.push(AdapterNote::UsageUnreadable);
-            }
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);

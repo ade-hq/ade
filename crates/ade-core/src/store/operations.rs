@@ -19,7 +19,7 @@ use super::{
 const DAY: Millis = 86_400_000;
 const RECEIPT_LIFETIME: Millis = 30 * DAY;
 const TERMINAL_LIFETIME: Millis = 90 * DAY;
-const USAGE_LIFETIME: Millis = 401 * DAY;
+const USAGE_LIFETIME: Millis = 400 * DAY;
 
 impl Store {
     /// Admissions of a paired device's operations pass `fence` (core IPC §4.7).
