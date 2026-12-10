@@ -66,9 +66,11 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
       .toBeLessThanOrEqual(width);
     // A narrower terminal is refitted through the core before xterm redraws
-    // it: wait for its screen to fit the box, then for two frames.
+    // it, and xterm draws nothing while it is out of view: bring it into
+    // view, wait for its screen to fit the box, then for two frames.
     const screen = area.locator(".xterm-screen");
     if ((await screen.count()) > 0) {
+      await screen.scrollIntoViewIfNeeded();
       await expect
         .poll(() =>
           screen.evaluate((element) => {
@@ -86,6 +88,10 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
             requestAnimationFrame(() => requestAnimationFrame(done)),
           ),
       );
+      await area.locator(".xterm").screenshot({
+        path: info.outputPath(`${name}-${width}-terminal.png`),
+        animations: "disabled",
+      });
     }
     await area.screenshot({
       path: info.outputPath(`${name}-${width}.png`),
