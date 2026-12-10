@@ -160,8 +160,10 @@ impl Fixture {
             let default_claude = home.join(".claude");
             let probes = claude_probes.clone();
             let logged_in = AtomicBool::new(false);
+            let executable = bin.join(program);
+            fs::write(&executable, b"").unwrap();
             machine.register_program(
-                bin.join(program),
+                executable,
                 Arc::new(move |ctx, args| {
                     if args == ["--version"] {
                         ctx.write_out(format!("{program} {version}\n").as_bytes())
