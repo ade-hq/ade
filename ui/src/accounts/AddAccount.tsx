@@ -1,7 +1,7 @@
-// Adding an account for one client (accounts.md 2.2): the folders the core
-// found first, then «Добавить папку» (the system folder dialog on the desktop,
-// a typed path on the phone), and a new empty folder last. Used on the
-// accounts screen and where a first start finds no account.
+// Adding an account for one client on the accounts screen (accounts.md 2.2):
+// the folders the core found, folded under «Найдено: N», and in the client's
+// «⋯» «Добавить папку» (the system folder dialog on the desktop, a typed path
+// on the phone) and a new empty folder, the last choice.
 import { Show, createMemo, createSignal } from "solid-js";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
@@ -9,6 +9,7 @@ import type {
   Common_AccountClient,
   Common_AccountHomeCandidate,
 } from "../ipc/wire.generated";
+import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import { AccountForm, type AccountFormMode } from "./AccountForm";
 import { FoundHomes } from "./FoundHomes";
@@ -17,7 +18,7 @@ import { canPickFolder, pickFolder } from "./folderPicker";
 
 const text = strings.accounts;
 
-export function AddAccount(props: {
+export function createAddAccount(props: {
   core: CoreActions;
   actions: AccountActions;
   client: Common_AccountClient;
@@ -71,7 +72,29 @@ export function AddAccount(props: {
     }
   }
 
-  return (
+  /** The client's «⋯»: none for a single-account client. */
+  const menu = () => (
+    <Show when={!props.single}>
+      <MoreMenu label={text.addMenu(text.clients[props.client])}>
+        <button
+          type="button"
+          disabled={picking() || form()?.kind === "register"}
+          onClick={() => void addFolder()}
+        >
+          {text.addHome}
+        </button>
+        <button
+          type="button"
+          disabled={form()?.kind === "create"}
+          onClick={() => open({ kind: "create" })}
+        >
+          {text.newAccount}
+        </button>
+      </MoreMenu>
+    </Show>
+  );
+
+  const body = () => (
     <>
       <Show when={found().length > 0}>
         <FoundHomes
@@ -85,29 +108,6 @@ export function AddAccount(props: {
             open({ kind: "register", path, generator, signedIn })
           }
         />
-      </Show>
-      <Show when={!props.single}>
-        <div class="core-form-actions">
-          <button
-            type="button"
-            class={found().length > 0 ? undefined : "quiet"}
-            disabled={picking() || form()?.kind === "register"}
-            onClick={() => void addFolder()}
-          >
-            {text.addHome}
-          </button>
-          <button
-            type="button"
-            class={found().length > 0 ? "quiet" : undefined}
-            disabled={form()?.kind === "create"}
-            onClick={() => open({ kind: "create" })}
-          >
-            {text.newAccount}
-          </button>
-        </div>
-        <Show when={found().length > 0}>
-          <p class="muted">{text.found.newLast}</p>
-        </Show>
       </Show>
       <Show when={notice()}>
         {(message) => (
@@ -136,4 +136,6 @@ export function AddAccount(props: {
       </Show>
     </>
   );
+
+  return { menu, body };
 }

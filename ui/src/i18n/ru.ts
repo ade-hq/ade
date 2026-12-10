@@ -1742,6 +1742,9 @@ export const ru = {
     editLabel: (label: string) => `Изменить: ${label}`,
     remove: "Убрать из adehq",
     removeLabel: (label: string) => `Убрать из adehq: ${label}`,
+    more: (label: string) => `Действия: ${label}`,
+    details: (label: string) => `Подробнее: ${label}`,
+    addMenu: (client: string) => `Добавить аккаунт ${client}`,
     confirmRemove: (label: string, path: string) =>
       `Убрать «${label}» из adehq? Папка ${path}, история и вход в ней останутся. Добавить её можно снова.`,
     confirmRemoveButton: "Да, убрать",
@@ -1767,6 +1770,10 @@ export const ru = {
       checking: "Спрашиваем клиента, кто в ней вошёл…",
       checkFailed: "Клиент не ответил: вход не проверен",
       notChecked: "Вход в ней не проверен",
+      asking: "Проверяем…",
+      noAnswer: "Не ответил",
+      toggle: (count: number) => `Найдено: ${count}`,
+      about: "О найденных и новых папках",
       codexWrites:
         "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
       codexWritesAll:
@@ -1878,7 +1885,8 @@ export const ru = {
     } as Partial<Record<string, string>>,
     start: {
       title: "Аккаунты для запуска",
-      offer: (client: string) => `${client}: аккаунта нет`,
+      missing: (client: string) => `Нет аккаунта ${client}`,
+      add: "Добавить",
       account: (client: string, label: string, by: string) =>
         `${client}: «${label}», ${by}`,
       none: (client: string) =>

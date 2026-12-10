@@ -25,11 +25,13 @@ import type {
 import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { strings } from "../strings";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
-import { AddAccount } from "./AddAccount";
+import { createAddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText } from "./errors";
 import { ceilingText } from "./gates";
 import { userHome } from "./homePath";
+import { InfoTip, MoreMenu } from "../shell/MoreMenu";
+import { ChevronRight } from "../shell/icons";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -88,6 +90,18 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
     <section class="accounts" aria-labelledby={heading}>
       <div class="accounts-heading">
         <h3 id={heading}>{text.title}</h3>
+        <InfoTip
+          label={text.found.about}
+          summary={[
+            text.found.shared,
+            text.found.newLast,
+            text.found.codexWritesAll,
+          ].join(" ")}
+        >
+          <p>{text.found.shared}</p>
+          <p>{text.found.newLast}</p>
+          <p>{text.found.codexWritesAll}</p>
+        </InfoTip>
         <button
           type="button"
           class="quiet"
@@ -160,6 +174,22 @@ function ClientAccounts(props: {
     accounts().length === 0 &&
     props.candidates.length > 0 &&
     !props.candidates.some((candidate) => candidate.exists);
+  const add = createAddAccount({
+    core: props.core,
+    actions: props.actions,
+    client: props.client,
+    get accounts() {
+      return accounts();
+    },
+    get candidates() {
+      return props.candidates;
+    },
+    get home() {
+      return props.home;
+    },
+    single,
+    onChanged: () => props.onChanged(),
+  });
 
   return (
     <section
@@ -196,6 +226,7 @@ function ClientAccounts(props: {
             </Show>
           )}
         </Show>
+        {add.menu()}
       </div>
 
       <Show
@@ -222,16 +253,7 @@ function ClientAccounts(props: {
         </ul>
       </Show>
 
-      <AddAccount
-        core={props.core}
-        actions={props.actions}
-        client={props.client}
-        accounts={accounts()}
-        candidates={props.candidates}
-        home={props.home}
-        single={single}
-        onChanged={props.onChanged}
-      />
+      {add.body()}
 
       <Show when={single}>
         <Show
@@ -276,6 +298,9 @@ function AccountItem(props: {
   const action = createAction(props.core);
   const [confirming, setConfirming] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
+  // The folder, billing and the vendor's steps open under the line.
+  const [details, setDetails] = createSignal(false);
+  const detailsId = createUniqueId();
   const [activity, setActivity] = createSignal<
     "settingDefault" | "removing" | "openingSignIn" | "checkingSignIn"
   >("settingDefault");
@@ -365,41 +390,80 @@ function AccountItem(props: {
 
   return (
     <li class="account" data-account-id={account().id}>
-      <div class="account-head">
-        <span class="account-label">{account().label}</span>
+      <div class="account-line">
+        <button
+          type="button"
+          class="account-toggle"
+          aria-label={text.details(account().label)}
+          aria-expanded={details() ? "true" : "false"}
+          aria-controls={detailsId}
+          onClick={() => setDetails(!details())}
+        >
+          <ChevronRight />
+          <span class="account-label">{account().label}</span>
+        </button>
         <Show when={account().is_default}>
           <span class="ov-badge accounts-default">{text.isDefault}</span>
         </Show>
+        <span
+          class="account-chip"
+          data-state={account().sign_in.state}
+          title={signInText(account())}
+          aria-live="polite"
+        >
+          {text.signIn[account().sign_in.state]}
+        </span>
+        <MoreMenu label={text.more(account().label)}>
+          <Show when={canSignIn()}>
+            <button type="button" disabled={action.running()} onClick={signIn}>
+              <ClientMark client={account().client} />
+              {text.signInButton}
+            </button>
+          </Show>
+          <Show when={canCheckSignIn()}>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={checkSignIn}
+            >
+              {text.checkSignIn}
+            </button>
+          </Show>
+          <Show when={!account().is_default}>
+            <button
+              type="button"
+              aria-label={text.makeDefaultLabel(account().label)}
+              disabled={action.running()}
+              onClick={() => void makeDefault()}
+            >
+              {text.makeDefault}
+            </button>
+          </Show>
+          <button
+            type="button"
+            aria-label={text.editLabel(account().label)}
+            aria-expanded={editing() ? "true" : "false"}
+            disabled={action.running()}
+            onClick={() => {
+              setConfirming(false);
+              setEditing((open) => !open);
+            }}
+          >
+            {text.edit}
+          </button>
+          <button
+            type="button"
+            aria-label={text.removeLabel(account().label)}
+            disabled={action.running() || confirming()}
+            onClick={() => {
+              setEditing(false);
+              setConfirming(true);
+            }}
+          >
+            {text.remove}
+          </button>
+        </MoreMenu>
       </div>
-      <dl class="account-facts">
-        <div>
-          <dt>{text.facts.home}</dt>
-          <dd>
-            <span class="path" translate="no">
-              {account().home.path}
-            </span>
-            <span class="muted">{text.location[account().home.location]}</span>
-          </dd>
-        </div>
-        <div>
-          <dt>{text.facts.signIn}</dt>
-          <dd aria-live="polite">{signInText(account())}</dd>
-        </div>
-        <div>
-          <dt>{text.facts.billing}</dt>
-          <dd>{billingText(account())}</dd>
-        </div>
-        <Show when={account().kind === "subscription"}>
-          <div>
-            <dt>{text.ceiling.title}</dt>
-            <dd aria-live="polite">{ceilingText(account())}</dd>
-          </div>
-        </Show>
-        <div>
-          <dt>{text.facts.projection}</dt>
-          <dd>{text.projection[account().projection]}</dd>
-        </div>
-      </dl>
       <Show when={account().home.state === "ok" ? null : account().home.state}>
         {(state) => (
           <p class="accounts-warning">
@@ -409,71 +473,52 @@ function AccountItem(props: {
           </p>
         )}
       </Show>
-      <AccountSteps
-        account={account()}
-        remote={remote()}
-        signInAvailable={canSignIn()}
-      />
-      <Show when={canSignIn() && remote()}>
-        <p class="muted">{text.signInOnHost}</p>
-      </Show>
-      <div class="account-actions">
-        <Show when={canSignIn()}>
-          <button
-            type="button"
-            class="primary"
-            disabled={action.running()}
-            onClick={signIn}
+      <div id={detailsId} class="account-details" hidden={!details()}>
+        <dl class="account-facts">
+          <div>
+            <dt>{text.facts.home}</dt>
+            <dd>
+              <span class="path" translate="no">
+                {account().home.path}
+              </span>
+              <span class="muted">
+                {text.location[account().home.location]}
+              </span>
+            </dd>
+          </div>
+          <Show
+            when={
+              signInText(account()) !== text.signIn[account().sign_in.state]
+            }
           >
-            <ClientMark client={account().client} />
-            {text.signInButton}
-          </button>
+            <div>
+              <dt>{text.facts.signIn}</dt>
+              <dd>{signInText(account())}</dd>
+            </div>
+          </Show>
+          <div>
+            <dt>{text.facts.billing}</dt>
+            <dd>{billingText(account())}</dd>
+          </div>
+          <Show when={account().kind === "subscription"}>
+            <div>
+              <dt>{text.ceiling.title}</dt>
+              <dd aria-live="polite">{ceilingText(account())}</dd>
+            </div>
+          </Show>
+          <div>
+            <dt>{text.facts.projection}</dt>
+            <dd>{text.projection[account().projection]}</dd>
+          </div>
+        </dl>
+        <AccountSteps
+          account={account()}
+          remote={remote()}
+          signInAvailable={canSignIn()}
+        />
+        <Show when={canSignIn() && remote()}>
+          <p class="muted">{text.signInOnHost}</p>
         </Show>
-        <Show when={canCheckSignIn()}>
-          <button
-            type="button"
-            class="quiet"
-            disabled={action.running()}
-            onClick={checkSignIn}
-          >
-            {text.checkSignIn}
-          </button>
-        </Show>
-        <Show when={!account().is_default}>
-          <button
-            type="button"
-            aria-label={text.makeDefaultLabel(account().label)}
-            disabled={action.running()}
-            onClick={() => void makeDefault()}
-          >
-            {text.makeDefault}
-          </button>
-        </Show>
-        <button
-          type="button"
-          class="quiet"
-          aria-label={text.editLabel(account().label)}
-          aria-expanded={editing() ? "true" : "false"}
-          disabled={action.running()}
-          onClick={() => {
-            setConfirming(false);
-            setEditing((open) => !open);
-          }}
-        >
-          {text.edit}
-        </button>
-        <button
-          type="button"
-          class="quiet"
-          aria-label={text.removeLabel(account().label)}
-          disabled={action.running() || confirming()}
-          onClick={() => {
-            setEditing(false);
-            setConfirming(true);
-          }}
-        >
-          {text.remove}
-        </button>
       </div>
       <Show when={confirming()}>
         <div

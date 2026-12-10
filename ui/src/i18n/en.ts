@@ -1744,6 +1744,9 @@ export const en = {
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",
     removeLabel: (label: string) => `Remove from adehq: ${label}`,
+    more: (label: string) => `Actions: ${label}`,
+    details: (label: string) => `Details: ${label}`,
+    addMenu: (client: string) => `Add a ${client} account`,
     confirmRemove: (label: string, path: string) =>
       `Remove “${label}” from adehq? The folder ${path}, its history and its sign-in stay. You can add it again.`,
     confirmRemoveButton: "Yes, remove",
@@ -1772,6 +1775,10 @@ export const en = {
       checking: "Asking the client who is signed in there…",
       checkFailed: "The client did not answer: sign-in not checked",
       notChecked: "Sign-in not checked",
+      asking: "Checking…",
+      noAnswer: "No answer",
+      toggle: (count: number) => `Found: ${count}`,
+      about: "About found and new folders",
       codexWrites:
         "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
       codexWritesAll:
@@ -1884,7 +1891,8 @@ export const en = {
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",
-      offer: (client: string) => `${client}: no account`,
+      missing: (client: string) => `No ${client} account`,
+      add: "Add",
       account: (client: string, label: string, by: string) =>
         `${client}: “${label}”, ${by}`,
       none: (client: string) =>

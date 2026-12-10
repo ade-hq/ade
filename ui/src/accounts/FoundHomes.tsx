@@ -1,10 +1,12 @@
 // The homes the core found for a client (accounts.md 2.2): the documented
-// places and the scan for folders that hold a sign-in. Each shows its folder
-// and where it came from. For a client with a status command, «Проверить вход»
-// asks the client who is signed in there; nothing asks before that tap, and the
-// answer is never stored.
+// places and the scan for folders that hold a sign-in, folded under
+// «Найдено: N» until opened. A folder is one line: its path cut in the
+// middle (the whole path is the tooltip and is read), or who is signed in
+// there once known. Where it was found is the row's description. For a
+// client with a status command, «Проверить вход» asks the client who is
+// signed in there; nothing asks before that tap, and the answer is never
+// stored.
 import { For, Show, createSignal, createUniqueId } from "solid-js";
-import { ClientName } from "../clients/ClientMark";
 import type { AccountActions } from "../data/projects-source";
 import type {
   Common_AccountClient,
@@ -12,8 +14,9 @@ import type {
   Common_AccountHomeCandidate,
   Common_AccountSignIn,
 } from "../ipc/wire.generated";
+import { ChevronRight } from "../shell/icons";
 import { strings } from "../strings";
-import { homeShort, pathPieces } from "./homePath";
+import { homeShort, pathEnds } from "./homePath";
 
 const text = strings.accounts;
 
@@ -34,20 +37,38 @@ function whoText(who: Who): string {
   return known.length > 0 ? `${state}: ${known.join(", ")}` : state;
 }
 
+/** The short state for the row's chip; nothing before a check. */
+function whoChip(who: Who): string {
+  if (who === null) return "";
+  if (who === "asking") return text.found.asking;
+  if (who === "failed") return text.found.noAnswer;
+  return text.signIn[who.state];
+}
+
+/** Who is signed in, once the client said: the row's main label. */
+function whoName(who: Who): string | null {
+  if (who === null || typeof who === "string") return null;
+  const known = [who.identity, who.plan].filter((part): part is string =>
+    Boolean(part),
+  );
+  return known.length > 0 ? known.join(", ") : null;
+}
+
 /**
- * A folder's path on a line of its own, the home as ~ and a line break
- * allowed after each separator; the whole path is the tooltip and is read.
+ * A path on one line, the home as ~ and the cut in the middle, so the
+ * folder's own name stays; the whole path is the tooltip and is read.
  */
 function FoundPath(props: { path: string; home: string | null }) {
-  const shown = homeShort(props.path, props.home);
-  const pieces = (path: string) =>
-    pathPieces(path).map((piece) => [piece, <wbr />]);
+  const ends = () => pathEnds(homeShort(props.path, props.home));
   return (
-    <span class="candidate-name" translate="no" title={props.path}>
-      <Show when={shown !== props.path} fallback={pieces(props.path)}>
-        <span aria-hidden="true">{pieces(shown)}</span>
-        <span class="visually-hidden">{props.path}</span>
-      </Show>
+    <span class="candidate-name mid-path" translate="no" title={props.path}>
+      <span class="mid-path-head" aria-hidden="true">
+        {ends()[0]}
+      </span>
+      <span class="mid-path-tail" aria-hidden="true">
+        {ends()[1]}
+      </span>
+      <span class="visually-hidden">{props.path}</span>
     </span>
   );
 }
@@ -66,10 +87,24 @@ function FoundHome(props: {
 }) {
   const candidate = props.candidate;
   const warning = createUniqueId();
+  const described = createUniqueId();
   const [who, setWho] = createSignal<Who>(null);
-  /** Codex writes into the folder it checks: said once above the list, and
-      on this row as the check's tooltip and description. */
+  /** Codex writes into the folder it checks: the check's tooltip and
+      description say so (and the screen's ⓘ). */
   const warned = () => candidate.client === "codex" && who() === null;
+  const foundBy = () =>
+    candidate.found_by === "client_default"
+      ? text.found.client_default
+      : candidate.found_by === "scan"
+        ? text.found.scan
+        : text.found.environment(props.homeVariable ?? "");
+  const description = () =>
+    [
+      foundBy(),
+      probed(candidate.client) && who() === null && text.found.notChecked,
+    ]
+      .filter((part): part is string => Boolean(part))
+      .join(". ");
   // Running a client in a folder can write its files there, so nothing asks
   // until the owner taps «Проверить вход» on this row (accounts.md 2.2).
   function check() {
@@ -86,36 +121,46 @@ function FoundHome(props: {
     return typeof answer === "object" && answer?.state === "signed_in";
   };
   return (
-    <li class="candidate">
+    <li class="candidate" title={`${candidate.path}\n${description()}`}>
       <span class="candidate-text">
-        <FoundPath path={candidate.path} home={props.home} />
-        <span class="candidate-meta">
-          <span class="muted">
-            {candidate.found_by === "client_default"
-              ? text.found.client_default
-              : candidate.found_by === "scan"
-                ? text.found.scan
-                : text.found.environment(props.homeVariable ?? "")}
-          </span>
-          <Show when={probed(candidate.client)}>
-            <span class="muted candidate-who" translate="no" role="status">
-              {whoText(who())}
-            </span>
-          </Show>
-        </span>
-        <Show when={warned()}>
-          <span id={warning} class="visually-hidden">
-            {text.found.codexWrites}
-          </span>
+        <Show
+          when={whoName(who())}
+          fallback={<FoundPath path={candidate.path} home={props.home} />}
+        >
+          {(name) => (
+            <>
+              <span class="candidate-identity" translate="no">
+                {name()}
+              </span>
+              <FoundPath path={candidate.path} home={props.home} />
+            </>
+          )}
         </Show>
+        <span
+          class="candidate-who"
+          role="status"
+          translate="no"
+          title={whoText(who())}
+          data-state={typeof who() === "object" ? undefined : String(who())}
+        >
+          {whoChip(who())}
+        </span>
         <Show when={candidate.generator}>
           {(generator) => (
-            <span class="accounts-hint">
+            <span class="accounts-hint candidate-generator">
               {text.found.generator(text.generators[generator().name])}
             </span>
           )}
         </Show>
       </span>
+      <span id={described} hidden>
+        {description()}
+      </span>
+      <Show when={warned()}>
+        <span id={warning} hidden>
+          {text.found.codexWrites}
+        </span>
+      </Show>
       <span class="candidate-actions">
         <Show when={probed(candidate.client)}>
           <button
@@ -133,6 +178,7 @@ function FoundHome(props: {
         <button
           type="button"
           aria-label={text.found.addLabel(candidate.path)}
+          aria-describedby={described}
           disabled={props.disabled}
           onClick={() =>
             props.onAdd(candidate.path, candidate.generator, signedIn())
@@ -159,17 +205,21 @@ export function FoundHomes(props: {
     signedIn: boolean,
   ) => void;
 }) {
+  const list = createUniqueId();
+  const [open, setOpen] = createSignal(false);
   return (
     <div class="accounts-found">
-      <h5>
-        <ClientName client={props.client}>
-          {text.found.offer(props.homes.length)}
-        </ClientName>
-      </h5>
-      <Show when={props.client === "codex"}>
-        <p class="muted">{text.found.codexWritesAll}</p>
-      </Show>
-      <ul class="candidates">
+      <button
+        type="button"
+        class="quiet accounts-found-toggle"
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={list}
+        onClick={() => setOpen(!open())}
+      >
+        <ChevronRight />
+        {text.found.toggle(props.homes.length)}
+      </button>
+      <ul id={list} class="candidates" hidden={!open()}>
         <For
           each={props.homes}
           keyed={(home) => `${home.client}\n${home.path}`}
@@ -186,7 +236,6 @@ export function FoundHomes(props: {
           )}
         </For>
       </ul>
-      <p class="muted">{text.found.shared}</p>
     </div>
   );
 }

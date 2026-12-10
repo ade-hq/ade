@@ -100,6 +100,33 @@ function sectionUrl(section: Section): URL {
   return url;
 }
 
+/** A link into one part of «Настройки» (`?section=settings&settings=…`). */
+export function settingsHref(part: string): string {
+  const url = sectionUrl("settings");
+  url.searchParams.set("settings", part);
+  return url.pathname + url.search;
+}
+
+/**
+ * Follows such a link in place: the address changes and the views that read
+ * it (the section, the part of «Настройки») read it again. A new tab or
+ * window is left to the browser.
+ */
+export function followInApp(event: MouseEvent, href: string) {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  history.pushState(null, "", href);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export interface Sections {
   entries: readonly RailEntry[];
   section: Accessor<Section>;

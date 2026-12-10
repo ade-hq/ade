@@ -14,7 +14,7 @@ import {
   lazy,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { StartOffer } from "../accounts/StartOffer";
+import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
 import { ClientMark } from "../clients/ClientMark";
 import type {
@@ -411,15 +411,19 @@ function StartForm(props: {
         </div>
         <Show when={blocked()}>
           {(reason) => (
-            <p id={ids.reason} class="muted">
-              {reason()}
-            </p>
+            <Show
+              when={reason() === text.noAccount}
+              fallback={
+                <p id={ids.reason} class="muted">
+                  {reason()}
+                </p>
+              }
+            >
+              <NoAccount client={client()} id={ids.reason} />
+            </Show>
           )}
         </Show>
       </form>
-      <Show when={blocked() === text.noAccount}>
-        <StartOffer client={client()} />
-      </Show>
     </>
   );
 }

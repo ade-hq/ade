@@ -30,8 +30,21 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-1) var(--space-3);
+}
+
+/* The heading's ⓘ sits by the title, «Найти снова» and the client's «⋯» at
+   the end of the line. */
+.accounts-heading > h3 + .info-tip {
+  margin-inline-start: calc(var(--space-2) * -1);
+}
+
+.accounts-heading > button {
+  margin-inline-start: auto;
+}
+
+.accounts-client-head > h4 {
+  margin-inline-end: auto;
 }
 
 .accounts-client {
@@ -64,22 +77,93 @@
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
-  padding: var(--space-3);
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
 }
 
-.account-head {
+/* An account is one line: its name (which opens the details), the default,
+   the sign-in chip and «⋯». */
+.account-line {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.account-toggle {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  margin-inline-end: auto;
+  padding-inline: var(--space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+.account-toggle > .icon,
+.accounts-found-toggle > .icon {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  transition: rotate 120ms ease;
+}
+
+.account-toggle[aria-expanded="true"] > .icon,
+.accounts-found-toggle[aria-expanded="true"] > .icon {
+  rotate: 90deg;
 }
 
 .account-label {
+  overflow: hidden;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-line > .ov-badge {
+  flex: none;
+}
+
+/* The sign-in as one chip, coloured by the state the core reports. */
+.account-chip,
+.candidate-who {
+  --chip: var(--text-muted);
+  flex: none;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chip) 14%, transparent);
+  color: var(--chip);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.account-chip:is([data-state="signed_in"], [data-state="configured"]),
+.candidate-who:not([data-state]) {
+  --chip: var(--ok);
+}
+
+.account-chip:is([data-state="signed_out"], [data-state="expired"]) {
+  --chip: var(--warn);
+}
+
+.candidate-who:empty {
+  display: none;
+}
+
+.account-details {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) var(--space-2);
+}
+
+.account-details[hidden] {
+  display: none;
 }
 
 /* The badge has no glyph here, so both sides get the same room. */
@@ -400,78 +484,117 @@
   width: auto;
 }
 
-/* The offer of found folders where a start finds no account (StartOffer). */
-.start-offer {
-  display: grid;
-  gap: var(--space-2);
-  min-inline-size: 0;
-  font-size: var(--text-sm);
-}
-
-.start-offer-title {
-  margin: 0;
-  font-weight: 650;
-}
-
-.start-offer + .start-offer {
-  padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
-}
-
-.start-offer h5 {
-  margin: 0;
-  font-size: var(--text-sm);
-  font-weight: 650;
-}
-
-.start-offer .candidate-name {
-  font-variant-ligatures: none;
-}
-
-/* A found sign-in folder (FoundHomes): its path on a line of its own, then
-   where it was found and who is signed in; the buttons under it in a narrow
-   pane and beside it from 36rem. */
+/* The found folders (FoundHomes), folded under «Найдено: N»: a folder is one
+   line, its path cut in the middle or who is signed in there, a chip, and
+   the buttons; in a narrow pane the buttons go under it. */
 .accounts-found {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-inline-size: 0;
   container-type: inline-size;
 }
 
-.accounts-found h5 {
-  margin: 0;
+.accounts-found-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.accounts-found .candidates[hidden] {
+  display: none;
 }
 
 .accounts-found .candidate {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-2);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-1);
 }
 
 .accounts-found .candidate-text {
-  gap: 0.125rem;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
 }
 
-.accounts-found .candidate-name {
-  overflow-wrap: break-word;
+.candidate-identity {
+  overflow: hidden;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Where it was found, then who is signed in: a short line each. */
-.candidate-meta {
-  display: grid;
+/* The path on one line, cut in the middle: the start shrinks first, the
+   folder's own name stays as long as it can. */
+.mid-path {
+  display: flex;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  font-family: var(--font-terminal);
+  font-size: var(--text-sm);
+  font-variant-ligatures: none;
+  white-space: nowrap;
+}
+
+.candidate-identity + .mid-path {
+  color: var(--text-muted);
   font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.mid-path-head,
+.mid-path-tail {
+  overflow: hidden;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+}
+
+.mid-path-head {
+  flex: 0 1000 auto;
+}
+
+.mid-path-tail {
+  flex: 0 1 auto;
+}
+
+.candidate-generator {
+  flex: 0 1 auto;
+  overflow: hidden;
+  min-inline-size: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .candidate-actions {
   display: flex;
-  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
 }
 
 @container (min-width: 36rem) {
   .accounts-found .candidate {
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
   }
+}
+
+/* Where a start finds no account: one line and a link to the accounts. */
+.no-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.no-account a {
+  color: var(--accent-text);
 }

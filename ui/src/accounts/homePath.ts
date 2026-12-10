@@ -35,3 +35,15 @@ export function homeShort(path: string, home: string | null): string {
 export function pathPieces(path: string): string[] {
   return path.split(/(?<=[/\\])/);
 }
+
+/**
+ * The path in two parts for a cut in the middle: the start that may shrink,
+ * and the folder's own name that stays (with its parent when the name is
+ * short, as in `profiles/work`).
+ */
+export function pathEnds(path: string): [string, string] {
+  const pieces = pathPieces(path);
+  const keep = pieces.length > 2 && (pieces.at(-1) ?? "").length < 8 ? 2 : 1;
+  const cut = Math.max(0, pieces.length - keep);
+  return [pieces.slice(0, cut).join(""), pieces.slice(cut).join("")];
+}

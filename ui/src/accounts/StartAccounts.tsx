@@ -15,7 +15,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { StartOffer } from "./StartOffer";
+import { NoAccount } from "./NoAccount";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -189,14 +189,14 @@ export function StartAccounts(props: {
   );
 }
 
-/** Folders with a sign-in for each client the start finds no account for. */
+/** One line and a link to the accounts for each client with no account. */
 export function StartOffers(props: { starts: readonly StartEntry[] | null }) {
   return (
     <For
       each={(props.starts ?? []).filter((entry) => entry.start.kind === "none")}
       keyed={(entry) => entry.client}
     >
-      {(entry) => <StartOffer client={entry().client} titled />}
+      {(entry) => <NoAccount client={entry().client} />}
     </For>
   );
 }

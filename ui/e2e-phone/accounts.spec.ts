@@ -111,7 +111,31 @@ async function chooseLaunch(terminals: Locator, label: RegExp) {
   await terminals.getByRole("option", { name: label }).click();
 }
 
+/** ADE-73: «Добавить папку» and «Новый аккаунт» are in the client's «⋯». */
+const addMenu = (section: Locator) =>
+  section.getByRole("button", { name: /^Добавить аккаунт / });
+
+/** ADE-73: an account's actions are in its «⋯». */
+const accountMenu = (item: Locator) =>
+  item.getByRole("button", { name: /^Действия: / });
+
+/** ADE-73: the found folders open under «Найдено: N». */
+async function openFound(section: Locator) {
+  const toggle = section.getByRole("button", { name: /^Найдено: \d+$/ });
+  await expect(toggle).toBeVisible({ timeout: 30_000 });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+}
+
+/** ADE-73: an account's folder, billing and steps open under its name. */
+async function openDetails(item: Locator) {
+  const toggle = item.getByRole("button", { name: /^Подробнее: / });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+}
+
 async function create(section: Locator, label: string) {
+  await addMenu(section).click();
   await section
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
@@ -140,6 +164,7 @@ test("lists each client with the folders found and the first Antigravity steps",
     ).toBeVisible();
 
   const claude = client(screen, "Claude Code");
+  await openFound(claude);
   await expect(
     claude.getByRole("button", {
       name: `Добавить папку ${claudeHome}`,
@@ -148,6 +173,7 @@ test("lists each client with the folders found and the first Antigravity steps",
   ).toBeVisible({ timeout: 30_000 });
   await expect(claude.getByText("Похоже, сюда пишет Rulesync")).toBeVisible();
   await expect(claude.getByText("Установлен, версия 2.1.340")).toBeVisible();
+  await openFound(client(screen, "Codex"));
   await expect(
     client(screen, "Codex").getByRole("button", {
       name: `Добавить папку ${codexHome}`,
@@ -159,6 +185,10 @@ test("lists each client with the folders found and the first Antigravity steps",
       name: /^Добавить папку \//,
     }),
   ).toHaveCount(0);
+  // ADE-73: and no folded list that could hide one.
+  await expect(
+    client(screen, "Qwen Code").getByRole("button", { name: /^Найдено: / }),
+  ).toHaveCount(0);
 
   const antigravity = client(screen, "Antigravity");
   await expect(
@@ -167,6 +197,8 @@ test("lists each client with the folders found and the first Antigravity steps",
   await expect(
     antigravity.getByRole("button", { name: "Новый аккаунт" }),
   ).toHaveCount(0);
+  // ADE-73: and no «⋯» that could hide it.
+  await expect(addMenu(antigravity)).toHaveCount(0);
   await shots(page, screen, info, "accounts-found");
 });
 
@@ -176,6 +208,7 @@ test("adds a found folder for adehq to write only after the other-writer confirm
 }, info) => {
   const screen = await openAccounts(page, request);
   const claude = client(screen, "Claude Code");
+  await openFound(claude);
   await claude
     .getByRole("button", { name: `Добавить папку ${claudeHome}`, exact: true })
     .click({ timeout: 30_000 });
@@ -206,6 +239,7 @@ test("adds a found folder for adehq to write only after the other-writer confirm
   await expect(add).toBeEnabled();
   await add.click();
   const added = account(claude, "Claude Code");
+  await openDetails(added);
   await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
   await expect(defaultBadge(added)).toBeVisible();
   await expect(
@@ -222,6 +256,7 @@ test("creates an account in a folder adehq makes for it", async ({
 }) => {
   const screen = await openAccounts(page, request);
   const codex = client(screen, "Codex");
+  await addMenu(codex).click();
   await codex
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
@@ -238,6 +273,7 @@ test("creates an account in a folder adehq makes for it", async ({
   await form.getByRole("button", { name: "Создать", exact: true }).click();
 
   const created = account(codex, "Codex рабочий");
+  await openDetails(created);
   await expect(created.getByText("папка, созданная adehq")).toBeVisible();
   await expect(
     created.getByText("Подписка, сверх плана не тратит", { exact: true }),
@@ -252,6 +288,7 @@ test("moves the default to another account and shows it beside the start", async
 }, info) => {
   const screen = await openAccounts(page, request);
   const codex = client(screen, "Codex");
+  await openFound(codex);
   await codex
     .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
     .click({ timeout: 30_000 });
@@ -262,6 +299,7 @@ test("moves the default to another account and shows it beside the start", async
   await expect(defaultBadge(personal)).toBeVisible();
 
   // The client has a default, so a new account does not take it by itself.
+  await addMenu(codex).click();
   await codex
     .getByRole("button", { name: "Новый аккаунт", exact: true })
     .click();
@@ -272,6 +310,7 @@ test("moves the default to another account and shows it beside the start", async
   const work = await create(codex, "Codex рабочий");
   await expect(work).toBeVisible();
   await expect(defaultBadge(work)).toHaveCount(0);
+  await accountMenu(work).click();
   await work
     .getByRole("button", { name: "Сделать по умолчанию: Codex рабочий" })
     .click();
@@ -305,6 +344,7 @@ test("warns that new tabs get no account once the default is removed", async ({
   const first = await create(codex, "Codex первый");
   await expect(defaultBadge(first)).toBeVisible();
   await create(codex, "Codex второй");
+  await accountMenu(first).click();
   await first
     .getByRole("button", { name: "Убрать из adehq: Codex первый" })
     .click();
@@ -332,6 +372,7 @@ test("removes an account from the list and keeps its folder", async ({
   const home = (await temporary.locator(".path").textContent())?.trim() ?? "";
   expect(home).toContain("/accounts/codex/");
 
+  await accountMenu(temporary).click();
   await temporary
     .getByRole("button", { name: "Убрать из adehq: Codex временный" })
     .click();
@@ -346,6 +387,7 @@ test("removes an account from the list and keeps its folder", async ({
   await expect(temporary).toHaveCount(0);
 
   // The folder is still there: adding it again brings the account back.
+  await addMenu(codex).click();
   await codex
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
@@ -362,6 +404,7 @@ test("removes an account from the list and keeps its folder", async ({
   ).toBeVisible();
   const back = account(codex, "Codex временный");
   await expect(back.locator(".path")).toHaveText(home);
+  await openDetails(back);
   await expect(
     back.getByText("ведёте вы сами, adehq туда не пишет", { exact: true }),
   ).toBeVisible();
@@ -373,6 +416,7 @@ test("asks for the other-writer confirmation again when the folder changes", asy
 }) => {
   const screen = await openAccounts(page, request);
   const claude = client(screen, "Claude Code");
+  await addMenu(claude).click();
   await claude
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
@@ -404,6 +448,7 @@ test("shows sign-in commands for the account's own folder on the computer runnin
 }, info) => {
   const screen = await openAccounts(page, request);
   const claude = client(screen, "Claude Code");
+  await openFound(claude);
   await claude
     .getByRole("button", { name: `Добавить папку ${claudeHome}`, exact: true })
     .click({ timeout: 30_000 });
@@ -412,6 +457,7 @@ test("shows sign-in commands for the account's own folder on the computer runnin
     .getByRole("button", { name: "Добавить", exact: true })
     .click();
   const plain = account(claude, "Claude Code");
+  await openDetails(plain);
   await plain.getByText("Как войти", { exact: true }).click();
   // Review B3: the default home with its variable removed (3.2), and for a
   // subscription the variables that outrank its sign-in (1.7).
@@ -429,6 +475,7 @@ test("shows sign-in commands for the account's own folder on the computer runnin
   ).toBeVisible();
 
   const codex = client(screen, "Codex");
+  await openFound(codex);
   await codex
     .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
     .click();
@@ -437,12 +484,14 @@ test("shows sign-in commands for the account's own folder on the computer runnin
     .getByRole("button", { name: "Добавить", exact: true })
     .click();
   const personal = account(codex, "Codex");
+  await openDetails(personal);
   await personal.getByText("Как войти", { exact: true }).click();
   await expect(personal.locator(".accounts-command")).toHaveText(
     "env -u CODEX_HOME codex login",
   );
   const work = await create(codex, "Codex рабочий");
   const home = (await work.locator(".path").textContent())?.trim() ?? "";
+  await openDetails(work);
   await work.getByText("Как войти", { exact: true }).click();
   await expect(work.locator(".accounts-command")).toHaveText(
     `env CODEX_HOME=${home} codex login`,
@@ -457,6 +506,7 @@ test("keeps «Сохранить» off until the edit differs from the saved acc
   const screen = await openAccounts(page, request);
   const codex = client(screen, "Codex");
   const work = await create(codex, "Codex рабочий");
+  await accountMenu(work).click();
   await work.getByRole("button", { name: "Изменить: Codex рабочий" }).click();
   const form = work.locator("form");
   const save = form.getByRole("button", { name: "Сохранить", exact: true });
@@ -482,6 +532,7 @@ test("wraps a long unbroken account name at phone width", async ({
   const long = `Codex-${"рабочий".repeat(10)}`;
   const item = await create(codex, long);
   await page.setViewportSize({ width: 390, height: 844 });
+  await accountMenu(item).click();
   await item.getByRole("button", { name: `Изменить: ${long}` }).click();
   const heading = item.locator("form h5");
   await expect(heading).toHaveText(`Изменить «${long}»`);
@@ -805,6 +856,7 @@ test("opens the tab without a signed-out account it picked itself", async ({
   const screen = await openAccounts(page, request);
   await readTerminals(page);
   const claude = client(screen, "Claude Code");
+  await addMenu(claude).click();
   await claude
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
@@ -856,6 +908,7 @@ const signInClients = [
 ] as const;
 
 async function addSignedOutHome(section: Locator, home: string, label: string) {
+  await addMenu(section).click();
   await section
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
@@ -886,6 +939,7 @@ for (const { name, program, variable, command } of signInClients) {
     const screen = await openAccounts(page, request);
     await readTerminals(page);
     const item = await addSignedOutHome(client(screen, name), home, label);
+    await openDetails(item);
     await expect
       .soft(
         item.getByText("Вход выполняется на компьютере, где работает adehq.", {
@@ -901,6 +955,7 @@ for (const { name, program, variable, command } of signInClients) {
     await steps.click();
 
     const signIn = item.getByRole("button", { name: "Войти", exact: true });
+    await accountMenu(item).click();
     await signIn.click();
     const terminalName = `Терминал входа: ${label}`;
     const tab = item.getByRole("region", { name: terminalName });
@@ -911,6 +966,7 @@ for (const { name, program, variable, command } of signInClients) {
     await shots(page, tab, info, `${program}-sign-in-terminal`);
 
     // A second press goes through the core's sign_in_running conflict reply.
+    await accountMenu(item).click();
     await signIn.focus();
     await signIn.click();
     await expect
@@ -940,6 +996,7 @@ for (const { name, program, variable, command } of signInClients) {
     await expect(
       item.getByText("Вход не выполнен", { exact: true }),
     ).toBeVisible();
+    await accountMenu(item).click();
     await item
       .getByRole("button", { name: "Проверить вход", exact: true })
       .click();
@@ -959,42 +1016,60 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
     name: `Добавить папку ${workClaudeHome}`,
     exact: true,
   });
+  await openFound(claude);
   await expect(work).toBeVisible({ timeout: 30_000 });
   // The documented default folder and the one only the scan found.
   await expect(
-    claude.getByRole("heading", { name: "Найдено папок: 2. Добавить?" }),
+    claude.getByRole("button", { name: "Найдено: 2", exact: true }),
   ).toBeVisible();
   const found = claude
     .locator(".candidate")
     .filter({ hasText: workClaudeHome });
-  await expect(
-    found.getByText("найдена поиском по вашим папкам"),
-  ).toBeVisible();
+  // ADE-73: where it was found, and that nothing checked it yet, are the
+  // add button's description, not lines on the screen.
+  await expect(work).toHaveAccessibleDescription(
+    /найдена поиском по вашим папкам/,
+  );
   // Nothing asks a client before the owner taps «Проверить вход» on that row.
+  await expect(work).toHaveAccessibleDescription(/Вход в ней не проверен/);
+  // ADE-73: the two warnings once on the screen, behind its ⓘ.
+  const about = screen.getByRole("button", {
+    name: "О найденных и новых папках",
+  });
+  await about.click();
   await expect(
-    found.getByText("Вход в ней не проверен", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    claude.getByText(
+    screen.getByText(
       "Если папкой пользуется и другая программа, в ней останутся настройки и хуки той программы. adehq добавляет свои при каждом запуске.",
       { exact: true },
     ),
   ).toBeVisible();
-  // Codex writes its state files where it runs, and the row says so first.
-  const codex = client(screen, "Codex");
-  const codexRow = codex
-    .locator(".candidate")
-    .filter({ hasText: workCodexHome });
+  // Creating a folder without a sign-in is the last choice, and says so.
   await expect(
-    codexRow.getByText(
-      "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
+    screen.getByText(
+      "Новая папка начнётся без входа: в ней придётся входить заново. Сначала добавьте найденную.",
       { exact: true },
     ),
   ).toBeVisible();
+  await about.click();
+  // Codex writes its state files where it runs, and the row says so first:
+  // ADE-73: as the check's description and tooltip.
+  const codex = client(screen, "Codex");
+  await openFound(codex);
+  const codexRow = codex
+    .locator(".candidate")
+    .filter({ hasText: workCodexHome });
+  const codexCheck = codexRow.getByRole("button", {
+    name: `Проверить вход в папке ${workCodexHome}`,
+    exact: true,
+  });
+  await expect(codexCheck).toHaveAccessibleDescription(
+    "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
+  );
   await expect(
-    codexRow.getByText("Вход выполнен: work-codex@example.invalid, plus"),
+    codexRow.getByText("work-codex@example.invalid, plus"),
   ).toHaveCount(0);
-  // The client's own status command answers after the tap.
+  // The client's own status command answers after the tap; ADE-73: who is
+  // signed in becomes the row's label, the state its chip.
   await found
     .getByRole("button", {
       name: `Проверить вход в папке ${workClaudeHome}`,
@@ -1002,27 +1077,15 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
     })
     .click();
   await expect(
-    found.getByText("Вход выполнен: work-claude@example.invalid, max", {
-      exact: true,
-    }),
+    found.getByText("work-claude@example.invalid, max", { exact: true }),
   ).toBeVisible({ timeout: 30_000 });
-  await codexRow
-    .getByRole("button", {
-      name: `Проверить вход в папке ${workCodexHome}`,
-      exact: true,
-    })
-    .click();
+  await expect(found.getByText("Вход выполнен", { exact: true })).toBeVisible();
+  await codexCheck.click();
   await expect(
-    codexRow.getByText("Вход выполнен: work-codex@example.invalid, plus", {
-      exact: true,
-    }),
+    codexRow.getByText("work-codex@example.invalid, plus", { exact: true }),
   ).toBeVisible({ timeout: 30_000 });
-  // Creating a folder without a sign-in is the last choice, and says so.
   await expect(
-    claude.getByText(
-      "Новая папка начнётся без входа: в ней придётся входить заново. Сначала добавьте найденную.",
-      { exact: true },
-    ),
+    codexRow.getByText("Вход выполнен", { exact: true }),
   ).toBeVisible();
   await shots(page, screen, info, "accounts-scan-found");
 
@@ -1041,6 +1104,7 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
   const added = account(claude, "Claude рабочий");
   // Registered in place: the folder stays where it is.
+  await openDetails(added);
   await expect(added.getByText("своя папка", { exact: true })).toBeVisible();
   await expect(added.locator(".path")).toHaveText(workClaudeHome);
   await expect(added.getByText("Вход выполнен", { exact: true })).toBeVisible({
@@ -1049,7 +1113,7 @@ test("offers the sign-ins found in other folders before a new empty folder", asy
   await expect(work).toHaveCount(0);
 });
 
-test("offers the found sign-ins where a start finds no account", async ({
+test("links a start with no account to the accounts, where the found folders are", async ({
   page,
   request,
 }, info) => {
@@ -1068,40 +1132,41 @@ test("offers the found sign-ins where a start finds no account", async ({
       "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
     ),
   ).toBeVisible({ timeout: 30_000 });
-  // The folders found for the client, offered before any new login.
-  const offerBlock = terminals
-    .locator(".start-offer")
-    .filter({ hasText: workClaudeHome });
-  await expect(
-    offerBlock.getByRole("heading", { name: "Найдено папок: 2. Добавить?" }),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(
-    offerBlock.getByRole("button", {
-      name: `Добавить папку ${workClaudeHome}`,
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    offerBlock.getByRole("button", { name: "Новый аккаунт", exact: true }),
-  ).toBeVisible();
+  // ADE-73: one line and a link; the found folders are offered only in
+  // Настройки › Аккаунты.
+  const line = terminals
+    .locator(".no-account")
+    .filter({ hasText: "Нет аккаунта Claude Code" });
+  await expect(line).toBeVisible({ timeout: 30_000 });
+  await expect(terminals.locator(".candidate")).toHaveCount(0);
   await shots(page, terminals, info, "start-offer");
 
-  // Adding the found folder from here gives the start its account.
-  await offerBlock
+  // Adding the found folder there gives the start its account.
+  await line
+    .getByRole("link", { name: "Добавить аккаунт Claude Code", exact: true })
+    .click();
+  const claude = client(
+    page.getByRole("region", { name: "Аккаунты агентов" }),
+    "Claude Code",
+  );
+  await openFound(claude);
+  await claude
     .getByRole("button", {
       name: `Добавить папку ${workClaudeHome}`,
       exact: true,
     })
     .click();
-  const form = terminals.locator("form.accounts-form");
+  const form = claude.locator("form.accounts-form");
   await form.getByLabel("Название", { exact: true }).fill("Claude рабочий");
   await form.getByRole("button", { name: "Добавить", exact: true }).click();
-  await expect(
-    terminals.getByText(/^Claude Code: «Claude рабочий»/),
-  ).toBeVisible({ timeout: 30_000 });
+  await expect(account(claude, "Claude рабочий")).toBeVisible();
+  const back = await openProjectTerminals(page);
+  await expect(back.getByText(/^Claude Code: «Claude рабочий»/)).toBeVisible({
+    timeout: 30_000,
+  });
 });
 
-test("still offers a folder and a new account where the scan found nothing", async ({
+test("links to the accounts where the scan found nothing for a start", async ({
   page,
   request,
 }, info) => {
@@ -1127,21 +1192,31 @@ test("still offers a folder and a new account where the scan found nothing", asy
       "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
     ),
   ).toBeVisible({ timeout: 30_000 });
-  const offerBlock = terminals.locator(".start-offer").first();
-  await expect(
-    offerBlock.getByRole("button", { name: "Добавить папку", exact: true }),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(
-    offerBlock.getByRole("button", { name: "Новый аккаунт", exact: true }),
-  ).toBeVisible();
-  // No found list, and no «Найдено папок» heading, for this client.
-  await expect(offerBlock.getByRole("heading")).toHaveCount(0);
+  const line = terminals
+    .locator(".no-account")
+    .filter({ hasText: "Нет аккаунта Claude Code" });
+  const addLink = line.getByRole("link", {
+    name: "Добавить аккаунт Claude Code",
+    exact: true,
+  });
+  await expect(addLink).toBeVisible({ timeout: 30_000 });
+  await expect(terminals.locator(".candidate")).toHaveCount(0);
   await shots(page, terminals, info, "start-offer-none");
 
-  // The typed path is the fallback in a browser: it takes a folder the scan
-  // missed.
-  await offerBlock
+  // In Настройки › Аккаунты: no found list for this client, and the typed
+  // path is the fallback in a browser: it takes a folder the scan missed.
+  await addLink.click();
+  const claude = client(
+    page.getByRole("region", { name: "Аккаунты агентов" }),
+    "Claude Code",
+  );
+  await expect(claude.getByRole("heading", { level: 4 })).toBeVisible();
+  await expect(claude.getByRole("button", { name: /^Найдено: / })).toHaveCount(
+    0,
+  );
+  await addMenu(claude).click();
+  await claude
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
-  await expect(terminals.locator("form.accounts-form")).toBeVisible();
+  await expect(claude.locator("form.accounts-form")).toBeVisible();
 });
