@@ -439,8 +439,21 @@ process.stdin.resume();
         origin,
         async (request) => {
           const { terminals } = await request("terminal.list", {});
-          for (const terminal of terminals)
-            if (terminal.state !== "closed")
+          const open = terminals.filter(
+            (terminal) => terminal.state !== "closed",
+          );
+          for (const terminal of open) {
+            if (!terminal.agent) continue;
+            const role_id = terminal.agent.role_id;
+            await request(
+              "agent.stop",
+              { role_id, expect_generation: terminal.generation },
+              uuidv7(),
+            );
+            await request("role.remove", { role_id }, uuidv7());
+          }
+          for (const terminal of open)
+            if (!terminal.agent)
               await request(
                 "terminal.close",
                 { terminal_id: terminal.id },
@@ -469,7 +482,7 @@ process.stdin.resume();
           }
           return live.length;
         },
-        ["accounts"],
+        ["accounts", "agents"],
       );
     };
     return {
