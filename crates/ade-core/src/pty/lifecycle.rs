@@ -554,6 +554,7 @@ impl Manager {
                 service.platform.trace.clone(),
             ),
             resize: Mutex::new(()),
+            resize_unsettled: false.into(),
             agent,
             adapter_dirty: false.into(),
             turn_end: Mutex::new(None),
@@ -604,6 +605,9 @@ impl Manager {
             publish_receipt(service, &store, receipt)?;
             result
         };
+        // Attachments outlive a generation: the owner's wanted size, which
+        // may be another view's after the old owner left, is the new PTY's.
+        self.settle(service, store, session);
         watch(service.clone(), store.clone(), session.clone(), process);
         self.watch_gates(service, &row.id, generation.n);
         Ok(result)
@@ -1165,6 +1169,11 @@ fn apply_settlements(
     process: &Running,
 ) {
     for result in session.ring.take_settled() {
+        if matches!(result, Settled::Resize { .. }) {
+            process
+                .resize_unsettled
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
         match result {
             Settled::Resize {
                 size,

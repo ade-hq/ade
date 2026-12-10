@@ -683,6 +683,62 @@ fn native_terminal_size_input_the_queue_refuses_does_not_claim_the_size() {
     );
 }
 
+/// The terminal's state as the probe lists it, waited for up to 5 s.
+fn state_becomes(core: &Core, probe: &mut dyn IpcStream, project: &str, want: &str) {
+    let mut seen = Value::Null;
+    for turn in 0..100 {
+        seen = core.request(
+            probe,
+            500 + turn,
+            "terminal.list",
+            json!({"project_id": project}),
+        )["result"]["terminals"][0]["state"]
+            .clone();
+        if seen == want {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the terminal stayed {seen}, wanted {want}");
+}
+
+#[test]
+fn native_terminal_size_a_follower_inherits_when_the_owner_leaves_between_generations() {
+    size_scenario("owner-respawn", |core, probe, project, id| {
+        let mut desktop = Seat::open(core, id, "control");
+        desktop.resize(core, 120, 40, false);
+        let mut phone = Seat::open(core, id, "control");
+        phone.resize(core, 44, 30, false);
+        phone.type_in(core);
+        assert_eq!(published_size(core, probe, 3, project), size(44, 30));
+        assert!(!desktop.owner_event(core));
+
+        // The shell exits while both stay attached; then the phone, which owns
+        // the size, leaves. No process runs, yet the desktop must inherit.
+        let exit = phone.call(
+            core,
+            "terminal.input",
+            json!({"data": STANDARD.encode("exit\n")}),
+        );
+        assert_eq!(exit["ok"], true, "{exit}");
+        state_becomes(core, probe, project, "exited");
+        drop(phone);
+        assert!(desktop.owner_event(core));
+
+        // The new generation starts at the size the desktop wants.
+        core.write(
+            &mut *probe,
+            &mutation(
+                40,
+                "terminal.respawn",
+                json!({"terminal_id": id, "expect_generation": 1}),
+            ),
+        );
+        success(core, probe, 40);
+        size_becomes(core, probe, 100, project, size(120, 40));
+    });
+}
+
 fn success_after_list(core: &Core, socket: &mut dyn IpcStream, project: &str) -> Value {
     core.request(socket, 10, "terminal.list", json!({"project_id": project}))["result"]["terminals"]
         [0]

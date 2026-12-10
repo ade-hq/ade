@@ -306,8 +306,9 @@ impl Streams {
         Some((attachment.wanted?, attachment.principal.clone()))
     }
 
-    /// The `control` attachments, most recently active first.
-    pub fn successors(&self) -> Vec<(Key, Principal)> {
+    /// The current owner and the `control` attachments, most recently active
+    /// first, for choosing the one that owns the size.
+    pub fn electorate(&self) -> (Option<Key>, Vec<(Key, Principal)>) {
         let mut found: Vec<_> = self
             .attachments
             .iter()
@@ -315,44 +316,44 @@ impl Streams {
             .map(|(&key, attachment)| (attachment.touched, key, attachment.principal.clone()))
             .collect();
         found.sort_by_key(|(touched, _, _)| std::cmp::Reverse(*touched));
-        found
+        let candidates = found
             .into_iter()
             .map(|(_, key, principal)| (key, principal))
-            .collect()
+            .collect();
+        (self.owner, candidates)
     }
 
-    /// Gives the size to `key` when nobody owns it.
-    pub fn adopt(&mut self, hub: &Hub, key: Key) {
-        if self.owner.is_none() {
-            self.take_ownership(hub, key);
+    /// Gives the size to `key`, if it is a `control` attachment that exists.
+    pub fn set_owner(&mut self, hub: &Hub, key: Key) {
+        self.take_ownership(hub, key);
+    }
+
+    /// Nobody owns the size; the next `control` attachment to ask gets it.
+    pub fn clear_owner(&mut self) {
+        self.owner = None;
+    }
+
+    /// `false` when the attachment does not exist. If it owned the size, the
+    /// size then belongs to nobody until the caller elects a successor.
+    pub fn detach(&mut self, hub: &Hub, key: Key) -> bool {
+        if self.attachments.remove(&key).is_none() {
+            return false;
         }
-    }
-
-    /// `None` when the attachment does not exist; otherwise whether it owned
-    /// the size, which then belongs to nobody until `adopt`.
-    pub fn detach(&mut self, hub: &Hub, key: Key) -> Option<bool> {
-        self.attachments.remove(&key)?;
         hub.discard_stream(key.0, key.1);
-        Some(self.release(|owner| owner == key))
+        if self.owner == Some(key) {
+            self.owner = None;
+        }
+        true
     }
 
-    /// Same answer as `detach`, for every attachment of a closed connection.
-    pub fn disconnect(&mut self, connection: ConnectionId) -> Option<bool> {
+    /// Same, for every attachment of a closed connection.
+    pub fn disconnect(&mut self, connection: ConnectionId) -> bool {
         let count = self.attachments.len();
         self.attachments.retain(|&(id, _), _| id != connection);
-        if count == self.attachments.len() {
-            return None;
-        }
-        Some(self.release(|(id, _)| id == connection))
-    }
-
-    fn release(&mut self, left: impl Fn(Key) -> bool) -> bool {
-        if self.owner.is_some_and(left) {
+        if self.owner.is_some_and(|(id, _)| id == connection) {
             self.owner = None;
-            true
-        } else {
-            false
         }
+        count != self.attachments.len()
     }
 
     pub fn ack(&mut self, key: Key, snap: u32, seq: u64) -> bool {
