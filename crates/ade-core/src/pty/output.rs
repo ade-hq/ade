@@ -133,10 +133,16 @@ struct Attachment {
     acked: u64,
     mark_next: u64,
     window: u64,
+    /// The size this attachment's view asked for; only the size owner's reaches the PTY.
+    wanted: Option<Size>,
+    /// Ticks of the last attach, claim, input or resize, for handing the size on.
+    touched: u64,
 }
 
 pub(super) struct Streams {
     attachments: BTreeMap<Key, Attachment>,
+    owner: Option<Key>,
+    tick: u64,
     marks: VecDeque<(u64, Mark)>,
     first_mark: u64,
     lost_mark: Option<u64>,
@@ -155,6 +161,8 @@ impl Streams {
             first_mark: 0,
             lost_mark: None,
             attachments: BTreeMap::new(),
+            owner: None,
+            tick: 0,
         }
     }
 
@@ -192,6 +200,7 @@ impl Streams {
         resume: Option<u64>,
         window: u64,
     ) -> ModeUsed {
+        self.tick += 1;
         let bytes = ring.state.lock().expect("PTY ring poisoned");
         let resume = resume.filter(|&seq| {
             seq >= bytes.base() && seq <= bytes.head && self.lost_mark.is_none_or(|lost| seq > lost)
@@ -211,8 +220,13 @@ impl Streams {
                 acked: sent,
                 mark_next,
                 window,
+                wanted: None,
+                touched: self.tick,
             },
         );
+        if mode == Mode::Control && self.owner.is_none() {
+            self.owner = Some(key);
+        }
         if resume.is_some() {
             ModeUsed::Replay
         } else {
@@ -226,18 +240,101 @@ impl Streams {
         }
     }
 
-    pub fn detach(&mut self, hub: &Hub, key: Key) -> bool {
-        if self.attachments.remove(&key).is_none() {
+    pub fn is_owner(&self, key: Key) -> bool {
+        self.owner == Some(key)
+    }
+
+    /// Stores the size a view wants, claims the size when `claim` is set, and
+    /// returns whether `key` owns it afterwards.
+    pub fn want(&mut self, hub: &Hub, key: Key, size: Size, claim: bool) -> bool {
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(attachment) = self.attachments.get_mut(&key) {
+            attachment.wanted = Some(size);
+            attachment.touched = tick;
+        }
+        if claim {
+            self.take_ownership(hub, key);
+        }
+        self.is_owner(key)
+    }
+
+    /// An accepted input claims the size. Returns the size to apply when the
+    /// ownership moved to `key` and its view had asked for one.
+    pub fn touch(&mut self, hub: &Hub, key: Key) -> Option<Size> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.attachments.get_mut(&key)?.touched = tick;
+        if self.take_ownership(hub, key) {
+            self.attachments.get(&key)?.wanted
+        } else {
+            None
+        }
+    }
+
+    fn take_ownership(&mut self, hub: &Hub, key: Key) -> bool {
+        if self.owner == Some(key)
+            || self
+                .attachments
+                .get(&key)
+                .is_none_or(|attachment| attachment.mode != Mode::Control)
+        {
             return false;
         }
-        hub.discard_stream(key.0, key.1);
+        let previous = self.owner.replace(key);
+        if let Some(previous) = previous {
+            self.tell_owner(hub, previous, false);
+        }
+        self.tell_owner(hub, key, true);
         true
     }
 
-    pub fn disconnect(&mut self, connection: ConnectionId) -> bool {
+    fn tell_owner(&self, hub: &Hub, key: Key, owner: bool) {
+        // An attachment that is not open yet learns it from its attach result.
+        if self.attachments.get(&key).is_some_and(|a| a.opened) {
+            event(hub, key, StreamData::SizeOwner { owner });
+        }
+    }
+
+    /// The owner left: the most recently active `control` attachment takes
+    /// over. Returns the size its view wanted, to apply to the PTY.
+    fn pass_on(&mut self, hub: &Hub) -> Option<Size> {
+        let next = self
+            .attachments
+            .iter()
+            .filter(|(_, attachment)| attachment.mode == Mode::Control)
+            .max_by_key(|(_, attachment)| attachment.touched)
+            .map(|(&key, _)| key);
+        self.owner = next;
+        let key = next?;
+        self.tell_owner(hub, key, true);
+        self.attachments.get(&key)?.wanted
+    }
+
+    /// `None` when the attachment does not exist; otherwise the size to apply
+    /// when the owner left and the next owner's view had asked for one.
+    pub fn detach(&mut self, hub: &Hub, key: Key) -> Option<Option<Size>> {
+        self.attachments.remove(&key)?;
+        hub.discard_stream(key.0, key.1);
+        Some(if self.owner == Some(key) {
+            self.pass_on(hub)
+        } else {
+            None
+        })
+    }
+
+    /// Same answer as `detach`, for every attachment of a closed connection.
+    pub fn disconnect(&mut self, hub: &Hub, connection: ConnectionId) -> Option<Option<Size>> {
         let count = self.attachments.len();
         self.attachments.retain(|&(id, _), _| id != connection);
-        count != self.attachments.len()
+        if count == self.attachments.len() {
+            return None;
+        }
+        Some(if self.owner.is_some_and(|(id, _)| id == connection) {
+            self.pass_on(hub)
+        } else {
+            None
+        })
     }
 
     pub fn ack(&mut self, key: Key, snap: u32, seq: u64) -> bool {
@@ -372,6 +469,7 @@ impl Streams {
     }
 
     pub fn end(&mut self, hub: &Hub, reason: StreamEndReason, final_seq: u64) {
+        self.owner = None;
         for (key, _) in std::mem::take(&mut self.attachments) {
             event(hub, key, StreamData::Ended { reason, final_seq });
         }

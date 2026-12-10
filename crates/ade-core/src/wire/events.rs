@@ -138,6 +138,8 @@ pub enum StreamData {
     },
     #[serde(rename = "stream.resized")]
     Resized { seq: Seq, cols: u16, rows: u16 },
+    #[serde(rename = "stream.size_owner")]
+    SizeOwner { owner: bool },
     #[serde(rename = "stream.generation")]
     Generation { seq: Seq, generation: u64 },
     #[serde(rename = "stream.resync")]

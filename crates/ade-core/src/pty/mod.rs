@@ -481,6 +481,7 @@ impl Manager {
         };
         self.publish_updated(service, &store, row.clone())?;
         let mut streams = session.lock_streams();
+        let size_owner = streams.is_owner(key);
         service.hub.respond(connection, id, |ev| {
             Success::new(
                 id,
@@ -492,6 +493,7 @@ impl Manager {
                     generation: row.generation,
                     state: row.state,
                     size: row.size,
+                    size_owner,
                     output_epoch: epoch,
                     seq_head,
                 },
@@ -508,26 +510,68 @@ impl Manager {
         store: &Mutex<Store>,
         key: Key,
     ) -> Result<DetachResult> {
-        let store = store.lock().expect("store poisoned");
-        let (session, _) = self.find_stream(key)?;
-        if !session.lock_streams().detach(&service.hub, key) {
-            return Err(stream_not_found(key.1));
+        let (session, handover) = {
+            let store = store.lock().expect("store poisoned");
+            let (session, _) = self.find_stream(key)?;
+            let Some(handover) = session.lock_streams().detach(&service.hub, key) else {
+                return Err(stream_not_found(key.1));
+            };
+            let row = terminal(&store, &session.id)?;
+            self.publish_updated(service, &store, row)?;
+            (session, handover)
+        };
+        if let Some(size) = handover {
+            self.apply_wanted(service, store, &session, size, None);
         }
-        let row = terminal(&store, &session.id)?;
-        self.publish_updated(service, &store, row)?;
         Ok(DetachResult { stream: key.1 })
     }
 
     pub(crate) fn disconnect(&self, service: &Service, connection: ConnectionId) {
-        let Some(store) = service.store_handle() else {
+        let Some(store_handle) = service.store_handle() else {
             return;
         };
-        let store = store.lock().expect("store poisoned");
-        for session in self.all() {
-            let detached = session.lock_streams().disconnect(connection);
-            if detached && let Ok(row) = terminal(&store, &session.id) {
-                let _ = self.publish_updated(service, &store, row);
+        let mut handovers = Vec::new();
+        {
+            let store = store_handle.lock().expect("store poisoned");
+            for session in self.all() {
+                let detached = session.lock_streams().disconnect(&service.hub, connection);
+                let Some(handover) = detached else {
+                    continue;
+                };
+                if let Ok(row) = terminal(&store, &session.id) {
+                    let _ = self.publish_updated(service, &store, row);
+                }
+                if let Some(size) = handover {
+                    handovers.push((session, size));
+                }
             }
+        }
+        for (session, size) in handovers {
+            self.apply_wanted(service, &store_handle, &session, size, None);
+        }
+    }
+
+    /// Applies the size of a view that became the size owner, outside any
+    /// request: a failure leaves the PTY as it was and is traced.
+    fn apply_wanted(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Arc<Session>,
+        size: Size,
+        principal: Option<&Principal>,
+    ) {
+        let Some(process) = session.running() else {
+            return;
+        };
+        if session.lock_streams().size == size {
+            return;
+        }
+        if self
+            .set_size(service, store, session, &process, size, principal)
+            .is_err()
+        {
+            service.trace("size_owner_resize_failed");
         }
     }
 
@@ -544,6 +588,7 @@ impl Manager {
 
     pub(crate) fn input(
         &self,
+        service: &Service,
         connection: ConnectionId,
         args: &InputArgs,
         fence: &Fence,
@@ -554,7 +599,18 @@ impl Manager {
             .ok()
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
-        let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
+        let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
+        // Typing claims the size, so the device in use wins; a failed resize
+        // does not stop the input.
+        let moved = {
+            let _pass = enter(fence, principal)?;
+            session
+                .lock_streams()
+                .touch(&service.hub, (connection, args.stream))
+        };
+        if let (Some(size), Some(store)) = (moved, service.store_handle()) {
+            self.apply_wanted(service, &store, &session, size, Some(principal));
+        }
         let _pass = enter(fence, principal)?;
         let completion = process.writer.input(data)?;
         if let Some(agent) = &process.agent {
@@ -572,20 +628,50 @@ impl Manager {
         principal: &Principal,
     ) -> Result<ResizeResult> {
         let (session, process) = self.control((connection, args.stream), args.expect_generation)?;
-        let _resize = process.resize.lock().expect("PTY resize poisoned");
         let size = Size {
             cols: args.cols,
             rows: args.rows,
         };
-        {
+        pty_size(size)?;
+        let owner = {
             let _pass = enter(&service.lan.fence, principal)?;
+            session.lock_streams().want(
+                &service.hub,
+                (connection, args.stream),
+                size,
+                args.claim == Some(true),
+            )
+        };
+        if !owner {
+            let size = session.lock_streams().size;
+            return Ok(ResizeResult { size });
+        }
+        self.set_size(service, store, &session, &process, size, Some(principal))?;
+        Ok(ResizeResult { size })
+    }
+
+    /// Resizes the PTY and publishes the new size. With a principal the
+    /// revocation fence is passed around the platform call.
+    fn set_size(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        size: Size,
+        principal: Option<&Principal>,
+    ) -> Result<()> {
+        let _resize = process.resize.lock().expect("PTY resize poisoned");
+        {
+            let _pass = principal
+                .map(|principal| enter(&service.lan.fence, principal))
+                .transpose()?;
             process
                 .control
                 .resize(pty_size(size)?)
                 .map_err(|cause| platform_io(cause, "resize"))?;
         }
-        self.apply_size(service, store, &session, process.generation, size)?;
-        Ok(ResizeResult { size })
+        self.apply_size(service, store, session, process.generation, size)
     }
 
     fn apply_size(

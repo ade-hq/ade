@@ -435,7 +435,7 @@ impl Service {
             Request::TerminalInput(call) => {
                 return self
                     .pty
-                    .input(connection, &call.args, &self.lan.fence, principal)
+                    .input(self, connection, &call.args, &self.lan.fence, principal)
                     .map(Execution::Input);
             }
             Request::LanStatus(_) => object(self.lan.status()),

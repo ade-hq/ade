@@ -169,6 +169,7 @@ pub struct AttachResult {
     pub generation: u64,
     pub state: State,
     pub size: Size,
+    pub size_owner: bool,
     pub output_epoch: Uuid7,
     pub seq_head: Seq,
 }
@@ -204,6 +205,8 @@ pub struct ResizeArgs {
     pub expect_generation: u64,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
