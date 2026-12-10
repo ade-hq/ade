@@ -56,16 +56,18 @@ export function ProjectHeader(props: { project: Project }) {
           <span class="path" translate="no">
             {props.project.path}
           </span>
+          {/* The space after each separator counts only on a phone, where
+              the line is plain text and may break there. */}
           <span class="project-head-part">
             <span class="project-head-sep" aria-hidden="true">
               ·
-            </span>
+            </span>{" "}
             <ProjectStateLine project={props.project} />
           </span>
           <span class="project-head-part" translate="no">
             <span class="project-head-sep" aria-hidden="true">
               ·
-            </span>
+            </span>{" "}
             {branch()}
           </span>
         </p>

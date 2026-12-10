@@ -764,18 +764,30 @@ article.project-page > .back {
     white-space: normal;
   }
 
+  /* Plain wrapping text: a line breaks after a separator, never before. */
   .project-head-kind {
+    display: block;
     max-block-size: none;
   }
 
-  .project-head-kind > * {
-    flex-shrink: 1;
-    min-inline-size: 0;
+  .project-head-kind > *,
+  .project-head-part {
+    display: inline;
     white-space: normal;
   }
 
   .project-head-kind > .path {
     overflow-wrap: anywhere;
+  }
+
+  /* A no-break space before each separator, so it stays with the part
+     before it. */
+  .project-head-sep {
+    margin-inline: 0;
+  }
+
+  .project-head-sep::before {
+    content: "\a0";
   }
 
   .project-head-actions {
