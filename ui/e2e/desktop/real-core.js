@@ -1362,6 +1362,7 @@
       `mark registered projects outside the new folder at ${width}px`,
       async () => {
         await open("projects");
+        if (width === 390) await press("Все проекты");
         await until(
           "the registered alpha and beta projects marked outside",
           () => {
