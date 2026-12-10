@@ -439,7 +439,7 @@ for (const width of [390, 1440]) {
   test(`the Accounts screen marks each client at ${width}px`, async ({
     page,
   }, info) => {
-    await open(page, width, "/?section=settings");
+    await open(page, width, "/?section=settings&settings=accounts");
     const screen = page.getByRole("region", { name: "Аккаунты агентов" });
     const heading = (name: string) =>
       screen.getByRole("heading", { name, exact: true });
@@ -537,7 +537,7 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
     await page.evaluate(() => Reflect.get(window, "ADE_CORE_ASKED") as unknown),
   ).toContain("account.client_icons");
   // A client the core sent nothing for keeps its shipped mark.
-  await page.goto("/?section=settings");
+  await page.goto("/?section=settings&settings=accounts");
   const screen = page.getByRole("region", { name: "Аккаунты агентов" });
   const qwen = screen.getByRole("heading", { name: "Qwen Code", exact: true });
   expect(await mark(qwen)).toMatchObject({
@@ -550,7 +550,7 @@ test("an icon that fails to load gives way to the shipped mark", async ({
   page,
 }) => {
   const qwen: Common_ClientIcon = { ...ownIcon, client: "qwen_code" };
-  await open(page, 1440, "/?section=settings", {
+  await open(page, 1440, "/?section=settings&settings=accounts", {
     icons: [damagedIcon("claude_code"), damagedIcon("codex"), qwen],
   });
   const screen = page.getByRole("region", { name: "Аккаунты агентов" });
