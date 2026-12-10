@@ -145,7 +145,7 @@ impl Store {
                 path: path.clone(),
                 session_id: id.into(),
             })),
-            None => state.transcript(),
+            None => Transcript::find(&state.home, id),
         };
         let (discovered, mut unreadable) = match transcript {
             Ok(Some(main)) => {
@@ -310,7 +310,7 @@ impl Store {
             if let Some(mut state) = self.claude_generation(&terminal, generation)?
                 && state.binding.state != crate::wire::agents::AdapterState::Ended
             {
-                state.usage_incomplete = has_unobserved_usage(&state);
+                state.usage_incomplete &= has_unobserved_usage(&state);
                 let unreadable = state.binding.notes.contains(&AdapterNote::UsageUnreadable);
                 set_unreadable(&mut state, unreadable);
                 state.end(at);
