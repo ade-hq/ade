@@ -298,20 +298,50 @@ export const ru = {
       pending: "Агент ещё не подтвердил сеанс.",
       unverified: "Сеанс не подтверждён.",
       missing: "Файл сеанса недоступен.",
+      notWritten:
+        "Сеанс ещё не записан: Claude Code сохраняет его после первого сообщения.",
       leaseHeld:
         "Сеанс занят. Ядро не подтвердило завершение предыдущего процесса.",
       replaceUnavailable: "Адаптеры для других клиентов пока недоступны.",
       removeConfirm:
         "Удалить роль и закрыть её вкладку? История сеансов сохранится у клиента.",
+      confirmRunning: "Прервать работу агента?",
+      confirmDetail: (action: string) =>
+        `«${action}» остановит агента, и его текущий ответ прервётся.`,
+      confirmYes: (action: string) => `Да, ${action.toLocaleLowerCase("ru")}`,
+      secondRole: "Добавить агента",
+      idle: "Простаивает",
       state: {
         starting: "Запускается",
         running: "Работает",
-        waiting_input: "Ждёт ввода",
+        waiting_input: "Ждёт вас",
         waiting_approval: "Ждёт подтверждения",
         at_limit: "Достигнут лимит",
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+    },
+    single: {
+      title: "Агент проекта",
+      terminals: "Все терминалы",
+      unavailable:
+        "Это ядро adehq не запускает агентов. Обновите adehq на компьютере.",
+      lead: "Один агент работает в папке проекта, без команды.",
+      client: "Агент",
+      account: "Аккаунт",
+      model: "Модель",
+      modelDefault: "Модель по умолчанию",
+      noAdapter: (client: string) => `${client}: пока не поддерживается`,
+      launchOrder: "По порядку запуска",
+      launchOrderAccount: (label: string) => `По порядку запуска: «${label}»`,
+      notInstalled:
+        "Claude Code не установлен на компьютере, где работает adehq.",
+      noAccount:
+        "Нет аккаунта Claude Code. Добавьте его в «Настройках», в разделе «Аккаунты агентов».",
+      start: "Запустить Claude Code",
+      screen: "Ввод в терминал агента",
+      secondRole:
+        "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
     },
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",

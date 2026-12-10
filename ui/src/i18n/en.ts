@@ -304,20 +304,50 @@ export const en = {
       pending: "The agent has yet to confirm the session.",
       unverified: "The session is unverified.",
       missing: "The session file is unavailable.",
+      notWritten:
+        "The session is not saved yet: Claude Code writes it after the first message.",
       leaseHeld:
         "The session is held. The core could not confirm the previous process exited.",
       replaceUnavailable: "Adapters for other clients are unavailable.",
       removeConfirm:
         "Remove the role and close its tab? The client keeps the session history.",
+      confirmRunning: "Interrupt the working agent?",
+      confirmDetail: (action: string) =>
+        `“${action}” stops the agent and cuts off its current reply.`,
+      confirmYes: (action: string) => `Yes, ${action.toLocaleLowerCase("en")}`,
+      secondRole: "Add an agent",
+      idle: "Idle",
       state: {
         starting: "Starting",
         running: "Running",
-        waiting_input: "Waiting for input",
+        waiting_input: "Waiting for you",
         waiting_approval: "Waiting for approval",
         at_limit: "At limit",
         ended: "Stopped",
         unknown: "State unknown",
       },
+    },
+    single: {
+      title: "Project agent",
+      terminals: "All terminals",
+      unavailable:
+        "This adehq core cannot start agents. Update adehq on the computer.",
+      lead: "One agent works in the project folder, without a team.",
+      client: "Agent",
+      account: "Account",
+      model: "Model",
+      modelDefault: "The agent's default model",
+      noAdapter: (client: string) => `${client}: not supported yet`,
+      launchOrder: "By launch order",
+      launchOrderAccount: (label: string) => `By launch order: “${label}”`,
+      notInstalled:
+        "Claude Code is not installed on the computer running adehq.",
+      noAccount:
+        "No Claude Code account. Add one in Settings, under “Agent accounts”.",
+      start: "Start Claude Code",
+      screen: "Agent terminal input",
+      secondRole:
+        "This project runs one agent. A second one comes with team mode.",
     },
     projectTitle: "Project terminals",
     create: "New terminal",

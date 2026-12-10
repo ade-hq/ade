@@ -331,11 +331,13 @@ fn grants(principal: &Principal, agents: bool, accounts: bool) -> Vec<Grant> {
 pub(crate) fn welcome(
     service: &Service,
     principal: &Principal,
-    agents: bool,
+    agents_requested: bool,
     accounts_requested: bool,
 ) -> Welcome {
-    let accounts =
-        accounts_requested && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+    // The owner's paired phone and browsers run agents as the window does (adapters.md 9).
+    let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+    let agents = agents_requested && owner;
+    let accounts = accounts_requested && owner;
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -487,17 +489,19 @@ pub(crate) async fn connection(
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
+    // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
+    let local = matches!(auth, Authentication::Peer);
     let (principal, agents, accounts, sandbox) = match hello.and_then(|hello| {
-        let agents = matches!(auth, Authentication::Peer)
-            && hello
-                .features
-                .iter()
-                .any(|feature| feature == crate::wire::agents::FEATURE);
+        let agents = hello
+            .features
+            .iter()
+            .any(|feature| feature == crate::wire::agents::FEATURE);
         let accounts = hello
             .features
             .iter()
             .any(|feature| feature == crate::wire::accounts::FEATURE);
-        let sandbox = agents
+        let sandbox = local
+            && agents
             && hello.features.iter().any(|feature| feature == "sandbox")
             && crate::projects::sandbox::available(service.platform.paths.as_ref());
         auth.principal(&service, &hello)
@@ -518,6 +522,10 @@ pub(crate) async fn connection(
         .features
         .iter()
         .any(|feature| feature == crate::wire::accounts::FEATURE);
+    let agents = welcome
+        .features
+        .iter()
+        .any(|feature| feature == crate::wire::agents::FEATURE);
     let (id, wake) = service.hub.attach_with_features(agents, accounts);
     let via = match &auth {
         Authentication::Lan => Some(Via::Lan),
@@ -635,9 +643,11 @@ pub(crate) async fn connection(
                 // Acknowledgement can wait for the terminal's renderer and pump
                 // a new window. Keep that work off the shared runtime thread.
                 let worker = service.clone();
-                if tokio::task::spawn_blocking(move || worker.notification(id, message, agents))
-                    .await
-                    .is_err()
+                if tokio::task::spawn_blocking(move || {
+                    worker.notification(id, message, agents && local)
+                })
+                .await
+                .is_err()
                 {
                     service_failure(&service, id);
                 }

@@ -4,8 +4,8 @@ import { defineConfig } from "@playwright/test";
 const config = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;
   realCore?: boolean;
-  /** ADE-57: the accounts screen against its own real core. */
-  suite?: "accounts";
+  /** ADE-57: the accounts screen; ADE-65: single-agent mode. Each against its own real core. */
+  suite?: "accounts" | "single-agent";
 };
 const suite = config.suite ?? (config.realCore ? "real-core" : "connection");
 

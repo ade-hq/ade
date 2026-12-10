@@ -392,3 +392,59 @@
 .role-tab-actions {
   align-items: start;
 }
+
+/* Single-agent mode (ADE-65): the project's one agent heads «Обзор», in the
+   place a team project gives its team; the blocks follow below it. */
+.single-agent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-inline-size: 0;
+  margin-block-end: 0.5rem;
+  padding: 0.625rem var(--space-4) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.single-agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-block-size: 1.75rem;
+}
+
+.single-agent-head h3 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 650;
+}
+
+.single-agent > p {
+  margin: 0;
+}
+
+/* Inside the card the header needs no second frame. */
+.single-agent > .role-tab-header {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.single-agent-start select {
+  min-block-size: var(--touch-target);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.single-agent-start select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

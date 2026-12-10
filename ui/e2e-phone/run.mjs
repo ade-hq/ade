@@ -10,14 +10,16 @@ import { startRealCore } from "./core.mjs";
 
 const [fixtureBinary, project, build, coreBinary, suite] =
   process.argv.slice(2);
+// ADE-57 accounts; ADE-65 single-agent: each on a real core of its own.
+const suites = ["accounts", "single-agent"];
 if (
   !fixtureBinary ||
   !build ||
   (project !== "chromium" && project !== "webkit") ||
-  (suite !== undefined && (suite !== "accounts" || !coreBinary))
+  (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -137,7 +139,8 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
-      accounts: suite === "accounts",
+      accounts: suite !== undefined,
+      claudeAccount: suite === "single-agent",
     });
     if (core.build !== build)
       throw new Error("Browser build differs from the core's welcome");
@@ -146,6 +149,7 @@ try {
     ? {
         offer: core.offer,
         projectName: core.projectName,
+        claudeAccount: core.claudeAccount,
         home: core.home,
         realCore: true,
         ...(suite ? { suite } : {}),

@@ -36,9 +36,22 @@ export interface Project {
   /** The core's canonical path; the demo has none. */
   canonical_path?: string;
   sandbox?: true;
+  /** adapters.md 9; a core before S2 sends none. */
+  agent_mode?: "single" | "team";
   default_branch: string | null;
   state: ProjectState;
   summary: ProjectSummary;
+}
+
+/**
+ * Single-agent mode (adapters.md 9): the page shows the project's one agent
+ * and nothing of a team. In S2 every project on a real core is in it, except
+ * the sandbox, which keeps its five roles. The demo source shows a team.
+ */
+export function singleAgentMode(project: Project, core: boolean): boolean {
+  return (
+    core && !project.sandbox && (project.agent_mode ?? "single") === "single"
+  );
 }
 
 export type WorktreeLocation = "main" | "sibling" | "external";

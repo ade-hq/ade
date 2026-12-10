@@ -160,8 +160,15 @@ export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$work/cache"
 install -d -m 0700 "$XDG_RUNTIME_DIR"
 
 # Keep the agent fixture on the scratch core's PATH without using a real account.
-cat >"$home/bin/claude" <<'EOF'
+# ADE-65: it answers the version and sign-in probes, and a role launch (ADE's --settings) hands
+# over to the stand-in that reports through ADE's hooks.
+cat >"$home/bin/claude" <<EOF
 #!/bin/sh
+[ "\$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }
+[ "\$1 \$2" = "auth status" ] && exit 0
+for arg do [ "\$arg" = --settings ] && exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@"; done
+EOF
+cat >>"$home/bin/claude" <<'EOF'
 printf 'ADE18-CLAUDE-%s-%s\n' "${PWD##*/}" "$ADE_GENERATION"
 remembered=
 while IFS= read -r line; do
@@ -464,4 +471,38 @@ for width in 1440 390; do
     status=1
   fi
 done
+
+# ADE-65: single-agent mode in the window. Beta, which the wide run added, gets its agent from one
+# button on «Обзор». A role launch needs an account, so the core gets one Claude Code account first.
+if ((status != 0)); then
+  echo "Skipping the single-agent run after an earlier failure"
+else
+  node --input-type=module -e '
+    const { ownerRequest } = await import(process.argv[1]);
+    await ownerRequest(process.argv[2], "http://127.0.0.1", "account.create", {
+      client: "claude_code",
+      label: "Claude рабочий",
+      kind: "subscription",
+      make_default: true,
+    }, ["accounts"]);
+  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json"
+  single="$work/single.js"
+  {
+    printf '%s\n' 'globalThis.ADE_E2E_SINGLE = true;'
+    cat "$ADE_E2E_SCRIPT"
+  } >"$single"
+  if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
+    ADE_E2E_SCRIPT="$single" window "$out/single-agent-1440.log" \
+      xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" \
+      env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+  elif start_weston 1440 900 ade-e2e-single; then
+    ADE_E2E_SCRIPT="$single" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/single-agent-1440.log" env -u DISPLAY "${russian[@]}" \
+      WAYLAND_DISPLAY=ade-e2e-single GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start for the single-agent run" >&2
+    status=1
+  fi
+fi
 exit "$status"

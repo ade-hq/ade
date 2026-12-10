@@ -198,6 +198,107 @@
     });
   }
 
+  /**
+   * ADE-65: single-agent mode. Beta, added by the wide run, shows no team on
+   * «Обзор» but its agent; one button starts Claude Code (the stand-in of
+   * ui/e2e-phone/fake-claude.mjs) on the account the harness made, the state
+   * goes working then waiting, a second role is refused with its reason, and
+   * Stop on the working agent asks first.
+   */
+  async function singleAgent(width) {
+    const agent = () => document.querySelector(".single-agent");
+    const header = () => agent()?.querySelector(".role-tab-header");
+    const state = () => text(header()?.querySelector(".role-tab-state"));
+    const agentInput = () =>
+      until("the attached agent terminal", () => {
+        const input = agent()?.querySelector("textarea.xterm-helper-textarea");
+        return button("Отключить", agent()) && shown(input) ? input : null;
+      });
+    await check(
+      `one button starts the single agent at ${width}px`,
+      async () => {
+        await openProject("beta");
+        (
+          await until("the Overview tab", () =>
+            all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
+          )
+        ).click();
+        const tabs = all('[role="tab"]').filter(shown).map(text);
+        if (tabs.includes("Задачи") || tabs.includes("Агенты"))
+          throw new Error(`team tabs in single-agent mode: ${tabs.join(", ")}`);
+        if (document.querySelector('.ov [data-block="pm"]'))
+          throw new Error("the PM block is shown in single-agent mode");
+        await until(
+          "the start with the harness's Claude Code account",
+          () =>
+            text(agent()?.querySelector('select[name="account"] option')) ===
+            "По порядку запуска: «Claude рабочий»",
+          20_000,
+        );
+        agent().scrollIntoView({ block: "start" });
+        await shot(`single-agent-start-${width}`);
+        await press("Запустить Claude Code", agent());
+        await until(
+          "the agent waiting for you",
+          () => state() === "Ждёт вас",
+          20_000,
+        );
+      },
+    );
+    await check(
+      `the single agent works, then waits at ${width}px`,
+      async () => {
+        command(await agentInput(), "hello");
+        await until("the agent working", () => state() === "Работает");
+        agent().scrollIntoView({ block: "start" });
+        await shot(`single-agent-working-${width}`);
+        command(await agentInput(), "done");
+        await until("the agent waiting again", () => state() === "Ждёт вас");
+      },
+    );
+    await check(
+      `a second role is refused with its reason at ${width}px`,
+      () => {
+        const second = button("Добавить агента", header());
+        const reason = document.getElementById(
+          second?.getAttribute("aria-describedby") ?? "",
+        );
+        if (
+          !second?.disabled ||
+          text(reason) !==
+            "В этом проекте работает один агент. Второй появится вместе с командным режимом."
+        )
+          throw new Error(`second role: ${text(reason) || "no reason"}`);
+      },
+    );
+    await check(
+      `stopping the working agent asks first at ${width}px`,
+      async () => {
+        await press("Остановить", header());
+        const question = await until("the stop question", () =>
+          header()?.querySelector(
+            '.core-confirm[aria-label="Прервать работу агента?"]',
+          ),
+        );
+        await shot(`single-agent-confirm-${width}`);
+        await press("Отмена", question);
+        await until(
+          "the question to close",
+          () => !header()?.querySelector(".core-confirm"),
+        );
+        if (state() !== "Ждёт вас")
+          throw new Error(`the agent did not keep working: ${state()}`);
+        await press("Остановить", header());
+        await press("Да, остановить", header());
+        await until(
+          "the stopped agent",
+          () => state() === "Остановлен",
+          20_000,
+        );
+      },
+    );
+  }
+
   async function openProject(name) {
     const link = await until(`project ${name} in the list`, () =>
       all("#projects .project-item").find(
@@ -1703,7 +1804,9 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_SANDBOX) await sandboxProject(window.innerWidth);
+    if (globalThis.ADE_E2E_SINGLE) await singleAgent(window.innerWidth);
+    else if (globalThis.ADE_E2E_SANDBOX)
+      await sandboxProject(window.innerWidth);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();
     else if (globalThis.ADE_E2E_REOPEN_ONLY) {

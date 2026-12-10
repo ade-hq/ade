@@ -116,6 +116,9 @@ function Deploy(props: {
   );
 }
 
+/** The blocks that read a team; single-agent mode has none (adapters.md 9). */
+const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits"];
+
 function Blocks(props: {
   project: Project;
   overview: ProjectOverview;
@@ -123,6 +126,7 @@ function Blocks(props: {
   links: OverviewLinks;
   ci?: ProjectCi;
   open: boolean;
+  teamless?: boolean;
 }) {
   const latest = () =>
     headlineRun(
@@ -210,9 +214,10 @@ function Blocks(props: {
     spend: () => <SpendCard spend={props.overview.spend} />,
   };
 
-  // A block with nothing to show (no deploy set up) takes no place.
+  // A block with nothing to show (no deploy set up, no team) takes no place.
   const shown = (id: BlockId) =>
-    id !== "deploy" || props.overview.deploy !== null;
+    (id !== "deploy" || props.overview.deploy !== null) &&
+    !(props.teamless && teamBlocks.includes(id));
   const placed = createMemo(() =>
     placeBlocks(projectLayout(props.project.id), shown),
   );
@@ -253,11 +258,15 @@ export function Overview(props: {
   links: OverviewLinks;
   ci?: ProjectCi;
   open: boolean;
+  /** Single-agent mode: no team blocks, and `agent` comes first in their place. */
+  single?: boolean;
+  agent?: JSX.Element;
 }) {
   const source = useContext(OverviewSourceContext);
   const overview = createMemo(() => source.getOverview(props.project.id));
   return (
     <section class="ov" aria-label={text.label}>
+      {props.agent}
       <Errored
         fallback={(_error, reset) => (
           <div class="ov-error" role="alert">
@@ -288,6 +297,7 @@ export function Overview(props: {
             team={props.team}
             links={props.links}
             open={props.open}
+            teamless={props.single}
           />
         </Loading>
       </Errored>

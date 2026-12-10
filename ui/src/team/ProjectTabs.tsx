@@ -79,21 +79,32 @@ export interface ProjectTabs {
   ids: TabIds;
 }
 
+/**
+ * `hidden` takes tabs off the bar while it says so: single-agent mode has no
+ * «Задачи» and «Агенты» (adapters.md 9). A link to a hidden tab opens «Обзор».
+ */
 export function createProjectTabs(
   tabFromRoute: Accessor<string>,
   selectTab: (tab: ProjectTab) => void,
+  hidden: Accessor<readonly ProjectTab[]> = () => [],
 ): ProjectTabs {
-  const entries = readRegistry("project-tabs", projectTabRegistry);
+  const all = readRegistry("project-tabs", projectTabRegistry);
+  const entries = createMemo(() => {
+    const off = hidden();
+    return all.filter((entry) => !off.includes(entry.id));
+  });
   const selected = createMemo(() => {
     const value = tabFromRoute();
-    return entries.find((entry) => entry.id === value)?.id ?? "overview";
+    return entries().find((entry) => entry.id === value)?.id ?? "overview";
   });
   const base = createUniqueId();
   return {
-    entries,
+    get entries() {
+      return entries();
+    },
     selected,
     select(tab) {
-      if (!entries.some((entry) => entry.id === tab)) return;
+      if (!entries().some((entry) => entry.id === tab)) return;
       selectTab(tab);
     },
     ids: (tab) => ({

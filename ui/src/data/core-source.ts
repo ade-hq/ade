@@ -32,6 +32,7 @@ export function toProject(project: Common_Project): Project {
     path: project.path,
     canonical_path: project.canonical_path,
     ...(project.sandbox ? { sandbox: project.sandbox } : {}),
+    ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
     default_branch: project.default_branch,
     state: project.state,
     summary: {

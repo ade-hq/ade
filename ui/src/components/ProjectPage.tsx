@@ -1,11 +1,16 @@
-import { createEffect, onSettled, useContext } from "solid-js";
+import { Show, createEffect, onSettled, useContext } from "solid-js";
 import {
   createProjectTerminals,
   type TerminalCommands,
 } from "../core/ProjectTerminals";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
+import { SingleAgent } from "../core/SingleAgent";
 import { CoreWorktreeTab } from "../core/WorktreePanel";
-import { ProjectsSourceContext, type Project } from "../data/projects-source";
+import {
+  ProjectsSourceContext,
+  singleAgentMode,
+  type Project,
+} from "../data/projects-source";
 import type { Navigation } from "../navigation";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
@@ -40,6 +45,10 @@ export function ProjectPage(props: {
   registerTerminalCommands(commands: TerminalCommands): () => void;
 }) {
   const projectId = props.project.id;
+  // On the real source the Worktree and Settings tabs act through the core.
+  const core = useContext(ProjectsSourceContext).core;
+  // Single-agent mode shows the one agent and nothing of a team (adapters.md 9).
+  const single = () => singleAgentMode(props.project, Boolean(core));
   // The overview's PM, «Ждёт вас» and limits, «Задачи» and «Агенты» read one team.
   const team = createProjectTeam(() => projectId);
   const ci = useContext(OverviewSourceContext).watchCi?.(() =>
@@ -48,12 +57,11 @@ export function ProjectPage(props: {
   const tabs = createProjectTabs(
     () => props.navigation.tab(projectId),
     (tab) => props.navigation.selectTab(projectId, tab),
+    () => (single() ? ["tasks", "agents"] : []),
   );
   // The team panels hand over how to open a task or an agent in them.
   let openTeam: ((target: TeamTarget) => void) | undefined;
   const links = createOverviewLinks(tabs, (target) => openTeam?.(target));
-  // On the real source the Worktree and Settings tabs act through the core.
-  const core = useContext(ProjectsSourceContext).core;
   const terminals = core && createProjectTerminals(core, () => projectId);
   if (terminals) {
     const commands: TerminalCommands = {
@@ -97,16 +105,28 @@ export function ProjectPage(props: {
           links={links}
           ci={ci?.()}
           open={props.active && tabs.selected() === "overview"}
+          single={single()}
+          agent={
+            terminals && single() ? (
+              <SingleAgent
+                controls={terminals}
+                open={props.active && tabs.selected() === "overview"}
+                onTerminals={() => links.onTab("worktree")}
+              />
+            ) : undefined
+          }
         />
       </div>
 
-      <TeamPanels
-        team={team}
-        ids={tabs.ids}
-        selected={tabs.selected()}
-        onTab={(tab) => tabs.select(tab)}
-        onLink={(open) => (openTeam = open)}
-      />
+      <Show when={!single()}>
+        <TeamPanels
+          team={team}
+          ids={tabs.ids}
+          selected={tabs.selected()}
+          onTab={(tab) => tabs.select(tab)}
+          onLink={(open) => (openTeam = open)}
+        />
+      </Show>
       <TabSlot tab="code" tabs={tabs}>
         <CodeTab project={props.project} />
       </TabSlot>

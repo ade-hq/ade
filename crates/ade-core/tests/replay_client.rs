@@ -413,6 +413,22 @@ impl Run {
 
     fn resume(&mut self, ended: &Value) {
         if ended["survivors"] == "possible" {
+            // ADE-58 N1: on the real PTY, before any reboot evidence, the ended generation still
+            // holds the lease, so Resume is refused before anything is admitted (adapters.md I4).
+            self.core.write(
+                &mut *self.stream,
+                &json!({"t":"req","id":6,"op":"agent.relaunch","op_id":Uuid::now_v7(),"args":{
+                    "role_id":self.role,"expect_generation":1,"session":"resume"
+                }}),
+            );
+            let refused = self.core.read(&mut *self.stream);
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");
+            assert_eq!(
+                refused["error"]["details"]["reason"], "lease_held",
+                "{refused}"
+            );
+            assert_eq!(refused["error"]["admitted"], false, "{refused}");
             // Session containment keeps the lease until recovery has reboot evidence.
             self.core.stop(&mut *self.stream);
             self.machine
