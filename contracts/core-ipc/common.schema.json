@@ -1399,6 +1399,7 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "kind": { "$ref": "#/$defs/AccountKind" },
+        "limit_ceiling_percent": { "description": "Subscription usage ceiling. Omitted for no ceiling or for another account kind (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "home": { "$ref": "#/$defs/AccountHome" },
         "is_default": { "description": "At most one default account per client (1.6).", "type": "boolean" },
@@ -1522,6 +1523,7 @@
       "required": ["account_id", "spend_cap"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
+        "client": { "$ref": "#/$defs/AccountClient" },
         "spend_cap": { "oneOf": [{ "$ref": "#/$defs/AccountSpendCap" }, { "type": "null" }] }
       }
     },
@@ -1532,6 +1534,7 @@
       "properties": {
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "auto_move": { "description": "Automatic moves (5.1). False until S4 enforces spend caps; until then a core refuses true.", "type": "boolean" },
+        "limit_share_percent": { "description": "Project share of a subscription's limits. Omitted for all limits (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
       }
     },
@@ -1702,6 +1705,7 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "kind": { "$ref": "#/$defs/AccountKind" },
+        "limit_ceiling_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "projection": { "enum": ["ade", "external", "none"] },
         "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" }
@@ -1811,6 +1815,7 @@
       "properties": {
         "project_id": { "$ref": "#/$defs/Uuid7" },
         "auto_move": { "description": "Refused as true until S4 enforces spend caps (5.1).", "type": "boolean" },
+        "limit_share_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "allowed": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AccountProjectEntry" } }
       },
       "additionalProperties": false

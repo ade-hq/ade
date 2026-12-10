@@ -420,6 +420,16 @@ export type Wire = {
       result: Common_account_sign_in_result;
       idempotent: true;
     };
+    "account.project.get": {
+      args: Common_account_project_get_args;
+      result: Common_account_project_get_result;
+      idempotent: false;
+    };
+    "account.project.set": {
+      args: Common_account_project_set_args;
+      result: Common_account_project_set_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -880,6 +890,7 @@ export type Common_account_update_args = {
   account_id: Common_Uuid7;
   label?: string;
   kind?: Common_AccountKind;
+  limit_ceiling_percent?: number | null;
   overage?: Common_AccountOverage;
   projection?: "ade" | "external" | "none";
   confirm_sole_writer?: boolean;
@@ -941,6 +952,25 @@ export type Common_account_sign_in_args = {
 
 export type Common_account_sign_in_result = {
   terminal_id: Common_Uuid7;
+};
+
+export type Common_account_project_get_args = {
+  project_id: Common_Uuid7;
+};
+
+export type Common_account_project_get_result = {
+  settings: Common_AccountProjectSettings;
+};
+
+export type Common_account_project_set_args = {
+  project_id: Common_Uuid7;
+  auto_move: boolean;
+  limit_share_percent?: number | null;
+  allowed: Common_AccountProjectEntry[];
+};
+
+export type Common_account_project_set_result = {
+  settings: Common_AccountProjectSettings;
 };
 
 export type Session_hello = {
@@ -1190,6 +1220,7 @@ export type Common_Account = {
   client: Common_AccountClient;
   label: string;
   kind: Common_AccountKind;
+  limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   home: Common_AccountHome;
   is_default: boolean;
@@ -1402,6 +1433,19 @@ export type Common_AccountLimitReading = {
   read_at: Common_Timestamp;
   verdict: "room" | "full" | "unknown";
   windows: Common_AccountLimitWindow[];
+};
+
+export type Common_AccountProjectSettings = {
+  project_id: Common_Uuid7;
+  auto_move: boolean;
+  limit_share_percent?: number;
+  allowed: Common_AccountProjectEntry[];
+};
+
+export type Common_AccountProjectEntry = {
+  account_id: Common_Uuid7;
+  client?: Common_AccountClient;
+  spend_cap: Common_AccountSpendCap | null;
 };
 
 export type Session_Feature = string;
@@ -1821,6 +1865,12 @@ export type Common_AccountLimitWindow = {
   reached: boolean;
 };
 
+export type Common_AccountSpendCap = {
+  amount_minor: number;
+  currency: string;
+  period: "day" | "week" | "month";
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -1898,12 +1948,6 @@ export type Events_process_load = {
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
-export type Common_AccountProjectSettings = {
-  project_id: Common_Uuid7;
-  auto_move: boolean;
-  allowed: Common_AccountProjectEntry[];
-};
-
 export type Common_AccountMove = {
   move_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -1949,11 +1993,6 @@ export type Events_terminal_load = {
   load: Events_process_load;
 };
 
-export type Common_AccountProjectEntry = {
-  account_id: Common_Uuid7;
-  spend_cap: Common_AccountSpendCap | null;
-};
-
 export type Common_AccountMoveEvidence = {
   signal:
     | "claude_stop_failure_rate_limit"
@@ -1974,12 +2013,6 @@ export type Common_AccountMoveSkip = {
     | "reading_full"
     | "reading_unknown"
     | "metered";
-};
-
-export type Common_AccountSpendCap = {
-  amount_minor: number;
-  currency: string;
-  period: "day" | "week" | "month";
 };
 
 export type Common_OpName =
@@ -2040,24 +2073,6 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
-
-export type Common_account_project_get_args = {
-  project_id: Common_Uuid7;
-};
-
-export type Common_account_project_get_result = {
-  settings: Common_AccountProjectSettings;
-};
-
-export type Common_account_project_set_args = {
-  project_id: Common_Uuid7;
-  auto_move: boolean;
-  allowed: Common_AccountProjectEntry[];
-};
-
-export type Common_account_project_set_result = {
-  settings: Common_AccountProjectSettings;
-};
 
 export type Common_account_move_args = {
   terminal_id: Common_Uuid7;

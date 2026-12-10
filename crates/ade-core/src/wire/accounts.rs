@@ -37,6 +37,8 @@ pub(crate) const OPS: &[&str] = &[
     "account.read_limits",
     "account.sign_in",
     "account.resolve",
+    "account.project.get",
+    "account.project.set",
 ];
 
 wire_enum!(AccountKind {
@@ -151,6 +153,8 @@ pub struct Account {
     pub client: AccountClient,
     pub label: String,
     pub kind: AccountKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
     pub home: AccountHome,
     pub is_default: bool,
@@ -298,6 +302,8 @@ pub struct AccountSpendCap {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProjectEntry {
     pub account_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
     pub spend_cap: Option<AccountSpendCap>,
 }
 
@@ -305,7 +311,14 @@ pub struct AccountProjectEntry {
 pub struct AccountProjectSettings {
     pub project_id: Uuid7,
     pub auto_move: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_share_percent: Option<u8>,
     pub allowed: Vec<AccountProjectEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProjectResult {
+    pub settings: AccountProjectSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,11 +402,36 @@ args!(RegisterArgs { client: AccountClient, path: String, kind: AccountKind } op
 args!(CreateArgs { client: AccountClient, label: String, kind: AccountKind } optional {
     overage: AccountOverage, make_default: bool,
 });
-args!(UpdateArgs { account_id: Uuid7 } optional {
-    label: String, kind: AccountKind, overage: AccountOverage, projection: Projection,
-    confirm_sole_writer: bool,
-});
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateArgs {
+    pub account_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AccountKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overage: Option<AccountOverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Projection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_sole_writer: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ceiling_patch"
+    )]
+    pub limit_ceiling_percent: Option<Option<u8>>,
+}
+
+fn ceiling_patch<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<u8>>, D::Error> {
+    Option::<u8>::deserialize(value).map(Some)
+}
+
 args!(AccountIdArgs { account_id: Uuid7 } optional {});
+args!(AccountProjectGetArgs { project_id: Uuid7 } optional {});
 args!(ResolveArgs { client: AccountClient } optional {
     account_id: Uuid7, role_id: Uuid7, project_id: Uuid7,
 });

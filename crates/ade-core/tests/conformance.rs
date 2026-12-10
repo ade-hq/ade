@@ -198,6 +198,10 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/resolve_response" => {
             round_trip::<Success<accounts::ResolveResult>>(example)
         }
+        "accounts.schema.json#/$defs/project_get_response"
+        | "accounts.schema.json#/$defs/project_set_response" => {
+            round_trip::<Success<accounts::AccountProjectResult>>(example)
+        }
         "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
         "agents.schema.json#/$defs/relaunch_response" => {
             round_trip::<agents::RelaunchResponse>(example)

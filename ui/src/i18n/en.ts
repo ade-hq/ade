@@ -1561,6 +1561,47 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    ceiling: {
+      title: "Subscription ceiling",
+      percent: "Subscription ceiling (%)",
+      none: "No ceiling",
+      hint: "Leave empty for no ceiling.",
+    },
+    project: {
+      title: "Project accounts",
+      order:
+        "The first account for each client is preferred when starting from this project.",
+      autoMove: "Automatically move sessions",
+      autoMoveNote: "Available when spend caps can be enforced.",
+      share: "Project share",
+      sharePercent: "Project share (%)",
+      shareHint: "Leave empty to use all limits.",
+      accountingNote:
+        "ADE will enforce subscription ceilings and project shares when usage accounting is available.",
+      allLimits: "All limits",
+      empty: "No preferred accounts.",
+      loading: "Loading project accounts…",
+      retry: "Try again",
+      choose: "Choose an account",
+      add: "Add account",
+      up: "Move up",
+      down: "Move down",
+      remove: "Remove",
+      upAccount: (name: string) => `Move ${name} up`,
+      downAccount: (name: string) => `Move ${name} down`,
+      removeAccount: (name: string) => `Remove ${name} from project`,
+      cap: "Spend cap",
+      amount: "Amount in minor units",
+      currency: "Currency code",
+      period: "Period",
+      periods: { day: "per day", week: "per week", month: "per month" },
+      capSummary: (amount: number, currency: string, period: string) =>
+        `Spend cap · ${amount} minor units of ${currency} ${period}`,
+      capNote: "ADE saves spend caps for later enforcement.",
+      changed:
+        "Project accounts changed elsewhere. Cancel and reopen editing to load the latest settings.",
+      save: "Save project accounts",
+    },
     title: "Agent accounts",
     lead: "Each account has its own client folder with its settings, history and sign-in. A new adehq tab gets each client's account: the one chosen for the project, or the default. When there is none or it cannot be used (its folder is missing, or its sign-in is out or expired), the tab opens without it and the client uses the folder your environment points it to, as in a plain terminal.",
     detect: "Look again",

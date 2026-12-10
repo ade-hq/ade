@@ -1,8 +1,9 @@
 // «Настройки»: the project's record as ADE keeps it, and what the overview
 // shows. Removing a project from the list comes with `project.remove`.
 import type { JSX } from "@solidjs/web";
-import { createUniqueId } from "solid-js";
-import type { Project } from "../data/projects-source";
+import { Show, createUniqueId } from "solid-js";
+import { ProjectAccounts } from "../accounts/ProjectAccounts";
+import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { projectLayout, resetLayout, setBlockHidden } from "./layout";
@@ -12,6 +13,8 @@ const text = strings.overview.settings;
 
 export function SettingsTab(props: {
   project: Project;
+  core?: CoreActions;
+  open: boolean;
   /** The real source's removal (ADE-10o); the demo says it comes later. */
   remove?: JSX.Element;
 }) {
@@ -84,6 +87,17 @@ export function SettingsTab(props: {
           </p>
         </div>
       </fieldset>
+      <Show
+        when={props.open && !props.project.sandbox && props.core?.accounts()}
+      >
+        {(actions) => (
+          <ProjectAccounts
+            core={props.core!}
+            actions={actions()}
+            projectId={props.project.id}
+          />
+        )}
+      </Show>
       <div class="tab-actions">
         {props.remove ?? (
           <button

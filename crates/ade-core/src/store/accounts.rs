@@ -221,38 +221,86 @@ impl Store {
         )?)
     }
 
+    pub(crate) fn project_accounts(
+        &self,
+        project: &str,
+    ) -> Result<AccountProjectSettings, StoreError> {
+        let (auto_move, limit_share_percent) = read_one(
+            &self.connection,
+            "SELECT auto_move, limit_share_percent FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?.unwrap_or_default();
+        let allowed = read_many(
+            &self.connection,
+            "SELECT p.account_id, p.spend_cap, a.client FROM project_accounts p
+             JOIN accounts a ON a.id = p.account_id WHERE p.project_id = ?1
+             ORDER BY p.position, p.account_id",
+            [project],
+            |row| {
+                Ok(AccountProjectEntry {
+                    account_id: row.get("account_id")?,
+                    client: Some(from_text(row, "client")?),
+                    spend_cap: optional_json(row, "spend_cap")?,
+                })
+            },
+        )?;
+        Ok(AccountProjectSettings {
+            project_id: project.into(),
+            auto_move,
+            limit_share_percent,
+            allowed,
+        })
+    }
+
+    pub(crate) fn replace_project_accounts(
+        &mut self,
+        settings: &AccountProjectSettings,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.transaction()?;
+        let project = &settings.project_id;
+        tx.execute(
+            "INSERT INTO project_account_settings (project_id, auto_move, limit_share_percent)
+             VALUES (?1, ?2, ?3) ON CONFLICT (project_id) DO UPDATE SET
+             auto_move = excluded.auto_move, limit_share_percent = excluded.limit_share_percent",
+            params![project, settings.auto_move, settings.limit_share_percent],
+        )?;
+        tx.execute(
+            "DELETE FROM project_accounts WHERE project_id = ?1",
+            [project],
+        )?;
+        for (position, entry) in settings.allowed.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO project_accounts (project_id, account_id, position, spend_cap)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    project,
+                    entry.account_id,
+                    position,
+                    entry.spend_cap.as_ref().map(to_json).transpose()?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn account_affected_projects(
         &self,
         id: &str,
     ) -> Result<Vec<AccountProjectSettings>, StoreError> {
-        let projects: Vec<(String, bool)> = read_many(
+        let projects: Vec<String> = read_many(
             &self.connection,
-            "SELECT p.project_id, coalesce(s.auto_move, 0)
-             FROM project_accounts p LEFT JOIN project_account_settings s USING (project_id)
-             WHERE p.account_id = ?1 ORDER BY p.project_id",
+            "SELECT project_id FROM project_accounts WHERE account_id = ?1 ORDER BY project_id",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok(row.get(0)?),
         )?;
         projects
             .into_iter()
-            .map(|(project_id, auto_move)| {
-                let allowed = read_many(
-                    &self.connection,
-                    "SELECT account_id, spend_cap FROM project_accounts
-                     WHERE project_id = ?1 AND account_id <> ?2 ORDER BY position, account_id",
-                    params![project_id, id],
-                    |row| {
-                        Ok(AccountProjectEntry {
-                            account_id: row.get("account_id")?,
-                            spend_cap: optional_json(row, "spend_cap")?,
-                        })
-                    },
-                )?;
-                Ok(AccountProjectSettings {
-                    project_id,
-                    auto_move,
-                    allowed,
-                })
+            .map(|project_id| {
+                let mut settings = self.project_accounts(&project_id)?;
+                settings.allowed.retain(|entry| entry.account_id != id);
+                Ok(settings)
             })
             .collect()
     }
@@ -293,6 +341,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             client: from_text(row, "client")?,
             label: row.get("label")?,
             kind: from_text(row, "kind")?,
+            limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: from_text(row, "overage")?,
             home: AccountHome {
                 path: row.get("home_path")?,
@@ -323,10 +372,11 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
-          sign_in, created_at, updated_at, removed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
+          limit_ceiling_percent = excluded.limit_ceiling_percent,
           home_path = excluded.home_path, home_canonical = excluded.home_canonical,
           home_file_id = excluded.home_file_id, home_location = excluded.home_location,
           home_origin = excluded.home_origin, is_default = excluded.is_default,
@@ -338,6 +388,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             row.file_id.as_str(), enum_text(account.home.location)?, enum_text(account.home.origin)?,
             account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
             to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
+            account.limit_ceiling_percent,
         ],
     )?;
     Ok(())

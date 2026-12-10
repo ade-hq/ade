@@ -780,8 +780,19 @@ fn receipts_restore_the_same_id_and_removing_a_default_leaves_none() {
     assert_ne!(second["id"], restored["account"]["id"]);
 }
 
-#[test]
-fn resolution_uses_explicit_role_project_then_default_and_never_falls_through() {
+struct SelectionFixture {
+    fx: Fixture,
+    default: Value,
+    project: Value,
+    role: Value,
+    explicit: Value,
+    other_client: Value,
+    project_id: String,
+    role_id: String,
+    role_path: PathBuf,
+}
+
+fn selection_fixture() -> SelectionFixture {
     let mut fx = Fixture::without_program("agy");
     let default_path = fx.dir(".claude");
     let project_path = fx.dir("project-claude");
@@ -814,29 +825,88 @@ fn resolution_uses_explicit_role_project_then_default_and_never_falls_through() 
         params![role_id, account_id(&role)],
     )
     .unwrap();
-    for (args, target, source) in [
-        (json!({"client":"claude_code"}), &default, "client_default"),
-        (
-            json!({"client":"claude_code","project_id":project_id}),
-            &project,
-            "project",
-        ),
-        (
-            json!({"client":"claude_code","project_id":project_id,"role_id":role_id}),
-            &role,
-            "role",
-        ),
-        (
-            json!({"client":"claude_code","project_id":project_id,"role_id":role_id,"account_id":explicit["id"]}),
-            &explicit,
-            "explicit",
-        ),
-    ] {
-        let resolved = ok(fx.read("account.resolve", args));
-        assert_eq!(resolved["binding"]["resolved_by"], source);
-        assert_eq!(resolved["binding"]["account_id"], target["id"]);
-        assert_eq!(resolved["account"], target.clone());
+    SelectionFixture {
+        fx,
+        default,
+        project,
+        role,
+        explicit,
+        other_client,
+        project_id,
+        role_id,
+        role_path,
     }
+}
+
+fn assert_account_rule(fx: &mut Fixture, args: Value, account: &Value, source: &str) {
+    let resolved = ok(fx.read("account.resolve", args));
+    assert_eq!(resolved["binding"]["resolved_by"], source);
+    assert_eq!(resolved["binding"]["account_id"], account["id"]);
+    assert_eq!(resolved["account"], *account);
+}
+
+#[test]
+fn resolution_explicit_beats_role_and_project() {
+    let mut f = selection_fixture();
+    assert_account_rule(
+        &mut f.fx,
+        json!({
+            "client":"claude_code","project_id":f.project_id,"role_id":f.role_id,"account_id":f.explicit["id"],
+        }),
+        &f.explicit,
+        "explicit",
+    );
+}
+
+#[test]
+fn resolution_role_beats_project() {
+    let mut f = selection_fixture();
+    assert_account_rule(
+        &mut f.fx,
+        json!({
+            "client":"claude_code","project_id":f.project_id,"role_id":f.role_id,
+        }),
+        &f.role,
+        "role",
+    );
+}
+
+#[test]
+fn resolution_project_beats_default_and_skips_other_clients() {
+    let mut f = selection_fixture();
+    assert_account_rule(
+        &mut f.fx,
+        json!({
+            "client":"claude_code","project_id":f.project_id,
+        }),
+        &f.project,
+        "project",
+    );
+}
+
+#[test]
+fn resolution_can_use_the_client_default() {
+    let mut f = selection_fixture();
+    assert_account_rule(
+        &mut f.fx,
+        json!({"client":"claude_code"}),
+        &f.default,
+        "client_default",
+    );
+}
+
+#[test]
+fn resolution_never_falls_through_to_the_next_rule_for_an_unusable_account() {
+    let SelectionFixture {
+        mut fx,
+        role,
+        role_path,
+        project_id,
+        role_id,
+        other_client,
+        ..
+    } = selection_fixture();
+    let db = fx.db();
     refusal(
         fx.read(
             "account.resolve",
@@ -2465,7 +2535,7 @@ fn first_live_account_is_default_after_removing_the_last_account() {
 }
 
 #[test]
-fn resolution_rejects_unknown_removed_and_other_project_roles() {
+fn resolution_rejects_unknown_and_removed_roles() {
     let mut fx = Fixture::new();
     let home = fx.dir(".claude");
     fx.register("claude_code", &home);
@@ -2483,20 +2553,6 @@ fn resolution_rejects_unknown_removed_and_other_project_roles() {
         )["kind"],
         "role"
     );
-    let other_project = Uuid::now_v7().to_string();
-    db.execute("INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at) VALUES (?1, 'other', 'Other', '/other', '/other', '2:1', '/other/.git', '2:2', 'ok', 1, 1)", [&other_project]).unwrap();
-    assert_eq!(
-        refusal(
-            fx.read(
-                "account.resolve",
-                json!({
-                    "client":"claude_code","role_id":role,"project_id":other_project,
-                })
-            ),
-            "invalid_argument"
-        )["reason"],
-        "project_mismatch"
-    );
     db.execute("UPDATE roles SET removed_at = 2 WHERE id = ?1", [&role])
         .unwrap();
     assert_eq!(
@@ -2510,5 +2566,222 @@ fn resolution_rejects_unknown_removed_and_other_project_roles() {
             "not_found"
         )["kind"],
         "role"
+    );
+}
+
+#[test]
+fn project_settings_keep_order_share_and_caps_across_core_restart() {
+    let mut fx = Fixture::new();
+    let first = fx.register("codex", &fx.dir(".codex"));
+    let preferred = fx.register("codex", &fx.dir("other-codex"));
+    let (project, _) = project_and_role(&fx.db());
+    let get = json!({"project_id":project});
+    let empty = json!({"project_id":project,"auto_move":false,"allowed":[]});
+    assert_eq!(
+        ok(fx.read("account.project.get", get.clone()))["settings"],
+        empty
+    );
+    let settings = json!({
+        "project_id":project,
+        "auto_move":false,
+        "limit_share_percent":50,
+        "allowed":[
+            {"account_id":preferred["id"],"client":"codex",
+             "spend_cap":{"amount_minor":1250,"currency":"USD","period":"month"}},
+            {"account_id":first["id"],"client":"codex","spend_cap":null},
+        ],
+    });
+    let (mut events, _) = fx.watch(&["accounts"]);
+    assert_eq!(
+        ok(fx.read("account.project.set", settings.clone()))["settings"],
+        settings
+    );
+    let event = fx.core.read(&mut *events);
+    assert_eq!(event["name"], "account.project.updated");
+    assert_eq!(event["data"]["settings"], settings);
+    fx.restart();
+    assert_eq!(
+        ok(fx.read("account.project.get", get.clone()))["settings"],
+        settings
+    );
+    let selected = ok(fx.read(
+        "account.resolve",
+        json!({"client":"codex","project_id":project}),
+    ));
+    assert_eq!(selected["binding"]["account_id"], preferred["id"]);
+    assert_eq!(selected["binding"]["resolved_by"], "project");
+    assert_eq!(
+        ok(fx.read("account.project.set", empty.clone()))["settings"],
+        empty
+    );
+    let selected = ok(fx.read(
+        "account.resolve",
+        json!({"client":"codex","project_id":project}),
+    ));
+    assert_eq!(selected["binding"]["account_id"], first["id"]);
+    assert_eq!(selected["binding"]["resolved_by"], "client_default");
+}
+
+#[test]
+fn project_settings_refuse_unknown_accounts() {
+    let mut fx = Fixture::new();
+    let (project, _) = project_and_role(&fx.db());
+    let unknown = Uuid::now_v7().to_string();
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.project.set",
+                json!({
+                    "project_id":project,"auto_move":false,
+                    "allowed":[{"account_id":unknown,"spend_cap":null}],
+                })
+            ),
+            "not_found"
+        )["kind"],
+        "account"
+    );
+}
+
+#[test]
+fn project_settings_refuse_wrong_clients() {
+    let mut fx = Fixture::new();
+    let account = fx.register("codex", &fx.dir(".codex"));
+    let (project, _) = project_and_role(&fx.db());
+    assert_eq!(
+        refusal(fx.read("account.project.set", json!({
+            "project_id":project,"auto_move":false,
+            "allowed":[{"account_id":account["id"],"client":"claude_code","spend_cap":null}],
+        })), "invalid_argument"),
+        json!({"pointer":"/args/allowed/0/client","reason":"client_mismatch"}),
+    );
+    assert_eq!(
+        ok(fx.read("account.project.get", json!({"project_id":project})))["settings"]["allowed"],
+        json!([])
+    );
+}
+
+#[test]
+fn project_settings_refuse_automatic_moves_before_accounting() {
+    let mut fx = Fixture::new();
+    let (project, _) = project_and_role(&fx.db());
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.project.set",
+                json!({
+                    "project_id":project,"auto_move":true,"allowed":[],
+                })
+            ),
+            "invalid_argument"
+        ),
+        json!({"pointer":"/args/auto_move","reason":"auto_move_unavailable"}),
+    );
+}
+
+#[test]
+fn project_settings_refuse_out_of_range_shares() {
+    let mut fx = Fixture::new();
+    let (project, _) = project_and_role(&fx.db());
+    for percent in [101, -1] {
+        assert_eq!(
+            refusal(fx.read("account.project.set", json!({
+                "project_id":project,"auto_move":false,"limit_share_percent":percent,"allowed":[],
+            })), "invalid_argument")["pointer"],
+            "/args/limit_share_percent",
+        );
+    }
+}
+
+#[test]
+fn subscription_update_refuses_out_of_range_ceilings() {
+    let mut fx = Fixture::new();
+    let account = fx.register("codex", &fx.dir(".codex"));
+    for percent in [101, -1] {
+        assert_eq!(
+            refusal(
+                fx.read(
+                    "account.update",
+                    json!({
+                        "account_id":account["id"],"limit_ceiling_percent":percent,
+                    })
+                ),
+                "invalid_argument"
+            )["pointer"],
+            "/args/limit_ceiling_percent",
+        );
+    }
+}
+
+#[test]
+fn subscription_ceiling_survives_restart_and_can_be_cleared() {
+    let mut fx = Fixture::new();
+    let account = fx.register("codex", &fx.dir(".codex"));
+    let id = &account["id"];
+    let update = ok(fx.read(
+        "account.update",
+        json!({"account_id":id,"limit_ceiling_percent":90}),
+    ));
+    assert_eq!(update["account"]["limit_ceiling_percent"], 90);
+    fx.restart();
+    let account = ok(fx.read("account.list", json!({"client":"codex"})));
+    assert_eq!(account["accounts"][0]["limit_ceiling_percent"], 90);
+    let renamed = ok(fx.read("account.update", json!({"account_id":id,"label":"Renamed"})));
+    assert_eq!(renamed["account"]["limit_ceiling_percent"], 90);
+    let cleared = ok(fx.read(
+        "account.update",
+        json!({"account_id":id,"limit_ceiling_percent":null}),
+    ));
+    assert!(cleared["account"].get("limit_ceiling_percent").is_none());
+    ok(fx.read(
+        "account.update",
+        json!({"account_id":id,"limit_ceiling_percent":0}),
+    ));
+    let api = ok(fx.read("account.update", json!({"account_id":id,"kind":"api_key"})));
+    assert!(api["account"].get("limit_ceiling_percent").is_none());
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.update",
+                json!({"account_id":id,"limit_ceiling_percent":50})
+            ),
+            "invalid_argument"
+        )["reason"],
+        "subscription_required",
+    );
+}
+
+#[test]
+fn resolver_reports_no_account_for_the_requested_client() {
+    let mut fx = Fixture::new();
+    fx.register("codex", &fx.dir(".codex"));
+    assert_eq!(
+        refusal(
+            fx.read("account.resolve", json!({"client":"claude_code"})),
+            "no_account"
+        ),
+        json!({"client":"claude_code"}),
+    );
+}
+
+#[test]
+fn resolution_rejects_a_role_from_another_project_even_with_an_explicit_account() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".claude");
+    let account = fx.register("claude_code", &home);
+    let db = fx.db();
+    let (_, role) = project_and_role(&db);
+    let other_project = Uuid::now_v7().to_string();
+    db.execute("INSERT INTO projects (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id, state, added_at, updated_at) VALUES (?1, 'other', 'Other', '/other', '/other', '2:1', '/other/.git', '2:2', 'ok', 1, 1)", [&other_project]).unwrap();
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.resolve",
+                json!({
+                    "client":"claude_code","role_id":role,"project_id":other_project,"account_id":account["id"],
+                })
+            ),
+            "invalid_argument"
+        )["reason"],
+        "project_mismatch"
     );
 }

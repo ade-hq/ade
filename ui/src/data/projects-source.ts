@@ -240,6 +240,13 @@ export interface AccountActions {
   checkSignIn(accountId: string): Promise<void>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  projectRevision(projectId: string): number | undefined;
+  getProject(
+    projectId: string,
+  ): Promise<Result<"account.project.get">["settings"]>;
+  setProject(
+    args: Args<"account.project.set">,
+  ): Promise<Result<"account.project.set">["settings"]>;
 }
 
 /** Linked worktrees: the ones beside the project, not its own checkout. */

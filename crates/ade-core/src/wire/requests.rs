@@ -53,6 +53,8 @@ requests! {
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
+    AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
+    AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
     AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";

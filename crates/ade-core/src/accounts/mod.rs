@@ -34,10 +34,11 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{
-            Account, AccountBinding, AccountClient, AccountHome, AccountOverage, AccountResult,
-            CreateArgs, DetectResult, HomeLocation, HomeOrigin, HomeState, ListResult, Projection,
-            RegisterArgs, RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs,
-            ResolveResult, ResolvedBy, SetDefaultResult, SignInState, UpdateArgs,
+            Account, AccountBinding, AccountClient, AccountHome, AccountKind, AccountOverage,
+            AccountProjectResult, AccountProjectSettings, AccountResult, CreateArgs, DetectResult,
+            HomeLocation, HomeOrigin, HomeState, ListResult, Projection, RegisterArgs,
+            RegisterOutcome, RegisterResult, RemoveResult, ResolveArgs, ResolveResult, ResolvedBy,
+            SetDefaultResult, SignInState, UpdateArgs,
         },
         common::{Error, ErrorCode, Principal},
         events::SubscriptionData,
@@ -104,6 +105,63 @@ impl Service {
             .map(|row| self.account_view(row))
             .collect();
         Ok(ListResult { accounts })
+    }
+
+    pub(crate) fn account_project(
+        &self,
+        store: &Store,
+        project: &str,
+    ) -> Result<AccountProjectResult> {
+        validate_project(store, project)?;
+        let settings = store.project_accounts(project).map_err(store_error)?;
+        Ok(AccountProjectResult { settings })
+    }
+
+    pub(crate) fn set_account_project(
+        &self,
+        store: &mut Store,
+        principal: &Principal,
+        settings: &AccountProjectSettings,
+    ) -> Result<AccountProjectResult> {
+        let saved = self.account_project(store, &settings.project_id)?.settings;
+        if settings.auto_move {
+            return Err(invalid("/args/auto_move", "auto_move_unavailable"));
+        }
+        let mut settings = settings.clone();
+        let mut seen = std::collections::HashSet::new();
+        for (index, entry) in settings.allowed.iter_mut().enumerate() {
+            let account = get(store, &entry.account_id)?.account;
+            if !seen.insert(account.id) {
+                return Err(invalid(
+                    &format!("/args/allowed/{index}/account_id"),
+                    "duplicate_account",
+                ));
+            }
+            if entry.client.is_some_and(|client| client != account.client) {
+                return Err(invalid(
+                    &format!("/args/allowed/{index}/client"),
+                    "client_mismatch",
+                ));
+            }
+            entry.client = Some(account.client);
+        }
+        if settings != saved {
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            store
+                .replace_project_accounts(&settings)
+                .map_err(store_error)?;
+            self.hub.publish(
+                SubscriptionData::AccountProjectUpdated {
+                    settings: settings.clone(),
+                },
+                None,
+            );
+        }
+        Ok(AccountProjectResult { settings })
     }
 
     /// The selection used by both account.resolve and the agent launch path.
@@ -226,6 +284,9 @@ impl Service {
             row.created_at = old.created_at;
             row.account.created_at = old.account.created_at;
             row.account.limits = old.account.limits;
+            if row.account.kind == AccountKind::Subscription {
+                row.account.limit_ceiling_percent = old.account.limit_ceiling_percent;
+            }
             RegisterOutcome::Restored
         } else {
             RegisterOutcome::Registered
@@ -341,6 +402,18 @@ impl Service {
         }
         if let Some(kind) = args.kind {
             row.account.kind = kind;
+        }
+        if let Some(ceiling) = args.limit_ceiling_percent {
+            if ceiling.is_some() && row.account.kind != AccountKind::Subscription {
+                return Err(invalid(
+                    "/args/limit_ceiling_percent",
+                    "subscription_required",
+                ));
+            }
+            row.account.limit_ceiling_percent = ceiling;
+        }
+        if row.account.kind != AccountKind::Subscription {
+            row.account.limit_ceiling_percent = None;
         }
         if let Some(overage) = args.overage {
             row.account.overage = overage;
@@ -639,13 +712,8 @@ fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
             return Err(invalid("/args/role_id", "project_mismatch"));
         }
     }
-    if let Some(project) = &args.project_id
-        && !store
-            .project(project)
-            .map_err(store_error)?
-            .is_some_and(|row| row.removed_at.is_none())
-    {
-        return Err(not_found("project", project));
+    if let Some(project) = &args.project_id {
+        validate_project(store, project)?;
     }
     if let Some(id) = &args.account_id {
         return Ok((id.clone(), ResolvedBy::Explicit));
@@ -675,6 +743,15 @@ fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
         })
 }
 
+fn validate_project(store: &Store, project: &str) -> Result<()> {
+    store
+        .project(project)
+        .map_err(store_error)?
+        .filter(|row| row.removed_at.is_none())
+        .map(|_| ())
+        .ok_or_else(|| not_found("project", project))
+}
+
 fn new_account(
     client: AccountClient,
     label: String,
@@ -688,6 +765,7 @@ fn new_account(
             client,
             label,
             kind,
+            limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             home: AccountHome {
                 path: home.path,

@@ -151,7 +151,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
     let (_guard, store) = fixture.open().unwrap();
     let status = store.status().unwrap();
     assert_eq!(status.state, StoreState::Ok);
-    assert_eq!(status.schema_version, Some(5));
+    assert_eq!(status.schema_version, Some(6));
     assert_eq!(Path::new(&status.path), fixture.db());
     assert_eq!(status.last_backup, None);
     assert!(!status.last_backup_missing);
@@ -203,7 +203,7 @@ fn interrupted_first_transaction_is_reinitialized() {
     assert!(fixture.state().join(FILES[1]).metadata().unwrap().len() > 32);
     {
         let (_guard, store) = fixture.open().unwrap();
-        assert_eq!(store.status().unwrap().schema_version, Some(5));
+        assert_eq!(store.status().unwrap().schema_version, Some(6));
         assert_eq!(counts(&fixture.db()), [0; 6]);
         let has_interrupted: bool = read(&fixture.db())
             .query_row(
@@ -251,21 +251,21 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     let original = counts(&fixture.db());
     let (guard, store) = fixture.open().unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(5));
+    assert_eq!(status.schema_version, Some(6));
     assert!(!status.last_backup_missing);
     let backup = PathBuf::from(status.last_backup.unwrap());
     assert_eq!(backup.parent(), Some(fixture.backups().as_path()));
-    assert_eq!(version(&backup), 4);
+    assert_eq!(version(&backup), 5);
     let first_backup = fixture
         .backup_files()
         .into_iter()
         .find(|path| version(path) == 1)
         .unwrap();
     assert_eq!(counts(&first_backup), original);
-    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 4]);
+    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 5]);
     let backup_row: (String, i64, i64) = read(&fixture.db())
         .query_row(
-            "SELECT path, from_version, to_version FROM backups WHERE from_version = 4",
+            "SELECT path, from_version, to_version FROM backups WHERE from_version = 5",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -274,8 +274,8 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
         backup_row,
         (
             backup.file_name().unwrap().to_str().unwrap().to_owned(),
-            4,
-            5
+            5,
+            6
         )
     );
     let migrated = store.project("p").unwrap().unwrap();
@@ -368,7 +368,7 @@ fn failed_publication_never_changes_the_old_database() {
             .set_faults(|settings| settings.paths = PathsFaults::default());
         let (_guard, store) = fixture.open().unwrap();
         let status = store.status().unwrap();
-        assert_eq!(status.schema_version, Some(5));
+        assert_eq!(status.schema_version, Some(6));
         assert!(!files.contains(&PathBuf::from(status.last_backup.unwrap())));
     }
 }
@@ -401,7 +401,7 @@ fn recovered_unconfirmed_backup_is_reported_and_does_not_stand_in_for_new_backup
     let actual = PathBuf::from(store.status().unwrap().last_backup.unwrap());
     assert_ne!(actual, old);
     assert_eq!(version(&old), 1);
-    assert_eq!(version(&actual), 4);
+    assert_eq!(version(&actual), 5);
 }
 
 #[test]
@@ -537,9 +537,9 @@ fn restore_archives_the_committed_wal_and_migrates_the_restored_snapshot() {
     assert_eq!(counts(&fixture.db()), original_counts);
 
     let (_guard, store) = fixture.open().unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(5));
+    assert_eq!(store.status().unwrap().schema_version, Some(6));
     let mut migrated_counts = original_counts;
-    migrated_counts[5] += 4;
+    migrated_counts[5] += 5;
     assert_eq!(counts(&fixture.db()), migrated_counts);
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
     let archived_name: String = read(&archive.join(FILES[0]))
@@ -608,6 +608,6 @@ fn interrupted_restore_fences_startup_and_can_resume() {
     assert_eq!(version(&fixture.db()), 1);
     assert_eq!(
         fixture.open().unwrap().1.status().unwrap().schema_version,
-        Some(5)
+        Some(6)
     );
 }

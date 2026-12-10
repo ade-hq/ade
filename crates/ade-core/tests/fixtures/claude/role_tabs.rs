@@ -347,6 +347,32 @@ fn a_role_launch_requires_a_registered_account() {
 }
 
 #[test]
+fn explicit_restart_account_becomes_the_next_launchs_role_preference() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let default = fixture.account();
+    let chosen_home = fixture.account_home.with_file_name("other-claude");
+    fs::create_dir(&chosen_home).unwrap();
+    let chosen = ok(fixture.write(
+        "account.register",
+        json!({
+            "client":"claude_code","path":chosen_home,"kind":"subscription","label":"Other",
+        }),
+    ))["account"]["id"]
+        .clone();
+    let first = fixture.start();
+    assert_eq!(first["terminal"]["accounts"][0]["account_id"], default);
+    let explicit = ok(fixture.relaunch(&first, "new", json!({"account_id":chosen})));
+    assert_eq!(explicit["terminal"]["accounts"][0]["account_id"], chosen);
+    assert_eq!(
+        explicit["terminal"]["accounts"][0]["resolved_by"],
+        "explicit"
+    );
+    let next = ok(fixture.relaunch(&explicit, "new", json!({})));
+    assert_eq!(next["terminal"]["accounts"][0]["account_id"], chosen);
+    assert_eq!(next["terminal"]["accounts"][0]["resolved_by"], "role");
+}
+
+#[test]
 fn restart_keeps_the_tab_and_records_session_history() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
     let account = fixture.account();

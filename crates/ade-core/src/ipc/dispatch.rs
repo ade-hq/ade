@@ -606,6 +606,19 @@ fn dispatch_module(
             .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
             .map(object)
             .map_err(|_| internal()),
+        Request::AccountProjectGet(call) => service
+            .account_project(
+                &store.lock().expect("store poisoned"),
+                &call.args.project_id,
+            )
+            .map(object),
+        Request::AccountProjectSet(call) => service
+            .set_account_project(
+                &mut store.lock().expect("store poisoned"),
+                principal,
+                &call.args,
+            )
+            .map(object),
         Request::AccountRegister(call) => {
             service.register_account(receipt.ok_or_else(internal)?, &call.args)
         }

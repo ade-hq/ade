@@ -116,6 +116,9 @@ export function AccountForm(props: {
   const [kind, setKind] = createSignal<Common_AccountKind>(
     existing?.kind ?? "subscription",
   );
+  const [ceiling, setCeiling] = createSignal(
+    String(existing?.limit_ceiling_percent ?? ""),
+  );
   const [overage, setOverage] = createSignal<Common_AccountOverage>(
     existing?.overage ?? "unknown",
   );
@@ -143,9 +146,14 @@ export function AccountForm(props: {
   // ask again, and a request with nothing to change is refused.
   const changes = (account: Common_Account) => {
     const name = label().trim();
+    const limitCeiling = ceiling() === "" ? null : Number(ceiling());
     return {
       ...(name !== account.label ? { label: name } : {}),
       ...(kind() !== account.kind ? { kind: kind() } : {}),
+      ...(kind() === "subscription" &&
+      limitCeiling !== (account.limit_ceiling_percent ?? null)
+        ? { limit_ceiling_percent: limitCeiling }
+        : {}),
       ...(kind() === "subscription" && overage() !== account.overage
         ? { overage: overage() }
         : {}),
@@ -305,6 +313,24 @@ export function AccountForm(props: {
           onChange={setOverage}
         />
         <p class="muted">{form.overageNote}</p>
+        <Show when={existing}>
+          <label>
+            {text.ceiling.percent}
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              value={ceiling()}
+              placeholder={text.ceiling.none}
+              disabled={action.running()}
+              onInput={(event) => setCeiling(event.currentTarget.value)}
+            />
+          </label>
+          <p class="muted">
+            {text.ceiling.hint} {text.project.accountingNote}
+          </p>
+        </Show>
         <Show when={props.client === "claude_code" && mode.kind !== "update"}>
           <ClaudeSignInNote />
         </Show>

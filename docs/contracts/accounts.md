@@ -221,13 +221,13 @@ On both create and respawn, the core checks each binding separately. An unusable
 
 ### 3.4 Role and project settings
 
-- Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). A completed move updates it (5.4), so a role restarted later starts on the account it moved to.
+- Role: S2's role record keeps a saved account per client (`role_accounts`, section 7). An explicit role start or restart saves the chosen account for its client. A completed move also updates it (5.4), so the next start without an explicit choice uses the saved account.
 - Subscription: `Account.limit_ceiling_percent` is the maximum share of that subscription's limit ADE may use across projects. It accepts a whole number from 0 through 100, or `null` for no ceiling (the default). Owners set it with `account.update`. An omitted field leaves the ceiling as it was, and `null` clears it. A non-null ceiling requires a subscription. Changing the account to another kind clears its ceiling.
 - Project: `AccountProjectSettings` holds `auto_move` (5.1), `limit_share_percent`, and `allowed`, an ordered list of entries with `account_id` and `spend_cap`.
   - The first allowed account of a client is the project's preferred account for rule 3 of 3.1.
   - The list is authoritative for automatic moves: they take targets from it and from nowhere else (5.3).
   - An empty list means no project preference or automatic move target. A launch continues to rule 4 when rules 1 and 2 name no account.
-  - Each entry refers to a live account and can include its `client`. If supplied, `client` must match the registry. An account may appear only once. `account.project.set` replaces the settings as one write.
+  - Each entry refers to a live account and can include its `client`. If supplied, `client` must match the registry. An account may appear only once. `account.project.set` replaces the settings as one write. `account.project.get` returns the saved settings or the defaults if the project has never saved them. The core includes each entry's registered `client` in its results and omits percentage fields when they have their default meaning.
   - `limit_share_percent` is the share of each subscription's limit this project may use. It accepts a whole number from 0 through 100, or `null` for all limits (the default). Omitting it on replacement has the same meaning as `null`. Projects can share a subscription and work in parallel, subject to the subscription ceiling and each project's own share once accounting is available.
   - `spend_cap` (`AccountSpendCap`: amount in minor units, ISO 4217 currency, period) is stored for S4, whose spend ledger will enforce it. Until then a cap bounds nothing, and no move lands on a metered or unknown-overage account (5.1).
   - `auto_move` stays `false`, and a core before S4's enforcement refuses `true` with `invalid_argument` (`reason: "auto_move_unavailable"`).

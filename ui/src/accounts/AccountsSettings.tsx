@@ -473,6 +473,16 @@ function AccountItem(props: {
           <dt>{text.facts.billing}</dt>
           <dd>{billingText(account())}</dd>
         </div>
+        <Show when={account().kind === "subscription"}>
+          <div>
+            <dt>{text.ceiling.title}</dt>
+            <dd>
+              {account().limit_ceiling_percent == null
+                ? text.ceiling.none
+                : `${account().limit_ceiling_percent}%`}
+            </dd>
+          </div>
+        </Show>
         <div>
           <dt>{text.facts.projection}</dt>
           <dd>{text.projection[account().projection]}</dd>

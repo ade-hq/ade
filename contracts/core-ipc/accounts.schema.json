@@ -253,6 +253,48 @@
           "$ref": "common.schema.json#/$defs/account_sign_in_result"
         }
       }
+    },
+    "project_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.project.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_project_get_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "project_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_project_get_result"
+        }
+      }
+    },
+    "project_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.project.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_project_set_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "project_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_project_set_result"
+        }
+      }
     }
   }
 }

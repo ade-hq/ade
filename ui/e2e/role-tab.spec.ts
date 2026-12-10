@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type {
+  Common_Account,
+  Common_AccountProjectSettings,
   Common_Project,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
@@ -8,6 +10,7 @@ const projectId = "01a254bc-f780-7001-8001-5eed00000001";
 const terminalId = "01a254bc-f780-7002-8002-5eed00000002";
 const roleId = "01a254bc-f780-7003-8003-5eed00000003";
 const accountId = "01a254bc-f780-7004-8004-5eed00000004";
+const secondAccountId = "01a254bc-f780-7005-8005-5eed00000005";
 const epoch = "01a254bc-f780-7000-8000-5eed00000000";
 const at = "2026-12-10T04:00:00.000Z";
 const project: Common_Project = {
@@ -93,11 +96,15 @@ function coreBridge({
   terminal,
   epoch,
   at,
+  accounts,
+  projectSettings,
 }: {
   project: Common_Project;
   terminal: Common_Terminal;
   epoch: string;
   at: string;
+  accounts?: Common_Account[];
+  projectSettings?: Common_AccountProjectSettings;
 }) {
   const core = {
     version: "0.1.0",
@@ -204,6 +211,7 @@ function coreBridge({
                     terminals: [terminal],
                     operations: [],
                     worktrees: [],
+                    ...(accounts ? { accounts } : {}),
                   },
                 });
                 break;
@@ -215,7 +223,7 @@ function coreBridge({
                 break;
               case "account.list":
                 reply(frame.id, {
-                  accounts: [
+                  accounts: accounts ?? [
                     {
                       id: terminal.accounts?.[0]?.account_id,
                       label: "Рабочий аккаунт",
@@ -223,6 +231,22 @@ function coreBridge({
                   ],
                 });
                 break;
+              case "account.project.get":
+                reply(frame.id, { settings: projectSettings });
+                break;
+              case "account.project.set": {
+                const draft = frame.args as Common_AccountProjectSettings;
+                projectSettings = draft;
+                send({
+                  t: "evt",
+                  sub: 1,
+                  ev: ++ev,
+                  name: "account.project.updated",
+                  data: { settings: projectSettings },
+                });
+                reply(frame.id, { settings: projectSettings });
+                break;
+              }
               case "agent.relaunch":
                 requests.push(frame.args);
                 terminal.generation++;
@@ -259,6 +283,122 @@ function coreBridge({
         }
       },
     },
+  });
+}
+
+const subscription: Common_Account = {
+  id: accountId,
+  client: "claude_code",
+  label: "Рабочий аккаунт",
+  kind: "subscription",
+  overage: "none",
+  limit_ceiling_percent: 90,
+  home: {
+    path: "/accounts/first",
+    canonical_path: "/accounts/first",
+    location: "ade",
+    origin: "created",
+    state: "ok",
+  },
+  is_default: true,
+  sign_in: {
+    state: "signed_in",
+    source: "vendor_status",
+    method: "claude.ai",
+    checked_at: at,
+    identity: null,
+    plan: null,
+    expires_at: null,
+  },
+  limits: null,
+  projection: "none",
+  created_at: at,
+  updated_at: at,
+};
+
+for (const width of [390, 1440]) {
+  test(`project accounts can be ordered and saved at ${width}px`, async ({
+    page,
+  }, info) => {
+    const accounts = [
+      subscription,
+      {
+        ...subscription,
+        id: secondAccountId,
+        label: "Резервная подписка",
+        is_default: false,
+        limit_ceiling_percent: 50,
+      },
+    ];
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.addInitScript(coreBridge, {
+      project,
+      terminal,
+      epoch,
+      at,
+      accounts,
+      projectSettings: {
+        project_id: projectId,
+        auto_move: false,
+        allowed: [
+          { account_id: accountId, client: "claude_code", spend_cap: null },
+        ],
+      } satisfies Common_AccountProjectSettings,
+    });
+    await page.goto(`/?project=${projectId}&tab=settings`);
+    const block = page.getByRole("region", { name: "Аккаунты проекта" });
+    const autoMove = block.getByRole("switch", {
+      name: "Автоматически переносить сеансы",
+    });
+    await expect(autoMove).toBeDisabled();
+    await expect(autoMove).not.toBeChecked();
+    await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible();
+    await block.getByRole("button", { name: "Изменить" }).click();
+    await block.getByLabel("Доля проекта (%)").fill("50");
+    await block
+      .getByRole("combobox", { name: "Добавить аккаунт" })
+      .selectOption(secondAccountId);
+    await block.getByRole("button", { name: "Добавить аккаунт" }).click();
+    await block
+      .getByRole("button", { name: /Поднять .*Резервная подписка/ })
+      .click();
+    const first = block.getByRole("listitem").first();
+    await expect(
+      first.getByText("Claude Code · Резервная подписка"),
+    ).toBeVisible();
+    await first.getByRole("checkbox", { name: "Предел расходов" }).check();
+    await first.getByLabel("Сумма в младших единицах").fill("1250");
+    await first.getByLabel("Код валюты").fill("USD");
+    await expect(
+      block.getByRole("button", { name: "Сохранить аккаунты проекта" }),
+    ).toBeEnabled();
+    expect(
+      await block.evaluate((element) => element.scrollWidth),
+    ).toBeLessThanOrEqual(
+      await block.evaluate((element) => element.clientWidth),
+    );
+    await page.evaluate(() => document.fonts.ready);
+    await block.screenshot({
+      path: info.outputPath(`project-accounts-edit-${width}.png`),
+      animations: "disabled",
+    });
+    await block
+      .getByRole("button", { name: "Сохранить аккаунты проекта" })
+      .click();
+    await expect(block.getByText("50%", { exact: true })).toBeVisible();
+    await expect(block.getByRole("listitem").first()).toContainText(
+      "1250 в младших единицах USD в месяц",
+    );
+    await expect(
+      block.getByText(/когда появится учёт использования/),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await block.screenshot({
+      path: info.outputPath(`project-accounts-${width}.png`),
+      animations: "disabled",
+    });
   });
 }
 

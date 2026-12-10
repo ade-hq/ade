@@ -85,6 +85,7 @@ export function createStarts(
       return {
         current,
         accounts: current?.list(),
+        revision: current?.projectRevision(projectId()),
         project: projectId(),
         focus: focus(),
       };

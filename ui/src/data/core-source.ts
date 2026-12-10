@@ -294,6 +294,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => live().request("account.resolve", args),
+    projectRevision: (projectId) =>
+      store.projectAccountChanges().get(projectId),
+    async getProject(projectId) {
+      return (
+        await live().request("account.project.get", { project_id: projectId })
+      ).settings;
+    },
+    async setProject(args) {
+      return (await live().request("account.project.set", args)).settings;
+    },
   };
 
   const core: CoreActions = {

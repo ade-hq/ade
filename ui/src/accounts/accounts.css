@@ -304,3 +304,74 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
+
+.project-accounts {
+  min-inline-size: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.project-accounts > :is(h4, p),
+.project-account-fields > p {
+  margin: 0;
+}
+
+.project-accounts > button {
+  justify-self: start;
+}
+
+.project-account-fields {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.project-account-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-inline-start: 24px;
+}
+
+.project-account-list:empty {
+  display: none;
+}
+
+.project-account-list > li {
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.project-account-list > li > :is(span, div, label) {
+  display: block;
+  margin-block-start: 6px;
+}
+
+.project-account-list > li > .account-actions {
+  display: flex;
+}
+
+.project-account-list > li > .check {
+  display: flex;
+}
+
+.project-account-cap,
+.project-account-list > li > .project-account-cap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+
+.project-account-cap :is(select, input),
+.project-account-fields label > input {
+  width: 100%;
+  min-width: 0;
+}
+
+.project-account-fields .check > input {
+  width: auto;
+}

@@ -627,6 +627,68 @@
           }
         }
       }
+    },
+    {
+      "name": "invalid account.project.get request",
+      "ref": "accounts.schema.json#/$defs/project_get_request",
+      "message": {
+        "t": "req",
+        "id": 60,
+        "op": "account.project.get",
+        "args": {}
+      }
+    },
+    {
+      "name": "invalid account.project.get response",
+      "ref": "accounts.schema.json#/$defs/project_get_response",
+      "message": {
+        "t": "res",
+        "id": 60,
+        "ok": true,
+        "ev": 18,
+        "result": {
+          "settings": {
+            "auto_move": false,
+            "allowed": []
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account.project.set request",
+      "ref": "accounts.schema.json#/$defs/project_set_request",
+      "message": {
+        "t": "req",
+        "id": 61,
+        "op": "account.project.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "auto_move": false,
+          "limit_share_percent": 50,
+          "allowed": [
+            {
+              "client": "codex",
+              "spend_cap": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid account.project.set response",
+      "ref": "accounts.schema.json#/$defs/project_set_response",
+      "message": {
+        "t": "res",
+        "id": 61,
+        "ok": true,
+        "ev": 18,
+        "result": {
+          "settings": {
+            "auto_move": false,
+            "allowed": []
+          }
+        }
+      }
     }
   ]
 }

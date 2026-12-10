@@ -1,0 +1,522 @@
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
+import { ErrorMessage, createAction } from "../core/parts";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import type {
+  Common_AccountProjectEntry,
+  Common_AccountProjectSettings,
+  Common_AccountSpendCap,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import { accountErrorText } from "./errors";
+import "./accounts.css";
+
+const accountsText = strings.accounts;
+const text = accountsText.project;
+const periods = ["day", "week", "month"] as const;
+
+type CapDraft = Omit<Common_AccountSpendCap, "amount_minor"> & {
+  amount: string;
+};
+type EntryDraft = Omit<Common_AccountProjectEntry, "spend_cap"> & {
+  cap: CapDraft | null;
+};
+
+function capAmount(cap: CapDraft): number {
+  return Number(cap.amount);
+}
+
+function capIsValid(cap: CapDraft): boolean {
+  const amount = capAmount(cap);
+  return (
+    Number.isSafeInteger(amount) &&
+    amount > 0 &&
+    /^[A-Z]{3}$/.test(cap.currency)
+  );
+}
+
+export function ProjectAccounts(props: {
+  core: CoreActions;
+  actions: AccountActions;
+  projectId: string;
+}) {
+  const heading = createUniqueId();
+  const action = createAction(props.core);
+  const [saved, setSaved] = createSignal<Common_AccountProjectSettings>();
+  const [loadError, setLoadError] = createSignal<unknown>();
+  const [retry, setRetry] = createSignal(0);
+  const [draft, setDraft] = createSignal<{
+    base: Common_AccountProjectSettings;
+    entries: EntryDraft[];
+    share: string;
+  }>();
+  const [candidate, setCandidate] = createSignal("");
+
+  createEffect(
+    () =>
+      [
+        props.actions,
+        props.projectId,
+        props.actions.projectRevision(props.projectId),
+        retry(),
+      ] as const,
+    ([actions, id]) => {
+      let current = true;
+      setLoadError(undefined);
+      void actions.getProject(id).then(
+        (settings) => {
+          if (current) setSaved(settings);
+        },
+        (error: unknown) => {
+          if (current) setLoadError(error);
+        },
+      );
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  const stale = () => {
+    const base = draft()?.base;
+    return base && JSON.stringify(base) !== JSON.stringify(saved());
+  };
+  const available = () =>
+    props.actions
+      .list()
+      .filter(
+        (account) =>
+          !draft()?.entries.some((entry) => entry.account_id === account.id),
+      );
+
+  function edit(base: Common_AccountProjectSettings) {
+    action.clear();
+    setCandidate("");
+    setDraft({
+      base,
+      share: String(base.limit_share_percent ?? ""),
+      entries: base.allowed.map(({ spend_cap, ...entry }) => ({
+        ...entry,
+        cap: spend_cap
+          ? {
+              amount: String(spend_cap.amount_minor),
+              currency: spend_cap.currency,
+              period: spend_cap.period,
+            }
+          : null,
+      })),
+    });
+  }
+
+  function changeEntries(editEntries: (items: EntryDraft[]) => EntryDraft[]) {
+    setDraft(
+      (current) =>
+        current && { ...current, entries: editEntries(current.entries) },
+    );
+  }
+
+  function changeCap(
+    id: string,
+    update: (cap: CapDraft | null) => CapDraft | null,
+  ) {
+    changeEntries((items) =>
+      items.map((item) =>
+        item.account_id === id ? { ...item, cap: update(item.cap) } : item,
+      ),
+    );
+  }
+
+  function move(index: number, offset: number) {
+    changeEntries((items) => {
+      const next = [...items];
+      next.splice(index + offset, 0, ...next.splice(index, 1));
+      return next;
+    });
+  }
+
+  function add() {
+    const account = available().find(({ id }) => id === candidate());
+    if (!account || (draft()?.entries.length ?? 0) >= 64) return;
+    changeEntries((items) => [
+      ...items,
+      { account_id: account.id, client: account.client, cap: null },
+    ]);
+    setCandidate("");
+  }
+
+  const ready = () => {
+    const current = draft();
+    return (
+      current &&
+      !stale() &&
+      !loadError() &&
+      !action.running() &&
+      current.entries.every(({ cap }) => cap === null || capIsValid(cap))
+    );
+  };
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    const current = draft();
+    if (!current || !ready()) return;
+    await action.run(async () => {
+      const settings = await props.actions.setProject({
+        project_id: props.projectId,
+        auto_move: false,
+        limit_share_percent:
+          current.share === "" ? null : Number(current.share),
+        allowed: current.entries.map(({ cap, ...entry }) => ({
+          ...entry,
+          spend_cap: cap
+            ? {
+                amount_minor: capAmount(cap),
+                currency: cap.currency,
+                period: cap.period,
+              }
+            : null,
+        })),
+      });
+      setSaved(settings);
+      setDraft(undefined);
+    });
+  }
+
+  const registered = (id: string) =>
+    props.actions.list().find((item) => item.id === id);
+  const accountName = (id: string) => {
+    const account = registered(id);
+    return account
+      ? `${accountsText.clients[account.client]} · ${account.label}`
+      : accountsText.start.unknownAccount;
+  };
+
+  return (
+    <section class="project-accounts settings-group" aria-labelledby={heading}>
+      <h4 id={heading}>{text.title}</h4>
+      <p class="muted">{text.order}</p>
+      <label class="check">
+        <input type="checkbox" role="switch" disabled />
+        {text.autoMove}
+      </label>
+      <p class="muted">{text.autoMoveNote}</p>
+      <Show when={loadError()}>
+        {(error) => (
+          <>
+            <ErrorMessage error={error()} texts={accountErrorText} />
+            <button
+              class="ov-button quiet"
+              type="button"
+              onClick={() => setRetry((n) => n + 1)}
+            >
+              {text.retry}
+            </button>
+          </>
+        )}
+      </Show>
+      <Show
+        when={saved()}
+        fallback={
+          <Show when={!loadError()}>
+            <p role="status">{text.loading}</p>
+          </Show>
+        }
+      >
+        {(settings) => (
+          <Show
+            when={draft()}
+            fallback={
+              <>
+                <dl class="account-facts">
+                  <div>
+                    <dt>{text.share}</dt>
+                    <dd>
+                      {settings().limit_share_percent == null
+                        ? text.allLimits
+                        : `${settings().limit_share_percent}%`}
+                    </dd>
+                  </div>
+                </dl>
+                <p class="muted">{text.accountingNote}</p>
+                <Show
+                  when={settings().allowed.length > 0}
+                  fallback={<p>{text.empty}</p>}
+                >
+                  <ol class="project-account-list">
+                    <For each={settings().allowed}>
+                      {(entry) => (
+                        <li>
+                          <strong>{accountName(entry.account_id)}</strong>
+                          <Show
+                            when={
+                              registered(entry.account_id)?.kind ===
+                              "subscription"
+                            }
+                          >
+                            <span class="muted">
+                              {accountsText.ceiling.title} ·{" "}
+                              {registered(entry.account_id)
+                                ?.limit_ceiling_percent == null
+                                ? accountsText.ceiling.none
+                                : `${registered(entry.account_id)?.limit_ceiling_percent}%`}
+                            </span>
+                          </Show>
+                          <Show when={entry.spend_cap}>
+                            {(cap) => (
+                              <span class="muted">
+                                {text.capSummary(
+                                  cap().amount_minor,
+                                  cap().currency,
+                                  text.periods[cap().period],
+                                )}
+                              </span>
+                            )}
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ol>
+                </Show>
+                <button
+                  class="ov-button quiet"
+                  type="button"
+                  disabled={Boolean(loadError())}
+                  onClick={() => edit(settings())}
+                >
+                  {accountsText.edit}
+                </button>
+              </>
+            }
+          >
+            <form class="core-form" onSubmit={(event) => void save(event)}>
+              <fieldset
+                disabled={action.running()}
+                class="project-account-fields"
+              >
+                <label>
+                  {text.sharePercent}
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={draft()?.share ?? ""}
+                    placeholder={text.allLimits}
+                    onInput={(event) => {
+                      const share = event.currentTarget.value;
+                      setDraft((current) => current && { ...current, share });
+                    }}
+                  />
+                </label>
+                <p class="muted">
+                  {text.shareHint} {text.accountingNote}
+                </p>
+                <ol class="project-account-list">
+                  <For each={draft()?.entries.map((entry) => entry.account_id)}>
+                    {(id, index) => {
+                      const cap = () =>
+                        draft()?.entries.find(
+                          (entry) => entry.account_id === id,
+                        )?.cap;
+                      return (
+                        <li>
+                          <strong>{accountName(id)}</strong>
+                          <div class="account-actions">
+                            <button
+                              type="button"
+                              class="quiet"
+                              disabled={index() === 0}
+                              aria-label={text.upAccount(accountName(id))}
+                              onClick={() => move(index(), -1)}
+                            >
+                              {text.up}
+                            </button>
+                            <button
+                              type="button"
+                              class="quiet"
+                              disabled={
+                                index() === (draft()?.entries.length ?? 0) - 1
+                              }
+                              aria-label={text.downAccount(accountName(id))}
+                              onClick={() => move(index(), 1)}
+                            >
+                              {text.down}
+                            </button>
+                            <button
+                              type="button"
+                              class="quiet"
+                              aria-label={text.removeAccount(accountName(id))}
+                              onClick={() =>
+                                changeEntries((items) =>
+                                  items.filter(
+                                    (item) => item.account_id !== id,
+                                  ),
+                                )
+                              }
+                            >
+                              {text.remove}
+                            </button>
+                          </div>
+                          <label class="check">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(cap())}
+                              onChange={(event) => {
+                                const enabled = event.currentTarget.checked;
+                                changeCap(id, () =>
+                                  enabled
+                                    ? {
+                                        amount: "",
+                                        currency: "",
+                                        period: "month",
+                                      }
+                                    : null,
+                                );
+                              }}
+                            />
+                            {text.cap}
+                          </label>
+                          <Show when={cap()}>
+                            {(value) => (
+                              <div class="project-account-cap">
+                                <label>
+                                  {text.amount}
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    max="9007199254740991"
+                                    required
+                                    value={value().amount}
+                                    onInput={(event) =>
+                                      changeCap(
+                                        id,
+                                        (cap) =>
+                                          cap && {
+                                            ...cap,
+                                            amount: event.currentTarget.value,
+                                          },
+                                      )
+                                    }
+                                  />
+                                </label>
+                                <label>
+                                  {text.currency}
+                                  <input
+                                    type="text"
+                                    maxlength="3"
+                                    pattern="[A-Z]{3}"
+                                    required
+                                    value={value().currency}
+                                    onInput={(event) => {
+                                      const currency =
+                                        event.currentTarget.value.toUpperCase();
+                                      event.currentTarget.value = currency;
+                                      changeCap(
+                                        id,
+                                        (cap) => cap && { ...cap, currency },
+                                      );
+                                    }}
+                                  />
+                                </label>
+                                <label>
+                                  {text.period}
+                                  <select
+                                    value={value().period}
+                                    onChange={(event) => {
+                                      const next = event.currentTarget.value;
+                                      const period = periods.find(
+                                        (option) => option === next,
+                                      );
+                                      if (period)
+                                        changeCap(
+                                          id,
+                                          (cap) => cap && { ...cap, period },
+                                        );
+                                    }}
+                                  >
+                                    <For each={periods}>
+                                      {(period) => (
+                                        <option value={period}>
+                                          {text.periods[period]}
+                                        </option>
+                                      )}
+                                    </For>
+                                  </select>
+                                </label>
+                              </div>
+                            )}
+                          </Show>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ol>
+                <Show
+                  when={
+                    available().length > 0 &&
+                    (draft()?.entries.length ?? 0) < 64
+                  }
+                >
+                  <div class="project-account-cap">
+                    <label>
+                      {text.add}
+                      <select
+                        value={candidate()}
+                        onChange={(event) =>
+                          setCandidate(event.currentTarget.value)
+                        }
+                      >
+                        <option value="">{text.choose}</option>
+                        <For each={available()}>
+                          {(account) => (
+                            <option value={account.id}>
+                              {accountName(account.id)}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      class="quiet"
+                      disabled={!candidate()}
+                      onClick={add}
+                    >
+                      {text.add}
+                    </button>
+                  </div>
+                </Show>
+                <p class="muted">{text.capNote}</p>
+                <Show when={stale()}>
+                  <p role="status">{text.changed}</p>
+                </Show>
+                <Show when={action.error()}>
+                  {(error) => (
+                    <ErrorMessage error={error()} texts={accountErrorText} />
+                  )}
+                </Show>
+                <div class="account-actions">
+                  <button class="primary" type="submit" disabled={!ready()}>
+                    {text.save}
+                  </button>
+                  <button
+                    class="quiet"
+                    type="button"
+                    onClick={() => setDraft(undefined)}
+                  >
+                    {accountsText.cancel}
+                  </button>
+                </div>
+              </fieldset>
+            </form>
+          </Show>
+        )}
+      </Show>
+    </section>
+  );
+}

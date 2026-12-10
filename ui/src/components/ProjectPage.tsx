@@ -148,6 +148,8 @@ export function ProjectPage(props: {
       <TabSlot tab="settings" tabs={tabs}>
         <SettingsTab
           project={props.project}
+          core={core}
+          open={props.active && tabs.selected() === "settings"}
           remove={
             core ? (
               <CoreProjectRemoval

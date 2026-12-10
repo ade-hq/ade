@@ -58,6 +58,9 @@ export function createCoreStore(
   >([]);
   // Whether the live subscription carries the accounts topic.
   const [accountsLive, setAccountsLive] = createSignal(false);
+  const [projectAccountChanges, setProjectAccountChanges] = createSignal<
+    ReadonlyMap<string, number>
+  >(new Map());
   const [lastExit, setLastExit] =
     createSignal<
       Extract<Wire["subscriptionEvent"], { name: "terminal.exited" }>["data"]
@@ -79,6 +82,7 @@ export function createCoreStore(
     setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
     setAccounts(snapshot.accounts ?? []);
+    setProjectAccountChanges(new Map());
     setLastExit(undefined);
   }
 
@@ -132,6 +136,11 @@ export function createCoreStore(
       case "account.removed":
         setAccounts((items) =>
           items.filter(({ id }) => id !== event.data.account_id),
+        );
+        break;
+      case "account.project.updated":
+        setProjectAccountChanges((changes) =>
+          new Map(changes).set(event.data.settings.project_id, event.ev),
         );
         break;
     }
@@ -257,6 +266,7 @@ export function createCoreStore(
     operations,
     accounts,
     accountsLive,
+    projectAccountChanges,
     lastExit,
     status,
     error,

@@ -99,6 +99,25 @@ export function RoleTabHeader(props: {
     return result?.accounts ?? [];
   });
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
+  const restartAccount = createMemo(async () => {
+    const client = props.controls.client();
+    if (
+      !settings() ||
+      props.sandbox ||
+      !client?.welcome.features.includes("accounts")
+    )
+      return null;
+    const result = await client
+      .request("account.resolve", {
+        client: agent().client,
+        role_id: agent().role_id,
+        ...(props.terminal.project_id
+          ? { project_id: props.terminal.project_id }
+          : {}),
+      })
+      .catch(() => null);
+    return result?.account.label ?? null;
+  });
   const accountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
     text.unknown;
@@ -259,7 +278,11 @@ export function RoleTabHeader(props: {
             <label>
               {text.account}
               <select name="account">
-                <option value="">{text.keepAccount}</option>
+                <option value="">
+                  {restartAccount()
+                    ? `${text.keepAccount} · ${restartAccount()}`
+                    : text.keepAccount}
+                </option>
                 <For each={accounts()}>
                   {(account) => (
                     <option value={account.id}>{account.label}</option>
