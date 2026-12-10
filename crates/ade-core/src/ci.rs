@@ -453,7 +453,7 @@ mod tests {
         use crate::{
             events::Hub,
             ipc::default_limits,
-            wire::session::{SubscribeArgs, Topic},
+            wire::{common::Topic, session::SubscribeArgs},
         };
 
         let cache = Cache::default();
