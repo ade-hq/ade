@@ -13,6 +13,14 @@ import type { ProjectTerminalActions } from "./ProjectTerminals";
 const text = strings.team;
 const role = strings.terminal.role;
 
+/** The roster's short client names, as the team's table has them. */
+const teamClient = {
+  claude_code: "claude",
+  codex: "codex",
+  qwen_code: "qwen",
+  antigravity: "antigravity",
+} as const;
+
 type Tone = "ok" | "warn" | "danger" | "muted";
 
 function tone(terminal: Common_Terminal): Tone {
@@ -79,7 +87,7 @@ function RoleRow(props: {
         <span class="agent-row-model">
           <ClientName client={agent().client}>
             {text.clientModel(
-              strings.accounts.clients[agent().client],
+              text.clients[teamClient[agent().client]],
               agent().model ?? role.default,
             )}
           </ClientName>
@@ -133,7 +141,7 @@ export function CoreRoster(props: {
           </div>
         }
       >
-        <div class="roster-table">
+        <div class="roster-table" data-live="">
           <div class="roster-columns" aria-hidden="true">
             <span class="roster-column-name">{columns.agent}</span>
             <span>{columns.model}</span>

@@ -456,7 +456,7 @@ for (const width of [390, 1440]) {
       listDelayMs: 2500,
     });
     const panel = page.getByRole("tabpanel", { name: "Worktree" });
-    const known = panel.getByText("known-list", { exact: true });
+    const known = panel.locator('li.core-worktree[data-task="known-list"]');
     // The list the core published is on screen while Git is still being read.
     await expect(known).toBeVisible({ timeout: 1500 });
     expect(
@@ -479,9 +479,9 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
     // What Git found arrives in the same list, in place.
-    await expect(panel.getByText("found-by-git", { exact: true })).toBeVisible({
-      timeout: 5000,
-    });
+    await expect(
+      panel.locator('li.core-worktree[data-task="found-by-git"]'),
+    ).toBeVisible({ timeout: 5000 });
     await expect(known).toBeVisible();
   });
 
@@ -494,9 +494,9 @@ for (const width of [390, 1440]) {
     const loading = page.getByText(/Загружаем worktree…|Сверяем список с Git/);
     for (let visit = 0; visit < 3; visit++) {
       await tabs.getByRole("tab", { name: "Worktree", exact: true }).click();
-      await expect(panel.getByText("known-list", { exact: true })).toBeVisible({
-        timeout: 1000,
-      });
+      await expect(
+        panel.locator('li.core-worktree[data-task="known-list"]'),
+      ).toBeVisible({ timeout: 1000 });
       await expect(loading).toHaveCount(0);
       await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
     }
@@ -511,7 +511,7 @@ for (const width of [390, 1440]) {
     const lead = list.getByRole("button", { name: /Лид разработки/ });
     await expect(lead).toBeVisible();
     // Name, client and model, account, state: from the role's terminal.
-    await expect(lead).toContainText("Claude Code · opus");
+    await expect(lead).toContainText("Claude · opus");
     await expect(lead).toContainText("Claude рабочий");
     await expect(lead).toContainText("Работает");
     const worker = list.getByRole("button", { name: /Воркер 1/ });

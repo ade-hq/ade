@@ -1741,3 +1741,14 @@ textarea.role-input {
     border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
   }
 }
+
+/* ADE-82: the core's roles have a folder where the team's table has a task,
+   so the account and the model get the room the short folder name does not
+   need. */
+@container (min-width: 52rem) {
+  .roster-table[data-live] :is(.roster-columns, .agent-row) {
+    grid-template-columns:
+      2.5rem minmax(7rem, 1fr) minmax(9rem, 1.2fr) minmax(9rem, 1.2fr)
+      minmax(7rem, 0.8fr) minmax(5rem, 0.6fr) 1.25rem;
+  }
+}
