@@ -224,7 +224,6 @@
      * the line is typed there and the card is read on «Обзор» again.
      */
     async function typeToAgent(line) {
-      const before = reported();
       await press("Диалог", header());
       const input = await until("the attached agent terminal", () => {
         const panel = terminalPanel();
@@ -232,18 +231,6 @@
         return button("Отключить", panel) && shown(box) ? box : null;
       });
       command(input, line);
-      // Leaving «Терминалы» detaches the terminal: stay until the agent has
-      // taken the line, which each line typed here changes its state.
-      await until(
-        "the agent to take the line",
-        () => {
-          const now = terminalPanel()
-            ?.querySelector(".role-tab-header .role-tab-state")
-            ?.getAttribute("data-state");
-          return now && now !== before;
-        },
-        20_000,
-      );
       (
         await until("the Overview tab", () =>
           all('[role="tab"]').find((tab) => text(tab) === "Обзор"),

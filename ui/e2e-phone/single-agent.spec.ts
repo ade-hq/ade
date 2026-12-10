@@ -131,17 +131,9 @@ async function typeLine(agent: Locator, line: string) {
   ).toBeVisible({
     timeout: 20_000,
   });
-  const state = terminals.locator(".role-tab-header .role-tab-state");
-  const before = await state.getAttribute("data-state");
   await terminals.locator("textarea.xterm-helper-textarea").focus();
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");
-  // Leaving «Терминалы» detaches the terminal and drops input still queued
-  // for the core: stay until the agent has taken the line, which each line
-  // typed here changes its state.
-  await expect(state).not.toHaveAttribute("data-state", before ?? "", {
-    timeout: 20_000,
-  });
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
 }
 
@@ -419,4 +411,36 @@ test("a question asked before a restart from another connection sends nothing", 
   await typeLine(agent, "hello");
   await expect(roleState(agent)).toHaveAttribute("data-state", "running");
   expect(await agentState(request)).toEqual({ generation, state: "running" });
+});
+
+test("a line typed on «Терминалы» reaches the agent whole when «Обзор» opens right after Enter", async ({
+  page,
+  request,
+}) => {
+  // ADE-73 review 2, B1: leaving «Терминалы» sends what the terminal already
+  // accepted before it lets go of the stream. The rows are read as text.
+  await page.addInitScript(() => (window.ADE_RENDERER = "dom"));
+  const agent = await workingAgent(page, request);
+  await typeLine(agent, "done");
+  await expect(roleState(agent)).toHaveAttribute(
+    "data-state",
+    "waiting_input",
+    {
+      timeout: 20_000,
+    },
+  );
+  // Long, so many keys are still queued for the core when «Обзор» opens:
+  // typeLine clicks it right after Enter.
+  const line = `ade73-whole-line-${"0123456789".repeat(8)}-end`;
+  await typeLine(agent, line);
+  // The agent took the line as a new prompt.
+  await expect(roleState(agent)).toHaveAttribute("data-state", "running", {
+    timeout: 20_000,
+  });
+  // All of it: the terminal echoed the whole line, then the agent answered.
+  await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
+  await expect(page.locator(".project-terminals .xterm-rows")).toContainText(
+    new RegExp(`${line}\\s*ADE65 working \\d+`),
+    { timeout: 20_000 },
+  );
 });
