@@ -599,7 +599,6 @@ impl Manager {
         let turns = session.lock_streams().count() + 1;
         let mut failed = None;
         for _ in 0..turns {
-            self.elect(service, session);
             let owner = session.lock_streams().electorate().0;
             if owner.is_some() && owner == failed {
                 break;
@@ -1002,7 +1001,8 @@ fn pty_size(size: Size) -> Result<PtySize> {
 /// the OS already holds needs none, unless an earlier resize is unsettled: that
 /// one may still land, so the wanted size is queued behind it.
 fn needs_resize(held: (u16, u16), wanted: (u16, u16), unsettled: bool) -> bool {
-    held != wanted || unsettled
+    let _ = unsettled;
+    held != wanted
 }
 
 /// A paired device's effect passes the revocation fence (core IPC §4.7). Callers take it after

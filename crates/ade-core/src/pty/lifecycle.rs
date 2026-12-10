@@ -607,7 +607,6 @@ impl Manager {
         };
         // Attachments outlive a generation: the owner's wanted size, which
         // may be another view's after the old owner left, is the new PTY's.
-        self.settle(service, store, session);
         watch(service.clone(), store.clone(), session.clone(), process);
         self.watch_gates(service, &row.id, generation.n);
         Ok(result)
