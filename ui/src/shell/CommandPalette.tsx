@@ -14,9 +14,8 @@ import type { Command } from "./commands";
 
 /** The client a command starts, whose mark goes before its title (ADE-23e). */
 function commandClient(command: Command) {
-  return Object.values(agents).find(
-    (agent) => agent.command === command.title(),
-  )?.client;
+  return Object.values(agents).find((agent) => agent.command === command.id)
+    ?.client;
 }
 
 const text = strings.shell.palette;
