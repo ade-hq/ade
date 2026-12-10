@@ -124,22 +124,20 @@ impl Service {
         settings: &AccountProjectSettings,
     ) -> Result<AccountProjectResult> {
         let saved = self.account_project(store, &settings.project_id)?.settings;
-        if settings.auto_move && settings.allowed.len() > 1 {
+        if settings.auto_move {
             return Err(invalid("/args/auto_move", "auto_move_unavailable"));
         }
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
-            let account = get(store, &entry.account_id)
-                .map_err(|_| internal())?
-                .account;
+            let account = get(store, &entry.account_id)?.account;
             if !seen.insert(account.id) {
                 return Err(invalid(
                     &format!("/args/allowed/{index}/account_id"),
                     "duplicate_account",
                 ));
             }
-            if entry.client.is_some_and(|client| client != account.client) && index > 0 {
+            if entry.client.is_some_and(|client| client != account.client) {
                 return Err(invalid(
                     &format!("/args/allowed/{index}/client"),
                     "client_mismatch",
@@ -183,7 +181,7 @@ impl Service {
                 (_, SignInState::Expired) => Some("expired"),
                 _ => None,
             };
-            if let Some(reason) = reason.filter(|reason| *reason != "home_missing") {
+            if let Some(reason) = reason {
                 return Err(unusable(&id, reason));
             }
             ResolveResult {
@@ -709,44 +707,38 @@ fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
         let project = store
             .live_role_project(role)
             .map_err(store_error)?
-            .ok_or_else(|| not_found("account", role))?;
+            .ok_or_else(|| not_found("role", role))?;
         if args.project_id.as_ref().is_some_and(|id| *id != project) {
-            return Err(invalid("/args/role_id", "client_mismatch"));
+            return Err(invalid("/args/role_id", "project_mismatch"));
         }
     }
     if let Some(project) = &args.project_id {
         validate_project(store, project)?;
     }
     if let Some(id) = &args.account_id {
-        let mut selected = id.clone();
-        if let Some(role) = &args.role_id
-            && let Some(saved) = store.role_account(role, args.client).map_err(store_error)?
-        {
-            selected = saved;
-        }
-        return Ok((selected, ResolvedBy::Explicit));
+        return Ok((id.clone(), ResolvedBy::Explicit));
     }
     if let Some(role) = &args.role_id
         && let Some(id) = store.role_account(role, args.client).map_err(store_error)?
     {
-        return Ok((id, ResolvedBy::Project));
+        return Ok((id, ResolvedBy::Role));
     }
     if let Some(project) = &args.project_id
         && let Some(id) = store
             .preferred_project_account(project, args.client)
             .map_err(store_error)?
     {
-        return Ok((id, ResolvedBy::ClientDefault));
+        return Ok((id, ResolvedBy::Project));
     }
     let live = store.accounts().map_err(store_error)?;
     client_default(&live, args.client)
-        .map(|row| (row.account.id.clone(), ResolvedBy::Project))
+        .map(|row| (row.account.id.clone(), ResolvedBy::ClientDefault))
         .ok_or_else(|| {
             error(
                 ErrorCode::NoAccount,
                 "No account was selected for this client",
                 false,
-                json!({"client": AccountClient::Codex}),
+                json!({"client": args.client}),
             )
         })
 }
