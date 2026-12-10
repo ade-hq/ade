@@ -62,15 +62,16 @@ fn add_project(db: &Connection, home: &Path) {
     .unwrap();
 }
 
-fn verify_v4(db: &Connection) {
+fn verify_current_schema(db: &Connection) {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     for table in [
         "roles",
         "role_accounts",
         "accounts",
+        "claude_usage_probe_blocks",
         "usage_buckets",
         "usage_records",
         "adapter_cursors",
@@ -98,9 +99,9 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
             drop(seed_v2(&platform));
         }
         let guard = platform.lifetime.acquire_instance().unwrap();
-        let store = Store::open(platform.paths.as_ref(), &guard).expect("open schema v4");
+        let store = Store::open(platform.paths.as_ref(), &guard).expect("open current schema");
         let db = Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
-        verify_v4(&db);
+        verify_current_schema(&db);
         if upgrade {
             assert_eq!(store.installation_id().to_string(), INSTALLATION);
             let mode: String = db
@@ -118,7 +119,7 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                 .unwrap()
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
-            assert_eq!(steps, [(2, 3), (3, 4)]);
+            assert_eq!(steps, [(2, 3), (3, 4), (4, 5)]);
         } else {
             assert!(store.status().unwrap().last_backup.is_none());
         }
