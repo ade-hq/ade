@@ -133,10 +133,10 @@ impl Service {
         };
 
         let timeout = self.accounts.vendor_timeout;
-        let (windows, model_call) = if source == LimitSource::ClaudeUsageCommand {
+        let (windows, block_probe) = if source == LimitSource::ClaudeUsageCommand {
             match claude_usage::read_limits(&self.platform, &row, timeout) {
                 Some(claude_usage::Outcome::Reading(windows)) => (Some(windows), false),
-                Some(claude_usage::Outcome::ModelCall) => (None, true),
+                Some(claude_usage::Outcome::Block) => (None, true),
                 None => (None, false),
             }
         } else {
@@ -154,9 +154,9 @@ impl Service {
             )
         };
         let mut store = handle.lock().expect("store poisoned");
-        // An intervening statusline update can supersede a reading without
-        // invalidating the evidence that this account's probe reached the model.
-        if model_call {
+        // An intervening statusline update can supersede a reading while the
+        // reason to block the idle probe still applies.
+        if block_probe {
             store
                 .block_claude_usage_probe(id, claude_usage::VERSION)
                 .map_err(store_error)?;

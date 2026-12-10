@@ -21,8 +21,8 @@ pub(super) fn vendor_output(
     Some((code?, bytes))
 }
 
-// Keep any observed stdout for callers that need to recognize evidence even
-// when the child fails, times out, or exceeds the output cap.
+// None means spawn failed. A launched process can have no usable exit code
+// when it is interrupted or stdout could not be fully captured within bounds.
 pub(super) fn capture_vendor_output(
     platform: &Platform,
     spec: &LaunchSpec,
@@ -43,7 +43,7 @@ pub(super) fn capture_vendor_output(
         .ok()?;
     let Some(output) = child.stdout.take() else {
         let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
-        return None;
+        return Some((None, Vec::new()));
     };
     let (tx, rx) = mpsc::sync_channel(1);
     let data = Arc::new(Mutex::new(Vec::new()));

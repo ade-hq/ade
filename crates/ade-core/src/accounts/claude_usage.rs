@@ -27,7 +27,7 @@ const MAX_WINDOWS: usize = 32;
 
 pub(super) enum Outcome {
     Reading(Option<Vec<AccountLimitWindow>>),
-    ModelCall,
+    Block,
 }
 
 pub(super) fn eligible(row: &AccountRecord) -> bool {
@@ -119,8 +119,8 @@ pub(super) fn read_limits(
     ]
     .map(Into::into)
     .to_vec();
-    // A qualified command that fails still produces an unknown reading so the
-    // existing per-account interval applies to retries as well as successes.
+    // A spawn failure is retryable. A launch with incomplete capture is unsafe
+    // to repeat because the missing records could contain model-call evidence.
     Some(
         capture_vendor_output(
             platform,
@@ -214,18 +214,19 @@ enum Kind {
 
 fn parse(code: Option<u32>, bytes: &[u8]) -> Outcome {
     // Inspect every decodable record before enforcing the quota report shape.
-    // An error exit or a malformed neighboring line cannot erase spend evidence.
-    if bytes
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .any(|event| model_call(&event))
+    // An error exit or a malformed neighboring line cannot erase block evidence.
+    if code.is_none()
+        || bytes
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .any(|event| blocks_probe(&event))
     {
-        return Outcome::ModelCall;
+        return Outcome::Block;
     }
     Outcome::Reading((code == Some(0)).then(|| parse_windows(bytes)).flatten())
 }
 
-fn model_call(event: &Value) -> bool {
+fn blocks_probe(event: &Value) -> bool {
     const TOKEN_FIELDS: [&str; 4] = [
         "input_tokens",
         "output_tokens",
@@ -235,6 +236,7 @@ fn model_call(event: &Value) -> bool {
     let nonzero = |value: &Value| value.as_f64().is_some_and(|number| number != 0.0);
     let tokens = |usage: &Value| TOKEN_FIELDS.iter().any(|field| nonzero(&usage[*field]));
     match event["type"].as_str() {
+        Some("system") => event["subtype"].as_str() == Some("api_retry"),
         Some("assistant") => {
             let message = &event["message"];
             let session = &event["usage_report"]["session"];
@@ -389,7 +391,7 @@ mod tests {
             let malformed = format!("invalid JSON\n{output}\n{{");
             assert!(matches!(
                 parse(Some(1), malformed.as_bytes()),
-                Outcome::ModelCall
+                Outcome::Block
             ));
         }
         assert!(matches!(

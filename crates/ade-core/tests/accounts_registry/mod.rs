@@ -1894,6 +1894,84 @@ fn idle_claude_model_call_blocks_only_that_account_and_version_after_restart() {
 }
 
 #[test]
+fn idle_claude_incomplete_and_api_retry_probes_stay_blocked_after_restart() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let mut fx = Fixture::start("", true);
+    fs::write(
+        fx.core.client.paths.dirs().config.join("config.toml"),
+        "reading_min_interval_ms = 1\nvendor_command_timeout_ms = 1000\n",
+    )
+    .unwrap();
+    fx.restart();
+    let probes = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&probes);
+    fx.machine.register_program(
+        fx._root.path().join("bin/claude"),
+        Arc::new(move |ctx, args| {
+            let env = ctx.environment();
+            let config = Path::new(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                ctx.write_out(
+                    json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": "pro"})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            } else {
+                assert_eq!(args.last().unwrap(), "/usage");
+                calls.fetch_add(1, Ordering::SeqCst);
+                match config.file_name().and_then(OsStr::to_str).unwrap() {
+                    "claude-usage-deadline" => {
+                        let _ = ctx.next_event(false, Duration::from_secs(15));
+                    }
+                    "claude-usage-cap" => {
+                        ctx.write_out(&vec![b' '; 1024 * 1024 + 1]).unwrap();
+                    }
+                    "claude-usage-signal" => ctx.die_by(ade_platform::Signal::Terminate),
+                    "claude-usage-api-retry" => {
+                        ctx.write_out(b"{\"type\":\"system\",\"subtype\":\"api_retry\"}\n")
+                            .unwrap();
+                        ctx.exit(1);
+                    }
+                    name => panic!("unexpected test account {name}"),
+                }
+            }
+        }),
+    );
+    let mut accounts = Vec::new();
+    for name in [
+        "claude-usage-deadline",
+        "claude-usage-cap",
+        "claude-usage-signal",
+        "claude-usage-api-retry",
+    ] {
+        let home = fx.dir(name);
+        let id = fx.register("claude_code", &home)["id"].clone();
+        let result = ok(fx.read("account.read_limits", json!({"account_id": id})));
+        assert_eq!(result, json!({"account_id": id, "reading": null}), "{name}");
+        accounts.push((name, id));
+        assert_eq!(probes.load(Ordering::SeqCst), accounts.len(), "{name}");
+    }
+
+    let last_probe = Instant::now();
+    fx.restart();
+    std::thread::sleep(Duration::from_millis(1).saturating_sub(last_probe.elapsed()));
+    for (name, id) in &accounts {
+        let result = ok(fx.read("account.read_limits", json!({"account_id": id})));
+        assert_eq!(result, json!({"account_id": id, "reading": null}), "{name}");
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            accounts.len(),
+            "{name} replayed /usage"
+        );
+    }
+}
+
+#[test]
 fn read_limits_caches_per_account_and_publishes_the_persisted_reading() {
     let mut fx = Fixture::new();
     let home = fx.dir("codex-first-limits");
