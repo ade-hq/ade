@@ -65,15 +65,7 @@ fn timeout(what: &str) -> Failure {
 
 /// A role request or a second move on a tab that is moving (accounts.md 5.4).
 pub(super) fn refuse_moving(session: &Session) -> Result<()> {
-    if session.moving().is_some() {
-        return Err(error(
-            ErrorCode::Conflict,
-            "The terminal is moving to another account",
-            true,
-            json!({"state": "moving"}),
-        ));
-    }
-    Ok(())
+    session.refuse_moving()
 }
 
 /// What a session idle at the limit prompt looks like (accounts.md 5.2).
@@ -106,24 +98,40 @@ fn idle_at_limit(
     Ok(resets.to_owned())
 }
 
-/// The end of the window the departure holds until: the latest reset time of
-/// the evidence (accounts.md 5.3).
-fn departure_until(adapter: Option<&Generation>, evidence: &AccountMoveEvidence) -> Option<i64> {
-    let from_limit = adapter
-        .and_then(|adapter| adapter.binding.limit.as_ref())
-        .and_then(|limit| limit.resets_at.as_deref());
+/// The end of the window the departure holds until: the latest of the reset
+/// time the adapter reported at admission and the reached windows of the
+/// source's reading (accounts.md 5.3). The adapter's limit is cleared when its
+/// generation ends, so the move keeps the time it saw.
+fn departure_until(limit_until: Option<i64>, evidence: &AccountMoveEvidence) -> Option<i64> {
     let from_reading = evidence.reading.iter().flat_map(|reading| {
         reading
             .windows
             .iter()
             .filter(|window| window.reached)
             .filter_map(|window| window.resets_at.as_deref())
+            .filter_map(parse_limit_timestamp)
     });
-    from_limit
-        .into_iter()
-        .chain(from_reading)
-        .filter_map(parse_limit_timestamp)
-        .max()
+    limit_until.into_iter().chain(from_reading).max()
+}
+
+/// Whether the generation the move verified is still the one running with the
+/// moved session (accounts.md 5.4): a `Confirmed` outlives its process.
+fn still_moved(
+    running: Option<u64>,
+    generation: u64,
+    confirmation: Option<&Confirmation>,
+    session_id: &str,
+) -> std::result::Result<(), Failure> {
+    let confirmed = matches!(
+        confirmation,
+        Some(Confirmation::Confirmed(evidence))
+            if evidence.source == StartSource::Resume && evidence.session_id == session_id
+    );
+    if running == Some(generation) && confirmed {
+        Ok(())
+    } else {
+        Err(not_resumable("unverified"))
+    }
 }
 
 impl Manager {
@@ -219,6 +227,7 @@ impl Manager {
         let operations = self.project_role_operations(&project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let limit_until: Option<i64>;
         let record = {
             let mut store = store.lock().expect("store poisoned");
             // The tab can change while the target is read: look again, now
@@ -248,6 +257,7 @@ impl Manager {
                 now(),
             )
             .map_err(unsupported)?;
+            limit_until = parse_limit_timestamp(&resets);
             let reading = store
                 .account(&source.account_id)
                 .map_err(store_failure)?
@@ -311,7 +321,8 @@ impl Manager {
             record,
             project: role.project_id.clone(),
             binding: resume,
-            target_generation: None,
+            limit_until,
+            spawned: None,
         };
         // The generation's watcher is a task of the core's runtime, so the
         // move's thread enters it to start one.
@@ -367,8 +378,12 @@ struct Run {
     project: String,
     /// The role's verified session when the move began.
     binding: AdapterSession,
-    /// The tab's generation the target started as.
-    target_generation: Option<u64>,
+    /// The reset time of the limit the adapter reported at admission, in
+    /// milliseconds: the end of the departure (accounts.md 5.3).
+    limit_until: Option<i64>,
+    /// The latest generation the move itself started. The move ends this one
+    /// and no other (accounts.md 5.4).
+    spawned: Option<u64>,
 }
 
 /// What `verifying` checks the resumed generation against (accounts.md 5.4).
@@ -509,7 +524,12 @@ impl Run {
             .lock()
             .expect("PTY lifecycle poisoned");
         self.manager()
-            .stop_role_process(&self.service, &self.store, &self.session, None, None)
+            .stop_role_generation(
+                &self.service,
+                &self.store,
+                &self.session,
+                self.record.generation,
+            )
             .map_err(|_| Exit::Failed(timeout("stop")))?;
         self.ended(self.record.generation).map_err(Exit::Failed)
     }
@@ -533,8 +553,8 @@ impl Run {
         Ok(())
     }
 
-    /// `preparing`: carry the transcript into the target home, record what
-    /// was carried and check the target again when the reading is old.
+    /// `preparing`: carry the transcript into the target home and record what
+    /// was carried.
     fn prepare(&mut self) -> Step<Expected> {
         self.begin_step()?;
         self.enter(MoveState::Preparing)?;
@@ -562,27 +582,6 @@ impl Run {
             sha256: carried.sha256.clone(),
         }]);
         self.save(&[])?;
-        let fresh_ms = self.service.accounts.limits.fresh_ms;
-        if now() - self.record.created_at > fresh_ms {
-            let row = self
-                .store
-                .lock()
-                .expect("store poisoned")
-                .terminal(&self.record.terminal_id)
-                .map_err(|_| Exit::Failed(internal()))?
-                .ok_or(Exit::Failed(internal()))?;
-            self.service
-                .admit_move_target(&TargetRequest {
-                    role_key: &self.record.role_key,
-                    source: &self.record.from_account_id,
-                    target: &self.record.to_account_id,
-                    client: self.record.client,
-                    cwd: row.cwd_canonical.as_path(),
-                    project: Some(&self.project),
-                    confirm_spend: true,
-                })
-                .map_err(Exit::Failed)?;
-        }
         Ok(Expected {
             path: carried.path,
             bytes: carried.bytes,
@@ -610,6 +609,12 @@ impl Run {
             .lifecycle
             .lock()
             .expect("PTY lifecycle poisoned");
+        // A close sets its mark under this same lock, so the mark read here
+        // holds until the spawn (accounts.md 5.4).
+        self.begin_step()?;
+        if !rollback {
+            self.recheck_target()?;
+        }
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
         let (role, row, binding, project, location) = {
@@ -649,7 +654,6 @@ impl Run {
         launch.saves_account = false;
         launch.rollback = rollback;
         let generation = launch.row.generation;
-        self.target_generation = Some(generation);
         self.manager()
             .launch_role(
                 &self.service,
@@ -660,7 +664,33 @@ impl Run {
                 true,
             )
             .map_err(Exit::Failed)?;
+        self.spawned = Some(generation);
         Ok(generation)
+    }
+
+    /// The whole rule of accounts.md 5.3 again, with a reading taken now, right
+    /// before the target's spawn and whatever the age of the move: the owner
+    /// can have changed the account since admission.
+    fn recheck_target(&self) -> Step {
+        let row = self
+            .store
+            .lock()
+            .expect("store poisoned")
+            .terminal(&self.record.terminal_id)
+            .map_err(|_| Exit::Failed(internal()))?
+            .ok_or(Exit::Failed(internal()))?;
+        self.service
+            .admit_move_target(&TargetRequest {
+                role_key: &self.record.role_key,
+                source: &self.record.from_account_id,
+                target: &self.record.to_account_id,
+                client: self.record.client,
+                cwd: row.cwd_canonical.as_path(),
+                project: Some(&self.project),
+                confirm_spend: false,
+            })
+            .map(drop)
+            .map_err(Exit::Failed)
     }
 
     /// `verifying`: wait for the adapter's confirmation of the resumed
@@ -679,6 +709,7 @@ impl Run {
                 Some(Confirmation::Confirmed(evidence))
                     if evidence.source == StartSource::Resume =>
                 {
+                    self.target_is_live(generation, &adapter)?;
                     return check_transcript(evidence.transcript_path.as_deref(), expected)
                         .map_err(Exit::Failed);
                 }
@@ -697,6 +728,17 @@ impl Run {
         }
     }
 
+    /// The generation is the one running, with the moved session.
+    fn target_is_live(&self, generation: u64, adapter: &Generation) -> Step {
+        still_moved(
+            self.session.running().map(|process| process.generation),
+            generation,
+            adapter.confirmation.as_ref(),
+            &self.record.vendor_session_id,
+        )
+        .map_err(Exit::Failed)
+    }
+
     /// `done`: one transaction moves the binding, the role's saved account
     /// and the departure.
     fn done(&mut self) -> Step {
@@ -709,6 +751,11 @@ impl Run {
             .lock()
             .expect("PTY lifecycle poisoned");
         self.begin_step()?;
+        // The binding moves only while the generation that was verified still
+        // runs with the moved session; otherwise the move rolls back.
+        let target = self.spawned.ok_or(Exit::Failed(internal()))?;
+        let adapter = self.adapter(target)?;
+        self.target_is_live(target, &adapter).map_err(rollback)?;
         let (row, role) = {
             let mut store = self.store.lock().expect("store poisoned");
             let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
@@ -723,15 +770,11 @@ impl Run {
                 .map_err(|_| Exit::Failed(internal()))?;
             bindings.retain(|existing| existing.client != binding.client);
             bindings.push(binding.clone());
-            let source = store
-                .claude_generation(&row.id, self.record.generation)
-                .ok()
-                .flatten();
             let until = self
                 .record
                 .evidence
                 .as_ref()
-                .and_then(|evidence| departure_until(source.as_ref(), evidence));
+                .and_then(|evidence| departure_until(self.limit_until, evidence));
             let at = now();
             self.record.state = MoveState::Done;
             self.record.outcome = Some(MoveOutcome::Moved);
@@ -789,13 +832,14 @@ impl Run {
                 .lifecycle
                 .lock()
                 .expect("PTY lifecycle poisoned");
-            let _ = self.manager().stop_role_process(
-                &self.service,
-                &self.store,
-                &self.session,
-                None,
-                None,
-            );
+            if let Some(generation) = self.spawned {
+                let _ = self.manager().stop_role_generation(
+                    &self.service,
+                    &self.store,
+                    &self.session,
+                    generation,
+                );
+            }
         }
         let at = now();
         self.record.state = MoveState::Failed;
@@ -818,7 +862,7 @@ impl Run {
     }
 
     fn restore(&mut self) -> Step {
-        if let Some(generation) = self.target_generation {
+        if let Some(generation) = self.spawned {
             let operations = self.manager().project_role_operations(&self.project);
             let _order = operations.lock().expect("role operations poisoned");
             let _fence = self
@@ -827,7 +871,7 @@ impl Run {
                 .lock()
                 .expect("PTY lifecycle poisoned");
             self.manager()
-                .stop_role_process(&self.service, &self.store, &self.session, None, None)
+                .stop_role_generation(&self.service, &self.store, &self.session, generation)
                 .map_err(Exit::Failed)?;
             self.ended(generation).map_err(Exit::Failed)?;
         }
@@ -912,4 +956,40 @@ fn check_transcript(
         return Err(not_resumable("unverified"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOVED: &str = "018f0000-0000-7000-8000-000000000001";
+
+    fn confirmed(source: StartSource, session_id: &str) -> Confirmation {
+        Confirmation::Confirmed(crate::claude::SessionStartEvidence {
+            generation: 2,
+            source,
+            session_id: session_id.to_owned(),
+            transcript_path: None,
+        })
+    }
+
+    #[test]
+    fn a_confirmation_counts_only_for_the_running_generation_with_the_moved_session() {
+        let resumed = confirmed(StartSource::Resume, MOVED);
+        assert!(still_moved(Some(2), 2, Some(&resumed), MOVED).is_ok());
+        // The generation exited, or another one runs: a confirmation outlives its process.
+        assert!(still_moved(None, 2, Some(&resumed), MOVED).is_err());
+        assert!(still_moved(Some(3), 2, Some(&resumed), MOVED).is_err());
+        // Another session, a start that was not a resume, or no confirmation at all.
+        let other = confirmed(StartSource::Resume, "018f0000-0000-7000-8000-000000000002");
+        assert!(still_moved(Some(2), 2, Some(&other), MOVED).is_err());
+        let fresh = confirmed(StartSource::Startup, MOVED);
+        assert!(still_moved(Some(2), 2, Some(&fresh), MOVED).is_err());
+        assert!(still_moved(Some(2), 2, None, MOVED).is_err());
+        let ended = Confirmation::Ended {
+            generation: 2,
+            input_seen: false,
+        };
+        assert!(still_moved(Some(2), 2, Some(&ended), MOVED).is_err());
+    }
 }

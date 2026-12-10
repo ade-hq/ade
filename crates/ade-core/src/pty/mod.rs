@@ -128,6 +128,20 @@ impl Session {
         self.move_cancelled.store(false, Ordering::Release);
     }
 
+    /// A request that would change the tab, or type into it, while a move owns
+    /// it (accounts.md 5.4).
+    fn refuse_moving(&self) -> Result<()> {
+        if self.moving().is_some() {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The terminal is moving to another account",
+                true,
+                json!({"state": "moving"}),
+            ));
+        }
+        Ok(())
+    }
+
     /// A close wins over a move: it ends at its next step (accounts.md 5.4).
     fn cancel_move(&self) {
         if self.moving().is_some() {
@@ -721,6 +735,9 @@ impl Manager {
             .ok_or_else(|| invalid("/data"))?;
         let key = (connection, args.stream);
         let (session, process) = self.control(key, args.expect_generation)?;
+        // A move keeps the tab's input out: text typed while a generation is
+        // stopped for a rollback would be lost (accounts.md 5.4).
+        session.refuse_moving()?;
         // Only input the queue admits claims the size: capacity is reserved first.
         let reserved = process.writer.reserve_input(data.len())?;
         {

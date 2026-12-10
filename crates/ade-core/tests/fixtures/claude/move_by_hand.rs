@@ -6,11 +6,15 @@
 
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering as Atomic},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use ade_platform::fake::ProcCtx;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
 
@@ -27,6 +31,24 @@ struct Launch {
     args: Vec<String>,
 }
 
+/// Holds the `/usage` reads of one home from the moment it is set until it is
+/// released: a move waits there, so the test can act while it waits.
+struct Hold {
+    home: PathBuf,
+    reached: AtomicBool,
+    released: AtomicBool,
+}
+
+impl Hold {
+    fn reached(&self) -> bool {
+        self.reached.load(Atomic::SeqCst)
+    }
+
+    fn release(&self) {
+        self.released.store(true, Atomic::SeqCst);
+    }
+}
+
 /// The fake client: it records each launch and answers the status and usage
 /// commands per config directory.
 #[derive(Default)]
@@ -35,9 +57,21 @@ struct Claude {
     usage: Mutex<HashMap<PathBuf, Usage>>,
     method: Mutex<HashMap<PathBuf, &'static str>>,
     probes: Mutex<HashMap<PathBuf, usize>>,
+    hold: Mutex<Option<Arc<Hold>>>,
 }
 
 impl Claude {
+    /// Hold every `/usage` read of `home` from now on.
+    fn hold(&self, home: &Path) -> Arc<Hold> {
+        let hold = Arc::new(Hold {
+            home: home.to_owned(),
+            reached: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        });
+        *self.hold.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+
     fn launches(&self) -> usize {
         self.launches.lock().unwrap().len()
     }
@@ -122,6 +156,15 @@ fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
                         .unwrap()
                         .entry(home.clone())
                         .or_default() += 1;
+                    let hold = shared.hold.lock().unwrap().clone();
+                    if let Some(hold) = hold.filter(|hold| hold.home == home) {
+                        hold.reached.store(true, Atomic::SeqCst);
+                        while !hold.released.load(Atomic::SeqCst) {
+                            if process.sleep(Duration::from_millis(10)).is_err() {
+                                return;
+                            }
+                        }
+                    }
                     let usage = shared
                         .usage
                         .lock()
@@ -331,6 +374,58 @@ impl Fixture {
         self.core.stop(&mut *self.connection);
         let platform = self.machine.another_instance();
         (self.core, self.connection) = connect(platform, &self.machine, &self.bin);
+    }
+}
+
+/// A request on `stream`, answered after the events that precede its response.
+fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: Value) -> Value {
+    core.write(
+        stream,
+        &json!({"t": "req", "id": id, "op": op, "args": args}),
+    );
+    loop {
+        let frame = core.read(stream);
+        if frame["t"] == "res" && frame["id"] == id {
+            return frame;
+        }
+    }
+}
+
+/// A control attachment of its own to a tab, which types into it.
+struct Typist {
+    connection: Box<dyn IpcStream>,
+    stream: Value,
+}
+
+impl Typist {
+    fn attach(fixture: &Fixture, tab: &Value) -> Self {
+        let mut connection = fixture.core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(["agents", "accounts"]);
+        fixture.core.write(&mut *connection, &greeting);
+        assert_eq!(fixture.core.read(&mut *connection)["t"], "welcome");
+        let attached = ok(mv_request(
+            &fixture.core,
+            &mut *connection,
+            30,
+            "terminal.attach",
+            json!({"terminal_id":tab,"mode":"control"}),
+        ));
+        Self {
+            connection,
+            stream: attached["stream"].clone(),
+        }
+    }
+
+    /// Type `text` into generation `generation`, and return the reply.
+    fn type_text(&mut self, fixture: &Fixture, generation: u64, text: &str) -> Value {
+        mv_request(
+            &fixture.core,
+            &mut *self.connection,
+            31,
+            "terminal.input",
+            json!({"stream":self.stream,"expect_generation":generation,"data":STANDARD.encode(text)}),
+        )
     }
 }
 
@@ -836,7 +931,28 @@ fn a_move_blocks_a_second_move_and_a_relaunch_of_its_role() {
         }),
     );
     assert_eq!(failed(relaunch, "conflict", false)["state"], "moving");
+    // A start of the role is refused as well, whatever state its tab is in.
+    let args = setup.fixture.start_args();
+    let start = setup.fixture.write("agent.start", args);
+    assert_eq!(failed(start, "conflict", false)["state"], "moving");
     assert_eq!(setup.fixture.mv_tab(&tab)["generation"], current);
+}
+
+#[test]
+fn a_move_keeps_the_tabs_input_out_until_it_ends() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let (tab, current) = (setup.tab(), generation + 1);
+    let mut typist = Typist::attach(&setup.fixture, &tab);
+    // Text typed now would be lost if the target had to be stopped for a rollback.
+    let refused = typist.type_text(&setup.fixture, current, "draft");
+    assert_eq!(failed(refused, "conflict", false)["state"], "moving");
+    let carried = setup.carried();
+    setup.resume_confirmed(current, &carried);
+    setup.fixture.mv_wait(&started["move_id"], "done");
+    ok(typist.type_text(&setup.fixture, current, "next"));
 }
 
 #[test]
@@ -975,13 +1091,14 @@ fn a_crash_while_the_target_is_confirmed_leaves_the_old_binding_and_the_move_int
     assert_eq!(moved["failure"]["details"]["phase"], "verifying");
     let listed = setup.fixture.mv_tab(&tab);
     assert_eq!(listed["state"], "lost");
+    // The recovery pins the source as the role's account (accounts.md 5.4).
     let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        setup.fixture.mv_count(
-            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+        setup.fixture.mv_row(
+            "SELECT account_id FROM role_accounts WHERE role_id = ?1",
             [&role]
         ),
-        0
+        Some(setup.source.clone())
     );
     assert_eq!(
         setup
@@ -1065,4 +1182,116 @@ fn a_crash_in_each_state_of_a_move_settles_it_as_interrupted() {
     let listed = fixture.mv_tab(&first["terminal"]["id"]);
     assert_eq!(listed["state"], "lost");
     assert_eq!(listed["accounts"][0]["account_id"], source);
+}
+
+#[test]
+fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
+    let Some(mut setup) = at_limit() else { return };
+    let (generation, tab) = (setup.generation(), setup.tab());
+    let started = setup.start_move();
+    // The move reads the target again right before it would spawn.
+    let hold = setup.claude.hold(&setup.target_home);
+    poll("the check before the spawn", || {
+        hold.reached().then_some(())
+    });
+    // The owner says the plan has charges beyond its limit, while it is read.
+    let target = setup.target.clone();
+    ok(setup.fixture.write(
+        "account.update",
+        json!({"account_id":target,"overage":"unknown"}),
+    ));
+    hold.release();
+    // The move rolls back to the source account and spawns nothing on the target.
+    setup.fixture.mv_wait_generation(&tab, generation + 1);
+    let source_file = setup.fixture.transcript(&setup.first);
+    setup.resume_confirmed(generation + 1, &source_file);
+    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["outcome"], "rolled_back");
+    assert_eq!(done["failure"]["code"], "metered_target");
+    let launches = setup.claude.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert!(launches.iter().all(|launch| launch.config.is_none()));
+}
+
+#[test]
+fn a_close_between_the_check_and_the_spawn_keeps_the_target_from_starting() {
+    let Some(mut setup) = at_limit() else { return };
+    let (generation, tab) = (setup.generation(), setup.tab());
+    let started = setup.start_move();
+    let hold = setup.claude.hold(&setup.target_home);
+    poll("the check before the spawn", || {
+        hold.reached().then_some(())
+    });
+    // The source generation has ended and the target has not started yet.
+    let stopped = ok(setup.fixture.write(
+        "agent.stop",
+        json!({"role_id":setup.first["role"]["id"],"expect_generation":generation}),
+    ));
+    assert_eq!(stopped["outcome"], "already_exited");
+    hold.release();
+    let done = setup.fixture.mv_wait(&started["move_id"], "failed");
+    assert_eq!(done["outcome"], Value::Null);
+    assert_eq!(done["failure"]["code"], "interrupted");
+    assert_eq!(done["failure"]["details"]["phase"], "starting");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(setup.claude.launches(), 1);
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["state"], "exited");
+    assert_eq!(listed["generation"], generation);
+}
+
+#[test]
+fn the_departure_keeps_the_reset_the_adapter_reported_at_admission() {
+    let Some(mut setup) = at_limit() else { return };
+    let (generation, tab) = (setup.generation(), setup.tab());
+    // Another session on the account updated its reading, and the reached
+    // window is not in it: only the adapter's limit still names the reset.
+    setup
+        .fixture
+        .db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [setup.source.as_str().unwrap()],
+        )
+        .unwrap();
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    setup.fixture.mv_wait_generation(&tab, generation + 1);
+    let carried = setup.carried();
+    setup.resume_confirmed(generation + 1, &carried);
+    setup.fixture.mv_wait(&started["move_id"], "done");
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    let until = setup.fixture.db().query_row(
+        "SELECT until FROM account_departures WHERE role_key = ?1 AND account_id = ?2",
+        params![role, setup.source.as_str().unwrap()],
+        |row| row.get::<_, Option<i64>>(0),
+    );
+    assert_eq!(until.unwrap(), Some(setup.reset * 1000));
+}
+
+#[test]
+fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is() {
+    let Some(mut setup) = at_limit() else { return };
+    let (generation, tab) = (setup.generation(), setup.tab());
+    // The owner makes the target the default while the role runs on the source.
+    let target = setup.target.clone();
+    ok(setup
+        .fixture
+        .write("account.set_default", json!({"account_id":target})));
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    setup.fixture.mv_restart();
+    assert_eq!(setup.fixture.mv_tab(&tab)["state"], "lost");
+    let first = setup.first.clone();
+    let resumed = setup.fixture.relaunch(
+        &first,
+        "resume",
+        json!({"expect_generation":generation + 1}),
+    );
+    ok(resumed);
+    let launches = setup.claude.launches.lock().unwrap();
+    let last = launches.last().unwrap();
+    assert!(last.args.contains(&"--resume".to_owned()));
+    // The client's default home is the source's, whatever the default is now.
+    assert_eq!(last.config, None);
 }

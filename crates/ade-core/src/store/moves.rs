@@ -15,8 +15,8 @@ use crate::{
     supervisor::timestamp,
     wire::{
         accounts::{
-            AccountClient, AccountMove, AccountMoveEvidence, MoveLoss, MoveOutcome, MoveState,
-            MoveTrigger,
+            AccountBinding, AccountClient, AccountMove, AccountMoveEvidence, MoveLoss, MoveOutcome,
+            MoveState, MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -260,6 +260,23 @@ impl Store {
             moved.finished_at = Some(at);
             let transaction = self.connection.transaction()?;
             apply_changes(&transaction, &[Change::PutMove(&moved)])?;
+            // The session never moved, and the target holds only a copy of its
+            // history: pin the source as the role's account, so that a resume
+            // runs there whatever the default or the project's preference is
+            // by then (accounts.md 5.4).
+            if moved.has_role {
+                apply_changes(
+                    &transaction,
+                    &[Change::PutRoleAccount {
+                        role: &moved.role_key,
+                        binding: &AccountBinding {
+                            account_id: moved.from_account_id.clone(),
+                            client: moved.client,
+                            resolved_by: ResolvedBy::Explicit,
+                        },
+                    }],
+                )?;
+            }
             // A tab whose old generation ended before the new one started is
             // `exited`; the interrupted move leaves it `lost`, as a crash would.
             transaction.execute(

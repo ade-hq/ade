@@ -76,6 +76,10 @@ fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<Err
     )
 }
 
+fn non_metered(row: &AccountRecord) -> bool {
+    row.account.kind == AccountKind::Subscription && row.account.overage == AccountOverage::None
+}
+
 impl Service {
     /// The owner's target against the four checks of accounts.md 5.3, then the
     /// gates of 4.4. Check 4 comes before check 3, so a metered target says so
@@ -116,9 +120,7 @@ impl Service {
         }
         // 4. Non-metered is a positive finding: a subscription whose owner
         // said it has no overage, and the sign-in the client reports now.
-        if row.account.kind != AccountKind::Subscription
-            || row.account.overage != AccountOverage::None
-        {
+        if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
         let live = self.live_claude_sign_in(&row, request.cwd);
@@ -128,6 +130,11 @@ impl Service {
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
         let _ = self.read_account_limits(id);
         let row = get(&handle.lock().expect("store poisoned"), id)?;
+        // The owner can edit the account while its limits are read, and the
+        // row after the reading is the one the move goes by.
+        if !non_metered(&row) {
+            return Err(metered(id, request.confirm_spend));
+        }
         match self.move_verdict(row.account.limits.clone()) {
             LimitVerdict::Room => {}
             LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),

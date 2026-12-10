@@ -81,6 +81,12 @@ impl Manager {
                 .filter(|role| role.terminal_id.is_some())
                 .map(|role| role_terminal(&store, role))
                 .transpose()?;
+            // A role whose move runs starts nothing else, even when its
+            // source generation has already ended (accounts.md 5.4).
+            if let Some(row) = &previous {
+                let session = self.session(row)?;
+                super::moves::refuse_moving(&session)?;
+            }
             if previous
                 .as_ref()
                 .is_some_and(|row| matches!(row.state, State::Starting | State::Running))
@@ -645,6 +651,31 @@ impl Manager {
             }
             std::thread::sleep(remaining.min(MONITOR_INTERVAL));
         }
+    }
+
+    /// Ends the running generation only if it is `generation`: a move cleans
+    /// up what it started and nothing else (accounts.md 5.4).
+    pub(super) fn stop_role_generation(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        session: &Session,
+        generation: u64,
+    ) -> Result<Option<JsonObject>> {
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == generation)
+        else {
+            return Ok(None);
+        };
+        self.finalize(
+            service,
+            store,
+            session,
+            process,
+            (EndReason::Closed, None, self.grace),
+            None,
+        )
     }
 
     pub(super) fn stop_role_process(
