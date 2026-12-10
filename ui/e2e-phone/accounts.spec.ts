@@ -2,7 +2,7 @@
 // client homes (ui/e2e-phone/core.mjs): ~/.claude with a Rulesync marker,
 // ~/.codex, and none for Qwen Code and Antigravity. Each test pairs this
 // browser anew and starts with no live account, so each stands alone.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
   expect,
   test,
@@ -67,6 +67,25 @@ async function shots(
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
+/** The project's Worktree tab with its terminals, at phone width. */
+async function openProjectTerminals(page: Page): Promise<Locator> {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page
+    .locator("#projects .project-item")
+    .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
+    .click({ timeout: 20_000 });
+  await page.getByRole("tab", { name: "Worktree" }).click();
+  return page.locator(".project-terminals");
+}
+
+/** Terminal text is read from xterm's accessibility tree. */
+async function readTerminals(page: Page) {
+  await page
+    .getByRole("switch", { name: "Экранный диктор в терминале" })
+    .check();
+}
+
 async function create(section: Locator, label: string) {
   await section
     .getByRole("button", { name: "Новый аккаунт", exact: true })
@@ -83,10 +102,10 @@ test("lists each client with the folders found and the first Antigravity steps",
   request,
 }, info) => {
   const screen = await openAccounts(page, request);
-  // Review B1: no launch picks an account yet, and the screen says so.
+  // Review B1: the introduction says what a new tab gets (accounts.md 3.3).
   await expect(
     screen.getByText(
-      "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Запуск агента из adehq пока не выбирает аккаунт: клиент работает с папкой, на которую указывает ваше окружение, как в обычном терминале.",
+      "У каждого аккаунта своя папка клиента: в ней настройки, история и вход. Новая вкладка adehq получает аккаунт каждого клиента: выбранный для проекта или аккаунт по умолчанию. Если аккаунта нет или им нельзя воспользоваться (папки нет, вход не выполнен или истёк), вкладка открывается без него, и клиент берёт папку из вашего окружения, как в обычном терминале.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -202,7 +221,7 @@ test("creates an account in a folder adehq makes for it", async ({
   await expect(defaultBadge(created)).toBeVisible();
 });
 
-test("moves the default to another account and says a start picks none yet", async ({
+test("moves the default to another account and shows it beside the start", async ({
   page,
   request,
 }, info) => {
@@ -235,8 +254,7 @@ test("moves the default to another account and says a start picks none yet", asy
   await expect(defaultBadge(personal)).toHaveCount(0);
   await shots(page, screen, info, "accounts-default");
 
-  // Review B1: until the core applies an account to a launch, the project
-  // page names none beside the start buttons.
+  // The project page names the account a new tab gets (3.1, 3.3).
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page
@@ -246,8 +264,8 @@ test("moves the default to another account and says a start picks none yet", asy
   await page.getByRole("tab", { name: "Worktree" }).click();
   const starts = page.getByRole("list", { name: "Аккаунты для запуска" });
   await expect(starts.getByRole("listitem")).toHaveText([
-    "Claude Code: запуск пока не выбирает аккаунт",
-    "Codex: запуск пока не выбирает аккаунт",
+    "Claude Code: аккаунта нет, клиент возьмёт папку из вашего окружения",
+    "Codex: «Codex рабочий», по умолчанию",
   ]);
   await starts.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("project-start-390.png") });
@@ -425,4 +443,85 @@ test("wraps a long unbroken account name at phone width", async ({
   await item.screenshot({
     path: info.outputPath("accounts-long-name-390.png"),
   });
+});
+
+test("starts Claude and Codex on the accounts shown beside the start", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  await readTerminals(page);
+  const claude = await create(client(screen, "Claude Code"), "Claude рабочий");
+  const claudeHome = (await claude.locator(".path").textContent())?.trim();
+  const codex = await create(client(screen, "Codex"), "Codex рабочий");
+  const codexHome = (await codex.locator(".path").textContent())?.trim();
+  expect(claudeHome).toContain("/accounts/claude_code/");
+  expect(codexHome).toContain("/accounts/codex/");
+
+  const terminals = await openProjectTerminals(page);
+  await expect(
+    terminals
+      .getByRole("list", { name: "Аккаунты для запуска" })
+      .getByRole("listitem"),
+  ).toHaveText([
+    "Claude Code: «Claude рабочий», по умолчанию",
+    "Codex: «Codex рабочий», по умолчанию",
+  ]);
+  const screenText = terminals.locator(".xterm-accessibility-tree");
+
+  // Review B1: the fake claude prints the home it was started with (3.2).
+  await terminals.getByRole("button", { name: "Запустить Claude" }).click();
+  await expect(screenText).toContainText(
+    `ADE57 CLAUDE_CONFIG_DIR=${claudeHome}`,
+  );
+  // The tab carries one binding per client with an account (3.3).
+  await expect(terminals.locator(".tab-accounts")).toHaveText(
+    "Аккаунты вкладки: Claude Code «Claude рабочий», Codex «Codex рабочий»",
+  );
+  await page.screenshot({ path: info.outputPath("project-launch-390.png") });
+
+  await terminals.getByRole("button", { name: "Запустить Codex" }).click();
+  await expect(screenText).toContainText(`ADE57 CODEX_HOME=${codexHome}`);
+});
+
+test("opens the tab without a signed-out account it picked itself", async ({
+  page,
+  request,
+}) => {
+  // The fake claude reports this home signed out (1.5).
+  const home = `${fixture.home}/claude-signed-out`;
+  mkdirSync(home, { recursive: true });
+  writeFileSync(`${home}/signed-out`, "");
+  const screen = await openAccounts(page, request);
+  await readTerminals(page);
+  const claude = client(screen, "Claude Code");
+  await claude
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  const form = claude.locator("form");
+  await form.getByLabel("Абсолютный путь к папке клиента").fill(home);
+  await form.getByLabel("Название", { exact: true }).fill("Claude без входа");
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  const item = account(claude, "Claude без входа");
+  await expect(defaultBadge(item)).toBeVisible();
+  await expect(
+    item.getByText("Вход не выполнен", { exact: true }),
+  ).toBeVisible();
+
+  // 3.3: an account the core picked itself and cannot use is skipped, and
+  // the tab opens without it.
+  const terminals = await openProjectTerminals(page);
+  await expect(
+    terminals
+      .getByRole("list", { name: "Аккаунты для запуска" })
+      .getByRole("listitem")
+      .first(),
+  ).toHaveText(
+    "Claude Code: «Claude без входа» пропускается, вход не выполнен. Вкладка откроется без него, клиент возьмёт папку из вашего окружения",
+  );
+  await terminals.getByRole("button", { name: "Запустить Claude" }).click();
+  await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
+    "ADE57 CLAUDE_CONFIG_DIR=(unset)",
+  );
+  await expect(terminals.locator(".tab-accounts")).toHaveCount(0);
 });

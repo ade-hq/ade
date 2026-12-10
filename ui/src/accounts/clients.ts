@@ -14,13 +14,6 @@ export const accountClients = [
 ] as const satisfies readonly Common_AccountClient[];
 
 /**
- * Clients whose launch from adehq applies the account (accounts.md 3.2). None
- * yet: until the core binds an account to a new tab, the screen says a start
- * picks no account rather than name one.
- */
-export const accountLaunches: ReadonlySet<Common_AccountClient> = new Set();
-
-/**
  * Variables that outrank a Claude home's own sign-in; removed for a
  * subscription account (accounts.md 1.7).
  */

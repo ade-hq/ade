@@ -1532,7 +1532,7 @@ export const en = {
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
     title: "Agent accounts",
-    lead: "Each account has its own client folder with its settings, history and sign-in. Starting an agent from adehq does not pick an account yet: the client uses the folder your environment points it to, as in a plain terminal.",
+    lead: "Each account has its own client folder with its settings, history and sign-in. A new adehq tab gets each client's account: the one chosen for the project, or the default. When there is none or it cannot be used (its folder is missing, or its sign-in is out or expired), the tab opens without it and the client uses the folder your environment points it to, as in a plain terminal.",
     detect: "Look again",
     detecting: "Looking for clients and their folders…",
     detectFailed: "Could not check the clients and their folders.",
@@ -1548,7 +1548,7 @@ export const en = {
     install: "How to install",
     none: "No accounts yet.",
     noDefault:
-      "There is no default account. Make one of the accounts the default.",
+      "There is no default account: unless the project has its own, new tabs open without an account for this client. Make one of the accounts the default.",
     isDefault: "Default",
     facts: {
       home: "Folder",
@@ -1563,9 +1563,9 @@ export const en = {
     },
     homeState: {
       missing:
-        "The folder is not on disk. Put it back or remove the account from adehq.",
+        "The folder is not on disk: new tabs open without this account. Put it back or remove the account from adehq.",
       not_a_directory:
-        "This path is now a file, not a folder. Put the folder back or remove the account from adehq.",
+        "This path is now a file, not a folder: new tabs open without this account. Put the folder back or remove the account from adehq.",
     },
     signIn: {
       signed_in: "Signed in",
@@ -1707,11 +1707,10 @@ export const en = {
       title: "Accounts for a start",
       account: (client: string, label: string, by: string) =>
         `${client}: “${label}”, ${by}`,
-      none: (client: string) => `${client}: no account chosen`,
-      notYet: (client: string) =>
-        `${client}: a start does not pick an account yet`,
+      none: (client: string) =>
+        `${client}: no account, the client uses the folder from your environment`,
       unusable: (client: string, label: string, reason: string) =>
-        `${client}: “${label}” will not start, ${reason}`,
+        `${client}: “${label}” is skipped, ${reason}. The tab opens without it and the client uses the folder from your environment`,
       resolvedBy: {
         explicit: "chosen for this start",
         role: "the role's account",

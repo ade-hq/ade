@@ -23,8 +23,11 @@ function uuidv7() {
  * Synthetic client homes for the accounts suite (ADE-57): Claude Code and
  * Codex have their default homes, the Claude one with a Rulesync marker
  * (accounts.md 2.5); Qwen Code and Antigravity have none. Fake `claude` and
- * `codex` answer `--version` only, so detection and `account.resolve` find
- * them without any real client or account.
+ * `codex` answer `--version` for detection, and started in a tab print the
+ * home variable they got (3.2) and wait, so a test reads which account a
+ * launch used. `claude auth status` reports signed out for a home holding a
+ * `signed-out` file (1.5) and nothing parsable otherwise, which leaves the
+ * sign-in unknown. No real client or account is involved.
  */
 async function writeClientHomes(home) {
   await mkdir(resolve(home, ".claude"), { recursive: true, mode: 0o700 });
@@ -36,15 +39,34 @@ async function writeClientHomes(home) {
   await writeFile(resolve(home, ".codex/AGENTS.md"), "# Rules\n");
   const bin = resolve(home, "bin");
   await mkdir(bin, { recursive: true, mode: 0o700 });
-  for (const [program, version] of [
-    ["claude", "2.1.340 (Claude Code)"],
-    ["codex", "codex-cli 0.175.0"],
-  ])
-    await writeFile(
-      resolve(bin, program),
-      `#!/bin/sh\n[ "$1" = --version ] && echo '${version}'\nexit 0\n`,
-      { mode: 0o700 },
-    );
+  await writeFile(
+    resolve(bin, "claude"),
+    [
+      "#!/bin/sh",
+      `[ "$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }`,
+      'if [ "$1 $2" = "auth status" ]; then',
+      '  home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"',
+      '  [ -e "$home/signed-out" ] || exit 0',
+      `  printf '{"loggedIn":false,"authMethod":"none","configDirectory":"%s"}\\n' "$home"`,
+      "  exit 1",
+      "fi",
+      `printf 'ADE57 CLAUDE_CONFIG_DIR=%s\\n' "\${CLAUDE_CONFIG_DIR-(unset)}"`,
+      "read -r _",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
+  await writeFile(
+    resolve(bin, "codex"),
+    [
+      "#!/bin/sh",
+      `[ "$1" = --version ] && { echo 'codex-cli 0.175.0'; exit 0; }`,
+      `printf 'ADE57 CODEX_HOME=%s\\n' "\${CODEX_HOME-(unset)}"`,
+      "read -r _",
+      "",
+    ].join("\n"),
+    { mode: 0o700 },
+  );
   // The core probes a login shell, which can reset the inherited PATH.
   await writeFile(
     resolve(home, ".bash_profile"),
@@ -249,19 +271,45 @@ process.stdin.resume();
         origin,
         async (request) => (await request("remote.pairing_offer", {})).link,
       );
-    /** Removes every account; their folders stay (accounts.md 2.6). */
+    /**
+     * Closes every tab, then removes every account; their folders stay
+     * (accounts.md 2.6). A tab still bound to an account refuses its removal
+     * with `conflict` until its process is gone, so that is retried, bounded.
+     */
     const resetAccounts = () =>
       withOwner(
         owner,
         origin,
         async (request) => {
+          const { terminals } = await request("terminal.list", {});
+          for (const terminal of terminals)
+            if (terminal.state !== "closed")
+              await request(
+                "terminal.close",
+                { terminal_id: terminal.id },
+                uuidv7(),
+              );
           const { accounts: live } = await request("account.list", {});
-          for (const account of live)
-            await request(
-              "account.remove",
-              { account_id: account.id },
-              uuidv7(),
-            );
+          for (const account of live) {
+            const removeBy = Date.now() + 15_000;
+            for (;;) {
+              try {
+                await request(
+                  "account.remove",
+                  { account_id: account.id },
+                  uuidv7(),
+                );
+                break;
+              } catch (error) {
+                if (
+                  !String(error).includes("(conflict)") ||
+                  Date.now() > removeBy
+                )
+                  throw error;
+                await wait(100);
+              }
+            }
+          }
           return live.length;
         },
         ["accounts"],

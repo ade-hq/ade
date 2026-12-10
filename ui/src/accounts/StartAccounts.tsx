@@ -1,7 +1,7 @@
-// Beside the project's start buttons, per client: the account a start uses
-// (accounts.md 3.1, `account.resolve`) where the core applies it to the
-// launch, else that a start picks no account yet. And each tab's own
-// bindings (3.3).
+// Beside the project's start buttons, per client: the account a new tab gets
+// (accounts.md 3.1 and 3.3: `terminal.create` resolves each client's account
+// as `account.resolve` does, and skips one it picked itself that cannot be
+// used). And each tab's own bindings, which the core applied.
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -11,13 +11,11 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { accountLaunches } from "./clients";
 import "./accounts.css";
 
 const text = strings.accounts;
 
 type Start =
-  | { kind: "notYet" }
   | { kind: "account"; label: string; by: Common_AccountBinding["resolved_by"] }
   | { kind: "none" }
   | { kind: "unusable"; label: string; reason: string }
@@ -35,7 +33,6 @@ async function resolve(
   client: Common_AccountClient,
   projectId: string,
 ): Promise<Start> {
-  if (!accountLaunches.has(client)) return { kind: "notYet" };
   try {
     const { account, binding } = await actions.resolve({
       client,
@@ -92,8 +89,6 @@ export function StartAccounts(props: {
   const line = (client: Common_AccountClient, start: Start) => {
     const name = text.clients[client];
     switch (start.kind) {
-      case "notYet":
-        return text.start.notYet(name);
       case "account":
         return text.start.account(
           name,
