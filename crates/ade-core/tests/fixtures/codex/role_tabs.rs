@@ -249,26 +249,17 @@ fn codex_ordinary_and_concurrent_rollouts_cannot_bind_or_charge_a_role() {
         fixture.core.write(
             &mut *fixture.connection,
             &json!({"t":"ntf","op":"adapter.report","args":{
-                "terminal_id":id,"generation":1,"source":"codex_notify","payload":payload,
+                "terminal_id":id,"generation":1,"source":"codex_notify","event":null,"payload":payload,
                 "truncated":false,"payload_bytes":payload.to_string().len()
             }}),
         );
         let deadline = Instant::now() + BOUND;
         loop {
-            let count = reports
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(tag, marker)| tag == id && *marker == expected)
-                .count();
-            if count > index {
+            if let Some((tag, marker)) = reports.0.lock().unwrap().get(index) {
+                assert_eq!((tag.as_str(), *marker), (id, expected));
                 break;
             }
-            assert!(
-                Instant::now() < deadline,
-                "unverified notify was not rejected"
-            );
+            assert!(Instant::now() < deadline, "no outcome for Codex notify");
             std::thread::sleep(Duration::from_millis(10));
         }
         let tab = loop {
