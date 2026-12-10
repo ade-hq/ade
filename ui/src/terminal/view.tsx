@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import {
+  Show,
   createEffect,
   createSignal,
   createUniqueId,
@@ -62,8 +63,13 @@ export function TerminalView(props: {
   }>();
   const keyboardHelp = createUniqueId();
   let host!: HTMLDivElement;
-  let attachButton!: HTMLButtonElement;
+  let attachButton: HTMLButtonElement | undefined;
   let statusText!: HTMLParagraphElement;
+  /** The toolbar's control for the keyboard: the button while it is offered. */
+  const toolbarFocus = () =>
+    attachButton?.isConnected && !attachButton.disabled
+      ? attachButton
+      : statusText;
   let attachment: TerminalAttachment | undefined;
   let handoff: Promise<void> | undefined;
   let attachWhileLoading: string | undefined;
@@ -109,7 +115,7 @@ export function TerminalView(props: {
 
       if (event.ctrlKey && event.key === "F6") {
         event.preventDefault();
-        (attachButton.disabled ? statusText : attachButton).focus();
+        toolbarFocus().focus();
         return false;
       }
       if (
@@ -422,7 +428,7 @@ export function TerminalView(props: {
       attachWhileLoading = props.terminalId;
       setStatus("attaching");
     }
-    attachButton.focus();
+    toolbarFocus().focus();
   }
 
   return (
@@ -442,19 +448,22 @@ export function TerminalView(props: {
         >
           {strings.terminal.state[ended() ? "ended" : status()]}
         </p>
-        <button
-          ref={(element) => {
-            attachButton = element;
-          }}
-          class="quiet"
-          type="button"
-          disabled={status() === "attaching"}
-          onClick={toggle}
-        >
-          {status() === "attached"
-            ? strings.terminal.detach
-            : strings.terminal.attach}
-        </button>
+        {/* An ended session has nothing to detach from (ADE-66 review N3). */}
+        <Show when={!(ended() && status() === "attached")}>
+          <button
+            ref={(element) => {
+              attachButton = element;
+            }}
+            class="quiet"
+            type="button"
+            disabled={status() === "attaching"}
+            onClick={toggle}
+          >
+            {status() === "attached"
+              ? strings.terminal.detach
+              : strings.terminal.attach}
+          </button>
+        </Show>
       </div>
       <p id={keyboardHelp} class="terminal-shortcuts visually-hidden">
         {strings.terminal.keyboardExit} {strings.terminal.keyboardShell}

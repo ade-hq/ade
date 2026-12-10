@@ -300,8 +300,12 @@ function AccountItem(props: {
   );
   const terminalState = createMemo(() => terminal()?.state);
   const tabToFocus = createMemo(() => (view() ? signInTab() : undefined));
-  const remote = () =>
-    props.core.terminalClient()?.welcome.principal.kind !== "owner";
+  // Only a connected client that is not the owner's is remote: a desktop
+  // that is reconnecting has no client yet and is still the owner's.
+  const remote = () => {
+    const principal = props.core.terminalClient()?.welcome.principal.kind;
+    return principal !== undefined && principal !== "owner";
+  };
   const canCheckSignIn = () =>
     account().client === "claude_code" || account().client === "codex";
   const canSignIn = () =>
