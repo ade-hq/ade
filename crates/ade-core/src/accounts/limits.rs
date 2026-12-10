@@ -172,17 +172,20 @@ impl Service {
         payload: &serde_json::Map<String, Value>,
         at: i64,
     ) -> std::result::Result<(), StoreError> {
-        let Some(rate_limits) = payload
+        let rate_limits = payload
             .get("rate_limits")
             .and_then(Value::as_object)
-            .filter(|limits| !limits.is_empty())
-        else {
-            return Ok(());
-        };
+            .filter(|limits| !limits.is_empty());
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(());
         };
         let Some(mut row) = store.account(&binding.account_id)? else {
+            return Ok(());
+        };
+        let Some(rate_limits) = rate_limits else {
+            if store.save_account_limits(&mut row, None, at)? {
+                self.publish_account(row, false);
+            }
             return Ok(());
         };
         let (windows, complete) = claude_windows(rate_limits);
