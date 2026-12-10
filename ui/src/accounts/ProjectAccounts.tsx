@@ -5,9 +5,11 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
 import { ErrorMessage, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
+  Common_AccountClient,
   Common_AccountProjectEntry,
   Common_AccountProjectSettings,
   Common_AccountSpendCap,
@@ -18,6 +20,20 @@ import "./accounts.css";
 
 const accountsText = strings.accounts;
 const text = accountsText.project;
+
+/** An account's name after its client's mark (ADE-23e). */
+function AccountName(props: {
+  account: { client: Common_AccountClient } | undefined;
+  name: string;
+}) {
+  return (
+    <Show when={props.account} fallback={props.name}>
+      {(account) => (
+        <ClientName client={account().client}>{props.name}</ClientName>
+      )}
+    </Show>
+  );
+}
 const periods = ["day", "week", "month"] as const;
 
 type CapDraft = Omit<Common_AccountSpendCap, "amount_minor"> & {
@@ -250,7 +266,12 @@ export function ProjectAccounts(props: {
                     <For each={settings().allowed}>
                       {(entry) => (
                         <li>
-                          <strong>{accountName(entry.account_id)}</strong>
+                          <strong>
+                            <AccountName
+                              account={registered(entry.account_id)}
+                              name={accountName(entry.account_id)}
+                            />
+                          </strong>
                           <Show
                             when={
                               registered(entry.account_id)?.kind ===
@@ -324,7 +345,12 @@ export function ProjectAccounts(props: {
                         )?.cap;
                       return (
                         <li>
-                          <strong>{accountName(id)}</strong>
+                          <strong>
+                            <AccountName
+                              account={registered(id)}
+                              name={accountName(id)}
+                            />
+                          </strong>
                           <div class="account-actions">
                             <button
                               type="button"
