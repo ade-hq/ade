@@ -72,9 +72,7 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
     let mut extra = args.collect::<Vec<_>>();
     if source == AdapterReportSource::CodexNotify {
         let Some(payload) = extra.pop() else { return };
-        if hook_generation().is_some()
-            && let Some((program, args)) = extra.split_first()
-        {
+        if let Some((program, args)) = extra.split_first() {
             let _ = Command::new(program)
                 .args(args)
                 .arg(&payload)
