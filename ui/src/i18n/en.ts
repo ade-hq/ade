@@ -1706,6 +1706,8 @@ export const en = {
         `${client}: “${label}”, ${by}`,
       none: (client: string) =>
         `${client}: no account, the client uses the folder from your environment`,
+      notInstalled: (client: string, button: string) =>
+        `${client}: the client is not installed, so “${button}” cannot start it`,
       unusable: (client: string, label: string, reason: string) =>
         `${client}: “${label}” is skipped, ${reason}. The tab opens without it and the client uses the folder from your environment`,
       resolvedBy: {

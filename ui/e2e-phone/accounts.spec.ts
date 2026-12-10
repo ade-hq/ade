@@ -549,6 +549,92 @@ test("shows the accounts a new tab was given", async ({ page, request }) => {
   );
 });
 
+test("disables a start button while its client's program is missing", async ({
+  page,
+  request,
+}, info) => {
+  const screen = await openAccounts(page, request);
+  await create(client(screen, "Claude Code"), "Claude рабочий");
+  // The owner removed claude from PATH; its account stays registered.
+  const change = await request.post("/_phone-e2e/accounts/change", {
+    data: { removeClient: "claude" },
+  });
+  expect(change.ok()).toBe(true);
+
+  // Review 2, B1: the core needs the program to start the tab at all.
+  const terminals = await openProjectTerminals(page);
+  const reason =
+    "Claude Code: клиент не установлен, поэтому «Запустить Claude» не может его запустить";
+  await expect(
+    terminals
+      .getByRole("list", { name: "Аккаунты для запуска" })
+      .getByRole("listitem")
+      .first(),
+  ).toHaveText(reason);
+  const start = terminals.getByRole("button", {
+    name: "Запустить Claude",
+    exact: true,
+  });
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(reason);
+  await expect(
+    terminals.getByRole("button", { name: "Запустить Codex", exact: true }),
+  ).toBeEnabled();
+  await terminals.screenshot({
+    path: info.outputPath("project-not-installed-390.png"),
+  });
+});
+
+/** A Codex account whose folder the harness then changes behind the core. */
+async function brokenHome(
+  page: Page,
+  request: APIRequestContext,
+  change: "delete" | "file",
+): Promise<Locator> {
+  const screen = await openAccounts(page, request);
+  const item = await create(client(screen, "Codex"), "Codex рабочий");
+  const home = (await item.locator(".path").textContent())?.trim() ?? "";
+  expect(home).toContain("/accounts/codex/");
+  const changed = await request.post("/_phone-e2e/accounts/change", {
+    data: { home, change },
+  });
+  expect(changed.ok()).toBe(true);
+  // A new connection's snapshot reads each folder's state again (1.3).
+  await page.reload();
+  return account(
+    client(page.getByRole("region", { name: "Аккаунты агентов" }), "Codex"),
+    "Codex рабочий",
+  );
+}
+
+test("warns on the card when an account's folder is deleted", async ({
+  page,
+  request,
+}, info) => {
+  const item = await brokenHome(page, request, "delete");
+  // Review 2, B2.
+  await expect(
+    item.getByText(
+      "Папки нет на диске: новые вкладки откроются без этого аккаунта. Верните её на место или уберите аккаунт из adehq.",
+      { exact: true },
+    ),
+  ).toBeVisible({ timeout: 20_000 });
+  await shots(page, item, info, "accounts-home-missing");
+});
+
+test("warns on the card when a file replaces an account's folder", async ({
+  page,
+  request,
+}) => {
+  const item = await brokenHome(page, request, "file");
+  await expect(
+    item.getByText(
+      "По этому пути теперь файл, а не папка: новые вкладки откроются без этого аккаунта. Верните папку или уберите аккаунт из adehq.",
+      { exact: true },
+    ),
+  ).toBeVisible({ timeout: 20_000 });
+});
+
 test("opens the tab without a signed-out account it picked itself", async ({
   page,
   request,
@@ -582,6 +668,7 @@ test("opens the tab without a signed-out account it picked itself", async ({
   ).toHaveText(
     "Claude Code: «Claude без входа» пропускается, вход не выполнен. Вкладка откроется без него, клиент возьмёт папку из вашего окружения",
   );
+  // The launch itself: no account home for the program, no binding on the tab.
   await terminals
     .getByRole("button", { name: "Запустить Claude", exact: true })
     .click();

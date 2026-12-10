@@ -1,10 +1,13 @@
 // Beside the project's start buttons, per client: the account a new tab gets
 // (accounts.md 3.1 and 3.3: `terminal.create` resolves each client's account
 // as `account.resolve` does, and skips one it picked itself that cannot be
-// used). And each tab's own bindings, which the core applied.
+// used). A client whose program is missing cannot be started by its button:
+// the core resolves the program before any binding. And each tab's own
+// bindings, which the core applied.
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
+import { agentPrograms, agents } from "../terminal/agents";
 import type {
   Common_AccountBinding,
   Common_AccountClient,
@@ -18,8 +21,11 @@ const text = strings.accounts;
 type Start =
   | { kind: "account"; label: string; by: Common_AccountBinding["resolved_by"] }
   | { kind: "none" }
+  | { kind: "notInstalled" }
   | { kind: "unusable"; label: string; reason: string }
   | { kind: "failed" };
+
+export type StartEntry = { client: Common_AccountClient; start: Start };
 
 function labelOf(actions: AccountActions, id: unknown): string {
   return (
@@ -44,6 +50,7 @@ async function resolve(
       return { kind: "none" };
     if (error instanceof CoreError && error.code === "account_unusable") {
       const { account_id, reason } = error.payload.details;
+      if (reason === "client_not_installed") return { kind: "notInstalled" };
       return {
         kind: "unusable",
         label: labelOf(actions, account_id),
@@ -54,38 +61,61 @@ async function resolve(
   }
 }
 
-export function StartAccounts(props: {
-  actions: AccountActions;
-  projectId: string;
-  clients: readonly Common_AccountClient[];
-}) {
-  const [starts, setStarts] = createSignal<
-    readonly { client: Common_AccountClient; start: Start }[] | null
-  >(null);
+/** Per client, what a new tab of the project gets, kept current. */
+export function createStarts(
+  actions: () => AccountActions | null,
+  projectId: () => string,
+  clients: readonly Common_AccountClient[],
+) {
+  const [starts, setStarts] = createSignal<readonly StartEntry[] | null>(null);
 
   // Again whenever an account changes: a new default, a removal, a sign-in.
   createEffect(
-    () => ({
-      accounts: props.actions.list(),
-      project: props.projectId,
-      clients: props.clients,
-    }),
-    ({ project, clients }) => {
-      let current = true;
+    () => {
+      const current = actions();
+      return { current, accounts: current?.list(), project: projectId() };
+    },
+    ({ current, project }) => {
+      if (!current) return;
+      let live = true;
       void Promise.all(
         clients.map(async (client) => ({
           client,
-          start: await resolve(props.actions, client, project),
+          start: await resolve(current, client, project),
         })),
       ).then((resolved) => {
-        if (current) setStarts(resolved);
+        if (live) setStarts(resolved);
       });
       return () => {
-        current = false;
+        live = false;
       };
     },
   );
 
+  return {
+    starts,
+    /** The client's program is missing, so its start button cannot work. */
+    notInstalled: (client: Common_AccountClient) =>
+      actions() !== null &&
+      starts()?.find((entry) => entry.client === client)?.start.kind ===
+        "notInstalled",
+  };
+}
+
+function buttonLabel(client: Common_AccountClient): string {
+  const program = agentPrograms.find(
+    (candidate) => agents[candidate].client === client,
+  );
+  return program
+    ? strings.shell.palette.actions[agents[program].command]
+    : text.clients[client];
+}
+
+export function StartAccounts(props: {
+  starts: readonly StartEntry[] | null;
+  /** The id of a client's line, which its start button refers to. */
+  lineId: (client: Common_AccountClient) => string;
+}) {
   const line = (client: Common_AccountClient, start: Start) => {
     const name = text.clients[client];
     switch (start.kind) {
@@ -97,6 +127,8 @@ export function StartAccounts(props: {
         );
       case "none":
         return text.start.none(name);
+      case "notInstalled":
+        return text.start.notInstalled(name, buttonLabel(client));
       case "unusable":
         return text.start.unusable(
           name,
@@ -109,11 +141,15 @@ export function StartAccounts(props: {
   };
 
   return (
-    <Show when={starts()}>
+    <Show when={props.starts}>
       {(list) => (
         <ul class="start-accounts" aria-label={text.start.title}>
           <For each={list()}>
-            {(entry) => <li>{line(entry.client, entry.start)}</li>}
+            {(entry) => (
+              <li id={props.lineId(entry.client)}>
+                {line(entry.client, entry.start)}
+              </li>
+            )}
           </For>
         </ul>
       )}

@@ -1,8 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import { setInterval, setTimeout as wait } from "node:timers/promises";
 
 const NAME = "Relay projects fixture";
@@ -38,7 +45,10 @@ async function writeClientHomes(home) {
   );
   await mkdir(resolve(home, ".codex"), { recursive: true, mode: 0o700 });
   await writeFile(resolve(home, ".codex/AGENTS.md"), "# Rules\n");
-  await mkdir(resolve(home, "claude-signed-out"), { mode: 0o700 });
+  await mkdir(resolve(home, "claude-signed-out"), {
+    recursive: true,
+    mode: 0o700,
+  });
   await writeFile(resolve(home, "claude-signed-out/signed-out"), "");
   const bin = resolve(home, "bin");
   await mkdir(bin, { recursive: true, mode: 0o700 });
@@ -275,12 +285,40 @@ process.stdin.resume();
         async (request) => (await request("remote.pairing_offer", {})).link,
       );
     /**
+     * Takes a fake client off PATH, as if the owner uninstalled it while its
+     * account stays registered (accounts.md 1.3). The reset puts it back.
+     */
+    async function removeClient(program) {
+      if (!accounts || !["claude", "codex"].includes(program))
+        throw new Error("Unknown fake client");
+      await rename(
+        resolve(home, "bin", program),
+        resolve(work, `removed-${program}`),
+      );
+    }
+
+    /**
+     * Deletes a registered home behind the core's back, or puts a file in its
+     * place (1.3 `home.state`). Only folders inside this run's own work tree.
+     */
+    async function breakHome(path, change) {
+      const target = resolve(path);
+      if (!accounts || !target.startsWith(work + sep))
+        throw new Error("Not a home of this run");
+      await rm(target, { recursive: true, force: true });
+      if (change === "file") await writeFile(target, "not a folder\n");
+      else if (change !== "delete") throw new Error("Unknown home change");
+    }
+
+    /**
      * Closes every tab, then removes every account; their folders stay
      * (accounts.md 2.6). A tab still bound to an account refuses its removal
      * with `conflict` until its process is gone, so that is retried, bounded.
+     * The fake clients and homes are written again.
      */
-    const resetAccounts = () =>
-      withOwner(
+    const resetAccounts = async () => {
+      if (accounts) await writeClientHomes(home);
+      return withOwner(
         owner,
         origin,
         async (request) => {
@@ -317,6 +355,7 @@ process.stdin.resume();
         },
         ["accounts"],
       );
+    };
     return {
       offer,
       build,
@@ -326,6 +365,8 @@ process.stdin.resume();
       revoke,
       newOffer,
       resetAccounts,
+      removeClient,
+      breakHome,
       close,
     };
   } catch (error) {

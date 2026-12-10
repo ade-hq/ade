@@ -1702,6 +1702,8 @@ export const ru = {
         `${client}: «${label}», ${by}`,
       none: (client: string) =>
         `${client}: аккаунта нет, клиент возьмёт папку из вашего окружения`,
+      notInstalled: (client: string, button: string) =>
+        `${client}: клиент не установлен, поэтому «${button}» не может его запустить`,
       unusable: (client: string, label: string, reason: string) =>
         `${client}: «${label}» пропускается, ${reason}. Вкладка откроется без него, клиент возьмёт папку из вашего окружения`,
       resolvedBy: {

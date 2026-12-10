@@ -13,7 +13,10 @@ import {
 } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
 import { prepareOperation } from "../ipc/client";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_AccountClient,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -24,7 +27,11 @@ import {
   terminalAgent,
   type AgentProgram,
 } from "../terminal/agents";
-import { StartAccounts, TabAccounts } from "../accounts/StartAccounts";
+import {
+  StartAccounts,
+  TabAccounts,
+  createStarts,
+} from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { RoleTabHeader } from "./RoleTabHeader";
 
@@ -124,10 +131,12 @@ export function createProjectTerminals(
     void action.run((track) => core.respawnTerminal(current, track));
   }
 
+  const accounts = () => core.accounts();
+
   return {
     projectId,
     /** The core's accounts, when it negotiated them (accounts.md 6.1). */
-    accounts: () => core.accounts(),
+    accounts,
     action,
     activity,
     attemptedAgent,
@@ -180,6 +189,19 @@ export function ProjectTerminals(props: {
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Set<string>();
   const { action, busy, terminal, terminals, client } = props.controls;
+  // What a new tab gets per client; a client whose program is missing cannot
+  // be started by its button (accounts.md 3.3).
+  const starts = createStarts(
+    props.controls.accounts,
+    props.controls.projectId,
+    agentClients,
+  );
+  const lineIds = new Map<Common_AccountClient, string>(
+    agentClients.map((client) => [client, createUniqueId()]),
+  );
+  const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
+  const launchBlocked = (program: AgentProgram) =>
+    starts.notInstalled(agents[program].client);
   const launchError = () => {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
@@ -259,7 +281,12 @@ export function ProjectTerminals(props: {
                 <button
                   type="button"
                   class="quiet"
-                  disabled={busy()}
+                  disabled={busy() || launchBlocked(program)}
+                  aria-describedby={
+                    launchBlocked(program)
+                      ? lineId(agents[program].client)
+                      : undefined
+                  }
                   onClick={() => props.controls.launch(program)}
                 >
                   {strings.shell.palette.actions[agents[program].command]}
@@ -279,14 +306,8 @@ export function ProjectTerminals(props: {
               </button>
             </Show>
           </div>
-          <Show when={props.controls.accounts()} keyed>
-            {(accounts) => (
-              <StartAccounts
-                actions={accounts}
-                projectId={props.controls.projectId()}
-                clients={agentClients}
-              />
-            )}
+          <Show when={props.controls.accounts()}>
+            <StartAccounts starts={starts.starts()} lineId={lineId} />
           </Show>
         </div>
       </Show>
