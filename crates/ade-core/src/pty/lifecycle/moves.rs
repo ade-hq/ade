@@ -313,9 +313,15 @@ impl Manager {
             binding: resume,
             target_generation: None,
         };
+        // The generation's watcher is a task of the core's runtime, so the
+        // move's thread enters it to start one.
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| internal())?;
         let handle = std::thread::Builder::new()
             .name("account-move".into())
-            .spawn(move || run.drive())
+            .spawn(move || {
+                let _entered = runtime.enter();
+                run.drive()
+            })
             .map_err(|_| internal())?;
         let mut threads = self.move_threads.lock().expect("move threads poisoned");
         threads.retain(|thread| !thread.is_finished());
