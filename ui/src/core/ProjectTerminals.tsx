@@ -314,33 +314,40 @@ export function ProjectTerminals(props: {
               onChange={(value) => props.controls.setWorktree(value)}
             />
             <For each={agentPrograms}>
-              {(program) => (
-                <button
-                  type="button"
-                  disabled={busy() || launchBlocked(program)}
-                  aria-describedby={
-                    launchBlocked(program)
-                      ? lineId(agents[program].client)
-                      : undefined
-                  }
-                  aria-label={launchName(program)}
-                  onClick={() => props.controls.launch(program)}
-                >
-                  <ClientMark client={agents[program].client} />
-                  <span class="terminal-launch-text">
-                    {launchName(program)}
-                    {/* Named by its label; the same line is in the hidden
-                        list its description points to when it cannot start. */}
-                    <Show when={launchHint(program)}>
-                      {(hint) => (
-                        <span class="terminal-launch-hint" aria-hidden="true">
-                          {hint()}
-                        </span>
-                      )}
-                    </Show>
-                  </span>
-                </button>
-              )}
+              {(program) => {
+                const hintId = createUniqueId();
+                return (
+                  <button
+                    type="button"
+                    disabled={busy() || launchBlocked(program)}
+                    aria-describedby={
+                      launchBlocked(program)
+                        ? lineId(agents[program].client)
+                        : launchHint(program)
+                          ? hintId
+                          : undefined
+                    }
+                    aria-label={launchName(program)}
+                    onClick={() => props.controls.launch(program)}
+                  >
+                    <ClientMark client={agents[program].client} />
+                    <span class="terminal-launch-text">
+                      {launchName(program)}
+                      {/* Named by its label. The line is its description:
+                          the account it uses or why it goes without (review
+                          2, N2), or the start list's line when it cannot
+                          start. */}
+                      <Show when={launchHint(program)}>
+                        {(hint) => (
+                          <span id={hintId} class="terminal-launch-hint">
+                            {hint()}
+                          </span>
+                        )}
+                      </Show>
+                    </span>
+                  </button>
+                );
+              }}
             </For>
           </MoreMenu>
         </div>
