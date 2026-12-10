@@ -1148,6 +1148,7 @@ Subscription events carry whole entities, not deltas, so applying one twice is h
 | `worktrees` | `worktree.removed` | `{worktree_id, project_id}` | worktree row |
 | `terminals` | `terminal.added`, `terminal.updated` | `{terminal}` | terminal tabs and view |
 | `terminals` | `terminal.exited` | `{terminal_id, generation, exit, final_seq}` | exit banner in the view |
+| `terminals` | `terminal.dialogue_updated` | `{terminal_id, generation, size}` | role tab's dialogue (adapters.md 13.4) |
 | `terminals` | `terminal.removed` | `{terminal_id}` | tabs |
 | `operations` | `operation.updated` | `{operation}` | progress of worktree creation, errors |
 
@@ -1333,6 +1334,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.relaunch` | agents | write | role | `op_id` | `adapter_relaunch_args` / `adapter_relaunch_result` |
 | `agent.stop` | agents | write | role | `op_id` | `adapter_stop_args` / `adapter_stop_result` |
 | `agent.usage` | agents | read | project, role or none | none needed | `adapter_usage_args` / `adapter_usage_result` |
+| `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
 | `role.remove` | agents | write | role | `op_id` | `adapter_role_remove_args` / `adapter_role_remove_result` |
 | `adapter.report` (`ntf`) | agents | input | terminal | at most once | `adapter_report_args` / none |
@@ -1344,7 +1346,7 @@ A role's operations run in its serial order, and their spawn and close steps are
 - `Terminal.agent` (`AdapterBinding`): present exactly when the terminal is a role tab (adapters.md 1.1). `Terminal.accounts` is ADE-14's.
 - `Project.agent_mode` (`AdapterAgentMode`): `single` or `team` (adapters.md 9).
 - `AdapterRole`: the role entity.
-- Topic `roles` (`AdapterTopic`): `role.added` and `role.updated` with `adapter_role_data`, `role.removed` with `adapter_role_removed_data`. Agent state changes publish `terminal.updated` and `role.updated`, coalesced to at most four per second per role (7.1).
+- Topic `roles` (`AdapterTopic`): `role.added` and `role.updated` with `adapter_role_data`, `role.removed` with `adapter_role_removed_data`. Agent state changes publish `terminal.updated` and `role.updated`, coalesced to at most four per second per role (7.1). `terminal.dialogue_updated` (`dialogue_updated_data`, topic `terminals`) tells that a role tab's session file grew (adapters.md 13.4); it carries a size and no text.
 
 ### 13.3 Errors
 

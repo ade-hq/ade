@@ -65,6 +65,7 @@
     {"name": "stream event via the union", "ref": "events.schema.json#/$defs/stream_event",
      "message": { "t": "evt", "stream": 1, "name": "stream.resized", "data": { "seq": 1, "cols": 80, "rows": 24 } }},
     {"name": "stream event at envelope level", "ref": "envelope.schema.json",
-     "message": { "t": "evt", "stream": 1, "name": "stream.resync", "data": { "reason": "lagged" } }}
+     "message": { "t": "evt", "stream": 1, "name": "stream.resync", "data": { "reason": "lagged" } }},
+    {"name":"terminal.dialogue_updated","ref":"events.schema.json#/$defs/terminal_dialogue_updated","message":{"t":"evt","sub":1,"ev":95,"name":"terminal.dialogue_updated","data":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","generation":1,"size":1104}}}
   ]
 }

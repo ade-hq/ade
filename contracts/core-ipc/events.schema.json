@@ -155,6 +155,13 @@
         }
       }
     },
+    "terminal_dialogue_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "terminal.dialogue_updated" },
+        "data": { "$ref": "common.schema.json#/$defs/dialogue_updated_data" }
+      }
+    },
     "terminal_removed": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -280,6 +287,7 @@
         { "$ref": "#/$defs/worktree_removed" },
         { "$ref": "#/$defs/terminal_upserted" },
         { "$ref": "#/$defs/terminal_exited" },
+        { "$ref": "#/$defs/terminal_dialogue_updated" },
         { "$ref": "#/$defs/terminal_removed" },
         { "$ref": "#/$defs/operation_updated" },
         { "$ref": "#/$defs/role_added" },

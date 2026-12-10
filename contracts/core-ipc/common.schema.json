@@ -1286,6 +1286,125 @@
         "next": { "description": "Pass as after for the next page; null at the end.", "oneOf": [{ "$ref": "#/$defs/AdapterUsageKey" }, { "type": "null" }] }
       }
     },
+    "DialogueUnavailable": {
+      "description": "ADE-83 (adapters.md 13.3): why a role tab has no dialogue to show. session_pending and session_unverified: the binding is not verified (5.1), so ADE does not read a file for it. unsupported_client: no reader for the tab's agent CLI yet. file_missing: the verified session's file is not where the adapter looks. file_unreadable: it exists and cannot be read or is not one the adapter accepts.",
+      "enum": ["session_pending", "session_unverified", "unsupported_client", "file_missing", "file_unreadable"]
+    },
+    "DialogueItem": {
+      "description": "ADE-83 (adapters.md 13.2): one thing the agent CLI's own record says. offset is the byte offset of the record's line in the session file and n the item's index within that line, so (offset, n) is its identity and its order. at is the record's own time, absent when it has none.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "offset", "n", "role", "text", "truncated"],
+          "properties": {
+            "kind": { "const": "message" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "role": { "enum": ["user", "assistant"] },
+            "text": { "type": "string", "maxLength": 8000 },
+            "truncated": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "offset", "n", "call_id", "name", "summary"],
+          "properties": {
+            "kind": { "const": "tool_call" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "call_id": { "type": "string", "maxLength": 128 },
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "summary": { "description": "The call's main argument on one line, at most 160 characters; empty when it has none.", "type": "string", "maxLength": 160 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "offset", "n", "call_id", "text", "truncated", "is_error"],
+          "properties": {
+            "kind": { "const": "tool_result" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "call_id": { "type": "string", "maxLength": 128 },
+            "text": { "type": "string", "maxLength": 2000 },
+            "truncated": { "type": "boolean" },
+            "is_error": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "offset", "n", "text"],
+          "properties": {
+            "kind": { "const": "error" },
+            "offset": { "$ref": "#/$defs/Seq" },
+            "n": { "$ref": "#/$defs/U32" },
+            "at": { "$ref": "#/$defs/Timestamp" },
+            "text": { "type": "string", "maxLength": 2000 }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "dialogue_read_args": {
+      "description": "dialogue.read (adapters.md 13.1). before: the newest items in lines that end at or before this offset. after: items from this offset on. Neither: the newest items. Both is invalid_argument. limit: how many items at least to return when there are that many; whole lines are returned.",
+      "type": "object",
+      "required": ["terminal_id"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "before": { "$ref": "#/$defs/Seq" },
+        "after": { "$ref": "#/$defs/Seq" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+      },
+      "not": { "required": ["before", "after"] },
+      "additionalProperties": false
+    },
+    "dialogue_read_result": {
+      "description": "state available: items, start, end, size and older are present. state unavailable: reason is present and nothing else but client. start and end are byte offsets of whole lines: items come from the lines in [start, end). size is the file's length when read, so end < size means a line is still being written or more lines wait (more).",
+      "type": "object",
+      "required": ["state", "client"],
+      "properties": {
+        "state": { "enum": ["available", "unavailable"] },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "reason": { "$ref": "#/$defs/DialogueUnavailable" },
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "items": { "type": "array", "maxItems": 6400, "items": { "$ref": "#/$defs/DialogueItem" } },
+        "start": { "$ref": "#/$defs/Seq" },
+        "end": { "$ref": "#/$defs/Seq" },
+        "size": { "$ref": "#/$defs/Seq" },
+        "older": { "type": "boolean" },
+        "more": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "properties": { "state": { "const": "available" } },
+          "required": ["session_id", "generation", "items", "start", "end", "size", "older", "more"],
+          "not": { "required": ["reason"] }
+        },
+        {
+          "properties": { "state": { "const": "unavailable" } },
+          "required": ["reason"],
+          "not": { "anyOf": [{ "required": ["session_id"] }, { "required": ["generation"] }, { "required": ["items"] }, { "required": ["start"] }, { "required": ["end"] }, { "required": ["size"] }, { "required": ["older"] }, { "required": ["more"] }] }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "dialogue_updated_data": {
+      "description": "terminal.dialogue_updated (adapters.md 13.4): the session file of the terminal's current generation now has size bytes.",
+      "type": "object",
+      "required": ["terminal_id", "generation", "size"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "size": { "$ref": "#/$defs/Seq" }
+      },
+      "additionalProperties": false
+    },
     "Operation": {
       "type": "object",
       "required": ["op_id", "op", "state", "phase", "created_at", "updated_at"],
