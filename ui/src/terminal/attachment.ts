@@ -29,6 +29,7 @@ type Attachment = {
   server: Attach;
   generation: number;
   segment: Segment;
+  started?: true;
   ended?: true;
 };
 
@@ -103,7 +104,7 @@ export class TerminalAttachment {
             creditUsed: 0,
             seq: replay ? resume?.seq : undefined,
           };
-          const active = {
+          const active: Attachment = {
             client,
             server,
             segment,
@@ -113,8 +114,24 @@ export class TerminalAttachment {
           if (!replay) this.resume = undefined;
           this.unlisten = [
             client.onEvent((event) => {
-              if ("stream" in event && event.stream === server.stream)
+              if ("stream" in event && event.stream === server.stream) {
                 this.receive(active, event);
+              } else if (event.name === "terminal.updated") {
+                const { id, generation, state } = event.data.terminal;
+                if (
+                  server.state === "starting" &&
+                  !active.started &&
+                  id === this.terminalId &&
+                  generation === server.generation &&
+                  state === "running"
+                ) {
+                  // Reject keys queued during startup as before.
+                  this.settleInput();
+                  active.started = true;
+                  // The view fits again once its resize can reach the PTY.
+                  if (this.writable()) this.attached();
+                }
+              }
             }),
             client.onData((frame) => {
               if (frame.stream === server.stream) this.receive(active, frame);
@@ -396,8 +413,10 @@ export class TerminalAttachment {
       seq !== undefined &&
       seq >= active.server.seq_head &&
       active.server.mode === "control" &&
-      (active.server.state === "running" ||
-        active.generation > active.server.generation)
+      (active.server.state === "starting"
+        ? active.started && active.generation === active.server.generation
+        : active.server.state === "running" ||
+          active.generation > active.server.generation)
       ? active
       : undefined;
   }
