@@ -810,7 +810,11 @@ test("enables the start button again once the client's program is back", async (
   await expect(line).toHaveText(ready);
   await openLaunches(terminals);
   await expect(start).toBeEnabled();
-  await expect(start).not.toHaveAttribute("aria-describedby");
+  // ADE-73 review 2, N2: described by the account it uses, no longer by the
+  // line saying the program is missing.
+  await expect(start).toHaveAccessibleDescription(
+    "«Claude рабочий», по умолчанию",
+  );
 
   // So does the window getting focus back.
   await setClient(request, "claude", false);
