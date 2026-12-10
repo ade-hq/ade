@@ -237,7 +237,8 @@ fn clients_of(
     if file("auth.json") && (file("config.toml") || folder("sessions")) {
         clients.push(AccountClient::Codex);
     }
-    if file("oauth_creds.json") && file("settings.json") {
+    // Gemini CLI shares these two filenames and writes a Google account cache.
+    if file("oauth_creds.json") && file("settings.json") && !file("google_accounts.json") {
         clients.push(AccountClient::QwenCode);
     }
     clients
@@ -313,6 +314,20 @@ mod tests {
             ]
         );
         assert!(!scan.partial, "the depth limit is not a cut-off");
+    }
+
+    #[test]
+    fn does_not_find_a_gemini_cli_home_as_qwen() {
+        let tree = tempfile::tempdir().unwrap();
+        let home = tree.path().join("archived-home");
+        touch(&home, "oauth_creds.json");
+        touch(&home, "settings.json");
+        touch(&home, "google_accounts.json");
+
+        let scan = walk(tree.path(), &[]);
+
+        assert_eq!(found(&scan), vec![]);
+        assert!(!scan.partial);
     }
 
     #[test]

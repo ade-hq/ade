@@ -147,7 +147,7 @@ The owner has sign-ins in other folders (another agent manager's per-account pro
 | --- | --- |
 | `claude_code` | `.claude.json` and `.credentials.json` (1.2: with the variable set, the client keeps both inside the home) |
 | `codex` | `auth.json`, and `config.toml` or a `sessions` folder |
-| `qwen_code` | `oauth_creds.json` and `settings.json` |
+| `qwen_code` | `oauth_creds.json` and `settings.json`, without the `google_accounts.json` file written by [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/v0.73.0/packages/core/src/utils/userAccountManager.ts#L100-L117) |
 | `antigravity` | none: it keeps no home elsewhere (1.2) |
 
 A directory with only one of a client's files is not a home: a `.claude.json` without a credential file is a signed-out home, which offers nothing to adopt.
