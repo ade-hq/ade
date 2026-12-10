@@ -1084,16 +1084,16 @@ fn claude_sign_in_tab_cannot_be_respawned() {
     let account = fx.register("claude_code", &home);
     let (mut events, _) = fx.watch(&["terminals"]);
     let login = ok(fx.write("account.sign_in", json!({"account_id":account["id"]})));
-    let tab = &login["terminal"];
+    let terminal_id = login["terminal_id"].as_str().unwrap();
     assert!((0..8).any(|_| {
         let event = fx.core.read(&mut *events);
-        event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
+        event["name"] == "terminal.exited" && event["data"]["terminal_id"] == terminal_id
     }));
     assert_eq!(
         refusal(
             fx.write(
                 "terminal.respawn",
-                json!({"terminal_id":tab["id"],"expect_generation":1,"accounts":[]}),
+                json!({"terminal_id":terminal_id,"expect_generation":1,"accounts":[]}),
             ),
             "conflict",
         )["state"],
@@ -1144,7 +1144,7 @@ fn a_running_claude_sign_in_tab_refuses_a_second_operation_for_its_account() {
     let first = ok(fx.write("account.sign_in", args.clone()));
     let details = refusal(fx.write("account.sign_in", args), "conflict");
     assert_eq!(details["state"], "sign_in_running");
-    assert_eq!(details["terminal_id"], first["terminal"]["id"]);
+    assert_eq!(details["terminal_id"], first["terminal_id"]);
     assert_eq!(fx.launches.lock().unwrap().len(), 1);
 }
 
