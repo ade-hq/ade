@@ -496,7 +496,9 @@ test("starts Claude in the home of the account shown beside the start", async ({
   const screenText = terminals.locator(".xterm-accessibility-tree");
 
   // Review B1: the fake claude prints the home it was started with (3.2).
-  await terminals.getByRole("button", { name: "Запустить Claude" }).click();
+  await terminals
+    .getByRole("button", { name: "Запустить Claude", exact: true })
+    .click();
   await expect(screenText).toContainText(
     `ADE57 CLAUDE_CONFIG_DIR=${claudeHome}`,
   );
@@ -523,7 +525,9 @@ test("starts Codex in the home of the account shown beside the start", async ({
       .last(),
   ).toHaveText("Codex: «Codex рабочий», по умолчанию");
   // The fake codex prints the home it was started with (3.2).
-  await terminals.getByRole("button", { name: "Запустить Codex" }).click();
+  await terminals
+    .getByRole("button", { name: "Запустить Codex", exact: true })
+    .click();
   await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
     `ADE57 CODEX_HOME=${codexHome}`,
   );
@@ -537,7 +541,9 @@ test("shows the accounts a new tab was given", async ({ page, request }) => {
   // 3.3: any new tab carries one binding per client with an account, and
   // the tab shows them.
   const terminals = await openProjectTerminals(page);
-  await terminals.getByRole("button", { name: "Новый терминал" }).click();
+  await terminals
+    .getByRole("button", { name: "Новый терминал", exact: true })
+    .click();
   await expect(terminals.locator(".tab-accounts")).toHaveText(
     "Аккаунты вкладки: Claude Code «Claude рабочий», Codex «Codex рабочий»",
   );
@@ -576,7 +582,9 @@ test("opens the tab without a signed-out account it picked itself", async ({
   ).toHaveText(
     "Claude Code: «Claude без входа» пропускается, вход не выполнен. Вкладка откроется без него, клиент возьмёт папку из вашего окружения",
   );
-  await terminals.getByRole("button", { name: "Запустить Claude" }).click();
+  await terminals
+    .getByRole("button", { name: "Запустить Claude", exact: true })
+    .click();
   await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
     "ADE57 CLAUDE_CONFIG_DIR=(unset)",
   );

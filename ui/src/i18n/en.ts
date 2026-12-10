@@ -268,9 +268,6 @@ export const en = {
       unauthenticated: "The adehq core did not recognise this device",
       permission_denied:
         "This action is available only on the computer running adehq",
-      no_account: "No account is chosen for this client",
-      account_unusable: "The chosen account cannot start",
-      client_not_installed: "The agent client is not installed",
     } as Partial<Record<string, string>>,
     unknownError: (code: string) => `The core returned error ${code}`,
     unexpected: "Unexpected error",
