@@ -840,12 +840,20 @@ select {
    sections rail from 75rem, the menu drawer below it. */
 
 @media (min-width: 44rem) {
+  /* Only a column scrolls: the rail and the pane, or a section's page in the
+     shell; the header and the sections stay put, and the page itself never
+     scrolls, whatever a step brings into view. */
   .workspace {
+    position: relative;
     block-size: 100dvh;
+    overflow: clip;
   }
 
   .shell {
+    position: relative;
     grid-template-columns: var(--rail-width) minmax(0, 1fr);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   /* Positioned, so a text hidden for the eye (absolute) stays in its column's
