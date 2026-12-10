@@ -70,7 +70,7 @@ export function AddAccount(props: {
   }
 
   return (
-    <>
+    <Show when={found().length > 0}>
       <Show when={found().length > 0}>
         <FoundHomes
           actions={props.actions}
@@ -131,6 +131,6 @@ export function AddAccount(props: {
           />
         )}
       </Show>
-    </>
+    </Show>
   );
 }
