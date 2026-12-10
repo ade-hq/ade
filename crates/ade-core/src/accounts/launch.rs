@@ -32,6 +32,7 @@ pub(crate) fn is_account_variable(name: &str) -> bool {
         .into_iter()
         .filter_map(AccountClient::home_variable)
         .chain(CLAUDE_OVERRIDES.iter().copied())
+        .chain(CODEX_OVERRIDES.iter().copied())
         .any(|variable| variable.eq_ignore_ascii_case(name))
 }
 
@@ -43,12 +44,7 @@ pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
             env.set(variable, row.canonical.as_path().as_os_str());
         }
     }
-    if row.account.client == AccountClient::Codex && row.account.kind == AccountKind::Subscription {
-        env.remove(OsStr::new("OPENAI_API_KEY"));
-    }
-    if row.account.kind == AccountKind::Subscription
-        || (row.account.client == AccountClient::Codex && row.account.kind == AccountKind::ApiKey)
-    {
+    if row.account.kind == AccountKind::Subscription {
         let overrides = match row.account.client {
             AccountClient::ClaudeCode => CLAUDE_OVERRIDES,
             AccountClient::Codex => CODEX_OVERRIDES,
