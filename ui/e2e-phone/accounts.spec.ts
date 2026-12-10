@@ -539,7 +539,7 @@ test("starts Codex in the home of the account shown beside the start", async ({
 });
 
 for (const state of ["running", "exited"] as const) {
-  test(`starts plain Codex beside a ${state} Claude role`, async ({
+  test(`starts plain Codex beside the ${state} Claude role`, async ({
     page,
     request,
   }, info) => {
@@ -573,9 +573,12 @@ for (const state of ["running", "exited"] as const) {
         .click();
       await role.getByRole("button", { name: "Да, остановить" }).click();
       await expect(roleState).toHaveAttribute("data-state", "ended");
-      await expect(
-        role.getByRole("button", { name: "Продолжить" }),
-      ).toBeEnabled();
+    }
+
+    const before = await request.post("/_phone-e2e/agent/state");
+    expect(before.ok()).toBe(true);
+    const originalRole: unknown = await before.json();
+    if (state === "exited") {
       await page.keyboard.press("Control+K");
       const palette = page.getByRole("dialog", { name: "Палитра команд" });
       await palette.getByRole("combobox").fill("Запустить Codex");
@@ -598,10 +601,9 @@ for (const state of ["running", "exited"] as const) {
       state === "exited" ? "ended" : "running",
     );
     await expect(output).toContainText("ADE65 working 1");
-    if (state === "exited")
-      await expect(
-        role.getByRole("button", { name: "Продолжить" }),
-      ).toBeEnabled();
+    const after = await request.post("/_phone-e2e/agent/state");
+    expect(after.ok()).toBe(true);
+    expect(await after.json()).toEqual(originalRole);
   });
 }
 
