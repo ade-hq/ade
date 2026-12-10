@@ -1,13 +1,21 @@
 //! Subscription ceilings and project shares enforced on role tabs
 //! (accounts.md 4.4): refused starts, stops at the end of a turn, the owner's
-//! notification, window resets, unknown readings and raised limits.
+//! notification, window resets, unknown readings and raised limits, on Claude
+//! Code roles and on Codex roles with a fake app-server.
 
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ade_platform::{Stage, TraceEvent, TraceSink};
+use ade_platform::{
+    IpcStream, Stage, TraceEvent, TraceSink,
+    fake::{Event, ProcCtx},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
 
@@ -448,5 +456,436 @@ fn project_a_stops_at_its_share_while_project_b_on_all_limits_keeps_running() {
     assert_eq!(
         (&details["limit_percent"], &details["percent"]),
         (&json!(5), &json!(8))
+    );
+}
+
+/// The start of the current UTC bucket hour, in ms.
+fn current_hour() -> i64 {
+    unix_seconds() / 3_600 * 3_600_000
+}
+
+impl Fixture {
+    /// Weighted usage of a project on the account in one bucket hour, without
+    /// a role: input tokens weigh 20.
+    fn usage_at(&self, account: &Value, project: &str, hour: i64, input_tokens: i64) {
+        self.db().execute(
+            "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id, role_id,
+               client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source)
+             VALUES (?1, 1, '', 'fixture-model', ?2, ?3, 'fixture-role', 'claude_code', ?4, ?5, 0, 0, 0, 'transcript')",
+            params![Uuid::now_v7().to_string(), hour, project, account.as_str().unwrap(), input_tokens],
+        ).unwrap();
+    }
+
+    fn project_share(&mut self, project: &str) -> Value {
+        ok(self.read("account.project.get", json!({"project_id":project})))["shares"][0].clone()
+    }
+
+    fn wait_exited(&mut self, result: &Value) {
+        let bound = Instant::now() + BOUND;
+        while self.tab_state(result) != "exited" {
+            assert!(Instant::now() < bound, "the role did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn tab(&mut self, result: &Value) -> Value {
+        let id = result["terminal"]["id"].clone();
+        self.listed()
+            .into_iter()
+            .find(|tab| tab["id"] == id)
+            .unwrap()
+    }
+
+    /// A connection of its own, greeted as the window greets the core.
+    fn second_connection(&self) -> Box<dyn IpcStream> {
+        let mut connection = self.core.connect();
+        let mut greeting = hello();
+        greeting["features"] = json!(["agents", "accounts"]);
+        self.core.write(&mut *connection, &greeting);
+        assert_eq!(self.core.read(&mut *connection)["t"], "welcome");
+        connection
+    }
+
+    /// Codex's `agent-turn-complete` notification for the role's generation.
+    fn codex_turn_end(&mut self, result: &Value) {
+        let payload = json!({
+            "type":"agent-turn-complete","thread-id":"00000000-0000-7000-8000-000000000016",
+            "turn-id":Uuid::now_v7(),"cwd":result["terminal"]["cwd"],"client":"codex-tui",
+            "input-messages":["Fixture turn"],"last-assistant-message":"Fixture response",
+        });
+        self.report(result, "codex_notify", None, payload);
+    }
+
+    /// Let the stored reading age past the reading interval.
+    fn age_reading(&self, account: &Value) {
+        let db = self.db();
+        let id = account.as_str().unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT reading FROM account_readings WHERE account_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut reading: Value = serde_json::from_str(&stored).unwrap();
+        reading["read_at"] = json!(rfc3339(unix_seconds() - 120));
+        db.execute(
+            "UPDATE account_readings SET reading = ?2 WHERE account_id = ?1",
+            params![id, reading.to_string()],
+        )
+        .unwrap();
+    }
+}
+
+/// A control attachment that types into a role tab, on its own connection.
+/// The fake Codex role writes no output, so no output frame reaches it.
+struct Typist {
+    connection: Box<dyn IpcStream>,
+    stream: Value,
+    generation: Value,
+}
+
+impl Typist {
+    fn attach(fixture: &Fixture, result: &Value) -> Self {
+        let mut connection = fixture.second_connection();
+        let attached = ok(fixture.core.request(
+            &mut *connection,
+            30,
+            "terminal.attach",
+            json!({"terminal_id":result["terminal"]["id"],"mode":"control"}),
+        ));
+        Self {
+            connection,
+            stream: attached["stream"].clone(),
+            generation: result["terminal"]["generation"].clone(),
+        }
+    }
+
+    /// Type `text`; the reply comes once the tab took the bytes.
+    fn type_text(&mut self, fixture: &Fixture, text: &str) {
+        ok(fixture.core.request(
+            &mut *self.connection,
+            31,
+            "terminal.input",
+            json!({"stream":self.stream,"expect_generation":self.generation,"data":STANDARD.encode(text)}),
+        ));
+    }
+}
+
+/// What the fake Codex app-server answers: the signed-in identity and the used
+/// percent of its five-hour window, and how many limit reads it served.
+struct CodexServer {
+    identity: Mutex<String>,
+    used: Mutex<u32>,
+    reads: AtomicUsize,
+}
+
+impl CodexServer {
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    fn serve(&self, ctx: &ProcCtx) {
+        let mut buffer = Vec::new();
+        if app_server_line(ctx, &mut buffer).is_none() {
+            return;
+        }
+        let _ = ctx.write_out(b"{\"id\":0,\"result\":{\"userAgent\":\"fixture\"}}\n");
+        let (Some(_), Some(request)) = (
+            app_server_line(ctx, &mut buffer),
+            app_server_line(ctx, &mut buffer),
+        ) else {
+            return;
+        };
+        let result = match request["method"].as_str() {
+            Some("account/read") => json!({
+                "requiresOpenaiAuth":true,
+                "account":{"type":"chatgpt","email":*self.identity.lock().unwrap(),"planType":"plus"},
+            }),
+            Some("account/rateLimits/read") => {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                json!({"rateLimits":{"limitId":"codex","primary":{
+                    "usedPercent":*self.used.lock().unwrap(),"windowDurationMins":300,
+                    "resetsAt":unix_seconds() + 3_600,
+                }}})
+            }
+            _ => return,
+        };
+        let _ = ctx.write_out(format!("{}\n", json!({"id":1,"result":result})).as_bytes());
+    }
+}
+
+fn app_server_line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
+    loop {
+        if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<_> = buffer.drain(..=end).collect();
+            return serde_json::from_slice(&line).ok();
+        }
+        match ctx.next_event(true, BOUND) {
+            Ok(Event::Input(bytes)) => buffer.extend(bytes),
+            _ => return None,
+        }
+    }
+}
+
+/// A Codex subscription served by the fake app-server, `used` percent spent.
+fn codex_account(used: u32) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value) {
+    let (mut fixture, gates) = gated();
+    let home = fixture.account_home.with_file_name("codex-gates");
+    fs::create_dir(&home).unwrap();
+    let server = Arc::new(CodexServer {
+        identity: Mutex::new("fixture-one".into()),
+        used: Mutex::new(used),
+        reads: AtomicUsize::new(0),
+    });
+    let program = fixture.bin.join("codex");
+    fs::create_dir_all(&fixture.bin).unwrap();
+    fs::write(&program, "").unwrap();
+    let served = server.clone();
+    fixture.machine.register_program(
+        &program,
+        Arc::new(move |ctx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.175.0\n").unwrap();
+            } else if args == ["app-server"] {
+                served.serve(&ctx);
+            } else {
+                let _ = ctx.sleep(Duration::from_secs(60));
+            }
+        }),
+    );
+    let account = ok(fixture.write(
+        "account.register",
+        json!({"client":"codex","path":home,"kind":"subscription","label":"Codex fixture"}),
+    ))["account"]["id"]
+        .clone();
+    (fixture, gates, server, account)
+}
+
+/// A Codex role started with a prompt on a Codex subscription.
+fn codex_role(used: u32) -> (Fixture, Arc<Gates>, Arc<CodexServer>, Value, Value) {
+    let (mut fixture, gates, server, account) = codex_account(used);
+    let mut args = fixture.start_args();
+    args["client"] = json!("codex");
+    args["account_id"] = account.clone();
+    args["model"] = json!("gpt-5.2");
+    args["prompt"] = json!("Fixture first turn");
+    let started = ok(fixture.write("agent.start", args));
+    (fixture, gates, server, account, started)
+}
+
+#[test]
+fn the_boundary_hour_counts_whole_for_the_checked_project_only() {
+    let (mut fixture, _) = gated();
+    let account = fixture.account();
+    let a_project = fixture.project.clone();
+    let b_project = fixture.second_project();
+    // The window starts at 45 past the boundary hour, two hours back.
+    let boundary = current_hour() - 2 * 3_600_000;
+    let reset = (boundary + 45 * 60_000) / 1_000 + 5 * 3_600;
+    fixture.reading(&account, 80, reset);
+    fixture.share(&a_project, json!(50));
+    fixture.share(&b_project, json!(50));
+    // In the boundary hour A used 200 weighted tokens after the start and B
+    // 1800 before it; the buckets cannot tell which side of the start.
+    fixture.usage_at(&account, &a_project, boundary, 10);
+    fixture.usage_at(&account, &b_project, boundary, 90);
+    // A's true share is the whole 80%, B's none of it: each project counts
+    // its own boundary hour and not the other's, so neither stops late.
+    for project in [&a_project, &b_project] {
+        let share = fixture.project_share(project);
+        assert_eq!(
+            (&share["state"], &share["percent"]),
+            (&json!("at"), &json!(80)),
+            "{project}"
+        );
+    }
+    // Use after the boundary hour counts for every project: A 200 of 800.
+    fixture.usage_at(&account, &b_project, current_hour(), 30);
+    let a = fixture.project_share(&a_project);
+    assert_eq!((&a["state"], &a["percent"]), (&json!("under"), &json!(20)));
+    let b = fixture.project_share(&b_project);
+    assert_eq!((&b["state"], &b["percent"]), (&json!("at"), &json!(80)));
+}
+
+#[test]
+fn usage_committed_after_the_idle_check_stops_the_role_at_its_share() {
+    let (mut fixture, gates) = gated();
+    let account = fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let terminal = first["terminal"]["id"].clone();
+    let project = fixture.project.clone();
+    fixture.reading(&account, 80, unix_seconds() + 3_600);
+    // Another project used 900 weighted tokens this hour; this one none yet.
+    fixture.usage_at(&account, "fixture-other", current_hour(), 45);
+    fixture.share(&project, json!(50));
+    gates.wait("account.gate_clear", &terminal, 1);
+    fixture.idle(&first);
+    gates.wait("account.gate_clear", &terminal, 2);
+
+    // The turn's usage lands after the idle check: 2583 of 3483 weighted
+    // tokens, 59% of the 80% used.
+    let mut record = crate::usage::row("late-usage", 100);
+    record["timestamp"] = json!(rfc3339(unix_seconds()));
+    crate::usage::append(&fixture.transcript(&first), record);
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "share_reached");
+    fixture.wait_exited(&first);
+}
+
+#[test]
+fn a_ceiling_reached_while_a_relaunch_waits_refuses_its_spawn() {
+    let (mut fixture, _) = gated();
+    let account = fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    // No ceiling yet: the relaunch passes its gates and waits for idle.
+    let op_id = Uuid::now_v7();
+    let mut args = target(&first);
+    args["session"] = json!("new");
+    args["wait_ms"] = json!(4_000);
+    fixture.core.write(
+        &mut *fixture.connection,
+        &json!({"t":"req","id":11,"op":"agent.relaunch","op_id":op_id,"args":args}),
+    );
+    let mut owner = fixture.second_connection();
+    let bound = Instant::now() + BOUND;
+    while fixture
+        .core
+        .request(&mut *owner, 20, "operation.get", json!({"op_id":op_id}))["ok"]
+        != true
+    {
+        assert!(Instant::now() < bound, "the relaunch was not admitted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ok(fixture.core.request(
+        &mut *owner,
+        21,
+        "account.update",
+        json!({"account_id":account,"limit_ceiling_percent":90}),
+    ));
+    let payload = json!({
+        "hook_event_name":"Notification","notification_type":"idle_prompt",
+        "session_id":first["terminal"]["agent"]["session"]["id"],
+    });
+    fixture.core.write(
+        &mut *owner,
+        &json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":first["terminal"]["id"],"generation":first["terminal"]["generation"],
+            "source":"claude_hook","event":"Notification","payload":payload,
+            "payload_bytes":payload.to_string().len(),"truncated":false,
+        }}),
+    );
+    let reply = fixture.core.read(&mut *fixture.connection);
+    assert_eq!(reply["id"], 11, "{reply}");
+    assert_eq!(reply["error"]["code"], "account_unusable", "{reply}");
+    assert_eq!(reply["error"]["details"]["reason"], "ceiling_reached");
+    assert_eq!(reply["error"]["details"]["limit_percent"], 90);
+}
+
+#[test]
+fn another_identity_in_the_codex_home_drops_the_stored_reading() {
+    let (mut fixture, _, server, account) = codex_account(95);
+    let args = json!({"account_id":account});
+    let checked = ok(fixture.read("account.check_sign_in", args.clone()));
+    assert_eq!(checked["account"]["sign_in"]["identity"], "fixture-one");
+    fixture.ceiling(&account, json!(90));
+    let read = ok(fixture.read("account.read_limits", args.clone()));
+    assert_eq!(read["reading"]["windows"][0]["used_percent"], 95);
+    let listed = ok(fixture.read("account.list", json!({})));
+    assert_eq!(listed["accounts"][0]["ceiling"]["state"], "at", "{listed}");
+
+    // Another identity signs in to the same home: 95% was the first one's.
+    *server.identity.lock().unwrap() = "fixture-two".into();
+    std::thread::sleep(Duration::from_millis(5));
+    let switched = ok(fixture.read("account.check_sign_in", args));
+    assert_eq!(switched["account"]["sign_in"]["identity"], "fixture-two");
+    assert!(switched["account"]["limits"].is_null(), "{switched}");
+    assert_eq!(switched["account"]["ceiling"]["state"], "unknown");
+}
+
+#[test]
+fn a_late_codex_completion_never_stops_the_turn_typed_after_it() {
+    let (mut fixture, gates, _, account, started) = codex_role(95);
+    let terminal = started["terminal"]["id"].clone();
+    fixture.reading(&account, 95, unix_seconds() + 3_600);
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_pending", &terminal, 1);
+    // The owner sends the next prompt before the first turn's completion
+    // arrives: that completion may be either turn's.
+    let mut typist = Typist::attach(&fixture, &started);
+    typist.type_text(&fixture, "Fixture second turn\r");
+    fixture.codex_turn_end(&started);
+    let pending = gates.wait("account.gate_pending", &terminal, 2);
+    assert_eq!(pending["reason"], "ceiling_reached");
+    assert_eq!(gates.count("account.gate_stop"), 0);
+    assert_eq!(fixture.tab_state(&started), "running", "stopped mid-turn");
+    // The second turn's completion counts no new prompt: still ambiguous.
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_pending", &terminal, 3);
+    assert_eq!(fixture.tab_state(&started), "running");
+    // One prompt, one completion: the turn ended and the role stops.
+    typist.type_text(&fixture, "Fixture third turn\r");
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_stop", &terminal, 1);
+    fixture.wait_exited(&started);
+    assert_eq!(
+        fixture.tab(&started)["agent"]["gate_stop"]["gate"],
+        "ceiling"
+    );
+}
+
+#[test]
+fn each_codex_turn_end_reads_the_limits_within_the_reading_interval() {
+    let (mut fixture, gates, server, account, started) = codex_role(89);
+    let terminal = started["terminal"]["id"].clone();
+    fixture.ceiling(&account, json!(90));
+    gates.wait("account.gate_unknown", &terminal, 1);
+    assert_eq!(server.reads(), 0);
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_clear", &terminal, 1);
+    assert_eq!(server.reads(), 1);
+    // Inside the reading interval the turn end keeps the stored reading.
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_clear", &terminal, 2);
+    assert_eq!(server.reads(), 1);
+
+    *server.used.lock().unwrap() = 91;
+    fixture.age_reading(&account);
+    let mut typist = Typist::attach(&fixture, &started);
+    typist.type_text(&fixture, "Fixture next turn\r");
+    fixture.codex_turn_end(&started);
+    let stop = gates.wait("account.gate_stop", &terminal, 1);
+    assert_eq!(stop["reason"], "ceiling_reached");
+    assert_eq!(server.reads(), 2);
+    fixture.wait_exited(&started);
+}
+
+#[test]
+fn a_codex_role_without_recorded_use_carries_the_whole_reading() {
+    let (mut fixture, gates, _, account, started) = codex_role(80);
+    let terminal = started["terminal"]["id"].clone();
+    let project = fixture.project.clone();
+    fixture.reading(&account, 80, unix_seconds() + 3_600);
+    // ADE records no Codex usage: all 80% was used outside ADE, and the
+    // project carries it against its 50% share.
+    fixture.share(&project, json!(50));
+    let pending = gates.wait("account.gate_pending", &terminal, 1);
+    assert_eq!(pending["reason"], "share_reached");
+    fixture.codex_turn_end(&started);
+    gates.wait("account.gate_stop", &terminal, 1);
+    fixture.wait_exited(&started);
+    let stop = fixture.tab(&started)["agent"]["gate_stop"].clone();
+    assert_eq!(
+        (&stop["gate"], &stop["limit_percent"], &stop["percent"]),
+        (&json!("project_share"), &json!(50), &json!(80)),
+        "{stop}"
+    );
+    let share = fixture.project_share(&project);
+    assert_eq!(
+        (&share["state"], &share["percent"]),
+        (&json!("at"), &json!(80))
     );
 }
