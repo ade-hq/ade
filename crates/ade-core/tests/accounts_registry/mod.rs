@@ -1724,23 +1724,24 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
 fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
     let mut fx = Fixture::start("", true);
     let home = fx.dir("claude-usage-account");
+    let managed_home = fx.dir("claude-managed-usage-account");
     let selected = fx.core.client.paths.canonicalize(&home).unwrap();
+    let managed = fx.core.client.paths.canonicalize(&managed_home).unwrap();
     let probes = Arc::new(AtomicUsize::new(0));
     let calls = probes.clone();
     fx.machine.register_program(
         fx._root.path().join("bin/claude"),
         Arc::new(move |ctx, args| {
             let env = ctx.environment();
-            assert_eq!(
-                env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
-                Some(selected.as_path().as_os_str())
-            );
+            let config = Path::new(env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap());
+            assert!(config == selected.as_path() || config == managed.as_path());
             for name in CLAUDE_OVERRIDES {
                 assert!(env.get(OsStr::new(name)).is_none(), "{name}");
             }
-            if args == ["auth", "status"] {
+            if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                let plan = if config == managed.as_path() { "team" } else { "pro" };
                 ctx.write_out(
-                    json!({"configDirectory": selected.as_str(), "authMethod": "claude.ai"})
+                    json!({"configDirectory": config, "authMethod": "claude.ai", "subscriptionType": plan})
                         .to_string()
                         .as_bytes(),
                 )
@@ -1748,6 +1749,7 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
             } else {
+                assert_eq!(config, selected.as_path());
                 assert_eq!(
                     args,
                     [
@@ -1778,6 +1780,13 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
         }),
     );
     let account = fx.register("claude_code", &home);
+    let managed = fx.register("claude_code", &managed_home);
+    let managed_args = json!({"account_id":managed["id"]});
+    assert_eq!(
+        ok(fx.read("account.read_limits", managed_args)),
+        json!({"account_id":managed["id"],"reading":null}),
+    );
+    assert_eq!(probes.load(Ordering::SeqCst), 0);
     let (mut events, _) = fx.watch(&["accounts"]);
     let args = json!({"account_id":account["id"]});
     let result = ok(fx.read("account.read_limits", args.clone()));

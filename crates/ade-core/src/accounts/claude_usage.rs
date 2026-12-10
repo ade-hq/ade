@@ -20,6 +20,7 @@ use crate::{
 
 const VERSION: &str = "2.1.341";
 const OUTPUT_BYTES: u64 = 1024 * 1024;
+const STATUS_BYTES: u64 = 64 * 1024;
 const MAX_WINDOWS: usize = 32;
 
 pub(super) fn eligible(row: &AccountRecord) -> bool {
@@ -65,32 +66,51 @@ pub(super) fn read_limits(
     if detection::version(platform, &env, &program, timeout)?.as_str() != VERSION {
         return None;
     }
-    let spec = LaunchSpec {
+    let mut spec = LaunchSpec {
         program,
-        args: [
-            "--safe-mode",
-            "--setting-sources",
-            "",
-            "--settings",
-            r#"{"disableAllHooks":true}"#,
-            "--strict-mcp-config",
-            "--tools",
-            "",
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--no-session-persistence",
-            "/usage",
-        ]
-        .into_iter()
-        .map(Into::into)
-        .collect(),
+        args: ["--safe-mode", "auth", "status"].map(Into::into).to_vec(),
         cwd,
         env,
         tag: format!("account.claude_usage:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
+    // Team and Enterprise policy can load at startup even without a cache.
+    let (code, bytes) = vendor_output(
+        platform,
+        &spec,
+        until.checked_duration_since(Instant::now())?,
+        STATUS_BYTES,
+    )?;
+    let status: AuthStatus = serde_json::from_slice(&bytes).ok()?;
+    if code != 0
+        || status.auth_method != "claude.ai"
+        || !matches!(status.subscription_type.as_str(), "pro" | "max" | "ultra")
+        || platform
+            .paths
+            .canonicalize(Path::new(&status.config_directory))
+            .ok()?
+            != row.canonical
+    {
+        return None;
+    }
+    spec.args = [
+        "--safe-mode",
+        "--setting-sources",
+        "",
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "/usage",
+    ]
+    .map(Into::into)
+    .to_vec();
     // A qualified command that fails still produces an unknown reading so the
     // existing per-account interval applies to retries as well as successes.
     Some(
@@ -100,8 +120,17 @@ pub(super) fn read_limits(
             until.checked_duration_since(Instant::now())?,
             OUTPUT_BYTES,
         )
-        .and_then(|(code, bytes)| (code == 0).then(|| parse(&bytes)).flatten()),
+        .filter(|(code, _)| *code == 0)
+        .and_then(|(_, bytes)| parse(&bytes)),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    config_directory: String,
+    auth_method: String,
+    subscription_type: String,
 }
 
 #[derive(Deserialize)]
