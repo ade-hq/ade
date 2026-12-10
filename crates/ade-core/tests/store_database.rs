@@ -344,6 +344,9 @@ fn upgrading_account_settings_preserves_existing_metered_preferences() {
          INSERT INTO project_account_settings VALUES ('p', 0);
          INSERT INTO project_accounts VALUES ('p', 'a', 0,
            '{\"amount_minor\":1250,\"currency\":\"USD\",\"period\":\"month\"}');
+         INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at)
+         VALUES ('r', 'p', 'worker', 'Worker', 'codex', 'never_started', 1, 1);
+         INSERT INTO role_accounts VALUES ('r', 'codex', 'a');
          PRAGMA user_version = 5;",
         )
         .unwrap();
@@ -351,7 +354,8 @@ fn upgrading_account_settings_preserves_existing_metered_preferences() {
 
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.status().unwrap().schema_version, Some(6));
-    let saved: (String, Option<i64>, Option<i64>, i64) = read(&fixture.db())
+    let connection = read(&fixture.db());
+    let saved: (String, Option<i64>, Option<i64>, i64) = connection
         .query_row(
             "SELECT a.kind, a.limit_ceiling_percent, s.limit_share_percent,
                 json_extract(p.spend_cap, '$.amount_minor')
@@ -362,6 +366,14 @@ fn upgrading_account_settings_preserves_existing_metered_preferences() {
         )
         .unwrap();
     assert_eq!(saved, ("api_key".to_owned(), None, None, 1250));
+    let saved_account_id: String = connection
+        .query_row(
+            "SELECT account_id FROM role_accounts WHERE role_id = 'r' AND client = 'codex'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved_account_id, "a");
 }
 
 #[test]

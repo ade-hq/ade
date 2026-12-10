@@ -433,6 +433,10 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `auto_move_unavailable` (3.4).
 
+- `subscription_required`: `account.update` sets a ceiling on a non-subscription account (`/args/limit_ceiling_percent`, 3.4).
+- `duplicate_account`: `account.project.set` lists the same account more than once (`/args/allowed/{index}/account_id`, 3.4).
+- `client_mismatch`: `account.project.set` supplies a client that differs from the account's client (`/args/allowed/{index}/client`, 3.4).
+
 ## 7. Store additions
 
 S10-a introduces these tables in schema version 3. S2 adds the role foreign key in version 4. S10-f adds nullable `accounts.limit_ceiling_percent` and `project_account_settings.limit_share_percent` in version 6. Existing rows keep their settings and start with no subscription ceiling and a project share of all limits.

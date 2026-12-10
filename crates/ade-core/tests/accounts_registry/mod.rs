@@ -2643,6 +2643,28 @@ fn project_settings_refuse_unknown_accounts() {
 }
 
 #[test]
+fn project_settings_refuse_duplicate_accounts() {
+    let mut fx = Fixture::new();
+    let account = fx.register("codex", &fx.dir(".codex"));
+    let (project, _) = project_and_role(&fx.db());
+    let entry = json!({"account_id":account["id"],"spend_cap":null});
+    assert_eq!(
+        refusal(
+            fx.read(
+                "account.project.set",
+                json!({"project_id":project,"auto_move":false,"allowed":[entry, entry]}),
+            ),
+            "invalid_argument"
+        ),
+        json!({"pointer":"/args/allowed/1/account_id","reason":"duplicate_account"}),
+    );
+    assert_eq!(
+        ok(fx.read("account.project.get", json!({"project_id":project})))["settings"]["allowed"],
+        json!([])
+    );
+}
+
+#[test]
 fn project_settings_refuse_wrong_clients() {
     let mut fx = Fixture::new();
     let account = fx.register("codex", &fx.dir(".codex"));
