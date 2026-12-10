@@ -424,7 +424,9 @@ impl Manager {
         // elected owner wants, not at the one the departed owner left.
         self.elect(service, session);
         let wanted = session.lock_streams().owner_wanted();
-        let _ = wanted;
+        if let Some((wanted, _)) = wanted {
+            row.size = wanted;
+        }
         let size = pty_size(row.size)?;
 
         let seq = session.ring.next_generation();
