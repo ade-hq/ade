@@ -185,7 +185,7 @@ export function StartOffers(props: { starts: readonly StartEntry[] | null }) {
       each={(props.starts ?? []).filter((entry) => entry.start.kind === "none")}
       keyed={(entry) => entry.client}
     >
-      {(entry) => <StartOffer client={entry().client} />}
+      {(entry) => <StartOffer client={entry().client} titled />}
     </For>
   );
 }

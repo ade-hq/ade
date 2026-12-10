@@ -3,13 +3,20 @@
 // new login, with «Добавить папку» and «Новый аккаунт» always below them: the
 // scan is bounded, so the owner can add a folder it missed.
 import { Show, createSignal, onSettled } from "solid-js";
+import { ClientName } from "../clients/ClientMark";
 import { useCore } from "../core/parts";
 import type { Result } from "../ipc/wire";
 import type { Common_AccountClient } from "../ipc/wire.generated";
+import { strings } from "../strings";
 import { AddAccount } from "./AddAccount";
 import { clientAccounts } from "./clients";
+import { userHome } from "./homePath";
 
-export function StartOffer(props: { client: Common_AccountClient }) {
+export function StartOffer(props: {
+  client: Common_AccountClient;
+  /** Names the client above the offer, where nothing else on screen does. */
+  titled?: boolean;
+}) {
   const core = useCore();
   const [detected, setDetected] = createSignal<Result<"account.detect"> | null>(
     null,
@@ -33,6 +40,15 @@ export function StartOffer(props: { client: Common_AccountClient }) {
               when={clientAccounts(current.list(), props.client).length === 0}
             >
               <div class="start-offer">
+                <Show when={props.titled}>
+                  <p class="start-offer-title">
+                    <ClientName client={props.client}>
+                      {strings.accounts.start.offer(
+                        strings.accounts.clients[props.client],
+                      )}
+                    </ClientName>
+                  </p>
+                </Show>
                 <AddAccount
                   core={parts}
                   actions={current}
@@ -43,6 +59,7 @@ export function StartOffer(props: { client: Common_AccountClient }) {
                       (candidate) => candidate.client === props.client,
                     ) ?? []
                   }
+                  home={userHome(detected()?.clients)}
                   single={props.client === "antigravity"}
                   onChanged={detect}
                 />

@@ -1769,6 +1769,8 @@ export const ru = {
       notChecked: "Вход в ней не проверен",
       codexWrites:
         "Проверка запустит Codex в этой папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
+      codexWritesAll:
+        "«Проверить вход» запускает Codex в папке: он запишет в неё свои служебные файлы (базы состояния и журналы).",
       shared:
         "Если папкой пользуется и другая программа, в ней останутся настройки и хуки той программы. adehq добавляет свои при каждом запуске.",
       newLast:
@@ -1876,6 +1878,7 @@ export const ru = {
     } as Partial<Record<string, string>>,
     start: {
       title: "Аккаунты для запуска",
+      offer: (client: string) => `${client}: аккаунта нет`,
       account: (client: string, label: string, by: string) =>
         `${client}: «${label}», ${by}`,
       none: (client: string) =>

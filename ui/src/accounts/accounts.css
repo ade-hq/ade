@@ -408,6 +408,16 @@
   font-size: var(--text-sm);
 }
 
+.start-offer-title {
+  margin: 0;
+  font-weight: 650;
+}
+
+.start-offer + .start-offer {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
 .start-offer h5 {
   margin: 0;
   font-size: var(--text-sm);
@@ -416,4 +426,59 @@
 
 .start-offer .candidate-name {
   font-variant-ligatures: none;
+}
+
+/* A found sign-in folder (FoundHomes): its path on a line of its own, then
+   where it was found and who is signed in; the buttons under it in a narrow
+   pane and beside it from 36rem. */
+.accounts-found {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  container-type: inline-size;
+}
+
+.accounts-found h5 {
+  margin: 0;
+}
+
+.accounts-found .candidate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+}
+
+.accounts-found .candidate-text {
+  gap: 0.125rem;
+}
+
+.accounts-found .candidate-name {
+  overflow-wrap: break-word;
+}
+
+.candidate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.candidate-meta > * + *::before {
+  content: "·";
+  margin-inline-end: var(--space-2);
+  color: var(--text-muted);
+}
+
+.candidate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+@container (min-width: 36rem) {
+  .accounts-found .candidate {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
 }

@@ -24,6 +24,8 @@ export function AddAccount(props: {
   /** The client's live accounts. */
   accounts: readonly Common_Account[];
   candidates: readonly Common_AccountHomeCandidate[];
+  /** The user's home, shown as ~ in the found folders' paths. */
+  home: string | null;
   /** Only the single-account clients: no second account, so no new folder. */
   single: boolean;
   onChanged: () => void;
@@ -76,6 +78,7 @@ export function AddAccount(props: {
           actions={props.actions}
           client={props.client}
           homes={found()}
+          home={props.home}
           homeVariable={facts.homeVariable}
           disabled={props.single && props.accounts.length > 0}
           onAdd={(path, generator, signedIn) =>

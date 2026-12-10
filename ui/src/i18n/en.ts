@@ -1774,6 +1774,8 @@ export const en = {
       notChecked: "Sign-in not checked",
       codexWrites:
         "The check starts Codex in this folder: it writes its own state files there (state databases and logs).",
+      codexWritesAll:
+        "“Check sign-in” starts Codex in the folder: it writes its own state files there (state databases and logs).",
       shared:
         "If another program uses a folder too, its settings and hooks stay in it. adehq adds its own at every launch.",
       newLast:
@@ -1882,6 +1884,7 @@ export const en = {
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",
+      offer: (client: string) => `${client}: no account`,
       account: (client: string, label: string, by: string) =>
         `${client}: “${label}”, ${by}`,
       none: (client: string) =>

@@ -29,6 +29,7 @@ import { AddAccount } from "./AddAccount";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText } from "./errors";
 import { ceilingText } from "./gates";
+import { userHome } from "./homePath";
 import "./accounts.css";
 
 const text = strings.accounts;
@@ -124,6 +125,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
             info={
               detected()?.clients.find((info) => info.client === client) ?? null
             }
+            home={userHome(detected()?.clients)}
             candidates={
               detected()?.candidates.filter(
                 (candidate) => candidate.client === client,
@@ -143,6 +145,8 @@ function ClientAccounts(props: {
   client: Common_AccountClient;
   info: Common_AccountClientInfo | null;
   candidates: readonly Common_AccountHomeCandidate[];
+  /** The user's home, shown as ~ in the found folders' paths. */
+  home: string | null;
   onChanged: () => void;
 }) {
   const heading = createUniqueId();
@@ -224,6 +228,7 @@ function ClientAccounts(props: {
         client={props.client}
         accounts={accounts()}
         candidates={props.candidates}
+        home={props.home}
         single={single}
         onChanged={props.onChanged}
       />
