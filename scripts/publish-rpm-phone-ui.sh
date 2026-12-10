@@ -110,8 +110,8 @@ esac
 
 export GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 runs=$(gh run list --repo "$repository" --workflow rpm.yml --branch main --event push \
-  --status success --limit 10 --json databaseId,attempt,headSha \
-  --jq '.[] | [.databaseId, .attempt, .headSha] | @tsv')
+  --limit 20 --json databaseId,attempt,headSha,conclusion \
+  --jq '[.[] | select(.conclusion == "success")][:10][] | [.databaseId, .attempt, .headSha] | @tsv')
 if [[ -z $runs ]]; then
   echo 'No successful main RPM runs found'
   exit 0
@@ -150,11 +150,22 @@ while IFS=$'\t' read -r run attempt sha; do
     if ! publish "$sha" "$build"; then
       echo "$context: publishing $build failed" >&2
       failed=1
-    elif status=$(http_status "$url") && [[ $status == 200 ]]; then
-      echo "$context: verified $url (HTTP 200)"
     else
-      echo "$context: verification failed for $url (HTTP ${status:-unknown})" >&2
-      failed=1
+      # A fresh upload can still read a cached 404 at the viewer URL, so retry briefly.
+      verified=no
+      for try in 1 2 3 4 5; do
+        if status=$(http_status "$url") && [[ $status == 200 ]]; then
+          echo "$context: verified $url (HTTP 200)"
+          verified=yes
+          break
+        fi
+        echo "$context: verification check $try for $url returned HTTP ${status:-unknown}" >&2
+        [[ $try == 5 ]] || sleep 2
+      done
+      if [[ $verified != yes ]]; then
+        echo "$context: verification failed for $url (HTTP ${status:-unknown})" >&2
+        failed=1
+      fi
     fi
   fi
 done <<< "$runs"
