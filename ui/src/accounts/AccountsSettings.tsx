@@ -444,9 +444,20 @@ function AccountItem(props: {
             aria-label={text.editLabel(account().label)}
             aria-expanded={editing() ? "true" : "false"}
             disabled={action.running()}
-            onClick={() => {
+            onClick={(event) => {
               setConfirming(false);
-              setEditing((open) => !open);
+              const opening = !editing();
+              setEditing(opening);
+              // Review N3: the form takes the focus the menu had.
+              const item = event.currentTarget.closest("li");
+              if (opening)
+                onSettled(() =>
+                  item
+                    ?.querySelector<HTMLElement>(
+                      "form input:not([type='hidden']):not(:disabled)",
+                    )
+                    ?.focus(),
+                );
             }}
           >
             {text.edit}

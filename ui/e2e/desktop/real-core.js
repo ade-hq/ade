@@ -219,11 +219,38 @@
       header()?.querySelector(
         '.core-confirm[aria-label="Прервать работу агента?"]',
       );
-    const agentInput = () =>
-      until("the attached agent terminal", () => {
-        const input = agent()?.querySelector("textarea.xterm-helper-textarea");
-        return button("Отключить", agent()) && shown(input) ? input : null;
+    /**
+     * ADE-73: the agent's terminal is on «Терминалы», which «Диалог» opens;
+     * the line is typed there and the card is read on «Обзор» again.
+     */
+    async function typeToAgent(line) {
+      await press("Диалог", header());
+      const input = await until("the attached agent terminal", () => {
+        const panel = terminalPanel();
+        const box = panel?.querySelector("textarea.xterm-helper-textarea");
+        return button("Отключить", panel) && shown(box) ? box : null;
       });
+      command(input, line);
+      (
+        await until("the Overview tab", () =>
+          all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
+        )
+      ).click();
+      await until("the agent's card", () => shown(header()));
+    }
+    /** ADE-73: before its start the agent is one row; «Запустить» opens the form. */
+    async function startAgent() {
+      const open = await until("the agent's «Запустить»", () =>
+        button("Запустить", agent()),
+      );
+      if (open.getAttribute("aria-expanded") !== "true") open.click();
+      await press("Запустить Claude Code", agent());
+    }
+    /** ADE-73: a shot from the top: the header and the tabs above the card. */
+    function toTop() {
+      for (const body of all(".project-body")) body.scrollTop = 0;
+      document.scrollingElement.scrollTop = 0;
+    }
     async function separately(name, body) {
       try {
         await body();
@@ -247,10 +274,10 @@
     async function working() {
       await until(
         "the agent or its start",
-        () => header() || button("Запустить Claude Code", agent()),
+        () => header() || button("Запустить", agent()),
         20_000,
       );
-      if (!header()) await press("Запустить Claude Code", agent());
+      if (!header()) await startAgent();
       await until(
         "a settled agent",
         () => ["running", "waiting_input", "ended"].includes(reported()),
@@ -265,7 +292,7 @@
           20_000,
         );
       }
-      if (reported() === "waiting_input") command(await agentInput(), "hello");
+      if (reported() === "waiting_input") await typeToAgent("hello");
       await until("the agent working", () => reported() === "running", 20_000);
     }
     /** Opens the question, then cancels it; the agent keeps working. */
@@ -306,9 +333,16 @@
             "По порядку запуска: «Claude рабочий»",
           20_000,
         );
-        agent().scrollIntoView({ block: "start" });
+        toTop();
+        await shot(`single-agent-idle-${width}`);
+        const open = button("Запустить", agent());
+        if (open?.getAttribute("aria-expanded") !== "true") open?.click();
+        await until("the start form", () =>
+          button("Запустить Claude Code", agent()),
+        );
+        toTop();
         await shot(`single-agent-start-${width}`);
-        await press("Запустить Claude Code", agent());
+        await startAgent();
         await until(
           "the agent waiting for you",
           () => reported() === "waiting_input",
@@ -319,11 +353,11 @@
     await separately(
       `the single agent works, then waits at ${width}px`,
       async () => {
-        command(await agentInput(), "hello");
+        await typeToAgent("hello");
         await until("the agent working", () => state() === "Работает");
-        agent().scrollIntoView({ block: "start" });
+        toTop();
         await shot(`single-agent-working-${width}`);
-        command(await agentInput(), "done");
+        await typeToAgent("done");
         await until("the agent waiting again", () => state() === "Ждёт вас");
       },
     );
@@ -349,7 +383,7 @@
         await working();
         await press("Остановить", header());
         await until("the stop question", question);
-        agent().scrollIntoView({ block: "start" });
+        toTop();
         await shot(`single-agent-confirm-${width}`);
         await press("Отмена", question());
         await until("the question to close", () => !question());

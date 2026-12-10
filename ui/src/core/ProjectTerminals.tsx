@@ -13,7 +13,7 @@ import {
   type CoreActions,
 } from "../data/projects-source";
 import type { Args } from "../ipc/wire";
-import { CoreError, prepareOperation } from "../ipc/client";
+import { prepareOperation } from "../ipc/client";
 import type {
   Common_AccountClient,
   Common_Terminal,
@@ -34,8 +34,9 @@ import {
 } from "../terminal/agents";
 import {
   StartAccounts,
-  TabAccounts,
+  TabAccountsMenu,
   createStarts,
+  startHint,
 } from "../accounts/StartAccounts";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -98,33 +99,16 @@ export function createProjectTerminals(
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
-  >(
-    op: K,
-    args: Args<K>,
-    plainLaunch?: { program: AgentProgram; request: Args<"terminal.create"> },
-  ) {
+  >(op: K, args: Args<K>) {
     const connected = client();
     if (!connected || busy()) return;
-    setAttemptedAgent(plainLaunch?.program);
+    setAttemptedAgent(undefined);
     setActivity("changingRole");
     void action.run(async (track) => {
       const operation = prepareOperation(op, args);
       track(operation.opId);
-      try {
-        const result = await operation.attempt(connected);
-        if ("terminal" in result) setChosen(result.terminal.id);
-      } catch (error) {
-        if (
-          !plainLaunch ||
-          !(error instanceof CoreError) ||
-          error.code !== "no_account" ||
-          error.payload.admitted
-        )
-          throw error;
-        setActivity("launching");
-        const created = await core.createTerminal(plainLaunch.request, track);
-        setChosen(created.id);
-      }
+      const result = await operation.attempt(connected);
+      if ("terminal" in result) setChosen(result.terminal.id);
     });
   }
 
@@ -136,31 +120,6 @@ export function createProjectTerminals(
       const created = await core.createTerminal(input, track);
       setChosen(created.id);
     });
-  }
-
-  function startRole(program: AgentProgram = "claude") {
-    const project = projectId();
-    const worktree = worktreeId();
-    mutateRole(
-      "agent.start",
-      {
-        project_id: project,
-        role: {
-          key: "agent",
-          title: program === "codex" ? agents.codex.title : text.role.title,
-        },
-        client: agents[program].client,
-        cwd: worktree
-          ? { kind: "worktree", worktree_id: worktree }
-          : { kind: "project" },
-      },
-      program === "codex"
-        ? {
-            program,
-            request: agentLaunchRequest(program, project, worktree || null),
-          }
-        : undefined,
-    );
   }
 
   function close() {
@@ -194,7 +153,6 @@ export function createProjectTerminals(
     roleAvailable,
     roleTab,
     mutateRole,
-    startRole,
     worktrees,
     worktreeId,
     setWorktree,
@@ -203,16 +161,13 @@ export function createProjectTerminals(
     respawn,
     createShell: () =>
       create({ cwd: { kind: "project", project_id: projectId() } }),
-    launch: (program: AgentProgram) => {
-      if (program === "codex" && roleAvailable() && !roleTab()) {
-        startRole(program);
-      } else {
-        create(
-          agentLaunchRequest(program, projectId(), worktreeId() || null),
-          program,
-        );
-      }
-    },
+    // Review B1: a plain agent CLI tab; the project's role starts only from
+    // «Обзор» or «Агенты».
+    launch: (program: AgentProgram) =>
+      create(
+        agentLaunchRequest(program, projectId(), worktreeId() || null),
+        program,
+      ),
   };
 }
 
@@ -227,11 +182,12 @@ export function ProjectTerminals(props: {
   controls: ProjectTerminalActions;
   open: boolean;
   sandbox?: true;
+  /** The tab whose «Запустить» starts the project's agent, for the empty line. */
+  agentTab: string;
 }) {
   const heading = createUniqueId();
   const panelId = createUniqueId();
   const checkout = createUniqueId();
-  const accountsId = createUniqueId();
   const tabId = (terminalId: string) => `${panelId}-${terminalId}`;
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Set<string>();
@@ -250,6 +206,14 @@ export function ProjectTerminals(props: {
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
   const launchBlocked = (program: AgentProgram) =>
     starts.notInstalled(agents[program].client);
+  /** Review B2: the account a launch uses, or why it goes without one. */
+  const launchHint = (program: AgentProgram) => {
+    const client = agents[program].client;
+    const start = starts
+      .starts()
+      ?.find((entry) => entry.client === client)?.start;
+    return start ? startHint(client, start) : undefined;
+  };
   const launchError = () => {
     const program = props.controls.attemptedAgent();
     return program ? agentLaunchError(program, action.error()) : null;
@@ -359,10 +323,22 @@ export function ProjectTerminals(props: {
                       ? lineId(agents[program].client)
                       : undefined
                   }
+                  aria-label={launchName(program)}
                   onClick={() => props.controls.launch(program)}
                 >
                   <ClientMark client={agents[program].client} />
-                  {launchName(program)}
+                  <span class="terminal-launch-text">
+                    {launchName(program)}
+                    {/* Named by its label; the same line is in the hidden
+                        list its description points to when it cannot start. */}
+                    <Show when={launchHint(program)}>
+                      {(hint) => (
+                        <span class="terminal-launch-hint" aria-hidden="true">
+                          {hint()}
+                        </span>
+                      )}
+                    </Show>
+                  </span>
                 </button>
               )}
             </For>
@@ -399,7 +375,16 @@ export function ProjectTerminals(props: {
       <Show
         when={props.sandbox}
         fallback={
-          <Show when={terminal()}>
+          <Show
+            when={terminal()}
+            fallback={
+              <Show when={client() && !action.running()}>
+                <p class="muted terminals-empty">
+                  {text.empty(props.agentTab)}
+                </p>
+              </Show>
+            }
+          >
             <div class="terminal-tabs-row">
               <div
                 class="terminal-tabs"
@@ -436,6 +421,23 @@ export function ProjectTerminals(props: {
                 </For>
               </div>
               <div class="terminal-tab-actions">
+                <Show
+                  when={!terminal()?.agent && props.controls.accounts()}
+                  keyed
+                >
+                  {(accounts) => (
+                    <Show when={terminal()}>
+                      {(current) => (
+                        <TabAccountsMenu
+                          actions={accounts}
+                          terminal={current()}
+                          starts={starts.starts()}
+                          clients={agentClients}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </Show>
                 <Show when={endedAgent()}>
                   {(current) => (
                     <button
@@ -492,7 +494,6 @@ export function ProjectTerminals(props: {
         aria-labelledby={
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
-        aria-describedby={terminal() ? accountsId : undefined}
       >
         <Show when={terminal()?.agent && terminal()}>
           {(current) => (
@@ -503,18 +504,6 @@ export function ProjectTerminals(props: {
             />
           )}
         </Show>
-        {/* The tab's accounts: read with the tab, no line of their own. */}
-        <div id={accountsId} class="visually-hidden">
-          <Show when={props.controls.accounts()} keyed>
-            {(accounts) => (
-              <Show when={terminal()}>
-                {(current) => (
-                  <TabAccounts actions={accounts} terminal={current()} />
-                )}
-              </Show>
-            )}
-          </Show>
-        </div>
         <Show when={props.open && client()} keyed>
           {(connected) => (
             <Show when={view()}>

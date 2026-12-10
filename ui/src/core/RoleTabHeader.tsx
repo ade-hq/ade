@@ -11,6 +11,7 @@ import {
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { noValue } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { strings } from "../strings";
@@ -63,6 +64,7 @@ export function RoleTabHeader(props: {
 }) {
   const heading = createUniqueId();
   const [settings, setSettings] = createSignal(false);
+  let settingsForm: HTMLFormElement | undefined;
   /** The account «Перезапустить» asks for; empty keeps the role's own. */
   const [restartTo, setRestartTo] = createSignal("");
   const restartToId = createUniqueId();
@@ -331,7 +333,8 @@ export function RoleTabHeader(props: {
             </Show>
             <div>
               <dt>{text.limit}</dt>
-              <dd>{agent().limit ? text.limitReached : text.unknown}</dd>
+              {/* ADE-73: no reading yet is a dash, as on the overview. */}
+              <dd>{agent().limit ? text.limitReached : noValue}</dd>
             </div>
             <div>
               <dt>{text.usage}</dt>
@@ -409,7 +412,15 @@ export function RoleTabHeader(props: {
                 reason={busyReason()}
                 run={from("menu", () => {
                   setRestartTo("");
-                  setSettings(!settings());
+                  const opening = !settings();
+                  setSettings(opening);
+                  // Review N3: the form takes the focus the menu had.
+                  if (opening)
+                    onSettled(() =>
+                      settingsForm
+                        ?.querySelector<HTMLElement>("input")
+                        ?.focus(),
+                    );
                 })}
                 expanded={settings()}
               />
@@ -439,6 +450,7 @@ export function RoleTabHeader(props: {
       <Show when={settings()}>
         <form
           class="core-form role-tab-settings"
+          ref={(element) => (settingsForm = element)}
           onSubmit={(event) => {
             event.preventDefault();
             const values = new FormData(event.currentTarget);

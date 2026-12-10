@@ -40,6 +40,7 @@ export function ProjectHeader(props: { project: Project }) {
   const notice = useNotice();
   const branch = () => text.header.defaultBranch(props.project.default_branch);
   // The line drops whole parts that do not fit; the tooltip has all of it.
+  // ADE-73: the path is in the tooltips only, as on the project cards.
   const subtitle = () =>
     [props.project.path, projectStateText(props.project), branch()].join(" · ");
   return (
@@ -47,21 +48,23 @@ export function ProjectHeader(props: { project: Project }) {
       <ProjectIcon name={props.project.name} large />
       <div class="project-head-text">
         <div class="project-head-title">
-          <h2 id="project-title" tabindex="-1" title={props.project.name}>
+          <h2
+            id="project-title"
+            tabindex="-1"
+            title={text.card.tooltip(props.project.name, props.project.path)}
+          >
             {props.project.name}
           </h2>
           <StateBadge project={props.project} />
         </div>
         <p class="project-head-kind" title={subtitle()}>
-          <span class="path" translate="no">
-            {props.project.path}
+          {/* Read with the line, as the tooltip shows it. */}
+          <span class="visually-hidden" translate="no">
+            {props.project.path} ·{" "}
           </span>
           {/* The space after each separator counts only on a phone, where
               the line is plain text and may break there. */}
           <span class="project-head-part">
-            <span class="project-head-sep" aria-hidden="true">
-              ·
-            </span>{" "}
             <ProjectStateLine project={props.project} />
           </span>
           <span class="project-head-part" translate="no">

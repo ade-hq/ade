@@ -24,6 +24,10 @@ function readRoute() {
 function writeTab(url: URL, tab: string) {
   if (tab === "overview") url.searchParams.delete(tabParam);
   else url.searchParams.set(tabParam, tab);
+  // ADE-73: the terminal a link named belongs to «Терминалы»; another tab
+  // drops it, so a reload keeps the tab chosen (`readRoute` reads an address
+  // naming a terminal as «Терминалы»).
+  if (tab !== "terminals") url.searchParams.delete("terminal");
 }
 
 function projectUrl(projectId: string, tab: string): URL {

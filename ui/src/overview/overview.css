@@ -61,7 +61,7 @@
 }
 
 .ov-head h3 {
-  font-size: var(--text-md);
+  font-size: var(--text-title);
   font-weight: 650;
   white-space: nowrap;
 }

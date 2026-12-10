@@ -35,7 +35,9 @@ for (const width of [390, 1440]) {
       await page.getByRole("tab", { name: "Диалог", exact: true }).click();
       await draft.fill("Черновик для Лотоса");
 
-      const scroller = phone ? "html" : ".pane";
+      // ADE-73 review B3: on a wide window the project's body scrolls under
+      // its header and tabs.
+      const scroller = phone ? "html" : ".project-body";
       const scroll = page.locator(scroller);
       const top = () => scroll.evaluate((element) => element.scrollTop);
       await scroll.evaluate((element) => {

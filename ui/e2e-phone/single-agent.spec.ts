@@ -116,14 +116,31 @@ async function shots(page: Page, area: Locator, info: TestInfo, name: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
-/** A line typed into the agent's terminal, as the owner types it. */
+/**
+ * A line typed into the agent's terminal, as the owner types it. ADE-73: the
+ * terminal is on «Терминалы», which «Диалог» opens; then back to «Обзор».
+ */
 async function typeLine(agent: Locator, line: string) {
-  await expect(agent.getByRole("button", { name: "Отключить" })).toBeVisible({
+  const page = agent.page();
+  await roleHeader(agent)
+    .getByRole("button", { name: "Диалог", exact: true })
+    .click();
+  const terminals = page.locator(".project-terminals");
+  await expect(
+    terminals.getByRole("button", { name: "Отключить" }),
+  ).toBeVisible({
     timeout: 20_000,
   });
-  await agent.locator("textarea.xterm-helper-textarea").focus();
-  await agent.page().keyboard.type(line);
-  await agent.page().keyboard.press("Enter");
+  await terminals.locator("textarea.xterm-helper-textarea").focus();
+  await page.keyboard.type(line);
+  await page.keyboard.press("Enter");
+  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+}
+
+/** ADE-73: before its start the agent is one row; «Запустить» opens the form. */
+async function openStart(agent: Locator) {
+  const open = agent.getByRole("button", { name: "Запустить", exact: true });
+  if ((await open.getAttribute("aria-expanded")) !== "true") await open.click();
 }
 
 test("the project shows its one agent and nothing of a team", async ({
@@ -140,6 +157,7 @@ test("the project shows its one agent and nothing of a team", async ({
   await expect(page.getByRole("tab", { name: "Агенты" })).toHaveCount(0);
   for (const block of ["pm", "waiting", "limits"])
     await expect(page.locator(`.ov [data-block="${block}"]`)).toHaveCount(0);
+  await openStart(agent);
 
   // ADE-73: the native selects became the app's dropdowns, whose hidden
   // inputs carry the values the form sends.
@@ -161,6 +179,7 @@ test("one button starts Claude Code, whose fresh session is not written yet", as
   request,
 }) => {
   const agent = await openAgent(page, request);
+  await openStart(agent);
   await agent
     .getByRole("button", { name: "Запустить Claude Code", exact: true })
     .click();
@@ -211,13 +230,15 @@ async function workingAgent(
   request: APIRequestContext,
 ): Promise<Locator> {
   const agent = await openAgent(page, request);
-  const start = agent.getByRole("button", {
-    name: "Запустить Claude Code",
-    exact: true,
-  });
+  const open = agent.getByRole("button", { name: "Запустить", exact: true });
   const state = roleState(agent);
-  await expect(start.or(state)).toBeVisible({ timeout: 20_000 });
-  if (await start.isVisible()) await start.click();
+  await expect(open.or(state)).toBeVisible({ timeout: 20_000 });
+  if (await open.isVisible()) {
+    await openStart(agent);
+    await agent
+      .getByRole("button", { name: "Запустить Claude Code", exact: true })
+      .click();
+  }
   await expect(state).toHaveAttribute(
     "data-state",
     /^(running|waiting_input|ended)$/,

@@ -344,7 +344,10 @@ export const ru = {
       noAccount:
         "Нет аккаунта Claude Code. Добавьте его в «Настройках», в разделе «Аккаунты агентов».",
       start: "Запустить Claude Code",
-      screen: "Ввод в терминал агента",
+      /** ADE-73: the agent before its start, one row; «Запустить» opens the form. */
+      open: "Запустить",
+      idle: "Не запущен",
+      waitingNone: "Ждёт вас: ничего",
       secondRole:
         "В этом проекте работает один агент. Второй появится вместе с командным режимом.",
       mode: "Режим: один агент",
@@ -360,6 +363,9 @@ export const ru = {
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",
     withClient: "Терминал с агентом",
+    /** ADE-73, an empty «Терминалы»: what opens one. */
+    empty: (agentTab: string) =>
+      `Терминалов пока нет. Откройте «Новый терминал» или запустите агента на вкладке «${agentTab}».`,
     creating: "Открываем терминал…",
     launching: "Запускаем агента…",
     checkout: "Рабочая папка агента",
@@ -1909,6 +1915,15 @@ export const ru = {
     },
     tab: (entries: string) => `Аккаунты вкладки: ${entries}`,
     tabEntry: (client: string, label: string) => `${client} «${label}»`,
+    /** The tab row's control and its list (ADE-73 review B2). */
+    tabToggle: "Аккаунты",
+    tabTitle: "Аккаунты вкладки",
+    tabNone: (client: string) =>
+      `${client}: без аккаунта, клиент берёт папку из вашего окружения`,
+    tabSkipped: (client: string, label: string, reason: string) =>
+      `${client}: без аккаунта. «${label}» пропускается, ${reason}`,
+    tabLater: (client: string, label: string) =>
+      `${client}: без аккаунта. Новая вкладка получит «${label}»`,
   },
   phonePairing: {
     title: "Подключить устройство",

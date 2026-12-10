@@ -14,6 +14,7 @@ import type {
   Common_AccountClient,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import { NoAccount } from "./NoAccount";
 import "./accounts.css";
@@ -228,5 +229,62 @@ export function TabAccounts(props: {
         </For>
       </p>
     </Show>
+  );
+}
+
+/**
+ * A shell tab's accounts behind a small control in its row (review B2): the
+ * marks of the clients it carries, then, opened, the bindings and for each
+ * other client what it runs without and why a new tab would differ.
+ */
+export function TabAccountsMenu(props: {
+  actions: AccountActions;
+  terminal: Common_Terminal;
+  /** What a new tab gets now, per client. */
+  starts: readonly StartEntry[] | null;
+  clients: readonly Common_AccountClient[];
+}) {
+  const bound = () => props.terminal.accounts ?? [];
+  const others = () =>
+    props.clients.filter(
+      (client) => !bound().some((binding) => binding.client === client),
+    );
+  const without = (client: Common_AccountClient) => {
+    const name = text.clients[client];
+    const start = props.starts?.find((entry) => entry.client === client)?.start;
+    if (start?.kind === "unusable")
+      return text.tabSkipped(
+        name,
+        start.label,
+        text.start.reasons[start.reason] ?? start.reason,
+      );
+    if (start?.kind === "account") return text.tabLater(name, start.label);
+    return text.tabNone(name);
+  };
+  return (
+    <MoreMenu
+      label={text.tabTitle}
+      class="tab-accounts-menu"
+      toggle={
+        <>
+          <For each={bound()}>
+            {(binding) => <ClientMark client={binding.client} />}
+          </For>
+          {text.tabToggle}
+        </>
+      }
+    >
+      <div class="tab-accounts-list">
+        <TabAccounts actions={props.actions} terminal={props.terminal} />
+        <For each={others()}>
+          {(client) => (
+            <p class="tab-accounts-without">
+              <ClientMark client={client} />
+              {without(client)}
+            </p>
+          )}
+        </For>
+      </div>
+    </MoreMenu>
   );
 }

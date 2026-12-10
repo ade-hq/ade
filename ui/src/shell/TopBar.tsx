@@ -8,6 +8,7 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -57,6 +58,29 @@ export function TopBar(props: {
     });
   };
 
+  /**
+   * ADE-73 review B3: on a phone the bar and the project's header stay at the
+   * top; the project's header sits under the bar, whose height a search row
+   * can change.
+   */
+  let header: HTMLElement | undefined;
+  onSettled(() => {
+    if (!header) return;
+    const bar = header;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() =>
+      root.style.setProperty(
+        "--app-header-block-size",
+        `${bar.getBoundingClientRect().height}px`,
+      ),
+    );
+    observer.observe(bar);
+    onCleanup(() => {
+      observer.disconnect();
+      root.style.removeProperty("--app-header-block-size");
+    });
+  });
+
   createEffect(
     () => props.searchRequest,
     (request) => {
@@ -67,6 +91,7 @@ export function TopBar(props: {
   return (
     <header
       class="app-header topbar"
+      ref={(element) => (header = element)}
       data-own-frame={ownFrame ? "" : undefined}
       onMouseDown={ownFrame ? pressHeader : undefined}
       onDblClick={ownFrame ? doubleClickHeader : undefined}

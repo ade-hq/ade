@@ -97,109 +97,118 @@ export function ProjectPage(props: {
 
       <ProjectTabBar tabs={tabs} />
 
-      <div
-        role="tabpanel"
-        id={tabs.ids("overview").panel}
-        aria-labelledby={tabs.ids("overview").tab}
-        class="project-panel project-panel-overview"
-        hidden={tabs.selected() !== "overview"}
-      >
-        <Overview
-          project={props.project}
-          team={team}
-          links={links}
-          ci={ci?.()}
-          open={props.active && tabs.selected() === "overview"}
-          single={single()}
-          agent={
-            terminals && single()
-              ? (blocks) => (
-                  <SingleAgent
-                    controls={terminals}
-                    open={props.active && tabs.selected() === "overview"}
-                    onTerminals={() => links.onTab("terminals")}
-                  >
-                    {blocks}
-                  </SingleAgent>
-                )
-              : undefined
-          }
-          agentLimits={
-            terminals && single() ? (
-              <AgentLimits controls={terminals} />
-            ) : undefined
-          }
-        />
-      </div>
-
-      <Show when={!single()}>
-        <TeamPanels
-          team={team}
-          ids={tabs.ids}
-          selected={tabs.selected()}
-          onTab={(tab) => tabs.select(tab)}
-          onLink={(open) => (openTeam = open)}
-          agentsLaunch={
-            terminals ? (
-              <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
-                <StartForm
-                  controls={terminals}
-                  open={props.active && tabs.selected() === "agents"}
-                  onTerminals={() => tabs.select("terminals")}
-                  onStarted={() => tabs.select("terminals")}
-                />
-              </Show>
-            ) : undefined
-          }
-        />
-      </Show>
-      <Show when={terminals}>
-        {(controls) => (
-          <TabSlot tab="terminals" tabs={tabs}>
-            <ProjectTerminals
-              controls={controls()}
-              open={props.active && tabs.selected() === "terminals"}
-              sandbox={props.project.sandbox}
-            />
-          </TabSlot>
-        )}
-      </Show>
-      <TabSlot tab="code" tabs={tabs}>
-        <CodeTab project={props.project} />
-      </TabSlot>
-      <TabSlot tab="worktree" tabs={tabs}>
-        {core && terminals ? (
-          <CoreWorktreeTab
-            core={core}
+      {/* ADE-73 review B3: from 44rem only this scrolls; the header and the
+          tabs above it stay. */}
+      <div class="project-body">
+        <div
+          role="tabpanel"
+          id={tabs.ids("overview").panel}
+          aria-labelledby={tabs.ids("overview").tab}
+          class="project-panel project-panel-overview"
+          hidden={tabs.selected() !== "overview"}
+        >
+          <Overview
             project={props.project}
-            open={props.active && tabs.selected() === "worktree"}
+            team={team}
+            links={links}
+            ci={ci?.()}
+            open={props.active && tabs.selected() === "overview"}
+            single={single()}
+            agent={
+              terminals && single()
+                ? (blocks) => (
+                    <SingleAgent
+                      controls={terminals}
+                      open={props.active && tabs.selected() === "overview"}
+                      onTerminals={() => links.onTab("terminals")}
+                    >
+                      {blocks}
+                    </SingleAgent>
+                  )
+                : undefined
+            }
+            agentLimits={
+              terminals && single() ? (
+                <AgentLimits controls={terminals} />
+              ) : undefined
+            }
           />
-        ) : (
-          <WorktreeTab project={props.project} />
-        )}
-      </TabSlot>
-      <TabSlot tab="ci" tabs={tabs}>
-        <CiTab project={props.project} ci={ci?.()} />
-      </TabSlot>
-      <TabSlot tab="settings" tabs={tabs}>
-        <SettingsTab
-          project={props.project}
-          core={core}
-          open={props.active && tabs.selected() === "settings"}
-          remove={
-            core ? (
-              <CoreProjectRemoval
-                core={core}
-                project={props.project}
-                onRemoved={() => {
-                  if (props.navigation.projectId() === projectId)
-                    props.navigation.back();
-                }}
+        </div>
+
+        <Show when={!single()}>
+          <TeamPanels
+            team={team}
+            ids={tabs.ids}
+            selected={tabs.selected()}
+            onTab={(tab) => tabs.select(tab)}
+            onLink={(open) => (openTeam = open)}
+            agentsLaunch={
+              terminals ? (
+                <Show when={terminals.roleAvailable() && !terminals.roleTab()}>
+                  <StartForm
+                    controls={terminals}
+                    open={props.active && tabs.selected() === "agents"}
+                    onTerminals={() => tabs.select("terminals")}
+                    onStarted={() => tabs.select("terminals")}
+                  />
+                </Show>
+              ) : undefined
+            }
+          />
+        </Show>
+        <Show when={terminals}>
+          {(controls) => (
+            <TabSlot tab="terminals" tabs={tabs}>
+              <ProjectTerminals
+                controls={controls()}
+                open={props.active && tabs.selected() === "terminals"}
+                sandbox={props.project.sandbox}
+                agentTab={
+                  single()
+                    ? strings.projectTabs.tabs.overview
+                    : strings.projectTabs.tabs.agents
+                }
               />
-            ) : undefined
-          }
-        />
-      </TabSlot>
+            </TabSlot>
+          )}
+        </Show>
+        <TabSlot tab="code" tabs={tabs}>
+          <CodeTab project={props.project} />
+        </TabSlot>
+        <TabSlot tab="worktree" tabs={tabs}>
+          {core && terminals ? (
+            <CoreWorktreeTab
+              core={core}
+              project={props.project}
+              open={props.active && tabs.selected() === "worktree"}
+            />
+          ) : (
+            <WorktreeTab project={props.project} />
+          )}
+        </TabSlot>
+        <TabSlot tab="ci" tabs={tabs}>
+          <CiTab project={props.project} ci={ci?.()} />
+        </TabSlot>
+        <TabSlot tab="settings" tabs={tabs}>
+          <SettingsTab
+            project={props.project}
+            core={core}
+            open={props.active && tabs.selected() === "settings"}
+            remove={
+              core ? (
+                <CoreProjectRemoval
+                  core={core}
+                  project={props.project}
+                  onRemoved={() => {
+                    if (props.navigation.projectId() === projectId)
+                      props.navigation.back();
+                  }}
+                />
+              ) : undefined
+            }
+          />
+        </TabSlot>
+      </div>
     </article>
   );
 }

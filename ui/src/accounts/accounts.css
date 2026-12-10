@@ -413,6 +413,36 @@
   overflow-wrap: anywhere;
 }
 
+/* Review B2: the list behind the tab row's «Аккаунты». */
+.tab-accounts-list {
+  display: grid;
+  gap: var(--space-2);
+  max-inline-size: min(24rem, calc(100vw - 2rem));
+  padding: var(--space-2) var(--space-3);
+}
+
+.tab-accounts-list > p {
+  margin: 0;
+}
+
+.tab-accounts-list > .tab-accounts {
+  color: var(--text);
+}
+
+.tab-accounts-without {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.tab-accounts-without > .client-mark {
+  flex: none;
+  align-self: center;
+}
+
 .project-accounts {
   min-inline-size: 0;
   display: grid;

@@ -268,6 +268,34 @@
   gap: var(--space-2);
 }
 
+/* Review B2: under each launch, the account it uses or why it goes without. */
+.more-menu-list > button:has(.terminal-launch-hint) {
+  align-items: flex-start;
+}
+
+.more-menu-list > button:has(.terminal-launch-hint) > .client-mark {
+  margin-block-start: 0.125rem;
+}
+
+.terminal-launch-text {
+  display: grid;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+.terminal-launch-hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.terminals-empty {
+  margin: 0;
+  padding-block: var(--space-2);
+  font-size: var(--text-sm);
+}
+
 .terminal-tabs-row {
   display: flex;
   flex-wrap: wrap;
@@ -447,7 +475,7 @@
 
 .role-tab-title h5 {
   margin: 0;
-  font-size: var(--text-md);
+  font-size: var(--text-title);
   font-weight: 650;
 }
 
@@ -625,7 +653,7 @@
 }
 
 /* Single-agent mode (ADE-65, ADE-73 as v3-single): the agent's card beside
-   «Ждёт вас», the agent's terminal under them, then the blocks. */
+   «Ждёт вас», then the blocks; the agent's terminal is on «Терминалы». */
 .single-agent {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -641,7 +669,7 @@
 }
 
 @container (min-width: 44rem) {
-  .single-agent-top {
+  .single-agent-top[data-waiting] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -716,6 +744,11 @@
   max-inline-size: none;
 }
 
+/* ADE-73: closed under the agent's row until «Запустить». */
+.single-agent-start[hidden] {
+  display: none;
+}
+
 .single-agent-start-head {
   display: flex;
   flex-wrap: wrap;
@@ -757,8 +790,71 @@
   font-size: var(--text-sm);
 }
 
-.single-agent-screen {
+/* ADE-73: the agent before its start, one row; the form opens under it. */
+.single-agent-idle {
+  display: grid;
+  gap: var(--space-3);
   min-inline-size: 0;
+}
+
+.single-agent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.single-agent-row-who {
+  display: grid;
+  flex: 1 1 12rem;
+  justify-items: start;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.single-agent-row-client {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.single-agent-row-client > .muted {
+  font-weight: 400;
+}
+
+.single-agent-idle-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.single-agent-idle-state::before {
+  content: "";
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.single-agent-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Nothing waits: one quiet line at the foot of the agent's card. */
+.single-agent-waiting-none {
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 /* «Лимиты агента»: the account, then each window's use and reset. */

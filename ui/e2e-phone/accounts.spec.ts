@@ -115,6 +115,11 @@ async function openLaunches(terminals: Locator) {
 /** ADE-73: the project's agent starts from its card on «Обзор». */
 async function startAgentFromCard(page: Page) {
   await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+  // Before its start the agent is one row; «Запустить» opens the form.
+  await page
+    .locator(".single-agent")
+    .getByRole("button", { name: "Запустить", exact: true })
+    .click();
   await page
     .locator(".single-agent-start")
     .getByRole("button", { name: "Запустить Claude Code", exact: true })
@@ -614,19 +619,24 @@ test("starts Codex in the home of the account shown beside the start", async ({
   ).toHaveText("Codex: «Codex рабочий», по умолчанию");
   // The fake codex prints the home it was started with (3.2).
   await openLaunches(terminals);
-  await terminals
-    .getByRole("button", { name: "Запустить Codex", exact: true })
-    .click();
+  const launch = terminals.getByRole("button", {
+    name: "Запустить Codex",
+    exact: true,
+  });
+  // Review B2: the launch names the account it uses.
+  await expect(launch.locator(".terminal-launch-hint")).toBeVisible();
+  await expect(launch.locator(".terminal-launch-hint")).toHaveText(
+    "«Codex рабочий», по умолчанию",
+  );
+  await launch.click();
   await expect(terminals.locator(".xterm-accessibility-tree")).toContainText(
     `ADE57 CODEX_HOME=${codexHome}`,
   );
-  const resume = terminals.getByRole("button", { name: "Продолжить" });
-  // ADE-73: the role's header shows one action; the others are under «⋯».
-  await terminals.getByRole("button", { name: "Ещё действия" }).click();
-  await expect(resume).toBeDisabled();
-  await expect(resume).toHaveAccessibleDescription(
-    "Продолжение сеанса роли Codex пока недоступно.",
-  );
+  // Review B1: a plain Codex CLI tab; the project's role starts only from
+  // «Обзор» or «Агенты».
+  await expect(
+    terminals.getByRole("region", { name: "Агент", exact: true }),
+  ).toHaveCount(0);
 });
 
 for (const state of ["running", "exited"] as const) {
@@ -710,6 +720,11 @@ test("shows the accounts a new tab was given", async ({ page, request }) => {
   await terminals
     .getByRole("button", { name: "Новый терминал", exact: true })
     .click();
+  // Review B2: the tab row's «Аккаунты» opens the list.
+  await terminals
+    .getByRole("button", { name: "Аккаунты", exact: true })
+    .click();
+  await expect(terminals.locator(".tab-accounts")).toBeVisible();
   await expect(terminals.locator(".tab-accounts")).toHaveText(
     "Аккаунты вкладки: Claude Code «Claude рабочий», Codex «Codex рабочий»",
   );
@@ -901,6 +916,15 @@ test("opens the tab without a signed-out account it picked itself", async ({
     "ADE57 CLAUDE_CONFIG_DIR=(unset)",
   );
   await expect(terminals.locator(".tab-accounts")).toHaveCount(0);
+  // Review B2: the tab's «Аккаунты» says why it runs without one.
+  await terminals
+    .getByRole("button", { name: "Аккаунты", exact: true })
+    .click();
+  const without = terminals.locator(".tab-accounts-without").first();
+  await expect(without).toBeVisible();
+  await expect(without).toHaveText(
+    "Claude Code: без аккаунта. «Claude без входа» пропускается, вход не выполнен",
+  );
   await terminals.screenshot({ path: info.outputPath("project-skip-390.png") });
 });
 

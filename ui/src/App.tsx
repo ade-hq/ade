@@ -56,11 +56,14 @@ function settleFocus(next: string | null, previous: string | null) {
   target?.focus({ preventScroll: next !== null });
 }
 
-/** Wide layouts scroll the project pane. Phones scroll the document. */
+/**
+ * Wide layouts scroll the project's body under its header and tabs (ADE-73
+ * review B3). Phones scroll the document.
+ */
 function projectScroller() {
-  const pane = document.querySelector<HTMLElement>(".pane");
-  return pane && getComputedStyle(pane).overflowY === "auto"
-    ? pane
+  const body = document.querySelector<HTMLElement>(".pane .project-body");
+  return body && getComputedStyle(body).overflowY === "auto"
+    ? body
     : document.scrollingElement;
 }
 

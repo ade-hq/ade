@@ -563,6 +563,58 @@ article.project-page > .back {
   align-self: flex-start;
 }
 
+/* ADE-73 review B3: the tab panels under the header and the tabs. */
+.project-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-block-size: 0;
+}
+
+/* From 44rem the page fills the pane and only its body scrolls, so the
+   header and the tabs stay put. Positioned, as the columns are (styles.css),
+   so a text hidden for the eye stays inside its scroll. */
+@media (min-width: 44rem) {
+  article.project-page {
+    block-size: 100%;
+    padding-inline: 0;
+    padding-block-end: 0;
+  }
+
+  article.project-page > :not(.project-body) {
+    margin-inline: clamp(var(--space-4), 1.6vw, var(--space-6));
+  }
+
+  .project-body {
+    position: relative;
+    flex-basis: 0;
+    padding: 0 clamp(var(--space-4), 1.6vw, var(--space-6)) var(--space-3);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* Below 44rem the document scrolls: the bar and the project's header stay at
+   the top, the header under the bar (TopBar.tsx measures it). */
+@media (max-width: 43.99rem) {
+  .app-header {
+    position: sticky;
+    z-index: 22;
+    inset-block-start: 0;
+  }
+
+  .project-head {
+    position: sticky;
+    z-index: 21;
+    inset-block-start: var(--app-header-block-size, 3.5rem);
+    margin-inline: calc(-1 * clamp(var(--space-4), 1.6vw, var(--space-6)));
+    padding: var(--space-2) clamp(var(--space-4), 1.6vw, var(--space-6));
+    border-block-end: 1px solid var(--border);
+    background: var(--canvas);
+  }
+}
+
 /* The title and the actions share the first row; the subtitle has the whole
    second row, under the actions too, so it gets all the free width. */
 .project-head {
@@ -605,7 +657,8 @@ article.project-page > .back {
 .project-head-title h2 {
   min-inline-size: 0;
   overflow: hidden;
-  font-size: 1.75rem;
+  /* ADE-73: 26px, as v3-single at 1440px. */
+  font-size: 1.625rem;
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -631,13 +684,6 @@ article.project-page > .back {
   white-space: nowrap;
 }
 
-.project-head-kind > .path {
-  flex: 0 1 auto;
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .project-head-part {
   display: inline-flex;
   align-items: center;
@@ -649,10 +695,6 @@ article.project-page > .back {
 
 .project-head-kind .state-dot {
   display: none;
-}
-
-.project-head-kind .path {
-  font-size: var(--text-xs);
 }
 
 .project-head-sep {
@@ -781,10 +823,6 @@ article.project-page > .back {
   .project-head-part {
     display: inline;
     white-space: normal;
-  }
-
-  .project-head-kind > .path {
-    overflow-wrap: anywhere;
   }
 
   /* A no-break space before each separator, so it stays with the part

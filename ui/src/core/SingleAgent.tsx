@@ -3,21 +3,20 @@
 // short form asks for the agent CLI, the account and the model, each set to
 // what the launch order picks (accounts.md 3.1), so with one account the
 // owner presses one button. Then, as v3-single (ADE-73): the agent's card
-// beside what waits for you, the agent's terminal under them, and the
-// agent's limits beside CI. Plain terminals are on «Терминалы».
+// beside what waits for you, and the agent's limits beside CI. The agent's
+// terminal, as every other, is on «Терминалы»; «Диалог» opens it there.
 import {
   For,
   Loading,
   Show,
-  createMemo,
   createSignal,
   createUniqueId,
-  lazy,
+  onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { NoAccount } from "../accounts/NoAccount";
 import { createStarts } from "../accounts/StartAccounts";
-import { ClientMark } from "../clients/ClientMark";
+import { ClientMark, ClientName } from "../clients/ClientMark";
 import type {
   Common_AccountClient,
   Common_AccountLimitWindow,
@@ -25,15 +24,12 @@ import type {
 } from "../ipc/wire.generated";
 import { Bar, Card, noValue, usageTone } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
-import { ArrowRight } from "../shell/icons";
+import { ArrowRight, PlayIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { RoleTabHeader } from "./RoleTabHeader";
 
-const TerminalView = lazy(async () => ({
-  default: (await import("../terminal/view")).TerminalView,
-}));
 const text = strings.terminal.single;
 
 /** Every agent CLI the account record knows. */
@@ -47,27 +43,30 @@ const supported: readonly Common_AccountClient[] = ["claude_code", "codex"];
 
 export function SingleAgent(props: {
   controls: ProjectTerminalActions;
-  /** The overview is on screen: ask the core, attach the terminal. */
+  /** The overview is on screen: ask the core. */
   open: boolean;
-  /** Opens the Worktree tab, where the plain terminals are. */
+  /** Opens «Терминалы», where the terminals are. */
   onTerminals: () => void;
-  /** The overview's blocks, between the agent's card and its terminal. */
+  /** The overview's blocks, under the agent's card. */
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
   const { action, client, roleTab } = props.controls;
-  let screen: HTMLDivElement | undefined;
-  /** «Диалог» and «Ждёт вас»: to the agent's terminal, ready to type. */
+  /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы». */
   const toDialog = () => {
-    screen?.scrollIntoView({ block: "nearest" });
-    screen?.querySelector<HTMLElement>("textarea")?.focus();
+    const current = roleTab();
+    if (current) props.controls.setChosen(current.id);
+    props.onTerminals();
   };
+  const waiting = () => waitingFor(roleTab());
   return (
     <section class="single-agent" aria-labelledby={heading}>
       <h3 id={heading} class="visually-hidden">
         {text.title}
       </h3>
-      <div class="single-agent-top">
+      {/* ADE-73: with nothing waiting, «Ждёт вас» is one quiet line and the
+          agent's card takes the row. */}
+      <div class="single-agent-top" data-waiting={waiting() ? "" : undefined}>
         <div class="single-agent-card">
           <Show when={client()}>
             <Show
@@ -77,7 +76,7 @@ export function SingleAgent(props: {
               <Show
                 when={roleTab()}
                 fallback={
-                  <StartForm
+                  <AgentIdle
                     controls={props.controls}
                     open={props.open}
                     onTerminals={props.onTerminals}
@@ -102,16 +101,87 @@ export function SingleAgent(props: {
           <Show when={action.error()}>
             {(error) => <ErrorMessage error={error()} />}
           </Show>
+          <Show when={!waiting()}>
+            <p class="single-agent-waiting-none">{text.waitingNone}</p>
+          </Show>
         </div>
-        <AgentWaiting terminal={roleTab()} onOpen={toDialog} />
+        <Show when={waiting()}>
+          {(kind) => (
+            <AgentWaiting
+              kind={kind()}
+              terminal={roleTab()}
+              onOpen={toDialog}
+            />
+          )}
+        </Show>
       </div>
       {props.children}
-      <Show when={roleTab()}>
-        <div class="single-agent-screen" ref={(element) => (screen = element)}>
-          <AgentScreen controls={props.controls} open={props.open} />
-        </div>
-      </Show>
     </section>
+  );
+}
+
+/**
+ * ADE-73 (v3-single): the agent before its start is one row, its client, the
+ * model and its state; «Запустить» opens the form under it.
+ */
+function AgentIdle(props: {
+  controls: ProjectTerminalActions;
+  open: boolean;
+  onTerminals: () => void;
+}) {
+  const formId = createUniqueId();
+  const [shown, setShown] = createSignal(false);
+  const [chosen, setChosen] = createSignal<Common_AccountClient>("claude_code");
+  let box: HTMLDivElement | undefined;
+  return (
+    <div class="single-agent-idle" ref={(element) => (box = element)}>
+      <div class="single-agent-row">
+        <span class="role-tab-tile" aria-hidden="true">
+          <ClientMark client={chosen()} />
+        </span>
+        <div class="single-agent-row-who">
+          <span class="single-agent-row-client">
+            <ClientName client={chosen()}>
+              {strings.accounts.clients[chosen()]}
+            </ClientName>
+            <span class="muted"> · {text.modelDefault}</span>
+          </span>
+          <span class="single-agent-idle-state">{text.idle}</span>
+        </div>
+        <button
+          type="button"
+          class={
+            shown() ? "quiet single-agent-open" : "primary single-agent-open"
+          }
+          aria-expanded={shown() ? "true" : "false"}
+          aria-controls={formId}
+          onClick={() => {
+            const opening = !shown();
+            setShown(opening);
+            // The form takes the focus on its own start button.
+            if (opening)
+              onSettled(() =>
+                box
+                  ?.querySelector<HTMLElement>(
+                    '.single-agent-start button[type="submit"]',
+                  )
+                  ?.focus(),
+              );
+          }}
+        >
+          <PlayIcon />
+          {text.open}
+        </button>
+      </div>
+      <StartForm
+        controls={props.controls}
+        open={props.open}
+        onTerminals={props.onTerminals}
+        onClient={setChosen}
+        id={formId}
+        collapsed={!shown()}
+      />
+    </div>
   );
 }
 
@@ -130,10 +200,10 @@ function waitingFor(terminal: Common_Terminal | undefined): Waiting | null {
 
 /** «Ждёт вас» for the one agent: what it waits for and since when. */
 function AgentWaiting(props: {
+  kind: Waiting;
   terminal: Common_Terminal | undefined;
   onOpen: () => void;
 }) {
-  const waiting = () => waitingFor(props.terminal);
   const minutes = () => {
     const since = props.terminal?.agent?.state_since;
     return since
@@ -141,33 +211,20 @@ function AgentWaiting(props: {
       : 0;
   };
   return (
-    <Card
-      area="agent-waiting"
-      title={strings.overview.waiting.title}
-      count={waiting() ? 1 : undefined}
-    >
-      <Show
-        when={waiting()}
-        fallback={<p class="muted">{strings.overview.waiting.empty}</p>}
-      >
-        {(kind) => (
-          <ul class="ov-rows">
-            <li>
-              <button
-                type="button"
-                class="ov-row ov-waiting-row"
-                onClick={() => props.onOpen()}
-              >
-                <ArrowRight />
-                <span class="ov-row-main">{text.waiting[kind()]}</span>
-                <span class="ov-row-meta">
-                  {strings.overview.ago(minutes())}
-                </span>
-              </button>
-            </li>
-          </ul>
-        )}
-      </Show>
+    <Card area="agent-waiting" title={strings.overview.waiting.title} count={1}>
+      <ul class="ov-rows">
+        <li>
+          <button
+            type="button"
+            class="ov-row ov-waiting-row"
+            onClick={() => props.onOpen()}
+          >
+            <ArrowRight />
+            <span class="ov-row-main">{text.waiting[props.kind]}</span>
+            <span class="ov-row-meta">{strings.overview.ago(minutes())}</span>
+          </button>
+        </li>
+      </ul>
     </Card>
   );
 }
@@ -264,6 +321,15 @@ export function StartForm(props: {
   onTerminals: () => void;
   /** After the start is sent, as a team moves to «Терминалы». */
   onStarted?: () => void;
+  /** The client chosen, for the row the form opened from. */
+  onClient?: (client: Common_AccountClient) => void;
+  /** The form's id, for the button that opens it. */
+  id?: string;
+  /**
+   * The form is closed (ADE-73, the single agent's row); what blocks the
+   * start still shows under the row.
+   */
+  collapsed?: boolean;
 }) {
   const [client, setClient] = createSignal<Common_AccountClient>("claude_code");
   const [folder, setFolder] = createSignal("");
@@ -307,7 +373,9 @@ export function StartForm(props: {
   return (
     <>
       <form
+        id={props.id}
         class="core-form single-agent-start"
+        hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
         onSubmit={(event) => {
@@ -365,7 +433,9 @@ export function StartForm(props: {
                   icon: () => <ClientMark client={each} />,
                 }))}
                 onChange={(selected) => {
-                  if (supported.includes(selected)) setClient(selected);
+                  if (!supported.includes(selected)) return;
+                  setClient(selected);
+                  props.onClient?.(selected);
                 }}
               />
             </div>
@@ -445,63 +515,21 @@ export function StartForm(props: {
               : text.start}
           </button>
         </div>
-        <Show when={blocked()}>
-          {(reason) => (
-            <Show
-              when={reason() === text.noAccount}
-              fallback={
-                <p id={ids.reason} class="muted">
-                  {reason()}
-                </p>
-              }
-            >
-              <NoAccount client={client()} id={ids.reason} />
-            </Show>
-          )}
-        </Show>
       </form>
+      <Show when={blocked()}>
+        {(reason) => (
+          <Show
+            when={reason() === text.noAccount}
+            fallback={
+              <p id={ids.reason} class="muted">
+                {reason()}
+              </p>
+            }
+          >
+            <NoAccount client={client()} id={ids.reason} />
+          </Show>
+        )}
+      </Show>
     </>
-  );
-}
-
-/** The role tab's terminal while the overview is on screen. */
-function AgentScreen(props: {
-  controls: ProjectTerminalActions;
-  open: boolean;
-}) {
-  const view = createMemo(
-    () => {
-      const current = props.controls.roleTab();
-      return current
-        ? {
-            id: current.id,
-            generation: current.generation,
-            ended: current.state === "exited" || current.state === "lost",
-          }
-        : null;
-    },
-    {
-      equals: (previous, next) =>
-        previous?.id === next?.id &&
-        previous?.generation === next?.generation &&
-        previous?.ended === next?.ended,
-    },
-  );
-  return (
-    <Show when={props.open && props.controls.client()} keyed>
-      {(connected) => (
-        <Show when={view()}>
-          {(current) => (
-            <TerminalView
-              client={connected}
-              terminalId={current().id}
-              generation={current().generation}
-              label={text.screen}
-              ended={current().ended}
-            />
-          )}
-        </Show>
-      )}
-    </Show>
   );
 }

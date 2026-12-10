@@ -9,6 +9,8 @@ import "./menus.css";
 /**
  * Places an open panel under its button, inside the window: fixed, so no
  * column's edge or scroll cuts it, and moved along when a column scrolls.
+ * Where it fits neither below nor above, it takes the larger side, capped to
+ * it, and scrolls inside (ADE-73 review B4).
  */
 function placeUnder(
   open: () => boolean,
@@ -23,6 +25,8 @@ function placeUnder(
       if (!button || !box) return;
       const margin = 8;
       const at = button.getBoundingClientRect();
+      // Measured at its own height, then capped to the side it goes to.
+      box.style.maxBlockSize = "";
       const width = box.offsetWidth;
       const height = box.offsetHeight;
       const left = Math.min(
@@ -30,13 +34,22 @@ function placeUnder(
         window.innerWidth - margin - width,
       );
       const below = at.bottom + 4;
-      const above = at.top - 4 - height;
+      const roomBelow = window.innerHeight - margin - below;
+      const roomAbove = at.top - 4 - margin;
+      const whole = window.innerHeight - 2 * margin;
+      const [top, cap] =
+        height <= roomBelow
+          ? [below, roomBelow]
+          : height <= roomAbove
+            ? [at.top - 4 - height, roomAbove]
+            : Math.max(roomBelow, roomAbove) < 120
+              ? [margin, whole]
+              : roomBelow >= roomAbove
+                ? [below, roomBelow]
+                : [margin, roomAbove];
       box.style.left = `${Math.max(margin, left)}px`;
-      box.style.top = `${
-        below + height > window.innerHeight - margin && above > margin
-          ? above
-          : below
-      }px`;
+      box.style.top = `${top}px`;
+      box.style.maxBlockSize = `${Math.min(cap, whole)}px`;
     };
     place();
     const frame = requestAnimationFrame(place);
@@ -77,6 +90,11 @@ export function MoreMenu(props: {
   /** The button's name: what the actions are for. */
   label: string;
   class?: string;
+  /**
+   * The button's visible content in place of «⋯», which then names it; the
+   * panel keeps `label`.
+   */
+  toggle?: JSX.Element;
   children: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -113,15 +131,19 @@ export function MoreMenu(props: {
     >
       <button
         type="button"
-        class="icon-button more-menu-toggle"
-        aria-label={props.label}
+        class={
+          props.toggle
+            ? "quiet more-menu-toggle more-menu-text"
+            : "icon-button more-menu-toggle"
+        }
+        aria-label={props.toggle ? undefined : props.label}
         title={props.label}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={id}
         ref={(element) => (toggle = element)}
         onClick={() => setOpen((shown) => !shown)}
       >
-        <MoreIcon />
+        {props.toggle ?? <MoreIcon />}
       </button>
       <div
         id={id}
@@ -181,6 +203,12 @@ export function InfoTip(props: {
         event.stopPropagation();
         setOpen(false);
         toggle?.focus();
+      }}
+      onFocusOut={(event) => {
+        // Review N1: focus moving on to the page closes it, as «⋯» does.
+        const next = event.relatedTarget;
+        if (open() && next instanceof Node && root && !root.contains(next))
+          setOpen(false);
       }}
     >
       <button

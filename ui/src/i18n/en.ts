@@ -350,7 +350,10 @@ export const en = {
       noAccount:
         "No Claude Code account. Add one in Settings, under “Agent accounts”.",
       start: "Start Claude Code",
-      screen: "Agent terminal input",
+      /** ADE-73: the agent before its start, one row; Start opens the form. */
+      open: "Start",
+      idle: "Not started",
+      waitingNone: "Waiting for you: nothing",
       secondRole:
         "This project runs one agent. A second one comes with team mode.",
       mode: "Mode: one agent",
@@ -366,6 +369,9 @@ export const en = {
     projectTitle: "Project terminals",
     create: "New terminal",
     withClient: "Terminal with an agent",
+    /** ADE-73, an empty Terminals tab: what opens one. */
+    empty: (agentTab: string) =>
+      `No terminals yet. Open “New terminal” or start the agent on the “${agentTab}” tab.`,
     creating: "Opening terminal…",
     launching: "Starting agent…",
     checkout: "Agent working directory",
@@ -1915,6 +1921,15 @@ export const en = {
     },
     tab: (entries: string) => `Tab accounts: ${entries}`,
     tabEntry: (client: string, label: string) => `${client} “${label}”`,
+    /** The tab row's control and its list (ADE-73 review B2). */
+    tabToggle: "Accounts",
+    tabTitle: "Tab accounts",
+    tabNone: (client: string) =>
+      `${client}: no account, the client uses the folder from your environment`,
+    tabSkipped: (client: string, label: string, reason: string) =>
+      `${client}: no account. “${label}” is skipped, ${reason}`,
+    tabLater: (client: string, label: string) =>
+      `${client}: no account. A new tab gets “${label}”`,
   },
   phonePairing: {
     title: "Pair this device",
