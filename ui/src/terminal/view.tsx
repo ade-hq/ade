@@ -363,11 +363,6 @@ export function TerminalView(props: {
           terminal.options.disableStdin =
             state !== "attaching" && state !== "attached";
           if (state === "attached" || state === "ended") scheduleFit();
-          if (state === "attached" && !next.ownsSize)
-            void next.resize(
-              { cols: terminal.cols, rows: terminal.rows },
-              true,
-            );
         },
         undefined,
         (owns) => {

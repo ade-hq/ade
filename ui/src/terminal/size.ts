@@ -47,7 +47,7 @@ export function fontForGrid(input: {
     base,
     min,
   });
-  return Math.max(byWidth, Math.min(byWidth, byHeight));
+  return Math.min(byWidth, byHeight);
 }
 
 /**
