@@ -60,7 +60,8 @@ async function pair(
     .locator("#projects .project-item")
     .filter({ has: page.getByText(fixture.projectName, { exact: true }) })
     .click({ timeout: 20_000 });
-  await page.getByRole("tab", { name: "Worktree" }).click();
+  // ADE-73: the project's terminals are on «Терминалы», not «Worktree».
+  await page.getByRole("tab", { name: "Terminals" }).click();
   const terminals = page.locator(".project-terminals");
   return {
     context,
