@@ -23,6 +23,8 @@ const empty: ProjectOverview = {
   deploy: null,
 };
 
+const CI_REFRESH_MS = 60_000;
+
 function toRun(run: Projects_ci_run): CiRun {
   return {
     workflow: run.workflow,
@@ -42,6 +44,8 @@ function toRun(run: Projects_ci_run): CiRun {
 
 export function createCoreOverviewSource(core: CoreSource): OverviewSource {
   const [ci, setCi] = createSignal<ReadonlyMap<string, ProjectCi>>(new Map());
+  const nextCiRefresh = new Map<string, number>();
+  let ciClient: ReturnType<CoreSource["currentClient"]>;
   let applied: ReadonlyMap<string, Projects_ci_status> = new Map();
   function remember(id: string, status: Projects_ci_status) {
     setCi((current) =>
@@ -88,11 +92,15 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
       let stop: (() => void) | undefined;
       onCleanup(() => stop?.());
       createEffect(
-        () => ({ id: projectId(), connection: core.core.connection().state }),
-        ({ id, connection }) => {
+        () => ({ id: projectId(), client: core.currentClient() }),
+        ({ id, client }) => {
           stop?.();
           setFailed(false);
-          if (id === null || connection !== "live") return;
+          if (ciClient !== client) {
+            nextCiRefresh.clear();
+            ciClient = client;
+          }
+          if (id === null || !client) return;
           let active = true;
           let timer: ReturnType<typeof setTimeout> | undefined;
           stop = () => {
@@ -103,19 +111,28 @@ export function createCoreOverviewSource(core: CoreSource): OverviewSource {
             const before = untrack(() => core.projectCiUpdates().get(project));
             try {
               const result = await core.projectCi(project);
+              if (!active) return;
+              nextCiRefresh.set(project, performance.now() + CI_REFRESH_MS);
+              setFailed(false);
               if (
-                active &&
                 result.state !== "loading" &&
                 before === core.projectCiUpdates().get(project)
               ) {
                 remember(project, result);
               }
             } catch {
-              if (active) setFailed(true);
+              if (!active) return;
+              nextCiRefresh.delete(project);
+              setFailed(true);
             }
-            if (active) timer = setTimeout(() => void refresh(project), 60_000);
+            timer = setTimeout(() => void refresh(project), CI_REFRESH_MS);
           }
-          void refresh(id);
+          const delay = (nextCiRefresh.get(id) ?? 0) - performance.now();
+          if (delay > 0 && untrack(ci).has(id)) {
+            timer = setTimeout(() => void refresh(id), delay);
+          } else {
+            void refresh(id);
+          }
         },
       );
       return () => {
