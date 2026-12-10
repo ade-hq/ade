@@ -238,7 +238,7 @@ fn clients_of(
         clients.push(AccountClient::Codex);
     }
     // Gemini CLI shares these two filenames and writes a Google account cache.
-    if file("oauth_creds.json") && file("settings.json") && !file("google_accounts.json") {
+    if file("oauth_creds.json") && file("settings.json") {
         clients.push(AccountClient::QwenCode);
     }
     clients
