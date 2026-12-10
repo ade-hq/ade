@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{CURSOR_QUERY, FixtureArgs, Fnv1a64, READY_LINE, append_marker, flood_byte};
 use super::world::{Event, FakeProgram, ProcCtx, State, World};
+use crate::Environment;
 use crate::portable::names::FIXTURE_EXE;
 use crate::types::{ExitStatus, Signal};
 
@@ -27,7 +28,13 @@ pub(crate) fn fixture_program() -> FakeProgram {
 
 /// Runs `program` on its own thread as process `pid`. A program that returns without ending its
 /// process exits 0; one that panics exits 101.
-pub(crate) fn start(world: Arc<World>, pid: u32, program: FakeProgram, args: Vec<String>) {
+pub(crate) fn start(
+    world: Arc<World>,
+    pid: u32,
+    program: FakeProgram,
+    args: Vec<String>,
+    env: Environment,
+) {
     let thread_world = world.clone();
     world.lock().exiting.insert(pid);
     let spawned = std::thread::Builder::new()
@@ -36,6 +43,7 @@ pub(crate) fn start(world: Arc<World>, pid: u32, program: FakeProgram, args: Vec
             let ctx = ProcCtx {
                 world: thread_world.clone(),
                 pid,
+                env,
             };
             let result = catch_unwind(AssertUnwindSafe(|| program(ctx, args)));
             retire(

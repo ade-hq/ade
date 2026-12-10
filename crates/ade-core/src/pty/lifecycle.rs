@@ -257,12 +257,15 @@ impl Manager {
             (row, location.task, bindings, location.common_dir)
         };
         let signing_in = sign_in.is_some();
+        let new_tab = row.generation == 1;
+        let skip_unusable = new_tab && matches!(start.accounts, Accounts::Shell(None));
         if !signing_in {
             service.refresh_shell_bindings(
                 store,
                 &spec.env,
                 &bindings,
                 &receipt.request.principal,
+                skip_unusable,
             )?;
         }
         let turn = common_dir
@@ -271,7 +274,11 @@ impl Manager {
             .transpose()
             .map_err(crate::ipc::module_error)?;
         let size = pty_size(row.size)?;
-        let session = self.session(&row)?;
+        let session = if new_tab {
+            self.new_session(&row)
+        } else {
+            self.session(&row)?
+        };
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.check_stopping()?;
         let mut receipt = scoped_receipt(receipt, &row, task);
@@ -333,10 +340,34 @@ impl Manager {
                     .max()
                     .map_or(0, |position| position + 1);
             }
-            service.apply_bindings(&store, &mut spec.env, &bindings, signing_in)?;
+            if let Some(account_id) = sign_in {
+                for id in store
+                    .account_live_terminals(account_id)
+                    .map_err(store_failure)?
+                {
+                    if is_claude_login(&terminal(&store, &id)?.shell) {
+                        return Err(error(
+                            ErrorCode::Conflict,
+                            "A sign-in tab is already active for this account",
+                            false,
+                            json!({"state": "sign_in_running", "terminal_id": id}),
+                        ));
+                    }
+                }
+            }
+            let bindings = service.apply_bindings(
+                &store,
+                &mut spec.env,
+                bindings,
+                signing_in,
+                skip_unusable,
+            )?;
             for entry in &start.env {
                 spec.env.set(&entry.name, &entry.value);
             }
+            // Shutdown takes the same map lock to collect the admitted sessions.
+            let mut sessions = new_tab.then(|| self.sessions.lock().expect("PTY manager poisoned"));
+            self.check_stopping()?;
             if let Some(result) = receipt.admit(
                 &mut store,
                 &progress,
@@ -348,6 +379,10 @@ impl Manager {
             )? {
                 return Ok(result);
             }
+            if let Some(sessions) = sessions.as_mut() {
+                sessions.insert(row.id.clone(), session.clone());
+            }
+            drop(sessions);
             let view = self.load_view(service, &store, row.clone())?;
             let event = if row.generation == 1 {
                 SubscriptionData::TerminalAdded { terminal: view }
@@ -1367,3 +1402,7 @@ fn spawn_failure(cause: PlatformError) -> Failure {
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "admission_tests.rs"]
+mod admission_tests;

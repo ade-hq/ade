@@ -11,10 +11,10 @@ use crate::{
             AccountBinding, AccountClient, AccountKind, HomeLocation, HomeState, ResolveArgs,
             ResolvedBy, SignInState,
         },
-        common::Principal,
+        common::{ErrorCode, Principal},
     },
 };
-use ade_platform::Environment;
+use ade_platform::{Environment, Stage};
 
 const CLAUDE_OVERRIDES: &[&str] = &[
     "ANTHROPIC_AUTH_TOKEN",
@@ -103,7 +103,7 @@ impl Service {
             {
                 continue;
             }
-            let (account_id, resolved_by) = select(
+            let selected = select(
                 store,
                 &ResolveArgs {
                     client,
@@ -111,7 +111,11 @@ impl Service {
                     role_id: None,
                     project_id: project.map(str::to_owned),
                 },
-            )?;
+            );
+            let (account_id, resolved_by) = match selected {
+                Err(error) if explicit.is_none() && error.code == ErrorCode::NoAccount => continue,
+                result => result?,
+            };
             bindings.push(AccountBinding {
                 client,
                 account_id,
@@ -127,17 +131,27 @@ impl Service {
         env: &Environment,
         bindings: &[AccountBinding],
         principal: &Principal,
+        skip_unusable: bool,
     ) -> Result<()> {
         let rows = {
             let store = store.lock().expect("store poisoned");
             bindings
                 .iter()
                 .map(|binding| self.bound_account(&store, env, binding))
+                .filter(|result| {
+                    !skip_unusable
+                        || !result
+                            .as_ref()
+                            .is_err_and(|error| error.code == ErrorCode::AccountUnusable)
+                })
                 .collect::<Result<Vec<_>>>()?
         };
         for row in rows {
             if home_state(row.canonical.as_path()) != HomeState::Ok {
-                return Err(unusable(&row.account.id, "home_missing"));
+                if !skip_unusable {
+                    return Err(unusable(&row.account.id, "home_missing"));
+                }
+                continue;
             }
             self.refresh_before_launch(row, principal)?;
         }
@@ -148,20 +162,38 @@ impl Service {
         &self,
         store: &Store,
         env: &mut Environment,
-        bindings: &[AccountBinding],
+        bindings: Vec<AccountBinding>,
         signing_in: bool,
-    ) -> Result<()> {
+        skip_unusable: bool,
+    ) -> Result<Vec<AccountBinding>> {
+        let mut applied = Vec::with_capacity(bindings.len());
         for binding in bindings {
-            let row = if signing_in {
-                self.sign_in_account(store, &binding.account_id)?
+            let result = if signing_in {
+                self.sign_in_account(store, &binding.account_id)
             } else {
-                let row = self.bound_account(store, env, binding)?;
-                validate_home_and_sign_in(&row)?;
-                row
+                self.bound_account(store, env, &binding).and_then(|row| {
+                    validate_home_and_sign_in(&row)?;
+                    Ok(row)
+                })
+            };
+            let row = match result {
+                Err(error) if skip_unusable && error.code == ErrorCode::AccountUnusable => {
+                    let tag = serde_json::json!({
+                        "account_id": binding.account_id, "reason": error.details["reason"],
+                    });
+                    self.platform.trace.emit(
+                        &tag.to_string(),
+                        None,
+                        Stage::Core("account.binding_skipped"),
+                    );
+                    continue;
+                }
+                result => result?,
             };
             apply_environment(env, &row);
+            applied.push(binding);
         }
-        Ok(())
+        Ok(applied)
     }
 
     fn bound_account(

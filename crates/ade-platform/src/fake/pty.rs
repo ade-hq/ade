@@ -141,7 +141,8 @@ impl PtySystem for FakePty {
         }
         let create = {
             let (inst, tag) = (inst.clone(), tag.clone());
-            move || create_child(&inst, unit, &tag, program, args)
+            let env = spec.env.clone();
+            move || create_child(&inst, unit, &tag, program, args, env)
         };
         match faults.spawn_delay {
             None => create(),
@@ -214,6 +215,7 @@ fn create_child(
     tag: &str,
     program: super::FakeProgram,
     args: Vec<String>,
+    env: crate::Environment,
 ) {
     let (pid, abandoned) = {
         let mut state = inst.world.lock();
@@ -242,7 +244,7 @@ fn create_child(
     if abandoned {
         inst.trace.emit(tag, Some(pid), Stage::SpawnAbandoned);
     } else {
-        program::start(inst.world.clone(), pid, program, args);
+        program::start(inst.world.clone(), pid, program, args, env);
     }
 }
 

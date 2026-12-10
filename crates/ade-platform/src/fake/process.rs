@@ -415,7 +415,7 @@ impl ProcessSupervisor for FakeSupervisor {
             (unit, stdin, stdout, stderr)
         };
         let pid = inst.world.lock().units[&unit].root;
-        super::program::start(inst.world.clone(), pid, program, args);
+        super::program::start(inst.world.clone(), pid, program, args, spec.env.clone());
         let world = &inst.world;
         Ok(PipedChild {
             stdin: stdin.map(|chan| {

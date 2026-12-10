@@ -235,16 +235,18 @@ impl Manager {
         self.check_stopping()?;
         Ok(sessions
             .entry(row.id.clone())
-            .or_insert_with(|| {
-                Arc::new(Session {
-                    id: row.id.clone(),
-                    ring: Ring::new(self.ring_bytes),
-                    streams: Mutex::new(Streams::new(row.size, row.generation)),
-                    lifecycle: Mutex::new(()),
-                    running: Mutex::new(None),
-                })
-            })
+            .or_insert_with(|| self.new_session(row))
             .clone())
+    }
+
+    fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
+        Arc::new(Session {
+            id: row.id.clone(),
+            ring: Ring::new(self.ring_bytes),
+            streams: Mutex::new(Streams::new(row.size, row.generation)),
+            lifecycle: Mutex::new(()),
+            running: Mutex::new(None),
+        })
     }
 
     fn all(&self) -> Vec<Arc<Session>> {

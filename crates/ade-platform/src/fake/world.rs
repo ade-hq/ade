@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::Environment;
 use crate::api::ipc::UserId;
 use crate::api::lifetime::InstanceRecord;
 use crate::api::process::UnitState;
@@ -583,11 +584,16 @@ pub enum Event {
 pub struct ProcCtx {
     pub(crate) world: Arc<World>,
     pub(crate) pid: u32,
+    pub(crate) env: Environment,
 }
 
 impl ProcCtx {
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    pub fn environment(&self) -> &Environment {
+        &self.env
     }
 
     /// The name the real fixture writes for `signal` on the modelled OS: a Unix signal name, or
@@ -757,7 +763,7 @@ impl ProcCtx {
             (child, run)
         };
         let run = run.unwrap_or_else(super::program::fixture_program);
-        super::program::start(self.world.clone(), child, run, args);
+        super::program::start(self.world.clone(), child, run, args, self.env.clone());
         Ok(child)
     }
 

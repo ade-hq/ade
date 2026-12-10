@@ -22,6 +22,16 @@ use uuid::Uuid;
 
 use super::service_helpers::{Core, hello};
 
+const CLAUDE_OVERRIDES: [&str; 7] = [
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
 struct FixtureShells {
     delegate: Arc<dyn Shells>,
     environment: Environment,
@@ -54,6 +64,7 @@ struct Fixture {
     data: PathBuf,
     state: PathBuf,
     launches: Arc<Mutex<Vec<Launch>>>,
+    claude_probes: Arc<Mutex<Vec<Environment>>>,
     _root: TempDir,
 }
 
@@ -96,6 +107,10 @@ impl Fixture {
     }
 
     fn start(missing: &str, claude_sign_in: bool) -> Self {
+        Self::with_login(missing, claude_sign_in, false)
+    }
+
+    fn with_login(missing: &str, claude_sign_in: bool, hold_login: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
         let home = platform.paths.home().to_owned();
@@ -124,15 +139,7 @@ impl Fixture {
         environment.set("PATH", bin.as_os_str());
         if claude_sign_in {
             environment.set("CLAUDE_CONFIG_DIR", home.join("unrelated").as_os_str());
-            for name in [
-                "ANTHROPIC_AUTH_TOKEN",
-                "ANTHROPIC_API_KEY",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "ANTHROPIC_PROFILE",
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
+            for name in CLAUDE_OVERRIDES {
                 environment.set(name, "synthetic-value");
             }
         }
@@ -140,6 +147,7 @@ impl Fixture {
             delegate: platform.shells.clone(),
             environment,
         });
+        let claude_probes = Arc::new(Mutex::new(Vec::new()));
         for (program, version) in [
             ("claude", "2.1.340"),
             ("codex", "0.175.0"),
@@ -149,7 +157,8 @@ impl Fixture {
             if program == missing {
                 continue;
             }
-            let chosen = home.join("selected-claude");
+            let default_claude = home.join(".claude");
+            let probes = claude_probes.clone();
             let logged_in = AtomicBool::new(false);
             machine.register_program(
                 bin.join(program),
@@ -158,20 +167,37 @@ impl Fixture {
                         ctx.write_out(format!("{program} {version}\n").as_bytes())
                             .unwrap();
                     } else if program == "claude" && args == ["auth", "status"] {
-                        let signed_in = logged_in.load(Ordering::SeqCst);
-                        let status = if claude_sign_in {
-                            json!({
-                                "configDirectory": chosen,
-                                "authMethod": if signed_in { "claude.ai" } else { "none" },
-                                "email": "discard-this-field@example.invalid",
-                                "other": "discard-this-field",
-                            })
-                        } else {
-                            json!({})
+                        let env = ctx.environment();
+                        probes.lock().unwrap().push(env.clone());
+                        let config = env
+                            .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                            .map_or(default_claude.as_path(), Path::new);
+                        let api_key = env.get(OsStr::new("ANTHROPIC_API_KEY")).is_some();
+                        let logged_in =
+                            config == default_claude || logged_in.load(Ordering::SeqCst);
+                        let method = match (claude_sign_in, api_key, logged_in) {
+                            (false, _, _) => "none",
+                            (true, true, _) => "api_key",
+                            (true, false, true) => "claude.ai",
+                            (true, false, false) => "none",
                         };
+                        let status = json!({
+                            "configDirectory": config,
+                            "authMethod": method,
+                            "email": "discard-this-field@example.invalid",
+                            "other": "discard-this-field",
+                        });
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
-                        ctx.exit(u32::from(!signed_in));
+                        let code = if claude_sign_in {
+                            u32::from(method == "none")
+                        } else {
+                            2
+                        };
+                        ctx.exit(code);
                     } else if program == "claude" && args == ["auth", "login"] && claude_sign_in {
+                        if hold_login {
+                            let _ = ctx.next_event(true, std::time::Duration::from_secs(15));
+                        }
                         logged_in.store(true, Ordering::SeqCst);
                     } else {
                         panic!("Unexpected fake executable arguments");
@@ -195,6 +221,7 @@ impl Fixture {
             data,
             state,
             launches,
+            claude_probes,
             _root: root,
         }
     }
@@ -853,7 +880,7 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
     let account = fx.register("claude_code", &selected);
     let id = account_id(&account);
     let rows = ok(fx.read("account.list", json!({"client":"claude_code"})));
-    assert_eq!(rows["accounts"][0]["sign_in"]["state"], "unknown");
+    assert_eq!(rows["accounts"][0]["sign_in"]["state"], "signed_in");
     assert_eq!(rows["accounts"][1]["sign_in"]["state"], "signed_out");
     let binding = json!({"client":"claude_code","account_id":id,"resolved_by":"explicit"});
     let cwd = json!({"kind":"path","path":selected});
@@ -915,15 +942,7 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
                 launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
                 Some(canonical.as_path().as_os_str())
             );
-            for variable in [
-                "ANTHROPIC_AUTH_TOKEN",
-                "ANTHROPIC_API_KEY",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "ANTHROPIC_PROFILE",
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
+            for variable in CLAUDE_OVERRIDES {
                 assert!(launch.env.get(OsStr::new(variable)).is_none(), "{variable}");
             }
         }
@@ -1006,6 +1025,127 @@ fn claude_sign_in_and_bound_shell_use_the_selected_home() {
     for terminal in list["terminals"].as_array().unwrap() {
         assert!(terminal.get("accounts").is_none());
     }
+}
+
+#[test]
+fn implicit_shell_skips_its_signed_out_claude_default() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir("selected-claude");
+    let account = fx.register("claude_code", &home);
+    assert_eq!(account["is_default"], true);
+    assert_eq!(account["sign_in"]["state"], "signed_out");
+
+    let cwd = json!({"kind":"path","path":home});
+    let implicit = ok(fx.write("terminal.create", json!({"cwd":cwd})));
+    assert!(implicit["terminal"].get("accounts").is_none(), "{implicit}");
+    let explicit = json!([{
+        "client":"claude_code","account_id":account["id"],"resolved_by":"explicit"
+    }]);
+    assert_eq!(
+        refusal(
+            fx.write("terminal.create", json!({"cwd":cwd,"accounts":explicit})),
+            "account_unusable",
+        )["reason"],
+        "signed_out",
+    );
+    let launches = fx.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(
+        launches[0].env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(fx.home.join("unrelated").as_os_str()),
+    );
+}
+
+#[test]
+fn claude_status_probe_selects_the_home_and_strips_subscription_overrides() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir("selected-claude");
+    let canonical = fx.core.client.paths.canonicalize(&home).unwrap();
+    let account = fx.register("claude_code", &home);
+    fx.claude_probes.lock().unwrap().clear();
+
+    let status = ok(fx.read("account.check_sign_in", json!({"account_id":account["id"]})));
+    assert_eq!(status["account"]["sign_in"]["state"], "signed_out");
+    let probes = fx.claude_probes.lock().unwrap();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(
+        probes[0].get(OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(canonical.as_path().as_os_str()),
+    );
+    for variable in CLAUDE_OVERRIDES {
+        assert!(probes[0].get(OsStr::new(variable)).is_none(), "{variable}");
+    }
+}
+
+#[test]
+fn claude_sign_in_tab_cannot_be_respawned() {
+    let mut fx = Fixture::start("", true);
+    let home = fx.dir("selected-claude");
+    let account = fx.register("claude_code", &home);
+    let (mut events, _) = fx.watch(&["terminals"]);
+    let login = ok(fx.write("account.sign_in", json!({"account_id":account["id"]})));
+    let tab = &login["terminal"];
+    assert!((0..8).any(|_| {
+        let event = fx.core.read(&mut *events);
+        event["name"] == "terminal.exited" && event["data"]["terminal_id"] == tab["id"]
+    }));
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.respawn",
+                json!({"terminal_id":tab["id"],"expect_generation":1,"accounts":[]}),
+            ),
+            "conflict",
+        )["state"],
+        "sign_in_tab",
+    );
+    assert_eq!(fx.launches.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn claude_api_key_launches_keep_owner_overrides_for_both_home_locations() {
+    let mut fx = Fixture::start("", true);
+    for path in ["keyed-claude", ".claude"] {
+        let home = fx.dir(path);
+        let canonical = fx.core.client.paths.canonicalize(&home).unwrap();
+        let mut args = register_args("claude_code", &home);
+        args["kind"] = json!("api_key");
+        let account = ok(fx.write("account.register", args))["account"].clone();
+        let binding = json!({
+            "client":"claude_code","account_id":account["id"],"resolved_by":"explicit"
+        });
+        let launch = ok(fx.write(
+            "terminal.create",
+            json!({"cwd":{"kind":"path","path":home},"accounts":[binding]}),
+        ));
+        assert_eq!(launch["terminal"]["accounts"], json!([binding]));
+        let launches = fx.launches.lock().unwrap();
+        let env = &launches.last().unwrap().env;
+        assert_eq!(
+            env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
+            (path != ".claude").then_some(canonical.as_path().as_os_str()),
+        );
+        for variable in CLAUDE_OVERRIDES {
+            assert_eq!(
+                env.get(OsStr::new(variable)),
+                Some(OsStr::new("synthetic-value")),
+                "{variable}",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_running_claude_sign_in_tab_refuses_a_second_operation_for_its_account() {
+    let mut fx = Fixture::with_login("", true, true);
+    let home = fx.dir("selected-claude");
+    let account = fx.register("claude_code", &home);
+    let args = json!({"account_id":account["id"]});
+    let first = ok(fx.write("account.sign_in", args.clone()));
+    let details = refusal(fx.write("account.sign_in", args), "conflict");
+    assert_eq!(details["state"], "sign_in_running");
+    assert_eq!(details["terminal_id"], first["terminal"]["id"]);
+    assert_eq!(fx.launches.lock().unwrap().len(), 1);
 }
 
 #[test]

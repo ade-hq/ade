@@ -121,6 +121,8 @@ The add-account text for Claude Code says, in plain words, before the tab opens:
 
 When the tab's process exits, the core runs the check of 1.5 and publishes `account.updated`. Open a new tab through `account.sign_in` to repeat the sign-in. If the Claude check then reports an `authMethod` other than `claude.ai`, the account is shown with that method and stays metered (1.4, 5.3).
 
+A second `account.sign_in` for the same account while its tab is starting or running returns `conflict` with `details.state: "sign_in_running"` and the active `terminal_id`. Replaying an accepted operation with the same `op_id` returns its recorded result. `terminal.respawn` on a sign-in tab returns `conflict` with `details.state: "sign_in_tab"`.
+
 ## 2. Detection and homes
 
 ### 2.1 Installed clients
@@ -210,6 +212,8 @@ Claude Code reads `CLAUDE_CONFIG_DIR` only from the environment for this purpose
 ### 3.3 ADE's shell tabs
 
 A shell tab carries one binding per client that has an account. For each client, `terminal.create` uses the explicit choice in its optional `accounts` array or resolves the account by 3.1 with the tab's project and no role. The tab's environment gets the variables of 3.2 for each binding, so `claude`, `codex` or `qwen` typed in the tab use the account shown. `Terminal.accounts` (optional, `AccountBinding[]`) carries the bindings and the tab header shows each client's account label. The bindings are fixed for the generation. A negotiated `terminal.respawn` keeps the previous bindings when its `accounts` field is omitted, or replaces them with the supplied array. Caller-supplied entries resolve as `explicit`, with one entry at most per client. A tab opened without the accounts feature, or before any account exists, has no `accounts` and exports nothing.
+
+With no `accounts` array on `terminal.create`, a client with no selected account gets no binding. If the selected account is unusable (`signed_out`, `expired`, `home_missing` or `client_not_installed`), the tab still opens. The core skips that client's binding and account environment and traces only the account ID and reason. An unusable explicit binding still returns `account_unusable`. This follows 1.5's rule that a stale check must not block the owner.
 
 ### 3.4 Role and project settings
 
