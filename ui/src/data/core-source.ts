@@ -194,7 +194,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     }
     try {
       const { icons } = await connected.request("account.client_icons", {});
-      if (client === connected) showLocalIcons(icons.slice(0, 0));
+      if (client === connected) showLocalIcons(icons);
     } catch {
       if (client === connected) showLocalIcons([]);
     }

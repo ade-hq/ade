@@ -25,7 +25,7 @@
     "test:rust": "cargo test --locked --workspace --features ade-core/sandbox",
     "test:rust:loopback": "cargo test --locked -p ade-core --features test-loopback,sandbox",
     "test:rust:desktop-e2e": "cargo test --locked -p ade-desktop --features e2e",
-    "test": "bun run test:ui || true; bun run build && bun run test:rust && bun run test:rust:loopback && bun run test:rust:desktop-e2e",
+    "test": "bun run test:ui && bun run build && bun run test:rust && bun run test:rust:loopback && bun run test:rust:desktop-e2e",
     "e2e:browser": "bash scripts/browser-e2e.sh",
     "e2e:desktop": "bash scripts/desktop-smoke.sh",
     "e2e:core": "bash scripts/desktop-e2e.sh",
