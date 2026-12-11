@@ -176,7 +176,7 @@ fn opens_a_strict_wal_store_under_platform_state() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(strict, TABLES.len() as i64 + 1 + 9 + 4 + 1);
+    assert_eq!(strict, TABLES.len() as i64 + 1 + 9 + 4 + 1 + 1);
     assert_eq!(store.installation_id().get_version_num(), 7);
     assert_eq!(counts(&fixture.db()), [0; 6]);
 }
@@ -255,17 +255,17 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
     assert!(!status.last_backup_missing);
     let backup = PathBuf::from(status.last_backup.unwrap());
     assert_eq!(backup.parent(), Some(fixture.backups().as_path()));
-    assert_eq!(version(&backup), 5);
+    assert_eq!(version(&backup), 6);
     let first_backup = fixture
         .backup_files()
         .into_iter()
         .find(|path| version(path) == 1)
         .unwrap();
     assert_eq!(counts(&first_backup), original);
-    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 5]);
+    assert_eq!(counts(&fixture.db()), [1, 1, 1, 1, 1, 6]);
     let backup_row: (String, i64, i64) = read(&fixture.db())
         .query_row(
-            "SELECT path, from_version, to_version FROM backups WHERE from_version = 5",
+            "SELECT path, from_version, to_version FROM backups WHERE from_version = 6",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -274,8 +274,8 @@ fn migration_records_a_verified_snapshot_before_upgrading() {
         backup_row,
         (
             backup.file_name().unwrap().to_str().unwrap().to_owned(),
-            5,
-            6
+            6,
+            7
         )
     );
     let migrated = store.project("p").unwrap().unwrap();
@@ -305,7 +305,7 @@ fn migration_installs_missing_tables_without_replacing_existing_rows() {
         .unwrap();
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
-    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 6]);
+    assert_eq!(counts(&fixture.db()), [1, 0, 0, 0, 0, 7]);
     let backup = fixture
         .backup_files()
         .into_iter()
@@ -456,7 +456,7 @@ fn recovered_unconfirmed_backup_is_reported_and_does_not_stand_in_for_new_backup
     let actual = PathBuf::from(store.status().unwrap().last_backup.unwrap());
     assert_ne!(actual, old);
     assert_eq!(version(&old), 1);
-    assert_eq!(version(&actual), 5);
+    assert_eq!(version(&actual), 6);
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     fs::write(&unrelated, b"keep").unwrap();
     let mut expected = snapshots[1..].to_vec();
     let (_guard, _store) = fixture.open().unwrap();
-    for version_before in 1..=5 {
+    for version_before in 1..=6 {
         let prefix = format!("ade-v{version_before}-");
         let backup = fixture
             .backup_files()
@@ -594,7 +594,7 @@ fn restore_archives_the_committed_wal_and_migrates_the_restored_snapshot() {
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.status().unwrap().schema_version, Some(7));
     let mut migrated_counts = original_counts;
-    migrated_counts[5] += 5;
+    migrated_counts[5] += 6;
     assert_eq!(counts(&fixture.db()), migrated_counts);
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
     let archived_name: String = read(&archive.join(FILES[0]))

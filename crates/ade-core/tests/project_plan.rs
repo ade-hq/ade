@@ -1,6 +1,8 @@
 //! `project.plan` and the stored pieces of a new local project (ADE-102, projects.md 2.1, 4 and
 //! 7.2), driven over the socket of the built core against fixture folders.
 
+#![cfg(unix)]
+
 use std::{
     fs,
     os::unix::fs::symlink,
