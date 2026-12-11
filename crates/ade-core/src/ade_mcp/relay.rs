@@ -360,7 +360,8 @@ mod tests {
     }
 
     /// A loopback server: `initialize` gets a JSON body and a session, the notification a 202, and
-    /// `tools/list` an event stream. It sends each request's header lines and body to the test.
+    /// `tools/list` an event stream. It sends each request's header lines and body to the test
+    /// before it answers, so a client that has its answer finds the request already recorded.
     fn server() -> (String, mpsc::Receiver<(Vec<String>, String)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -369,6 +370,7 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let (lines, body) = read_request(&mut stream);
                 let message: Value = serde_json::from_str(&body).unwrap();
+                let _ = sender.send((lines, body));
                 match message["method"].as_str() {
                     Some("initialize") => reply(
                         &mut stream,
@@ -384,7 +386,6 @@ mod tests {
                     ),
                     _ => reply(&mut stream, "202 Accepted", &[], ""),
                 }
-                let _ = sender.send((lines, body));
             }
         });
         (url, seen)
@@ -499,6 +500,7 @@ mod tests {
         drop(sender);
         handle.join().unwrap().unwrap();
         let requests: Vec<_> = seen.try_iter().collect();
+        assert_eq!(requests.len(), 2, "{requests:?}");
         let second = &requests[1].0;
         assert!(
             second
@@ -512,6 +514,22 @@ mod tests {
                 .any(|line| line.eq_ignore_ascii_case("mcp-protocol-version: 2025-06-18")),
             "{second:?}"
         );
+    }
+
+    #[test]
+    fn the_test_server_has_recorded_every_request_before_the_relay_returns() {
+        // ADE-131: the helper used to record a request after it answered, so a test that read the
+        // record right after `run` returned could miss the last request. Answer, then read at once.
+        let (url, seen) = server();
+        let plan = RelayPlan {
+            url,
+            headers: Vec::new(),
+        };
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
+        run(&plan, Cursor::new(input), Capture(out.clone())).unwrap();
+        assert!(!out.lock().unwrap().is_empty(), "the relay got an answer");
+        assert_eq!(seen.try_iter().count(), 1);
     }
 
     #[test]
