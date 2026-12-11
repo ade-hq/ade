@@ -437,3 +437,46 @@
   gap: var(--space-1);
   overflow-wrap: anywhere;
 }
+
+/* «Настроить» and, for an added role, «Убрать» side by side in the row's
+   button column. */
+.wizard-member-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* The repository a «Уже есть репозиторий» plan registers, and what changed
+   when the core refused a «Да» for a changed plan. */
+.wizard-repository {
+  margin: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.wizard-changes {
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+/* A standing role added to the team: area, reason and first task. */
+.wizard-add {
+  justify-self: start;
+}
+
+.wizard-add-role {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.wizard-add-role > .wizard-agent-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+
+.wizard-add-prompt {
+  grid-column: 1 / -1;
+}

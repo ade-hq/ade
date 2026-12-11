@@ -1954,6 +1954,37 @@
           ),
         );
       }
+      if (step === "3-agents" && options.role) {
+        // A standing role that waits (projects.md 1): area, reason, first task.
+        await press("Добавить роль", wizardBox());
+        const form = await until("the role form", () =>
+          wizardBox()?.querySelector(".wizard-add-role"),
+        );
+        const reason = await until("the reason field", () =>
+          all("label", form).find(
+            (item) => text(item) === "Почему роль постоянная",
+          ),
+        );
+        chooseOption(reason.parentElement, (value) =>
+          value.startsWith("Согласования с вами"),
+        );
+        const task = await until("the first task field", () =>
+          form.querySelector("textarea"),
+        );
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        ).set.call(task, "Собери макет главной");
+        task.dispatchEvent(new Event("input", { bubbles: true }));
+        await press("Да, добавить роль", form);
+        await until("the design role in the team", () =>
+          text(
+            wizardBox()?.querySelector(
+              'li.wizard-member[data-agent="added-0"]',
+            ),
+          ).includes("постоянная: согласования с вами"),
+        );
+      }
       if (options.shots) await shot(`${options.shots}-${step}`);
       await press("Далее", wizardBox());
     }
@@ -2001,8 +2032,11 @@
   async function newProject(width) {
     const name = `E2E new ${width}`;
     const key = `e2e-new-${width}`;
+    // At 1440 the team gets a standing role too, which the core plans and
+    // writes as a waiting role with its area, reason and first task.
+    const role = width === 1440;
     await check(`${width}: the name, code and agents steps`, () =>
-      wizardSteps(name, key, { shots: `new-project-${width}` }),
+      wizardSteps(name, key, { shots: `new-project-${width}`, role }),
     );
     await check(`${width}: the core's plan with ADE's identity`, async () => {
       const lines = await cleanPlan();
@@ -2018,6 +2052,15 @@
         )
       )
         throw new Error(`the first commit's author: ${lines.join(" | ")}`);
+      if (
+        role &&
+        !lines.some(
+          (line) =>
+            line.startsWith("Роль «Дизайн»:") &&
+            line.includes("постоянная: согласования с вами; с первым заданием"),
+        )
+      )
+        throw new Error(`the standing role: ${lines.join(" | ")}`);
       await shot(`new-project-${width}-4-plan`);
       await call("e2e_note", { name: `new-project-${width}`, text: target });
       await press("Да, создать", wizardBox());
@@ -2054,6 +2097,14 @@
         () => pmRow()?.dataset.state === "running" && leadWaits(),
         30_000,
       );
+      if (role)
+        await until("Дизайн waiting", () =>
+          text(
+            agentsPanel()?.querySelector(
+              '.agent-row-waiting[data-role-key="design"]',
+            ),
+          ).includes("Ждёт запуска"),
+        );
       agentsPanel().scrollIntoView({ block: "start" });
       await shot(`new-project-${width}-6-agents`);
     });

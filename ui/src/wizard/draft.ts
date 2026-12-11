@@ -1,10 +1,16 @@
 // The answers of «Новый проект», kept in `sessionStorage` so a reload keeps
 // them, and shared with the Projects list, which opens a creation in the
-// wizard. On the real core the draft also keeps the `op_id` of the owner's
-// «Да» until the creation ends (projects.md 6).
+// wizard. On the real core the draft also keeps the creation it follows and
+// the owner's last «Да» exactly as sent, until the core's answer settles it
+// (projects.md 6, core-ipc 2.8).
 import { createSignal } from "solid-js";
-import type { Common_AccountClient } from "../ipc/wire.generated";
+import type { Args } from "../ipc/wire";
+import type {
+  Common_AccountClient,
+  Common_ProjectCreatePlan,
+} from "../ipc/wire.generated";
 import type { RoleChoice } from "../team/roles";
+import type { RoleArea, StandingReason } from "../team/team-source";
 
 const draftKey = "ade.newProject";
 
@@ -21,6 +27,34 @@ export interface AgentPick {
   model: string;
 }
 
+/** A standing role the owner adds to a team on the real core (projects.md 1). */
+export interface AddedRole {
+  area: RoleArea;
+  /** The owner's name for «Другая»; the other areas use their own. */
+  name: string;
+  reason: StandingReason;
+  /** The role's first prompt at its first start; empty for none. */
+  prompt: string;
+  pick: AgentPick;
+}
+
+/**
+ * The owner's last «Да» on the real core: the operation, its `op_id` and its
+ * exact arguments, with the plan that was approved. A resend after a reload
+ * or a lost connection sends this record and nothing else, so it is the same
+ * request (core-ipc 2.8); it is dropped once the core's answer settles it.
+ */
+export type Approval = {
+  opId: string;
+  plan: Common_ProjectCreatePlan;
+} & (
+  | { op: "project.create"; args: Args<"project.create"> }
+  | {
+      op: "project.create_choose_account";
+      args: Args<"project.create_choose_account">;
+    }
+);
+
 export interface Draft {
   title: string;
   folder: string;
@@ -32,10 +66,12 @@ export interface Draft {
   roles: RoleChoice[];
   mode: AgentMode;
   agents: Record<AgentKey, AgentPick>;
+  /** Standing roles added to a team on the real core. */
+  added: AddedRole[];
   /** The creation the wizard follows: the `op_id` of its first «Да». */
   creation: string | null;
-  /** The hash that «Да» approved, sent again with the same `op_id` after a reload. */
-  planHash: string | null;
+  /** The «Да» whose answer has not arrived yet. */
+  approval: Approval | null;
 }
 
 const pick = (): AgentPick => ({
@@ -53,12 +89,26 @@ export const emptyDraft: Draft = {
   roles: [],
   mode: "team",
   agents: { pm: pick(), lead: pick(), agent: pick() },
+  added: [],
   creation: null,
-  planHash: null,
+  approval: null,
 };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function approvalOf(value: unknown): Approval | null {
+  if (
+    !record(value) ||
+    typeof value.opId !== "string" ||
+    !record(value.args) ||
+    !record(value.plan) ||
+    (value.op !== "project.create" &&
+      value.op !== "project.create_choose_account")
+  )
+    return null;
+  return value as Approval;
 }
 
 function readDraft(): Draft {
@@ -69,6 +119,8 @@ function readDraft(): Draft {
     return {
       ...emptyDraft,
       ...(saved as Partial<Draft>),
+      added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
+      approval: approvalOf(saved.approval),
       agents: {
         pm: { ...pick(), ...(agents.pm as Partial<AgentPick>) },
         lead: { ...pick(), ...(agents.lead as Partial<AgentPick>) },
@@ -104,6 +156,23 @@ export function changeAgent(key: AgentKey, patch: Partial<AgentPick>) {
     agents: { ...agents, [key]: { ...agents[key], ...patch } },
   });
 }
+
+export function changeAdded(index: number, patch: Partial<AddedRole>) {
+  keep({
+    ...current(),
+    added: current().added.map((role, at) =>
+      at === index ? { ...role, ...patch } : role,
+    ),
+  });
+}
+
+export function changeAddedPick(index: number, patch: Partial<AgentPick>) {
+  const role = current().added[index];
+  if (role) changeAdded(index, { pick: { ...role.pick, ...patch } });
+}
+
+/** A fresh pick for a role the owner adds. */
+export const newPick = pick;
 
 /** A new draft, with what is already known about it. */
 export function startDraft(patch: Partial<Draft> = {}) {

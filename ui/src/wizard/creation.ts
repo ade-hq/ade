@@ -11,13 +11,17 @@ import type {
   Common_ProjectCreateWrite,
   Common_ProjectCreation,
   Common_ProjectCreationStep,
+  Common_ProjectCreationFailure,
+  Common_ProjectCreationNext,
   Common_ProjectCreationStepName,
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
 import { describeError } from "../core/errors";
 import { strings } from "../strings";
-import type { AgentKey, Draft } from "./draft";
+import { roleAreas, type RoleArea } from "../team/team-source";
+import type { AddedRole, AgentKey, Draft } from "./draft";
+import { folderFor } from "./folder";
 
 const text = strings.wizard.core;
 
@@ -28,12 +32,50 @@ export function singleTitle(client: Common_AccountClient): string {
     : strings.terminal.role.title;
 }
 
-/** A role's title by its key; an unknown key reads as itself. */
-export function roleTitle(key: string): string {
+const isArea = (key: string): key is RoleArea =>
+  (roleAreas as readonly string[]).includes(key);
+
+/**
+ * A role's title by its key: the plan's title when the plan is known, else
+ * the fixed roles' and the areas' names; an unknown key reads as itself.
+ */
+export function roleTitle(
+  key: string,
+  plan?: Pick<Common_ProjectCreatePlan, "roles"> | null,
+): string {
+  const planned = plan?.roles.find((role) => role.key === key);
+  if (planned) return planned.title;
   if (key === "pm") return strings.wizard.agents.pm;
   if (key === "lead") return strings.wizard.agents.development;
   if (key === "agent") return strings.terminal.role.title;
-  return key;
+  const area = key.replace(/-\d+$/, "");
+  return isArea(area) ? strings.team.roleForm.areas[area] : key;
+}
+
+/** An added role's title: its area's name, or the owner's for «Другая». */
+export function addedTitle(role: Pick<AddedRole, "area" | "name">): string {
+  return role.area === "other"
+    ? role.name.trim()
+    : strings.team.roleForm.areas[role.area];
+}
+
+/**
+ * The keys of the added roles (projects.md 1): the area, or for «Другая» the
+ * folder name of its title, or `role-<n>` when that is empty; a key already
+ * taken in the list gets `-2`, `-3`.
+ */
+export function addedKeys(added: readonly AddedRole[]): string[] {
+  const taken = new Set<string>(["pm", "lead"]);
+  return added.map((role, index) => {
+    const base =
+      role.area === "other"
+        ? folderFor(role.name) || `role-${index + 1}`
+        : role.area;
+    let key = base;
+    for (let suffix = 2; taken.has(key); suffix++) key = `${base}-${suffix}`;
+    taken.add(key);
+    return key;
+  });
 }
 
 /** The answers as `project.plan` and `project.create` take them (projects.md 1). */
@@ -50,6 +92,21 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
       start,
     };
   };
+  const keys = addedKeys(draft.added);
+  const added = draft.added.map((choice, index) => {
+    const model = choice.pick.model.trim();
+    const prompt = choice.prompt.trim();
+    return {
+      key: keys[index] ?? `role-${index + 1}`,
+      title: addedTitle(choice),
+      client: choice.pick.client,
+      ...(model ? { model } : {}),
+      ...(choice.pick.account ? { account_id: choice.pick.account } : {}),
+      start: "later" as const,
+      standing: { area: choice.area, reason: choice.reason },
+      ...(prompt ? { prompt } : {}),
+    };
+  });
   return {
     name: draft.title.trim(),
     key: draft.folder,
@@ -64,6 +121,7 @@ export function draftArgs(draft: Draft): Common_ProjectCreateDraftArgs {
         : [
             role("pm", strings.wizard.agents.pm, "now"),
             role("lead", strings.wizard.agents.development, "later"),
+            ...added,
           ],
   };
 }
@@ -81,12 +139,83 @@ export function roleDetail(
   role: Common_ProjectCreatePlanRole,
   accounts: readonly Common_Account[],
 ): string {
-  return [
+  const line = [
     strings.accounts.clients[role.client],
     role.model ?? text.modelDefault,
     accountName(accounts, role.account_id),
     role.start === "now" ? text.startsNow : text.waits,
   ].join(", ");
+  if (!role.standing) return line;
+  return [
+    line,
+    text.standing(text.reasons[role.standing.reason]),
+    ...(role.prompt_sha256 ? [text.firstPrompt] : []),
+  ].join("; ");
+}
+
+const shortCommit = (head: string) => head.slice(0, 7);
+
+/**
+ * The repository a `folder` plan registers, as the plan approves it
+ * (projects.md 2.1): its branch and HEAD, or a detached or unborn HEAD.
+ */
+export function repositoryLine(plan: Common_ProjectCreatePlan): string | null {
+  if (plan.kind !== "folder" || !plan.repository) return null;
+  const head = plan.repository.head;
+  if (!head)
+    return plan.branch
+      ? text.repository.unborn(plan.branch)
+      : text.repository.empty;
+  return plan.branch
+    ? text.repository.branch(plan.branch, shortCommit(head))
+    : text.repository.detached(shortCommit(head));
+}
+
+/**
+ * What a changed plan changes against the approved one (projects.md 6): the
+ * target and what is there, the repository's branch and HEAD, the identity
+ * and each role's account.
+ */
+export function planChanges(
+  before: Common_ProjectCreatePlan,
+  after: Common_ProjectCreatePlan,
+  accounts: readonly Common_Account[],
+): string[] {
+  const lines: string[] = [];
+  const change = (what: string, from: string, to: string) => {
+    if (from !== to) lines.push(text.changes.line(what, from, to));
+  };
+  change(text.changes.target, before.target.display, after.target.display);
+  change(
+    text.changes.found,
+    text.changes.foundKind[before.found],
+    text.changes.foundKind[after.found],
+  );
+  if (before.kind === "folder" || after.kind === "folder") {
+    change(
+      text.changes.branch,
+      before.branch ?? text.changes.noBranch,
+      after.branch ?? text.changes.noBranch,
+    );
+    const head = (plan: Common_ProjectCreatePlan) =>
+      plan.repository?.head
+        ? shortCommit(plan.repository.head)
+        : text.changes.noCommit;
+    change(text.changes.head, head(before), head(after));
+  }
+  const who = (plan: Common_ProjectCreatePlan) =>
+    plan.identity ? `${plan.identity.name} <${plan.identity.email}>` : "";
+  change(text.changes.identity, who(before), who(after));
+  for (const role of after.roles) {
+    const earlier = before.roles.find((item) => item.key === role.key);
+    if (!earlier) continue;
+    change(
+      text.changes.account(role.title),
+      accountName(accounts, earlier.account_id),
+      accountName(accounts, role.account_id),
+    );
+  }
+  return lines;
 }
 
 /** One write of the plan in words (projects.md 2.1). */
@@ -280,6 +409,23 @@ export function unfinishedLine(
 ): string {
   const failed = creation?.state === "failed" ? failedLine(creation) : null;
   return failed ?? text.unfinished(stepName(ref.step, mode));
+}
+
+/**
+ * The buttons a failure offers (projects.md 7.2): the `next` actions the
+ * wizard has, and «Повторить» after a sign-in or a client install. Those
+ * are fixed in Settings, and a continue then re-plans the remaining start.
+ */
+export function failureActions(
+  failure: Common_ProjectCreationFailure,
+): Common_ProjectCreationNext[] {
+  const shown = failure.next.filter((next) => text.next[next] !== undefined);
+  const fixedElsewhere = failure.next.some(
+    (next) => next === "sign_in" || next === "install_client",
+  );
+  return fixedElsewhere && !shown.includes("retry")
+    ? [...shown, "retry"]
+    : shown;
 }
 
 /** The role whose start failed, which «Выбрать аккаунт» changes (projects.md 7.3). */

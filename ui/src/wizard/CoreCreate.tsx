@@ -1,9 +1,10 @@
 // «Новый проект» on a core with `create_project` (projects.md): the agents
-// step with the «Команда» or «Один агент» choice and each role's client,
-// account and model; the plan the core reads (`project.plan`) with its
-// problems; one «Да» with the `op_id` kept in the draft; then the creation's
-// steps, its failure with the next action, a retry or another account under
-// a new approval, and cancel.
+// step with the «Команда» or «Один агент» choice, each role's client,
+// account and model, and the standing roles a team adds; the plan the core
+// reads (`project.plan`) with its problems and the repository it approves;
+// one «Да», kept in the draft exactly as sent until the core answers it;
+// then the creation's steps, its failure with the next action, a retry or
+// another account under a new approval, and cancel while it runs.
 import {
   For,
   Show,
@@ -31,27 +32,43 @@ import type {
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { maxInstruction, maxRoleName } from "../team/roles";
 import {
+  roleAreas,
+  standingReasons,
+  type RoleArea,
+  type StandingReason,
+} from "../team/team-source";
+import {
+  addedTitle,
   creationLine,
   draftArgs,
   failedLine,
+  failureActions,
   failureText,
   failedStart,
+  planChanges,
   plannedSteps,
   problemActions,
   problemText,
+  repositoryLine,
   roleTitle,
   stepName,
   writeLine,
   type ProblemAction,
 } from "./creation";
 import {
+  changeAddedPick,
   changeAgent,
   changeDraft,
   clearDraft,
   draft,
+  newPick,
+  type AddedRole,
   type AgentKey,
   type AgentMode,
+  type AgentPick,
+  type Approval,
 } from "./draft";
 import type { WizardStep } from "./wizard-nav";
 
@@ -94,7 +111,15 @@ function accountHint(account: Common_Account): string | undefined {
 }
 
 function AgentRow(props: {
-  member: Member;
+  /** The row's mark for tests and styles: the role's key, or `added-<n>`. */
+  agent: string;
+  name: string;
+  hint: string;
+  now: boolean;
+  pick: AgentPick;
+  onPick: (patch: Partial<AgentPick>) => void;
+  /** An added role can leave the team again. */
+  onRemove?: () => void;
   accounts: readonly Common_Account[];
 }) {
   const [open, setOpen] = createSignal(false);
@@ -104,53 +129,64 @@ function AgentRow(props: {
     account: createUniqueId(),
     model: createUniqueId(),
   };
-  const pick = () => draft().agents[props.member.key];
   const own = () =>
-    props.accounts.filter((account) => account.client === pick().client);
+    props.accounts.filter((account) => account.client === props.pick.client);
   const accountLabel = () =>
-    own().find((account) => account.id === pick().account)?.label ??
+    own().find((account) => account.id === props.pick.account)?.label ??
     text.launchOrder;
   return (
-    <li class="wizard-member wizard-member-core" data-agent={props.member.key}>
-      <span class="wizard-member-name">{props.member.name}</span>
-      <span class="wizard-member-hint">{props.member.hint}</span>
+    <li class="wizard-member wizard-member-core" data-agent={props.agent}>
+      <span class="wizard-member-name">{props.name}</span>
+      <span class="wizard-member-hint">{props.hint}</span>
       <span class="wizard-member-model">
-        <ClientName client={pick().client}>
+        <ClientName client={props.pick.client}>
           <span>
-            {`${strings.accounts.clients[pick().client]}, ${
-              pick().model.trim() || text.modelDefault
+            {`${strings.accounts.clients[props.pick.client]}, ${
+              props.pick.model.trim() || text.modelDefault
             }, ${accountLabel()}`}
           </span>
         </ClientName>
       </span>
       <span class="wizard-member-state">
-        {props.member.now ? text.startsNow : text.waits}
+        {props.now ? text.startsNow : text.waits}
       </span>
-      <button
-        type="button"
-        class="ov-button wizard-member-remove"
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={ids.fields}
-        aria-label={text.configure(props.member.name)}
-        onClick={() => setOpen(!open())}
-      >
-        {text.configureShort}
-      </button>
+      <span class="wizard-member-remove wizard-member-buttons">
+        <button
+          type="button"
+          class="ov-button"
+          aria-expanded={open() ? "true" : "false"}
+          aria-controls={ids.fields}
+          aria-label={text.configure(props.name)}
+          onClick={() => setOpen(!open())}
+        >
+          {text.configureShort}
+        </button>
+        <Show when={props.onRemove}>
+          {(remove) => (
+            <button
+              type="button"
+              class="ov-button"
+              aria-label={text.removeRole(props.name)}
+              onClick={() => remove()()}
+            >
+              {text.removeShort}
+            </button>
+          )}
+        </Show>
+      </span>
       <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
         <div class="single-agent-field">
           <label for={ids.client}>{text.client}</label>
           <Dropdown
             id={ids.client}
             label={text.client}
-            value={pick().client}
+            value={props.pick.client}
             options={clients.map((client) => ({
               value: client,
               label: strings.accounts.clients[client],
               icon: () => <ClientMark client={client} />,
             }))}
-            onChange={(client) =>
-              changeAgent(props.member.key, { client, account: "" })
-            }
+            onChange={(client) => props.onPick({ client, account: "" })}
           />
         </div>
         <div class="single-agent-field">
@@ -158,7 +194,7 @@ function AgentRow(props: {
           <Dropdown
             id={ids.account}
             label={text.account}
-            value={pick().account}
+            value={props.pick.account}
             options={[
               { value: "", label: text.launchOrder },
               ...own().map((account) => ({
@@ -167,7 +203,7 @@ function AgentRow(props: {
                 hint: accountHint(account),
               })),
             ]}
-            onChange={(account) => changeAgent(props.member.key, { account })}
+            onChange={(account) => props.onPick({ account })}
           />
           <Show when={own().length === 0}>
             <p class="role-hint">{text.noAccounts}</p>
@@ -182,11 +218,9 @@ function AgentRow(props: {
             autocomplete="off"
             spellcheck={false}
             placeholder={text.modelDefault}
-            value={pick().model}
+            value={props.pick.model}
             onInput={(event) =>
-              changeAgent(props.member.key, {
-                model: event.currentTarget.value,
-              })
+              props.onPick({ model: event.currentTarget.value })
             }
           />
         </div>
@@ -195,41 +229,201 @@ function AgentRow(props: {
   );
 }
 
+/**
+ * A standing role for a team on the real core (projects.md 1): its area,
+ * its name for «Другая», why it stands and an optional first prompt. Its
+ * client, account and model are set on its row, as the fixed roles' are.
+ */
+function AddRoleForm(props: {
+  titleId: string;
+  /** The titles already in the team: a second one of a name is refused. */
+  taken: readonly string[];
+  onAdd: (role: AddedRole) => void;
+  onCancel: () => void;
+}) {
+  const form = strings.team.roleForm;
+  const ids = {
+    area: createUniqueId(),
+    name: createUniqueId(),
+    nameHint: createUniqueId(),
+    reason: createUniqueId(),
+    prompt: createUniqueId(),
+    promptHint: createUniqueId(),
+    error: createUniqueId(),
+  };
+  const [area, setArea] = createSignal<RoleArea>("design");
+  const [name, setName] = createSignal("");
+  const [reason, setReason] = createSignal<StandingReason | "">("");
+  const [prompt, setPrompt] = createSignal("");
+  const [checked, setChecked] = createSignal(false);
+  const title = () => addedTitle({ area: area(), name: name() });
+  const nameError = () => {
+    if (area() !== "other") return null;
+    const typed = name().trim();
+    if (!typed) return form.errors.empty;
+    if (typed.length > maxRoleName) return form.errors.long;
+    return null;
+  };
+  const error = () =>
+    nameError() ??
+    (props.taken.includes(title()) ? form.errors.taken(title()) : null) ??
+    (reason() ? null : form.errors.reason);
+  const submit = () => {
+    setChecked(true);
+    const chosen = reason();
+    if (error() || !chosen) {
+      onSettled(() =>
+        document
+          .getElementById(nameError() || !chosen ? ids.name : ids.reason)
+          ?.focus(),
+      );
+      return;
+    }
+    props.onAdd({
+      area: area(),
+      name: area() === "other" ? name().trim() : "",
+      reason: chosen,
+      prompt: prompt().trim(),
+      pick: newPick(),
+    });
+  };
+  return (
+    <section class="role-plan wizard-add-role" aria-labelledby={props.titleId}>
+      <h4 id={props.titleId} tabindex="-1">
+        {text.addRole}
+      </h4>
+      <div class="wizard-agent-fields">
+        <div class="single-agent-field">
+          <label for={ids.area}>{form.area}</label>
+          <Dropdown
+            id={ids.area}
+            label={form.area}
+            value={area()}
+            options={roleAreas.map((value) => ({
+              value,
+              label: form.areas[value],
+              hint: form.areaHints[value],
+            }))}
+            onChange={setArea}
+          />
+        </div>
+        <Show when={area() === "other"}>
+          <div class="single-agent-field">
+            <label for={ids.name}>{form.name}</label>
+            <input
+              id={ids.name}
+              class="role-input"
+              maxlength={maxRoleName}
+              autocomplete="off"
+              aria-describedby={ids.nameHint}
+              aria-invalid={checked() && nameError() ? "true" : undefined}
+              value={name()}
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+            <p id={ids.nameHint} class="role-hint">
+              {form.nameHint}
+            </p>
+          </div>
+        </Show>
+        <div class="single-agent-field">
+          <label for={ids.reason}>{form.reason}</label>
+          <Dropdown
+            id={ids.reason}
+            label={form.reason}
+            value={reason()}
+            options={[
+              { value: "", label: text.pickReason, disabled: true },
+              ...standingReasons.map((value) => ({
+                value,
+                label: form.reasons[value],
+              })),
+            ]}
+            onChange={(value) => {
+              if (value) setReason(value);
+            }}
+          />
+        </div>
+        <div class="single-agent-field wizard-add-prompt">
+          <label for={ids.prompt}>{form.instruction}</label>
+          <textarea
+            id={ids.prompt}
+            class="role-input"
+            rows="2"
+            maxlength={maxInstruction}
+            aria-describedby={ids.promptHint}
+            value={prompt()}
+            onInput={(event) => setPrompt(event.currentTarget.value)}
+          />
+          <p id={ids.promptHint} class="role-hint">
+            {form.instructionHint}
+          </p>
+        </div>
+      </div>
+      <Show when={checked() && error()}>
+        {(message) => (
+          <p id={ids.error} class="role-error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
+      <div class="wizard-problem-actions">
+        <button type="button" class="team-confirm" onClick={submit}>
+          {form.confirm}
+        </button>
+        <button type="button" onClick={() => props.onCancel()}>
+          {form.cancel}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** The agents step on the real core: the mode, then each role that is made. */
 export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
-  const modeName = createUniqueId();
-  const modeLabel = createUniqueId();
+  const ids = {
+    mode: createUniqueId(),
+    modeLabel: createUniqueId(),
+    add: createUniqueId(),
+    form: createUniqueId(),
+  };
   const accounts = () => props.accounts?.list() ?? [];
+  const [adding, setAdding] = createSignal(false);
   // The rows follow the mode alone: rebuilt on every change of the draft,
   // they would lose the field being typed in and their open settings.
   const mode = createMemo(() => draft().mode);
   const team = createMemo(() => members(mode()));
+  const focus = (id: string) =>
+    onSettled(() => document.getElementById(id)?.focus());
+  const titles = () => [
+    ...team().map((member) => member.name),
+    ...draft().added.map(addedTitle),
+  ];
   return (
     <div class="wizard-team-step">
-      <p id={modeLabel} class="visually-hidden">
+      <p id={ids.modeLabel} class="visually-hidden">
         {text.mode}
       </p>
       <div
         class="choices wizard-modes"
         role="radiogroup"
-        aria-labelledby={modeLabel}
+        aria-labelledby={ids.modeLabel}
       >
         <For each={["team", "single"] as const}>
-          {(mode) => (
+          {(choice) => (
             <label class="choice">
               <input
                 type="radio"
-                name={modeName}
-                value={mode}
-                checked={draft().mode === mode}
-                onChange={() => changeDraft({ mode })}
+                name={ids.mode}
+                value={choice}
+                checked={draft().mode === choice}
+                onChange={() => changeDraft({ mode: choice })}
               />
               <span class="choice-text">
                 <span class="choice-label">
-                  {mode === "team" ? text.team : text.single}
+                  {choice === "team" ? text.team : text.single}
                 </span>
                 <span class="choice-detail">
-                  {mode === "team" ? text.teamHint : text.singleHint}
+                  {choice === "team" ? text.teamHint : text.singleHint}
                 </span>
               </span>
             </label>
@@ -238,10 +432,72 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
       </div>
       <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
         <For each={team()}>
-          {(member) => <AgentRow member={member} accounts={accounts()} />}
+          {(member) => (
+            <AgentRow
+              agent={member.key}
+              name={member.name}
+              hint={member.hint}
+              now={member.now}
+              pick={draft().agents[member.key]}
+              onPick={(patch) => changeAgent(member.key, patch)}
+              accounts={accounts()}
+            />
+          )}
         </For>
+        <Show when={mode() === "team"}>
+          {/* By position, so a row keeps its open settings while it is edited. */}
+          <For each={draft().added} keyed={false}>
+            {(role, index) => (
+              <AgentRow
+                agent={`added-${index}`}
+                name={addedTitle(role())}
+                hint={text.standing(text.reasons[role().reason])}
+                now={false}
+                pick={role().pick}
+                onPick={(patch) => changeAddedPick(index, patch)}
+                onRemove={() => {
+                  changeDraft({
+                    added: draft().added.filter((_, at) => at !== index),
+                  });
+                  focus(ids.add);
+                }}
+                accounts={accounts()}
+              />
+            )}
+          </For>
+        </Show>
       </ul>
-      <Show when={draft().mode === "team"}>
+      <Show when={mode() === "team"}>
+        <Show
+          when={adding()}
+          fallback={
+            <button
+              id={ids.add}
+              type="button"
+              class="ov-button wizard-add"
+              onClick={() => {
+                setAdding(true);
+                focus(ids.form);
+              }}
+            >
+              {text.addRole}
+            </button>
+          }
+        >
+          <AddRoleForm
+            titleId={ids.form}
+            taken={titles()}
+            onAdd={(role) => {
+              changeDraft({ added: [...draft().added, role] });
+              setAdding(false);
+              focus(ids.add);
+            }}
+            onCancel={() => {
+              setAdding(false);
+              focus(ids.add);
+            }}
+          />
+        </Show>
         <p class="role-hint">{strings.wizard.agents.workers}</p>
       </Show>
     </div>
@@ -282,6 +538,37 @@ function newer(
   return a.updated_at >= b.updated_at ? a : b;
 }
 
+/**
+ * The operation each creation ran last, by creation id: the plan step mounts
+ * again after a reconnect and asks the core about it (core-ipc 2.8).
+ */
+const lastOps = new Map<string, string>();
+
+/** The review an approval came from: a new creation, a continue or a choice. */
+function reviewOf(approval: Approval): Review {
+  if (approval.op === "project.create_choose_account")
+    return {
+      kind: "choose",
+      creationId: approval.args.creation_id,
+      key: approval.args.key,
+      accountId: approval.args.account_id,
+    };
+  return "continue" in approval.args
+    ? { kind: "continue", creationId: approval.args.continue }
+    : { kind: "new" };
+}
+
+function isCreationResult(
+  value: unknown,
+): value is { creation: Common_ProjectCreation } {
+  if (typeof value !== "object" || value === null || !("creation" in value))
+    return false;
+  const { creation } = value;
+  return (
+    typeof creation === "object" && creation !== null && "state" in creation
+  );
+}
+
 function PlanCard(props: {
   planned: Planned;
   accounts: readonly Common_Account[];
@@ -292,6 +579,9 @@ function PlanCard(props: {
       <h4 id={props.id} tabindex="-1">
         {text.writes}
       </h4>
+      <Show when={repositoryLine(props.planned.plan)}>
+        {(line) => <p class="wizard-repository">{line()}</p>}
+      </Show>
       <ol class="role-steps">
         <For each={props.planned.plan.writes}>
           {(write) => (
@@ -313,9 +603,18 @@ function PlanCard(props: {
 function Problems(props: {
   plan: Common_ProjectCreatePlan;
   firstId: string;
+  /**
+   * The answers can still change: false for a creation's continue, which
+   * plans from its stored arguments, so «Изменить» on a step is left out.
+   */
+  editable: boolean;
   onAction: (action: ProblemAction) => void;
 }) {
   const title = createUniqueId();
+  const actions = (problem: Common_ProjectCreatePlan["problems"][number]) =>
+    problemActions(problem).filter(
+      (action) => props.editable || action.kind !== "step",
+    );
   const label = (action: ProblemAction) => {
     if (action.kind === "open_project") return text.next.open_project!;
     if (action.kind === "open_as_folder") return text.next.open_as_folder!;
@@ -331,9 +630,9 @@ function Problems(props: {
               <p id={index() === 0 ? props.firstId : undefined}>
                 {problemText(problem)}
               </p>
-              <Show when={problemActions(problem).length > 0}>
+              <Show when={actions(problem).length > 0}>
                 <div class="wizard-problem-actions">
-                  <For each={problemActions(problem)}>
+                  <For each={actions(problem)}>
                     {(action) => (
                       <button
                         type="button"
@@ -356,13 +655,12 @@ function Problems(props: {
 
 function Progress(props: {
   creation: Common_ProjectCreation | null;
-  planned: Planned | null;
+  plan: Common_ProjectCreatePlan | null;
   mode: AgentMode;
   id: string;
 }) {
   const steps = () =>
-    props.creation?.steps ??
-    (props.planned ? plannedSteps(props.planned.plan) : []);
+    props.creation?.steps ?? (props.plan ? plannedSteps(props.plan) : []);
   return (
     <section class="role-plan wizard-progress" aria-labelledby={props.id}>
       <h4 id={props.id} tabindex="-1">
@@ -384,7 +682,7 @@ function Progress(props: {
                     <For each={items()}>
                       {(item) => (
                         <li data-state={item.state}>
-                          {`${roleTitle(item.key)}: ${text.itemState[item.state]}`}
+                          {`${roleTitle(item.key, props.plan)}: ${text.itemState[item.state]}`}
                         </li>
                       )}
                     </For>
@@ -425,8 +723,12 @@ export function CorePlanStep(props: {
   const [planned, setPlanned] = createSignal<Planned | null>(null);
   const [planning, setPlanning] = createSignal(false);
   const [planError, setPlanError] = createSignal<unknown>(null);
-  const [changed, setChanged] = createSignal(false);
+  /** Set when the core refused a «Да» for a changed plan: what changed. */
+  const [changes, setChanges] = createSignal<string[] | null>(null);
   const [sending, setSending] = createSignal(false);
+  const [cancelling, setCancelling] = createSignal(false);
+  /** The answer to the kept «Да» was lost with the connection. */
+  const [lost, setLost] = createSignal(false);
   const [sendError, setSendError] = createSignal<unknown>(null);
   const [record, setRecord] = createSignal<Common_ProjectCreation | null>(null);
   const accounts = () => props.accounts?.list() ?? [];
@@ -444,6 +746,8 @@ export function CorePlanStep(props: {
   const tab = (single: AgentMode) =>
     single === "single" ? ("overview" as const) : ("agents" as const);
   const reviewing = () => review().kind !== "new";
+  /** The plan whose titles the progress uses. */
+  const shownPlan = () => planned()?.plan ?? draft().approval?.plan ?? null;
 
   let asked = 0;
   /** Where focus goes once the plan under review has arrived. */
@@ -490,6 +794,7 @@ export function CorePlanStep(props: {
 
   let finished = false;
   function finish(creation: Common_ProjectCreation | null) {
+    if (creation?.op_id) lastOps.set(creation.id, creation.op_id);
     if (finished || creation?.state !== "done" || !creation.project_id) return;
     finished = true;
     clearDraft();
@@ -501,22 +806,61 @@ export function CorePlanStep(props: {
     onSettled(() => document.getElementById(id)?.focus());
   }
 
-  function refused(error: unknown, shown: Review) {
+  /** The core answered this approval, so it is no longer kept for a resend. */
+  function settle(approval: Approval) {
+    if (draft().approval?.opId === approval.opId)
+      changeDraft({ approval: null });
+  }
+
+  function refused(error: unknown, approval: Approval) {
     if (!(error instanceof CoreError)) {
-      setSendError(error);
+      // The answer was lost with the connection: the kept «Да» goes again
+      // once it is back (core-ipc 2.8).
+      setLost(true);
       return;
     }
+    // The core runs it: its events show the steps, a reconnect asks again.
+    if (error.code === "op_in_progress") return;
+    settle(approval);
     const { admitted, details } = error.payload;
-    // The core runs it already, or it failed after admission: the record shows it.
-    if (admitted || error.code === "op_in_progress") return;
-    if (shown.kind === "new") changeDraft({ creation: null, planHash: null });
+    // It failed after admission: the creation's record shows the failure.
+    if (admitted) return;
+    const shown = reviewOf(approval);
+    if (shown.kind === "new") changeDraft({ creation: null });
     if (isPlan(details.plan) && typeof details.plan_hash === "string") {
       setPlanned({ plan: details.plan, plan_hash: details.plan_hash });
       setReview(shown);
       focus(ids.plan);
+      if (error.code === "plan_changed") {
+        setChanges(planChanges(approval.plan, details.plan, accounts()));
+        return;
+      }
     }
-    if (error.code === "plan_changed") setChanged(true);
-    else setSendError(error);
+    setSendError(error);
+  }
+
+  /** The `op_id` being sent now, so a remount and a reconnect send it once. */
+  let inFlight: string | null = null;
+  async function send(approval: Approval) {
+    if (inFlight === approval.opId) return;
+    inFlight = approval.opId;
+    setSending(true);
+    setSendError(null);
+    setLost(false);
+    try {
+      const result =
+        approval.op === "project.create"
+          ? await props.creation.create(approval.args, approval.opId)
+          : await props.creation.chooseAccount(approval.args, approval.opId);
+      settle(approval);
+      setRecord(result.creation);
+      finish(result.creation);
+    } catch (error) {
+      refused(error, approval);
+    } finally {
+      if (inFlight === approval.opId) inFlight = null;
+      setSending(false);
+    }
   }
 
   async function approve() {
@@ -524,73 +868,97 @@ export function CorePlanStep(props: {
     const approved = planned();
     if (!approved || approved.plan.problems.length > 0 || sending()) return;
     const opId = newOpId();
-    setChanged(false);
-    setSendError(null);
-    setSending(true);
-    if (shown.kind === "new")
-      changeDraft({ creation: opId, planHash: approved.plan_hash });
+    const plan = approved.plan;
+    const plan_hash = approved.plan_hash;
+    let approval: Approval;
+    if (shown.kind === "choose") {
+      if (!shown.accountId) return;
+      approval = {
+        op: "project.create_choose_account",
+        opId,
+        plan,
+        args: {
+          creation_id: shown.creationId,
+          key: shown.key,
+          account_id: shown.accountId,
+          plan_hash,
+        },
+      };
+    } else
+      approval = {
+        op: "project.create",
+        opId,
+        plan,
+        args:
+          shown.kind === "continue"
+            ? { continue: shown.creationId, plan_hash }
+            : { args: draftArgs(draft()), plan_hash },
+      };
+    setChanges(null);
+    // Kept before it is sent (projects.md 6): every resend is this record.
+    changeDraft(
+      shown.kind === "new" ? { approval, creation: opId } : { approval },
+    );
     setReview({ kind: "new" });
     focus(ids.progress);
-    try {
-      const result =
-        shown.kind === "new"
-          ? await props.creation.create(
-              { args: draftArgs(draft()), plan_hash: approved.plan_hash },
-              opId,
-            )
-          : shown.kind === "continue"
-            ? await props.creation.create(
-                { continue: shown.creationId, plan_hash: approved.plan_hash },
-                opId,
-              )
-            : await props.creation.chooseAccount(
-                {
-                  creation_id: shown.creationId,
-                  key: shown.key,
-                  account_id: shown.accountId ?? "",
-                  plan_hash: approved.plan_hash,
-                },
-                opId,
-              );
-      setRecord(result.creation);
-      finish(result.creation);
-    } catch (error) {
-      refused(error, shown);
-    } finally {
-      setSending(false);
-    }
+    await send(approval);
   }
 
-  // After a reload the wizard sends its «Да» again with the same `op_id`:
-  // the core answers with the stored outcome (core-ipc 2.8).
-  {
-    const saved = draft();
-    if (saved.creation && saved.planHash) {
-      const opId = saved.creation;
-      const planHash = saved.planHash;
-      setSending(true);
-      props.creation
-        .create({ args: draftArgs(saved), plan_hash: planHash }, opId)
-        .then((result) => {
-          setRecord(result.creation);
-          finish(result.creation);
-        })
-        .catch((error: unknown) => refused(error, { kind: "new" }))
-        .finally(() => setSending(false));
+  /**
+   * On a mount (a reload, the browser's back, the reconnect that brings the
+   * step back) and after a reconnect: the kept «Да» goes again with its own
+   * `op_id` and arguments, and the core answers with the stored outcome or
+   * `op_in_progress` while it runs (core-ipc 2.8). Without one, the core is
+   * asked how the creation's last operation ended, since the list it sends
+   * again leaves out a creation that finished meanwhile.
+   */
+  async function recover() {
+    const kept = draft().approval;
+    if (kept) {
+      await send(kept);
+      return;
+    }
+    const id = bound();
+    if (!id || finished) return;
+    const known = current();
+    if (known && known.state !== "running" && known.state !== "cancelling")
+      return;
+    try {
+      const operation = await props.creation.outcome(
+        known?.op_id ?? lastOps.get(id) ?? id,
+      );
+      if (
+        operation.state === "succeeded" &&
+        isCreationResult(operation.result)
+      ) {
+        setRecord(operation.result.creation);
+        finish(operation.result.creation);
+      }
+    } catch {
+      // Unknown or expired: the Projects list shows what the core holds.
     }
   }
+  void recover();
+  createEffect(
+    () => props.creation.live(),
+    (live, was) => {
+      if (live && was === false) void recover();
+    },
+  );
 
   async function cancel() {
     const id = bound();
-    if (!id || sending()) return;
-    setSending(true);
+    if (!id || cancelling()) return;
+    setCancelling(true);
     setSendError(null);
     try {
+      // While «Да» runs as well: the core takes the cancel up to its final
+      // transaction, and the running create then answers `creation_cancelled`.
       setRecord(await props.creation.cancel(id));
     } catch (error) {
       setSendError(error);
     } finally {
-      setSending(false);
+      setCancelling(false);
     }
   }
 
@@ -620,7 +988,7 @@ export function CorePlanStep(props: {
         return;
       }
     }
-    changeDraft({ creation: null, planHash: null });
+    changeDraft({ creation: null, approval: null });
     setRecord(null);
     change();
   }
@@ -666,11 +1034,13 @@ export function CorePlanStep(props: {
     switch (next) {
       case "retry":
         setPlanned(null);
+        setChanges(null);
         focusAfterPlan = ids.plan;
         setReview({ kind: "continue", creationId: creation.id });
         break;
       case "choose_account":
         setPlanned(null);
+        setChanges(null);
         focusAfterPlan = ids.account;
         setReview({
           kind: "choose",
@@ -727,6 +1097,10 @@ export function CorePlanStep(props: {
     );
   };
   const showPlan = () => !bound() || reviewing();
+  const cancellable = () => {
+    const state = current()?.state;
+    return state === "running" || state === "failed" || state === "cancelling";
+  };
 
   return (
     <div class="wizard-plan" data-review={review().kind}>
@@ -783,16 +1157,27 @@ export function CorePlanStep(props: {
         >
           {(shown) => (
             <>
-              <Show when={changed()}>
-                <p class="role-note" role="alert">
-                  {text.changed}
-                </p>
+              <Show when={changes()}>
+                {(lines) => (
+                  <div class="role-note wizard-changed" role="alert">
+                    <p>{text.changed}</p>
+                    <Show when={lines().length > 0}>
+                      <ul
+                        class="wizard-changes"
+                        aria-label={text.changes.title}
+                      >
+                        <For each={lines()}>{(line) => <li>{line}</li>}</For>
+                      </ul>
+                    </Show>
+                  </div>
+                )}
               </Show>
               <PlanCard planned={shown()} accounts={accounts()} id={ids.plan} />
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
                   plan={shown().plan}
                   firstId={ids.problem}
+                  editable={!bound()}
                   onAction={onProblem}
                 />
               </Show>
@@ -804,10 +1189,15 @@ export function CorePlanStep(props: {
       <Show when={bound() && !reviewing()}>
         <Progress
           creation={current()}
-          planned={planned()}
+          plan={shownPlan()}
           mode={mode()}
           id={ids.progress}
         />
+        <Show when={lost() && draft().approval}>
+          <p class="role-note" role="status">
+            {text.lost}
+          </p>
+        </Show>
         <Show when={current()?.state === "failed" ? current() : null}>
           {(creation) => (
             <div class="wizard-failure" role="alert">
@@ -823,11 +1213,7 @@ export function CorePlanStep(props: {
                       <p class="muted">{text.install}</p>
                     </Show>
                     <div class="wizard-problem-actions">
-                      <For
-                        each={failure().next.filter(
-                          (next) => text.next[next] !== undefined,
-                        )}
-                      >
+                      <For each={failureActions(failure())}>
                         {(next) => (
                           <button
                             type="button"
@@ -883,25 +1269,22 @@ export function CorePlanStep(props: {
             type="button"
             onClick={() => {
               setReview({ kind: "new" });
+              setChanges(null);
               focus(ids.progress);
             }}
           >
             {strings.wizard.back}
           </button>
         </Show>
-        <Show
-          when={
-            bound() &&
-            !reviewing() &&
-            (current()?.state === "running" || current()?.state === "failed")
-          }
-        >
+        <Show when={bound() && !reviewing() && cancellable()}>
           <button
             type="button"
-            disabled={sending()}
+            disabled={cancelling() || current()?.state === "cancelling"}
             onClick={() => void cancel()}
           >
-            {text.cancel}
+            {cancelling() || current()?.state === "cancelling"
+              ? text.cancelling
+              : text.cancel}
           </button>
         </Show>
         <Show when={bound() && current()?.state === "cancelled"}>

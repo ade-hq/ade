@@ -2,12 +2,16 @@
 // `create_project` (projects.md, the answers of core-ipc's projects
 // examples). The page stands in for the Tauri bridge; the core below plans
 // from the wizard's answers, runs the five steps with events, and can fail a
-// step once, change the plan once, hold the creation at its register step,
-// cancel, dismiss and restore a registration. A team project at 320, 390 and
-// 1440 px, then at 1440 px: a failed start with «Выбрать аккаунт» and the
-// re-approved plan, a retry that ends done, a cancel that lists the folder
-// left, `plan_changed` with the new plan, `registered_before` with «Открыть
-// проект», the single agent, and keyboard-only use.
+// step once, change the plan once, hold a run at a step, drop the
+// connection and answer `operation.get`, cancel a running or failed
+// creation, dismiss it and restore a registration. A team project at 320,
+// 390 and 1440 px, then at 1440 px: a failed start with «Выбрать аккаунт»
+// and the re-approved plan, a missing client and «Повторить», a retry that
+// ends done, a lost connection and the browser's back during a creation, a
+// cancel while it runs and one from the Projects row, `plan_changed` with
+// the new plan and the repository it changed, `registered_before` with
+// «Открыть проект», an added standing role, the single agent, and
+// keyboard-only use.
 import {
   expect,
   test,
@@ -85,14 +89,20 @@ const legacy: Common_Project = {
 };
 
 interface Scenario {
-  /** The first start fails: the account signed out (projects.md 7.3). */
-  failStart?: boolean;
+  /**
+   * The first start fails: the account signed out (projects.md 7.3), or the
+   * client is not installed.
+   */
+  failStart?: "signed_out" | "not_installed";
   /** The first register step fails: Git is unavailable (projects.md 7.2). */
   failRegister?: boolean;
-  /** The first «Да» meets a folder that appeared empty (projects.md 6). */
+  /**
+   * The first «Да» meets a changed plan (projects.md 6): a new folder that
+   * appeared empty, or an existing repository whose branch and HEAD moved.
+   */
   planChanged?: boolean;
-  /** The creation waits at its register step until the test releases it. */
-  hold?: boolean;
+  /** The `run`-th run of the steps waits at `step` until the test releases it. */
+  holdAt?: { step: "register" | "start"; run: number };
 }
 
 type Setup = FixtureBuild & {
@@ -152,12 +162,17 @@ function coreBridge(setup: Setup) {
   const roles: Common_AdapterRole[] = [];
   const terminals: Common_Terminal[] = [];
   const outcomes = new Map<string, { ok: boolean; body: object } | null>();
+  /** The operation and admission time of each `op_id`, for `operation.get`. */
+  const admitted = new Map<string, { op: string; at: string }>();
+  /** A cancel of a running creation waits until its run stops. */
+  const stopped = new Map<string, () => void>();
   const requests: Request[] = [];
   let found: "none" | "empty_dir" = "none";
-  let failStart = Boolean(scenario.failStart);
+  let failStart = scenario.failStart ?? null;
   let failRegister = Boolean(scenario.failRegister);
   let planChanged = Boolean(scenario.planChanged);
-  let hold = Boolean(scenario.hold);
+  let headMoved = false;
+  let runs = 0;
   let release: (() => void) | null = null;
   let tick = 0;
   let serial = 0;
@@ -225,6 +240,8 @@ function coreBridge(setup: Setup) {
             )?.id ?? null)
           : null),
       start: role.start,
+      ...(role.standing ? { standing: role.standing } : {}),
+      ...(role.prompt ? { prompt_sha256: "5eed".repeat(16) } : {}),
     }));
     const writes: Common_ProjectCreatePlan["writes"] = [];
     const write = (
@@ -281,7 +298,7 @@ function coreBridge(setup: Setup) {
       root_missing: false,
       kind,
       found: kind === "new" ? found : "repository",
-      branch: "main",
+      branch: kind === "folder" && headMoved ? "feature" : "main",
       ...(kind === "new"
         ? { identity: { name: "ADE", email: "ade@example.invalid" } }
         : {
@@ -290,7 +307,9 @@ function coreBridge(setup: Setup) {
               top_level_file_id: "64769:1048577",
               common_dir: `${target}/.git`,
               common_dir_file_id: "64769:1048600",
-              head: "9a9b4723066d43c690ea876f07f52ab2325f32c0",
+              head: headMoved
+                ? "1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d"
+                : "9a9b4723066d43c690ea876f07f52ab2325f32c0",
             },
           }),
       key: args.key,
@@ -486,10 +505,45 @@ function coreBridge(setup: Setup) {
     emit("project.updated", { project });
   }
 
+  /** The undo of a cancel (projects.md 7.4): the registration goes, the folder stays. */
+  function undo(creation: Common_ProjectCreation) {
+    if (creation.project_id) {
+      const at = projects.findIndex((item) => item.id === creation.project_id);
+      if (at >= 0) projects.splice(at, 1);
+      emit("project.removed", { project_id: creation.project_id });
+    }
+    creation.state = "cancelled";
+    creation.failure = null;
+    creation.left = creation.kind === "new" ? [creation.path] : [];
+    update(creation);
+  }
+
+  /** A cancel committed while the run was waiting (a call, so it is read again). */
+  const cancelling = (creation: Common_ProjectCreation) =>
+    creation.state === "cancelling";
+
+  /** A run that sees `cancelling` stops there and answers `creation_cancelled`. */
+  function cancelled(creation: Common_ProjectCreation) {
+    undo(creation);
+    stopped.get(creation.id)?.();
+    stopped.delete(creation.id);
+    return {
+      ok: false,
+      body: {
+        code: "creation_cancelled",
+        message: "creation_cancelled",
+        retryable: false,
+        admitted: true,
+        details: { creation_id: creation.id },
+      },
+    };
+  }
+
   async function run(
     creation: Common_ProjectCreation,
     plan: Common_ProjectCreatePlan,
   ) {
+    const turn = ++runs;
     creation.state = "running";
     creation.failure = null;
     update(creation);
@@ -497,11 +551,11 @@ function coreBridge(setup: Setup) {
       if (step.state === "done" || step.state === "skipped") continue;
       step.state = "running";
       update(creation);
-      if (step.step === "register" && hold) {
-        hold = false;
+      const hold = scenario.holdAt;
+      if (hold && hold.step === step.step && hold.run === turn)
         await new Promise<void>((done) => (release = done));
-      }
       await pause(60);
+      if (cancelling(creation)) return cancelled(creation);
       if (step.step === "register") {
         if (failRegister) {
           failRegister = false;
@@ -526,19 +580,28 @@ function coreBridge(setup: Setup) {
         for (const item of step.items ?? []) {
           if (item.state === "started") continue;
           if (failStart) {
-            failStart = false;
+            // The core's next actions for these refusals (run.rs `next_for`).
+            const missing = failStart === "not_installed";
+            failStart = null;
             item.state = "failed";
-            const error = {
-              code: "account_unusable",
-              message: "The account is signed out",
-              details: { reason: "signed_out" },
-            };
+            const error = missing
+              ? {
+                  code: "client_not_installed",
+                  message: "The client is not installed",
+                  details: { client: "claude_code" },
+                }
+              : {
+                  code: "account_unusable",
+                  message: "The account is signed out",
+                  details: { reason: "signed_out" },
+                };
             item.error = { ...error, retryable: false, admitted: false };
-            return fail(creation, "start", error, [
-              "choose_account",
-              "sign_in",
-              "retry",
-            ]);
+            return fail(
+              creation,
+              "start",
+              error,
+              missing ? ["install_client"] : ["choose_account", "sign_in"],
+            );
           }
           item.state = "started";
           item.error = undefined;
@@ -548,6 +611,7 @@ function coreBridge(setup: Setup) {
       step.state = "done";
       update(creation);
     }
+    if (cancelling(creation)) return cancelled(creation);
     creation.state = "done";
     update(creation);
     const project = projects.find((item) => item.id === creation.project_id);
@@ -574,7 +638,8 @@ function coreBridge(setup: Setup) {
         const draft = args.args as Common_ProjectCreateDraftArgs;
         if (planChanged) {
           planChanged = false;
-          found = "empty_dir";
+          if (draft.code.kind === "folder") headMoved = true;
+          else found = "empty_dir";
           const plan = planFor(draft);
           return refusal("plan_changed", { plan, plan_hash: hash(plan) });
         }
@@ -646,17 +711,13 @@ function coreBridge(setup: Setup) {
       case "project.create_cancel": {
         const creation = creations.get(String(args.creation_id));
         if (!creation) return refusal("not_found");
-        if (creation.project_id) {
-          const at = projects.findIndex(
-            (item) => item.id === creation.project_id,
-          );
-          if (at >= 0) projects.splice(at, 1);
-          emit("project.removed", { project_id: creation.project_id });
-        }
-        creation.state = "cancelled";
-        creation.failure = null;
-        creation.left = creation.kind === "new" ? [creation.path] : [];
-        update(creation);
+        if (creation.state === "done") return refusal("creation_finished");
+        if (creation.state === "running") {
+          // Committed `cancelling`; the run stops at its next check (7.4).
+          creation.state = "cancelling";
+          update(creation);
+          await new Promise<void>((done) => stopped.set(creation.id, done));
+        } else if (creation.state === "failed") undo(creation);
         return { ok: true, body: { creation: clone(creation) } };
       }
       case "project.register": {
@@ -681,6 +742,17 @@ function coreBridge(setup: Setup) {
       release = null;
     },
     ADE_HELD: () => release !== null,
+    /** The connection ends as a dropped socket would; the window reconnects. */
+    ADE_DROP: () => {
+      const end = encoder.encode(
+        JSON.stringify({ reason: "io", detail: "dropped by the test" }),
+      );
+      const message = new Uint8Array(end.length + 1);
+      message[0] = 0xff;
+      message.set(end, 1);
+      channel?.({ index: index++, message });
+      channel = undefined;
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const next = callbacks.size + 1;
@@ -776,6 +848,35 @@ function coreBridge(setup: Setup) {
                 reply({ plan, plan_hash: hash(plan) });
                 break;
               }
+              case "operation.get": {
+                const opId = String(frame.args.op_id);
+                const known = admitted.get(opId);
+                if (!known) {
+                  answer(frame.id, refusal("not_found"));
+                  break;
+                }
+                const outcome = outcomes.get(opId);
+                reply({
+                  operation: {
+                    op_id: opId,
+                    op: known.op,
+                    state: outcome
+                      ? outcome.ok
+                        ? "succeeded"
+                        : "failed"
+                      : "running",
+                    phase: null,
+                    ...(outcome
+                      ? outcome.ok
+                        ? { result: outcome.body }
+                        : { error: outcome.body }
+                      : {}),
+                    created_at: known.at,
+                    updated_at: known.at,
+                  },
+                });
+                break;
+              }
               case "project.creation_dismiss": {
                 const creationId = String(frame.args.creation_id);
                 creations.delete(creationId);
@@ -834,6 +935,7 @@ function coreBridge(setup: Setup) {
                   break;
                 }
                 outcomes.set(key, null);
+                admitted.set(key, { op: frame.op, at: stamp() });
                 void perform(frame).then((outcome) => {
                   outcomes.set(key, outcome);
                   answer(frame.id, outcome);
@@ -884,6 +986,53 @@ function requests(page: Page): Promise<Request[]> {
 
 async function sent(page: Page, op: string): Promise<Request[]> {
   return (await requests(page)).filter((request) => request.op === op);
+}
+
+/** The stand-in holds a run at the scenario's step. */
+async function held(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as unknown as { ADE_HELD: () => boolean }).ADE_HELD(),
+      ),
+    )
+    .toBe(true);
+}
+
+async function release(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { ADE_RELEASE: () => void }).ADE_RELEASE(),
+  );
+}
+
+async function drop(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { ADE_DROP: () => void }).ADE_DROP(),
+  );
+}
+
+interface KeptDraft {
+  creation?: string | null;
+  approval?: { op: string; opId: string; args: unknown } | null;
+}
+
+/** The wizard's draft as `sessionStorage` keeps it. */
+function kept(page: Page): Promise<KeptDraft> {
+  return page.evaluate(
+    () =>
+      JSON.parse(sessionStorage.getItem("ade.newProject") ?? "{}") as KeptDraft,
+  );
+}
+
+/** The kept «Да» is exactly the request sent: its operation, id and arguments. */
+async function keptAs(page: Page, request: Request | undefined) {
+  expect(request?.op_id).toBeTruthy();
+  const { approval } = await kept(page);
+  expect(approval).toMatchObject({
+    op: request?.op,
+    opId: request?.op_id,
+    args: request?.args,
+  });
 }
 
 /** The document and every scroll container wider than its box. */
@@ -945,6 +1094,8 @@ async function answer(
     title: string;
     folder?: string;
     mode?: "Команда" | "Один агент";
+    /** A repository folder for «Уже есть репозиторий». */
+    existing?: string;
     shots?: TestInfo;
   },
 ) {
@@ -963,11 +1114,13 @@ async function answer(
     box.getByRole("radio", { name: /Клонировать по ссылке/ }),
   ).toBeDisabled();
   if (options.shots) await capture(page, options.shots, "2-code");
-  if (options.folder === "nasledie") {
+  const existing =
+    options.folder === "nasledie" ? legacy.path : options.existing;
+  if (existing) {
     await box.getByRole("radio", { name: /Уже есть репозиторий/ }).check();
     const path = box.getByLabel("Папка репозитория", { exact: true });
     await expect(path).toHaveValue("/home/owner/project/");
-    await path.fill(legacy.path);
+    await path.fill(existing);
   }
   await next(page);
   await expect(
@@ -1001,7 +1154,7 @@ for (const width of [320, 390, 1440]) {
   test(`a team project through the four steps at ${width}px`, async ({
     page,
   }, info) => {
-    await openCore(page, width, { hold: true });
+    await openCore(page, width, { holdAt: { step: "register", run: 1 } });
     await start(page);
     await answer(page, { title: "Магазин", shots: info });
     const box = wizard(page);
@@ -1026,30 +1179,17 @@ for (const width of [320, 390, 1440]) {
     await expect(
       box.getByRole("heading", { name: "Создаём проект" }),
     ).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (window as unknown as { ADE_HELD: () => boolean }).ADE_HELD(),
-        ),
-      )
-      .toBe(true);
-    // The op_id of «Да» is in the draft before the core answers (projects.md 6).
+    await held(page);
+    // «Да» is in the draft as sent before the core answers (projects.md 6).
     const [create] = await sent(page, "project.create");
-    expect(create?.op_id).toBeTruthy();
-    expect(
-      await page.evaluate(
-        () =>
-          (
-            JSON.parse(sessionStorage.getItem("ade.newProject") ?? "{}") as {
-              creation?: string;
-            }
-          ).creation,
-      ),
-    ).toBe(create?.op_id);
+    await keptAs(page, create);
+    expect((await kept(page)).creation).toBe(create?.op_id);
+    // The creation can be cancelled while it runs (projects.md 7.4).
+    await expect(
+      box.getByRole("button", { name: "Отменить создание", exact: true }),
+    ).toBeEnabled();
     await capture(page, info, "5-progress");
-    await page.evaluate(() =>
-      (window as unknown as { ADE_RELEASE: () => void }).ADE_RELEASE(),
-    );
+    await release(page);
     await teamCreated(page);
     await capture(page, info, "6-agents");
     expect(
@@ -1061,7 +1201,10 @@ for (const width of [320, 390, 1440]) {
 test("a failed start, another account and the plan approved again", async ({
   page,
 }, info) => {
-  await openCore(page, 1440, { failStart: true });
+  await openCore(page, 1440, {
+    failStart: "signed_out",
+    holdAt: { step: "start", run: 2 },
+  });
   await start(page);
   await answer(page, { title: "Склад" });
   const box = wizard(page);
@@ -1069,6 +1212,10 @@ test("a failed start, another account and the plan approved again", async ({
   const failure = box.locator(".wizard-failure");
   await expect(failure).toContainText("«ПМ» не запущен");
   await expect(failure).toContainText("В аккаунте не выполнен вход", quick);
+  // After signing in from Settings, «Повторить» continues (projects.md 7.2).
+  await expect(
+    failure.getByRole("button", { name: "Повторить", exact: true }),
+  ).toBeVisible(quick);
   await capture(page, info, "start-failed");
   await failure.getByRole("button", { name: "Выбрать аккаунт" }).click();
   const picker = box.getByRole("combobox", { name: "Аккаунт для «ПМ»" });
@@ -1079,8 +1226,11 @@ test("a failed start, another account and the plan approved again", async ({
   await expect(box.getByText("сделано").first()).toBeVisible();
   await capture(page, info, "start-choose");
   await box.getByRole("button", { name: "Да, запустить", exact: true }).click();
-  await teamCreated(page);
+  await held(page);
   const [choose] = await sent(page, "project.create_choose_account");
+  await keptAs(page, choose);
+  await release(page);
+  await teamCreated(page);
   const [create] = await sent(page, "project.create");
   expect(choose?.args).toMatchObject({
     creation_id: create?.op_id,
@@ -1090,8 +1240,13 @@ test("a failed start, another account and the plan approved again", async ({
   expect(choose?.op_id).not.toBe(create?.op_id);
 });
 
-test("a retry after a failed step ends done", async ({ page }, info) => {
-  await openCore(page, 1440, { failRegister: true });
+test("a retry after a failed step ends done, its answer lost with the connection", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, {
+    failRegister: true,
+    holdAt: { step: "register", run: 2 },
+  });
   await start(page);
   await answer(page, { title: "Почта" });
   const box = wizard(page);
@@ -1111,10 +1266,22 @@ test("a retry after a failed step ends done", async ({ page }, info) => {
   await box
     .getByRole("button", { name: "Да, продолжить", exact: true })
     .click();
+  await held(page);
+  const [first, approved] = await sent(page, "project.create");
+  expect(approved?.args).toMatchObject({ continue: first?.op_id });
+  await keptAs(page, approved);
+  // The connection drops before the answer, and the continue ends meanwhile:
+  // after the reconnect the kept «Да» goes again and gets its stored outcome.
+  await drop(page);
+  await release(page);
   await teamCreated(page);
   const creates = await sent(page, "project.create");
-  expect(creates).toHaveLength(2);
-  expect(creates[1]?.args).toMatchObject({ continue: creates[0]?.op_id });
+  expect(creates.length).toBeGreaterThanOrEqual(3);
+  for (const again of creates.slice(2)) {
+    expect(again.op_id).toBe(approved?.op_id);
+    expect(again.args).toEqual(approved?.args);
+  }
+  expect((await kept(page)).approval ?? null).toBeNull();
 });
 
 test("a cancel lists the folder left, from the Projects row", async ({
@@ -1218,6 +1385,254 @@ test("one agent instead of a team", async ({ page }, info) => {
     },
   });
 });
+
+test("the browser's back and a lost connection keep the approved creation", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, { holdAt: { step: "register", run: 1 } });
+  await start(page);
+  await answer(page, { title: "Связь" });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  await held(page);
+  const [create] = await sent(page, "project.create");
+  await keptAs(page, create);
+  // Back to «Агенты» while the creation runs shows its progress instead:
+  // the answers it was approved with cannot be edited (projects.md 6).
+  await page.goBack();
+  await expect(
+    box.getByRole("heading", { name: "Создаём проект" }),
+  ).toBeVisible();
+  await expect(
+    box.getByRole("heading", { name: "Кто будет в команде?" }),
+  ).toHaveCount(0);
+  await expect(box.getByRole("button", { name: "Настроить: ПМ" })).toHaveCount(
+    0,
+  );
+  await capture(page, info, "back-during-run");
+  // The answer is lost with the connection and the creation ends meanwhile.
+  await drop(page);
+  await release(page);
+  await teamCreated(page);
+  const creates = await sent(page, "project.create");
+  expect(creates.length).toBeGreaterThanOrEqual(2);
+  for (const again of creates) {
+    expect(again.op_id).toBe(create?.op_id);
+    expect(again.args).toEqual(create?.args);
+  }
+});
+
+test("a creation opened from the Projects row learns its end after a reconnect", async ({
+  page,
+}) => {
+  await openCore(page, 1440, { holdAt: { step: "register", run: 1 } });
+  await start(page);
+  await answer(page, { title: "Ряд" });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  await held(page);
+  const [create] = await sent(page, "project.create");
+  // Leaving the wizard keeps the creation running; its row opens it again,
+  // with no «Да» of this window to send.
+  await box
+    .getByRole("button", { name: "Отмена", exact: true })
+    .first()
+    .click();
+  const row = page
+    .getByRole("region", { name: "Новые проекты" })
+    .getByRole("button", { name: /Ряд/ });
+  await expect(row).toContainText("Создаётся");
+  await row.click();
+  await expect(
+    box.getByRole("heading", { name: "Создаём проект" }),
+  ).toBeVisible();
+  expect((await kept(page)).approval ?? null).toBeNull();
+  // It ends while the connection is down: the list sent again leaves it out,
+  // and the core's stored outcome of its operation opens the project.
+  await drop(page);
+  await release(page);
+  await teamCreated(page);
+  const asked = await sent(page, "operation.get");
+  expect(asked.map((request) => request.args)).toContainEqual({
+    op_id: create?.op_id,
+  });
+});
+
+test("a client installed after a failed start, then «Повторить»", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, { failStart: "not_installed" });
+  await start(page);
+  await answer(page, { title: "Клиент" });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  const failure = box.locator(".wizard-failure");
+  await expect(failure).toContainText("«ПМ» не запущен");
+  await expect(failure).toContainText(
+    "Установите клиент в Настройках, затем повторите.",
+  );
+  await expect(
+    failure.getByRole("button", { name: "Выбрать аккаунт" }),
+  ).toHaveCount(0);
+  await capture(page, info, "client-missing");
+  await failure.getByRole("button", { name: "Повторить", exact: true }).click();
+  await expect(
+    box.getByRole("heading", { name: "Что сделает adehq" }),
+  ).toBeFocused();
+  await box
+    .getByRole("button", { name: "Да, продолжить", exact: true })
+    .click();
+  await teamCreated(page);
+  const creates = await sent(page, "project.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1]?.args).toMatchObject({ continue: creates[0]?.op_id });
+});
+
+test("«Отменить создание» works while the creation runs", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, { holdAt: { step: "register", run: 1 } });
+  await start(page);
+  await answer(page, { title: "Стоп" });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  await held(page);
+  const cancel = box.getByRole("button", { name: "Отменить создание" });
+  await expect(cancel).toBeEnabled();
+  await cancel.click();
+  // The core commits `cancelling`; the run stops at its next check.
+  await expect(
+    box.getByRole("button", { name: "Отменяем…", exact: true }),
+  ).toBeDisabled();
+  await release(page);
+  await expect(box.getByText("Создание отменено.")).toBeVisible();
+  await expect(box.getByText("/home/owner/project/stop")).toBeVisible();
+  await capture(page, info, "cancelled-while-running");
+  const [create] = await sent(page, "project.create");
+  expect(await sent(page, "project.create_cancel")).toEqual([
+    expect.objectContaining({ args: { creation_id: create?.op_id } }),
+  ]);
+  await box.getByRole("button", { name: "Скрыть", exact: true }).click();
+  await expect(wizard(page)).toBeHidden();
+});
+
+test("an existing repository's branch and HEAD are on the plan, and their change", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, { planChanged: true });
+  await start(page);
+  await answer(page, {
+    title: "Код",
+    folder: "kod",
+    existing: "/home/owner/project/kod",
+  });
+  const box = wizard(page);
+  await expect(
+    box.getByText("Репозиторий: ветка main, коммит 9a9b472"),
+  ).toBeVisible();
+  await capture(page, info, "repository-plan");
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  const changed = box.locator(".wizard-changed");
+  await expect(changed).toContainText(
+    "План изменился. Проверьте новый план и подтвердите снова.",
+  );
+  await expect(
+    changed.getByRole("list", { name: "Что изменилось" }),
+  ).toContainText("Ветка: main → feature");
+  await expect(
+    changed.getByRole("list", { name: "Что изменилось" }),
+  ).toContainText("Коммит: 9a9b472 → 1c2d3e4");
+  await expect(
+    box.getByText("Репозиторий: ветка feature, коммит 1c2d3e4"),
+  ).toBeVisible();
+  await capture(page, info, "repository-changed");
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  await teamCreated(page);
+  const creates = await sent(page, "project.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1]?.args).toMatchObject({
+    args: { code: { kind: "folder", path: "/home/owner/project/kod" } },
+  });
+});
+
+for (const width of [390, 1440]) {
+  test(`a standing role added to the team waits for its start at ${width}px`, async ({
+    page,
+  }, info) => {
+    await openCore(page, width);
+    await start(page);
+    const box = wizard(page);
+    await box.getByLabel("Название", { exact: true }).fill("Витрина");
+    await next(page);
+    await next(page);
+    await expect(
+      box.getByRole("heading", { name: "Кто будет в команде?" }),
+    ).toBeVisible();
+    await box
+      .getByRole("button", { name: "Добавить роль", exact: true })
+      .click();
+    const form = box.getByRole("region", { name: "Добавить роль" });
+    await expect(
+      form.getByRole("heading", { name: "Добавить роль" }),
+    ).toBeFocused();
+    // A role needs its reason to stand (projects.md 1).
+    await form
+      .getByRole("button", { name: "Да, добавить роль", exact: true })
+      .click();
+    await expect(form.getByRole("alert")).toHaveText(
+      "Выберите, почему роль постоянная.",
+    );
+    await form
+      .getByRole("combobox", { name: "Почему роль постоянная" })
+      .click();
+    await page.getByRole("option", { name: /Согласования с вами/ }).click();
+    await form
+      .getByLabel("Первое задание", { exact: true })
+      .fill("Собери макет главной");
+    await capture(page, info, "role-form");
+    await form
+      .getByRole("button", { name: "Да, добавить роль", exact: true })
+      .click();
+    const team = box.getByRole("list", { name: "Команда" });
+    const added = team.locator('[data-agent="added-0"]');
+    await expect(added).toContainText("Дизайн");
+    await expect(added).toContainText("постоянная: согласования с вами");
+    await expect(added).toContainText("ждёт запуска");
+    await expect(
+      box.getByRole("button", { name: "Добавить роль", exact: true }),
+    ).toBeFocused();
+    await capture(page, info, "role-added");
+    await next(page);
+    await expect(
+      box.getByText(
+        "Роль «Дизайн»: Claude Code, по умолчанию, по порядку запуска, ждёт запуска; постоянная: согласования с вами; с первым заданием",
+      ),
+    ).toBeVisible();
+    await capture(page, info, "role-plan");
+    await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+    await teamCreated(page);
+    await expect(
+      agentsPanel(page).getByRole("group", { name: "Дизайн", exact: true }),
+    ).toContainText("Ждёт запуска");
+    const [create] = await sent(page, "project.create");
+    expect(create?.args).toMatchObject({
+      args: {
+        roles: [
+          { key: "pm", start: "now" },
+          { key: "lead", start: "later" },
+          {
+            key: "design",
+            title: "Дизайн",
+            client: "claude_code",
+            start: "later",
+            standing: { area: "design", reason: "approval" },
+            prompt: "Собери макет главной",
+          },
+        ],
+      },
+    });
+  });
+}
 
 /** Presses Tab until `target` has focus. */
 async function tabTo(page: Page, target: Locator) {

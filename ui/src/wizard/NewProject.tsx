@@ -42,60 +42,13 @@ import {
 } from "../team/team-source";
 import { CoreAgentsStep, CorePlanStep } from "./CoreCreate";
 import { changeDraft, clearDraft, draft, type Draft } from "./draft";
+import { folderFor, maxFolder } from "./folder";
 import { wizardSteps, type WizardNav, type WizardStep } from "./wizard-nav";
 import "../team/team.css";
 import "./wizard.css";
 
 const text = strings.wizard;
-const maxFolder = 40;
 const folderRule = /^[a-z0-9][a-z0-9-]*$/;
-
-const latin: Record<string, string> = {
-  а: "a",
-  б: "b",
-  в: "v",
-  г: "g",
-  д: "d",
-  е: "e",
-  ё: "e",
-  ж: "zh",
-  з: "z",
-  и: "i",
-  й: "y",
-  к: "k",
-  л: "l",
-  м: "m",
-  н: "n",
-  о: "o",
-  п: "p",
-  р: "r",
-  с: "s",
-  т: "t",
-  у: "u",
-  ф: "f",
-  х: "kh",
-  ц: "ts",
-  ч: "ch",
-  ш: "sh",
-  щ: "shch",
-  ъ: "",
-  ы: "y",
-  ь: "",
-  э: "e",
-  ю: "yu",
-  я: "ya",
-};
-
-/** The folder name a title suggests: Russian letters in Latin, dashes. */
-export function folderFor(title: string): string {
-  return [...title.toLocaleLowerCase(strings.locale)]
-    .map((char) => latin[char] ?? char)
-    .join("")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, maxFolder)
-    .replace(/-+$/, "");
-}
 
 /** The fixed roles of every team: the PM and the development lead. */
 interface FixedRole {
@@ -153,6 +106,8 @@ export function NewProject(props: {
   const core = useCore();
   /** The core's creation operations; null on demo data. */
   const creation = () => core?.creation() ?? null;
+  /** A creation on the real core that the wizard follows. */
+  const following = () => !!core && !!draft().creation;
   const [checked, setChecked] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const ids = {
@@ -218,6 +173,16 @@ export function NewProject(props: {
     },
     (unanswered) => {
       if (unanswered) props.nav.replace(unanswered);
+    },
+  );
+
+  // A creation the core has (or may have) under way owns the wizard: an
+  // earlier step reached by the browser's back or its address shows its
+  // progress instead, so answers it no longer reads cannot be edited.
+  createEffect(
+    () => (following() ? props.step : null),
+    (step) => {
+      if (step && step !== "plan") props.nav.replace("plan");
     },
   );
 
@@ -574,7 +539,12 @@ export function NewProject(props: {
                 />
               )}
             </Show>
-            <Show when={!creation()}>
+            <Show when={following() && !creation()}>
+              <p class="role-note" role="status">
+                {text.core.lost}
+              </p>
+            </Show>
+            <Show when={!creation() && !following()}>
               <Loading
                 fallback={
                   <p class="muted" role="status">
@@ -596,7 +566,7 @@ export function NewProject(props: {
         <Show
           when={
             !(props.step === "agents" && adding()) &&
-            !(props.step === "plan" && creation())
+            !(props.step === "plan" && (creation() || following()))
           }
         >
           <div class="wizard-actions">

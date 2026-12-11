@@ -1325,6 +1325,50 @@ export const en = {
         cancelled: "Cancelled, the folder stays",
       },
       unfinished: (step: string) => `Creation unfinished: ${step}`,
+      standing: (reason: string) => `ongoing: ${reason}`,
+      reasons: {
+        account: "its own account",
+        channel: "its own channel",
+        schedule: "scheduled work",
+        queue: "a work queue",
+        approval: "approvals with you",
+      } satisfies Record<StandingReason, string>,
+      firstPrompt: "with a first task",
+      repository: {
+        branch: (branch: string, head: string) =>
+          `Repository: branch ${branch}, commit ${head}`,
+        detached: (head: string) =>
+          `Repository: no branch (detached HEAD), commit ${head}`,
+        unborn: (branch: string) =>
+          `Repository: branch ${branch}, no commits yet`,
+        empty: "Repository: no branch and no commits",
+      },
+      changes: {
+        title: "What changed",
+        line: (what: string, from: string, to: string) =>
+          `${what}: ${from} → ${to}`,
+        target: "Folder",
+        found: "In the folder",
+        foundKind: {
+          none: "nothing",
+          empty_dir: "an empty folder",
+          own_leftover: "what this creation left",
+          repository: "a repository",
+        },
+        branch: "Branch",
+        head: "Commit",
+        noBranch: "no branch",
+        noCommit: "no commits",
+        identity: "First commit author",
+        account: (title: string) => `${title} account`,
+      },
+      addRole: "Add role",
+      addedHint: (area: string) => `ongoing role: ${area}`,
+      removeRole: (name: string) => `Remove ${name}`,
+      removeShort: "Remove",
+      pickReason: "Choose a reason",
+      cancelling: "Cancelling…",
+      lost: "The connection to the core dropped. When it is back, adehq will find out how your approval ended and show it here.",
     },
   },
 

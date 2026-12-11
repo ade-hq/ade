@@ -416,6 +416,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         creation_id: creationId,
       });
     },
+    live: () => connection().state === "live",
+    async outcome(opId) {
+      return (await live().request("operation.get", { op_id: opId })).operation;
+    },
   };
 
   const core: CoreActions = {

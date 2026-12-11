@@ -1323,6 +1323,50 @@ export const ru = {
         cancelled: "Отменено, папка осталась",
       },
       unfinished: (step: string) => `Создание не закончено: ${step}`,
+      standing: (reason: string) => `постоянная: ${reason}`,
+      reasons: {
+        account: "свой аккаунт",
+        channel: "свой канал",
+        schedule: "работа по расписанию",
+        queue: "очередь работы",
+        approval: "согласования с вами",
+      } satisfies Record<StandingReason, string>,
+      firstPrompt: "с первым заданием",
+      repository: {
+        branch: (branch: string, head: string) =>
+          `Репозиторий: ветка ${branch}, коммит ${head}`,
+        detached: (head: string) =>
+          `Репозиторий: без ветки (отделённый HEAD), коммит ${head}`,
+        unborn: (branch: string) =>
+          `Репозиторий: ветка ${branch}, коммитов ещё нет`,
+        empty: "Репозиторий: ни ветки, ни коммитов",
+      },
+      changes: {
+        title: "Что изменилось",
+        line: (what: string, from: string, to: string) =>
+          `${what}: ${from} → ${to}`,
+        target: "Папка",
+        found: "В папке",
+        foundKind: {
+          none: "ничего",
+          empty_dir: "пустая папка",
+          own_leftover: "оставленное этим созданием",
+          repository: "репозиторий",
+        },
+        branch: "Ветка",
+        head: "Коммит",
+        noBranch: "без ветки",
+        noCommit: "нет коммитов",
+        identity: "Автор первого коммита",
+        account: (title: string) => `Аккаунт «${title}»`,
+      },
+      addRole: "Добавить роль",
+      addedHint: (area: string) => `постоянная роль: ${area}`,
+      removeRole: (name: string) => `Убрать: ${name}`,
+      removeShort: "Убрать",
+      pickReason: "Выберите повод",
+      cancelling: "Отменяем…",
+      lost: "Связь с ядром прервалась. Когда она вернётся, adehq узнает, чем закончилось ваше «Да», и покажет это здесь.",
     },
   },
 
