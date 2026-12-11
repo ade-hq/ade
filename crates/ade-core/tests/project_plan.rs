@@ -1476,6 +1476,10 @@ fn a_start_counts_as_made_only_when_its_child_left_a_generation() {
     {
         let connection = rusqlite::Connection::open(&database).unwrap();
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        // The row stands for a generation of a terminal this fixture does not make.
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
         connection
             .execute(
                 "INSERT INTO generations (terminal_id, n, op_id, state, boot, unit_kind,
@@ -1671,9 +1675,10 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
     assert_eq!(created["ok"], true, "{created}");
     let id = created["result"]["account"]["id"].clone();
     // A ceiling with no reading of the account's limits: the gate is unknown.
-    let updated = core.mutate(
+    let updated = core.call(
         "account.update",
         json!({"account_id": id, "limit_ceiling_percent": 90}),
+        None,
     );
     assert_eq!(updated["ok"], true, "{updated}");
     let mut args = single("shop", json!({"kind": "new"}));
