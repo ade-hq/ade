@@ -1012,7 +1012,16 @@ fn a_move_keeps_the_tabs_input_out_until_it_ends() {
     let carried = setup.carried();
     setup.resume_confirmed(current, &carried);
     setup.fixture.mv_wait(&started["move_id"], "done");
-    ok(typist.type_text(&setup.fixture, current, "next"));
+    // The move's record says `done` a moment before its thread lets go of the
+    // tab: until then the refusal is the same, and it is retryable.
+    poll("the tab to take input again", || {
+        let reply = typist.type_text(&setup.fixture, current, "next");
+        if reply["ok"] == true {
+            return Some(());
+        }
+        assert_eq!(failed(reply, "conflict", false)["state"], "moving");
+        None
+    });
 }
 
 #[test]
