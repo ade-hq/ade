@@ -6,9 +6,11 @@
 //! `usage_event_ms`. A project's events are thus at least that far apart.
 //!
 //! A held batch belongs to its slot, whether or not the flusher has run by then: a commit that
-//! comes after the slot's time first sends the held batch (as the slot's event) and then starts
-//! its own. Events are delivered in the order the coalescer decided them: the caller holds
-//! [`Coalescer::ordered`] from the decision to the publish.
+//! comes after the slot's time first sends the held batch, and is judged on its own against that
+//! publication. The spacing is measured from the time an event is actually published, so a late
+//! flusher never lets two events of a project out together or closer than the interval. A commit
+//! never publishes more than one event. Events are delivered in the order the coalescer decided
+//! them: the caller holds [`Coalescer::ordered`] from the decision to the publish.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -54,9 +56,8 @@ pub(crate) struct Coalescer {
 /// What a commit led to.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Commit {
-    /// Publish these events now, in this order: a held batch whose slot had come, then the
-    /// commit's own event when it needs no slot.
-    pub(crate) publish: Vec<UsageChangedData>,
+    /// Publish this event now: the commit's own, or the held batch whose slot had come.
+    pub(crate) publish: Option<UsageChangedData>,
     /// Something is held for the project's next slot.
     pub(crate) held: bool,
 }
@@ -114,16 +115,16 @@ impl Coalescer {
             last_hour: commit.last_hour,
             accounts: commit.account_id.iter().cloned().collect(),
         };
-        let mut publish = Vec::new();
-        // The slot of a held batch has come: the batch goes out at that slot, and this commit
-        // is judged against it, not merged into it.
+        let mut publish = None;
+        // The slot of a held batch has come: the batch goes out now, not merged with this
+        // commit, and the next slot is an interval after this publication.
         if let Some(last) = project.last_event_at
             && project.held.is_some()
             && last + interval <= now
         {
             let held = project.held.take().expect("checked above");
-            project.last_event_at = Some(last + interval);
-            publish.push(event(&commit.project_id, held));
+            project.last_event_at = Some(now);
+            publish = Some(event(&commit.project_id, held));
         }
         if let Some(held) = &mut project.held {
             held.first_hour = held.first_hour.min(incoming.first_hour);
@@ -134,12 +135,13 @@ impl Coalescer {
                 held: true,
             };
         }
-        if project
-            .last_event_at
-            .is_none_or(|last| now.saturating_sub(last) >= interval)
+        if publish.is_none()
+            && project
+                .last_event_at
+                .is_none_or(|last| now.saturating_sub(last) >= interval)
         {
             project.last_event_at = Some(now);
-            publish.push(event(&commit.project_id, incoming));
+            publish = Some(event(&commit.project_id, incoming));
             return Commit {
                 publish,
                 held: false,
@@ -154,8 +156,8 @@ impl Coalescer {
         }
     }
 
-    /// The held events whose slot has come at `now`. Each takes its slot's time as the project's
-    /// last event, so the next slot is a whole interval after it.
+    /// The held events whose slot has come at `now`. Each takes `now`, the time it is published,
+    /// as the project's last event, so the next slot is a whole interval after it.
     pub(crate) fn take_due(&self, now: i64) -> Vec<UsageChangedData> {
         let interval = self.interval();
         let mut state = self.lock();
@@ -166,7 +168,7 @@ impl Coalescer {
             };
             if project.held.is_some() && last + interval <= now {
                 let held = project.held.take().expect("checked above");
-                project.last_event_at = Some(last + interval);
+                project.last_event_at = Some(now);
                 due.push(event(id, held));
             }
         }

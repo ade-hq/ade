@@ -753,3 +753,103 @@ fn ceilings_and_shares_equal_the_ones_account_list_and_account_project_get_retur
     assert_eq!(share("p2").gate.state, LimitGateState::None);
     assert_eq!(share("p2").basis, UsageBasis::Observed);
 }
+
+fn weight_row(project: &str, hour: i64, tokens: [i64; 4]) -> crate::store::WeightRow {
+    crate::store::WeightRow {
+        account_id: "a".into(),
+        project_id: project.into(),
+        hour,
+        input: tokens[0],
+        cache_write: tokens[1],
+        cache_read: tokens[2],
+        output: tokens[3],
+    }
+}
+
+#[test]
+fn weighted_sums_split_by_project_and_hour_and_refuse_a_number_that_does_not_fit() {
+    use crate::store::weighted_sums;
+    let rows = [
+        weight_row("p", 10, [1, 1, 1, 1]),
+        weight_row("p", 5, [100, 0, 0, 0]),
+        weight_row("q", 10, [2, 0, 0, 0]),
+        weight_row("q", 4, [1000, 0, 0, 0]),
+    ];
+    // Own from hour 6, the others' from hour 8: 20 + 25 + 2 + 100, and 40.
+    assert_eq!(weighted_sums(&rows, "p", (6, 8), 100).unwrap(), (147, 40));
+
+    let limit = i64::MAX / 20;
+    // The largest input count whose weight fits is accepted, one more is a store error.
+    let fits = [weight_row("p", 0, [limit, 0, 0, 0])];
+    assert_eq!(
+        weighted_sums(&fits, "p", (0, 0), 100).unwrap().0,
+        limit * 20
+    );
+    for tokens in [
+        [limit + 1, 0, 0, 0],
+        [0, i64::MAX / 25 + 1, 0, 0],
+        [0, 0, i64::MAX / 2 + 1, 0],
+        [0, 0, 0, i64::MAX / 100 + 1],
+        [limit, 0, 0, 1],
+    ] {
+        let row = [weight_row("p", 0, tokens)];
+        assert!(
+            matches!(
+                weighted_sums(&row, "p", (0, 0), 100),
+                Err(StoreError::InvalidData(_))
+            ),
+            "{tokens:?}"
+        );
+    }
+    // The sum over rows is checked too.
+    let two = [
+        weight_row("p", 0, [limit, 0, 0, 0]),
+        weight_row("p", 1, [limit, 0, 0, 0]),
+    ];
+    assert!(weighted_sums(&two, "p", (0, 0), 100).is_err());
+}
+
+#[test]
+fn an_out_of_range_weight_is_a_store_error_on_both_paths_and_never_a_panic() {
+    let fixture = Fixture::new();
+    fixture.project("p1", 10, false);
+    let mut account = claude("k1", 1);
+    account.reading = Some(windowed(AS_OF, 50.0, 30.0));
+    fixture.account(account);
+    fixture.allow("p1", "k1", 0);
+    fixture.bucket(BucketSpec {
+        terminal: "t-big",
+        ..BucketSpec::new(
+            "p1",
+            "r1",
+            Some("k1"),
+            "m",
+            BASE,
+            [(i64::MAX / 20 + 1) as u64, 0, 0, 0],
+        )
+    });
+    // `usage.limits`: the share needs the weights, which do not fit.
+    let failed = fixture.with(|store| compute(store, None, AS_OF, FRESH));
+    assert!(matches!(failed, Err(Fail::Store)), "{failed:?}");
+    // The gate of `account.project.get` adds the same rows and fails the same way.
+    let gate = fixture.with(|store| store.account_usage_weights("k1", "p1", (BASE, BASE), 100));
+    assert!(matches!(gate, Err(StoreError::InvalidData(_))), "{gate:?}");
+    // With a count that fits, both paths answer.
+    fixture.with(|store| {
+        store
+            .connection()
+            .execute("UPDATE usage_buckets SET input_tokens = 1000", [])
+            .unwrap()
+    });
+    assert!(
+        fixture
+            .with(|store| compute(store, None, AS_OF, FRESH))
+            .is_ok()
+    );
+    assert_eq!(
+        fixture
+            .with(|store| store.account_usage_weights("k1", "p1", (BASE, BASE), 100))
+            .unwrap(),
+        (20_000, 0)
+    );
+}

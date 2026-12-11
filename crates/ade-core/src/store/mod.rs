@@ -33,6 +33,7 @@ pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
 pub(crate) use usage::{
     AccountScope, LaunchRow, LedgerFilter, LedgerRow, UsageCommit, UsageSink, WeightRow,
+    weighted_sums,
 };
 #[cfg(test)]
 pub(crate) use usage::{launches_sql, ledger_sql};

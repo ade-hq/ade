@@ -269,52 +269,112 @@ fn lookup_takes_the_latest_entry_in_force_and_prices_exact_ids_only() {
     assert_eq!(id(claude, "", "2026-12-12T00:00:00Z"), None);
 }
 
-#[test]
-fn from_is_the_stated_effective_date_else_the_archive_date_else_read_on() {
-    let base = || {
-        entry(
-            "a",
-            AccountClient::ClaudeCode,
-            "claude-example-1",
-            "2026-12-12",
-        )
-    };
-    // Backdated with neither a stated effective date nor an archive: refused.
-    let mut backdated = base();
-    backdated.from = "2026-12-01".into();
-    assert!(
-        errors(vec![backdated.clone()]).contains(&RateError::FromUnsupported { id: "a".into() })
+fn unsupported(rate: &UsageRate) -> bool {
+    check_on(&file(vec![rate.clone()]), TODAY)
+        .err()
+        .is_some_and(|found| {
+            found.contains(&RateError::FromUnsupported {
+                id: rate.id.clone(),
+            })
+        })
+}
+
+/// An entry read on 2026-12-12 whose `from`, evidence and archive the cases below vary.
+fn dated(from: &str, evidence: &str, archived_on: Option<&str>) -> UsageRate {
+    let mut rate = entry(
+        "a",
+        AccountClient::ClaudeCode,
+        "claude-example-1",
+        "2026-12-12",
     );
-    // The page states the date: ISO or in words, in any case.
-    for quote in [
-        "Input $3 / MTok, effective 2026-12-01",
-        "Prices apply from December 1, 2026.",
-        "As of DEC 1 2026 input costs $3",
-        "Effective 1 December 2026: input $3",
-    ] {
-        backdated.evidence = quote.into();
-        check_on(&file(vec![backdated.clone()]), TODAY)
-            .unwrap_or_else(|found| panic!("{quote}: {found:?}"));
+    rate.from = from.into();
+    rate.evidence = evidence.into();
+    if let Some(day) = archived_on {
+        rate.archive = Some("https://archive.example.invalid/pricing".into());
+        rate.archived_on = Some(day.into());
     }
-    // A different date in the evidence does not support this `from`.
-    backdated.evidence = "Effective 2026-12-02: input $3".into();
-    assert!(
-        errors(vec![backdated.clone()]).contains(&RateError::FromUnsupported { id: "a".into() })
-    );
-    // The earliest capture's date supports it, when the archive comes with it.
-    backdated.evidence = "Example Model: input $3 / MTok".into();
-    backdated.archive = Some("https://archive.example.invalid/pricing".into());
-    backdated.archived_on = Some("2026-12-01".into());
-    check_on(&file(vec![backdated.clone()]), TODAY).unwrap();
-    // But not a date that is neither the capture's nor stated.
-    backdated.from = "2026-11-20".into();
-    assert!(errors(vec![backdated]).contains(&RateError::FromUnsupported { id: "a".into() }));
-    // A future effective date that the page states is allowed on a page read before it.
-    let mut future = base();
-    future.from = "2026-12-20".into();
-    assert!(errors(vec![future.clone()]).contains(&RateError::FromUnsupported { id: "a".into() }));
-    future.evidence = "New prices take effect on December 20, 2026: input $3".into();
-    check_on(&file(vec![future]), TODAY).unwrap();
-    // `from` equal to `read_on` needs nothing.
-    check_on(&file(vec![base()]), TODAY).unwrap();
+    rate
+}
+
+#[test]
+fn from_is_the_read_date_when_nothing_else_dates_the_prices() {
+    let plain = "Example Model: input $3 / MTok";
+    assert!(!unsupported(&dated("2026-12-12", plain, None)));
+    // Backdated or dated ahead with neither a stated date nor an archive: refused.
+    assert!(unsupported(&dated("2026-12-01", plain, None)));
+    assert!(unsupported(&dated("2026-12-20", plain, None)));
+}
+
+#[test]
+fn from_is_the_archive_date_when_there_is_an_archive_and_no_stated_date() {
+    let plain = "Example Model: input $3 / MTok";
+    assert!(!unsupported(&dated(
+        "2026-12-01",
+        plain,
+        Some("2026-12-01")
+    )));
+    // `read_on` loses to the archive, and so does any other date.
+    assert!(unsupported(&dated("2026-12-12", plain, Some("2026-12-01"))));
+    assert!(unsupported(&dated("2026-11-20", plain, Some("2026-12-01"))));
+}
+
+#[test]
+fn from_is_the_stated_date_and_it_beats_the_archive_and_the_read_date() {
+    for quote in [
+        "Input $3 / MTok, effective 2026-12-20",
+        "Prices apply from December 20, 2026.",
+        "As of DEC 20 2026 input costs $3",
+        "Effective 20 December 2026: input $3",
+        "Effective Dec. 20th, 2026: input $3",
+    ] {
+        assert!(!unsupported(&dated("2026-12-20", quote, None)), "{quote}");
+        // With the read date as `from`, a stated date a week later is not the winner.
+        assert!(unsupported(&dated("2026-12-12", quote, None)), "{quote}");
+        // And the archive's date does not win over it either.
+        assert!(
+            unsupported(&dated("2026-12-01", quote, Some("2026-12-01"))),
+            "{quote}"
+        );
+        assert!(
+            !unsupported(&dated("2026-12-20", quote, Some("2026-12-01"))),
+            "{quote}"
+        );
+    }
+}
+
+#[test]
+fn a_stated_date_is_a_whole_date_never_a_part_of_a_longer_one() {
+    // 11 December is not the 1st, and 2026-12-11 is not 2026-12-01 or 2026-12-1.
+    for quote in [
+        "Effective 11 December 2026: input $3",
+        "Effective December 11, 2026: input $3",
+        "Effective 2026-12-11: input $3",
+        "Effective 2026-12-110: input $3",
+    ] {
+        assert!(unsupported(&dated("2026-12-01", quote, None)), "{quote}");
+    }
+    assert!(!unsupported(&dated(
+        "2026-12-11",
+        "Effective 11 December 2026: input $3",
+        None
+    )));
+    // A month and a year alone state no day.
+    assert!(unsupported(&dated(
+        "2026-12-01",
+        "Prices for December 2026: input $3",
+        None
+    )));
+    assert!(!unsupported(&dated(
+        "2026-12-12",
+        "Prices for December 2026: input $3",
+        None
+    )));
+}
+
+#[test]
+fn with_two_stated_dates_from_is_one_of_them() {
+    let both = "Until 2026-12-10 input $5; from 2026-12-15 input $3";
+    assert!(!unsupported(&dated("2026-12-10", both, None)));
+    assert!(!unsupported(&dated("2026-12-15", both, None)));
+    assert!(unsupported(&dated("2026-12-12", both, None)));
 }

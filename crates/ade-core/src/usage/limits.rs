@@ -10,7 +10,7 @@ use serde_json::Number;
 use super::{Fail, client_rank};
 use crate::{
     accounts::{gate, limits as account_limits},
-    store::{AccountRecord, Store, StoreError, WeightRow},
+    store::{AccountRecord, Store, StoreError, WeightRow, weighted_sums},
     supervisor::timestamp,
     wire::{
         accounts::{
@@ -93,21 +93,12 @@ impl ShareWeights {
                         self.rows.get_or_init(|| by_account)
                     }
                 };
-                let (mut own, mut others) = (0_i64, 0_i64);
-                for entry in all.get(&row.account.id).map_or(&[][..], Vec::as_slice) {
-                    let weighted = 20 * entry.input
-                        + 25 * entry.cache_write
-                        + 2 * entry.cache_read
-                        + weight * entry.output;
-                    if entry.project_id == project {
-                        if entry.hour >= from {
-                            own += weighted;
-                        }
-                    } else if entry.hour >= others_from {
-                        others += weighted;
-                    }
-                }
-                Ok((own, others))
+                weighted_sums(
+                    all.get(&row.account.id).map_or(&[][..], Vec::as_slice),
+                    project,
+                    (from, others_from),
+                    weight,
+                )
             },
         )
     }

@@ -34,7 +34,7 @@ fn data(project: &str, first: i64, last: i64, accounts: &[&str]) -> UsageChanged
 /// What a commit decided: the events to publish, and whether something is held.
 fn decided(events: &Coalescer, commit: &UsageCommit, now: i64) -> (Vec<UsageChangedData>, bool) {
     let outcome = events.commit(commit, now);
-    (outcome.publish, outcome.held)
+    (outcome.publish.into_iter().collect(), outcome.held)
 }
 
 #[test]
@@ -123,36 +123,60 @@ fn a_commit_that_beats_a_late_flusher_does_not_fold_into_the_batch_of_the_slot_b
     let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
     decided(&events, &commit("p", h1, h1, Some("a1")), T0);
     decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000);
-    // No flush ran at T0 + INTERVAL. The third commit comes 2 s after that slot, takes the
-    // lock first, and still finds the second batch's slot passed: that batch goes out as
-    // its own event, and the third commit waits for T0 + 2 * INTERVAL.
+    // No flush ran at T0 + INTERVAL. The third commit comes 2 s after that slot and takes the
+    // lock first: the second batch goes out as its own event, now, and the third commit waits
+    // an interval from that publication, for T0 + 22 s.
     assert_eq!(
         decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 12_000),
         (vec![data("p", h2, h2, &["a2"])], true)
     );
-    assert_eq!(events.next_due(), Some(T0 + 2 * INTERVAL));
+    assert_eq!(events.next_due(), Some(T0 + 12_000 + INTERVAL));
+    assert!(events.take_due(T0 + 12_000 + INTERVAL - 1).is_empty());
     assert_eq!(
-        events.take_due(T0 + 2 * INTERVAL),
+        events.take_due(T0 + 12_000 + INTERVAL),
         vec![data("p", h3, h3, &["a3"])]
     );
     assert_eq!(events.next_due(), None);
 }
 
 #[test]
-fn a_commit_long_after_a_missed_slot_sends_the_held_batch_first_and_then_its_own_event() {
+fn a_commit_long_after_a_missed_slot_sends_the_held_batch_alone_and_waits_an_interval() {
     let events = Coalescer::new(INTERVAL);
     let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
     decided(&events, &commit("p", h1, h1, Some("a1")), T0);
     decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000);
-    // 25 s on: the held batch's slot (T0 + 10 s) and the next one are both past.
+    // 25 s on, the held batch's slot (T0 + 10 s) is long past and the flusher has not run. One
+    // payload goes out now, and the commit's own waits an interval after it: never both at once.
     assert_eq!(
         decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 25_000),
-        (
-            vec![data("p", h2, h2, &["a2"]), data("p", h3, h3, &["a3"])],
-            false
-        )
+        (vec![data("p", h2, h2, &["a2"])], true)
+    );
+    assert_eq!(events.next_due(), Some(T0 + 35_000));
+    assert!(events.take_due(T0 + 34_999).is_empty());
+    assert_eq!(
+        events.take_due(T0 + 35_000),
+        vec![data("p", h3, h3, &["a3"])]
     );
     assert_eq!(events.next_due(), None);
+}
+
+#[test]
+fn a_late_flusher_spaces_the_next_slot_from_its_own_publication() {
+    let events = Coalescer::new(INTERVAL);
+    let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
+    decided(&events, &commit("p", h1, h1, Some("a1")), T0);
+    decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000);
+    // The flusher runs 4 s late: the second event goes out at T0 + 14 s, and a commit 1 s later
+    // waits until T0 + 24 s, not T0 + 20 s.
+    assert_eq!(
+        events.take_due(T0 + 14_000),
+        vec![data("p", h2, h2, &["a2"])]
+    );
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 15_000),
+        (vec![], true)
+    );
+    assert_eq!(events.next_due(), Some(T0 + 24_000));
 }
 
 #[test]
@@ -261,12 +285,11 @@ fn the_service_delivers_in_the_order_it_decides_whether_or_not_the_flusher_is_la
     assert!(send(h2, "a2", T0 + 3_000));
     assert_eq!(seen(hub, all), [own(h1, &["a1"])]);
     // The flusher is late: the third commit decides first, and the second batch still goes
-    // out before it, as its own event.
+    // out before it, as its own event, alone. The third waits an interval from that event.
     assert!(send(h3, "a3", T0 + 12_000));
     assert_eq!(seen(hub, all), [own(h2, &["a2"])]);
-    // The flusher then runs at the third batch's slot.
-    assert!(!service.usage_flush_at(&at(T0 + 2 * INTERVAL - 1)));
-    assert!(service.usage_flush_at(&at(T0 + 2 * INTERVAL)));
+    assert!(!service.usage_flush_at(&at(T0 + 12_000 + INTERVAL - 1)));
+    assert!(service.usage_flush_at(&at(T0 + 12_000 + INTERVAL)));
     assert_eq!(seen(hub, all), [own(h3, &["a3"])]);
     // A commit after a quiet interval publishes at once.
     assert!(!send(h4, "a4", T0 + 4 * INTERVAL));

@@ -83,21 +83,100 @@ fn date(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
 
-/// Whether `evidence` quotes `day`, as `2026-12-01` or in English words (`December 1, 2026`,
-/// `1 Dec 2026`). The check cannot read the page; S4-L2's review compares the quote with it.
-fn evidence_states(evidence: &str, day: NaiveDate) -> bool {
-    let text = evidence.to_ascii_lowercase();
-    [
-        "%Y-%m-%d",
-        "%B %-d, %Y",
-        "%B %-d %Y",
-        "%b %-d, %Y",
-        "%b %-d %Y",
-        "%-d %B %Y",
-        "%-d %b %Y",
-    ]
-    .iter()
-    .any(|pattern| text.contains(&day.format(pattern).to_string().to_ascii_lowercase()))
+const MONTHS: [(&str, u32); 23] = [
+    ("january", 1),
+    ("february", 2),
+    ("march", 3),
+    ("april", 4),
+    ("may", 5),
+    ("june", 6),
+    ("july", 7),
+    ("august", 8),
+    ("september", 9),
+    ("october", 10),
+    ("november", 11),
+    ("december", 12),
+    ("jan", 1),
+    ("feb", 2),
+    ("mar", 3),
+    ("apr", 4),
+    ("jun", 6),
+    ("jul", 7),
+    ("aug", 8),
+    ("sep", 9),
+    ("sept", 9),
+    ("oct", 10),
+    ("nov", 11),
+];
+
+fn month(word: &str) -> Option<u32> {
+    if word == "dec" {
+        return Some(12);
+    }
+    MONTHS
+        .iter()
+        .find_map(|(name, number)| (*name == word).then_some(*number))
+}
+
+/// A day number as written in prose: `1`, `20`, `1st`, `22nd`.
+fn day_number(word: &str) -> Option<u32> {
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let suffix = &word[digits.len()..];
+    ((1..=2).contains(&digits.len())
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(suffix, "" | "st" | "nd" | "rd" | "th"))
+    .then(|| digits.parse().ok())
+    .flatten()
+}
+
+fn year_number(word: &str) -> Option<i32> {
+    (word.len() == 4 && word.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| word.parse().ok())
+        .flatten()
+}
+
+/// The whole dates `evidence` states: `2026-12-01`, `December 1, 2026`, `Dec 1st 2026` and
+/// `1 December 2026`, never a part of a longer number (`11 December 2026` is not the 1st).
+/// The check cannot read the page; S4-L2's review compares the quote with it.
+fn evidence_dates(evidence: &str) -> BTreeSet<NaiveDate> {
+    let mut found = BTreeSet::new();
+    let bytes = evidence.as_bytes();
+    for start in 0..bytes.len().saturating_sub(9) {
+        let Some(window) = evidence.get(start..start + 10) else {
+            continue;
+        };
+        let bounded = (start == 0 || !bytes[start - 1].is_ascii_digit())
+            && bytes
+                .get(start + 10)
+                .is_none_or(|byte| !byte.is_ascii_digit());
+        if bounded && let Some(day) = date(window) {
+            found.insert(day);
+        }
+    }
+    let words: Vec<String> = evidence
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    for triple in words.windows(3) {
+        let parsed = match (
+            month(&triple[0]),
+            day_number(&triple[1]),
+            day_number(&triple[0]),
+            month(&triple[1]),
+            year_number(&triple[2]),
+        ) {
+            (Some(month), Some(day), _, _, Some(year))
+            | (_, _, Some(day), Some(month), Some(year)) => {
+                NaiveDate::from_ymd_opt(year, month, day)
+            }
+            _ => None,
+        };
+        if let Some(day) = parsed {
+            found.insert(day);
+        }
+    }
+    found
 }
 
 fn id_pattern(id: &str) -> bool {
@@ -181,18 +260,18 @@ pub(crate) fn check_on(file: &RateFile, today: NaiveDate) -> Result<(), Vec<Rate
         if read_on.is_some_and(|read_on| read_on > today) {
             errors.push(RateError::ReadOnInFuture { id: id.clone() });
         }
-        // `from` is the effective date the page states (quoted in `evidence`), else the archive
-        // capture's date, else `read_on` (5.11 rule 3). A later date than `read_on` is allowed
-        // only as a stated effective date; an earlier one only with its evidence or archive.
+        // `from` is, first that applies (5.11 rule 3): the effective date the evidence states,
+        // else the date of the archive capture, else `read_on`. The first that applies is the
+        // only one `from` may equal, so a later or an earlier date than it is refused.
         if let (Some(from), Some(read_on)) = (from, read_on) {
-            let archived = rate
-                .archive
-                .is_some()
-                .then_some(archived_on)
-                .flatten()
-                .flatten();
-            let supported =
-                from == read_on || archived == Some(from) || evidence_states(&rate.evidence, from);
+            let stated = evidence_dates(&rate.evidence);
+            let supported = if !stated.is_empty() {
+                stated.contains(&from)
+            } else if rate.archive.is_some() && archived_on.flatten().is_some() {
+                archived_on.flatten() == Some(from)
+            } else {
+                from == read_on
+            };
             if !supported {
                 errors.push(RateError::FromUnsupported { id: id.clone() });
             }

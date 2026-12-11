@@ -126,6 +126,38 @@ pub(crate) fn launches_sql(project: bool) -> String {
     )
 }
 
+/// Weighted tokens on an account (accounts.md 4.4): the project's own from bucket hour `from`
+/// and the other projects' from `others_from`. The weights are scaled by 20: input 20, cache
+/// write 25, cache read 2 and `output_weight` for output. A sum that does not fit an `i64` is a
+/// store error, never a wrapped or a saturated number; both the account gates and `usage.limits`
+/// add up through here.
+pub(crate) fn weighted_sums<'a>(
+    rows: impl IntoIterator<Item = &'a WeightRow>,
+    project: &str,
+    (from, others_from): (Millis, Millis),
+    output_weight: i64,
+) -> Result<(i64, i64), StoreError> {
+    const RANGE: StoreError = StoreError::InvalidData("weighted usage is out of range");
+    let (mut own, mut others) = (0_i64, 0_i64);
+    for row in rows {
+        let weighted = row
+            .input
+            .checked_mul(20)
+            .and_then(|sum| sum.checked_add(row.cache_write.checked_mul(25)?))
+            .and_then(|sum| sum.checked_add(row.cache_read.checked_mul(2)?))
+            .and_then(|sum| sum.checked_add(row.output.checked_mul(output_weight)?))
+            .ok_or(RANGE)?;
+        if row.project_id == project {
+            if row.hour >= from {
+                own = own.checked_add(weighted).ok_or(RANGE)?;
+            }
+        } else if row.hour >= others_from {
+            others = others.checked_add(weighted).ok_or(RANGE)?;
+        }
+    }
+    Ok((own, others))
+}
+
 /// Token sums of one account, project and bucket hour, for the share gates.
 #[derive(Debug, Clone)]
 pub(crate) struct WeightRow {

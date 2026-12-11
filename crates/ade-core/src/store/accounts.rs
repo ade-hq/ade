@@ -235,15 +235,29 @@ impl Store {
         (from, others_from): (Millis, Millis),
         output_weight: i64,
     ) -> Result<(i64, i64), StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT coalesce(sum(CASE WHEN project_id = ?2 AND hour >= ?3 THEN w END), 0),
-                    coalesce(sum(CASE WHEN project_id != ?2 AND hour >= ?4 THEN w END), 0)
-             FROM (SELECT project_id, hour, 20 * input_tokens + 25 * cache_write_tokens
-                          + 2 * cache_read_tokens + ?5 * output_tokens AS w
-                   FROM usage_buckets WHERE account_id = ?1 AND hour >= min(?3, ?4))",
-            params![account, project, from, others_from, output_weight],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
+        // The sums come from the ledger; the weights are applied in Rust with checked
+        // arithmetic, the same function `usage.limits` uses on its single scan.
+        let rows = read_many(
+            &self.connection,
+            "SELECT project_id, hour, sum(input_tokens) AS input,
+                    sum(cache_write_tokens) AS cache_write, sum(cache_read_tokens) AS cache_read,
+                    sum(output_tokens) AS output
+             FROM usage_buckets WHERE account_id = ?1 AND hour >= min(?2, ?3)
+             GROUP BY project_id, hour",
+            params![account, from, others_from],
+            |row| {
+                Ok(super::usage::WeightRow {
+                    account_id: String::new(),
+                    project_id: row.get("project_id")?,
+                    hour: row.get("hour")?,
+                    input: row.get("input")?,
+                    cache_write: row.get("cache_write")?,
+                    cache_read: row.get("cache_read")?,
+                    output: row.get("output")?,
+                })
+            },
+        )?;
+        super::usage::weighted_sums(&rows, project, (from, others_from), output_weight)
     }
 
     pub(crate) fn project_share_percent(&self, project: &str) -> Result<Option<u8>, StoreError> {

@@ -137,7 +137,7 @@ impl Service {
     pub(crate) fn usage_commit_at(&self, commit: &UsageCommit, clock: &dyn Fn() -> i64) -> bool {
         let _order = self.usage.events.ordered();
         let outcome = self.usage.events.commit(commit, clock());
-        for data in outcome.publish {
+        if let Some(data) = outcome.publish {
             self.hub.publish(SubscriptionData::UsageChanged(data), None);
         }
         outcome.held
