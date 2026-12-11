@@ -8,21 +8,28 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use ade_core::{
     git::{GitRunner, refresh_git},
     homes::{
-        Client, Feature, Roots, Scope, StdFs, TargetId,
+        Client, Feature, Owner, ProjectionError, Roots, Scope, StdFs, TargetId,
         activate::{Interrupt, NoSeam, Seam, interrupted},
         catalogue::{CatalogueServer, Fixed, Place, Transport},
+        codex_trust::with_trust,
         generate::{EngineGenerator, SkillImporter},
+        hashing::value_hash,
         journal::JournalStore,
-        manifest::ManifestStore,
-        project::{Approvals, Engine, OwnerRoot},
-        projector::{CLIENT_RUNNING, Choice, Projector, Resolved, StateName, StateStore},
+        manifest::{Manifest, ManifestEntry, ManifestStore},
+        project::{Approvals, Engine, OwnerRoot, Projection},
+        projector::{
+            CLIENT_RUNNING, Choice, Generate, Inputs, Projector, Resolved, StateName, StateStore,
+        },
         rows::{HomeClass, HomeSpec},
         rulesync::Runtime,
         running::{ClientHome, ProcTable, ProcessTable, Unreadable, processes_in_home},
@@ -195,7 +202,17 @@ struct Options<'a> {
     programs: Vec<PathBuf>,
     seam: &'a dyn Seam,
     owner_trees: Vec<OwnerRoot>,
+    live: &'a dyn Fn() -> usize,
+    /// Runs while the projection is generated, before activation.
+    during_generate: &'a dyn Fn(),
+    memory: bool,
 }
+
+fn no_generations() -> usize {
+    0
+}
+
+fn nothing() {}
 
 fn options<'a>(client: Client) -> Options<'a> {
     Options {
@@ -204,6 +221,29 @@ fn options<'a>(client: Client) -> Options<'a> {
         programs: Vec::new(),
         seam: &NoSeam,
         owner_trees: Vec::new(),
+        live: &no_generations,
+        during_generate: &nothing,
+        memory: false,
+    }
+}
+
+/// The production generator with a hook inside the generation.
+struct Hooked<'a> {
+    inner: &'a dyn Generate,
+    hook: &'a dyn Fn(),
+}
+
+impl Generate for Hooked<'_> {
+    fn generate(
+        &self,
+        revision: &str,
+        n: u64,
+        active: Option<&Manifest>,
+        inputs: Option<&Inputs>,
+    ) -> Result<(Projection, Inputs), ProjectionError> {
+        let generated = self.inner.generate(revision, n, active, inputs);
+        (self.hook)();
+        generated
     }
 }
 
@@ -272,7 +312,13 @@ fn with<R>(tools: &Tools, options: Options<'_>, body: impl FnOnce(&Ctx<'_>) -> R
         data: &data,
         canonical_home: &home,
         catalogue: &catalogue,
+        memory: options.memory,
     };
+    let hooked = Hooked {
+        inner: &generator,
+        hook: options.during_generate,
+    };
+    let lock = Mutex::new(());
     let importer = SkillImporter {
         fs: &fs,
         source: &repo,
@@ -303,8 +349,9 @@ fn with<R>(tools: &Tools, options: Options<'_>, body: impl FnOnce(&Ctx<'_>) -> R
         states: &states,
         table: options.table,
         home: &client_home,
-        live_generations: 0,
-        generator: &generator,
+        live_generations: options.live,
+        lock: &lock,
+        generator: &hooked,
         importer: &importer,
         seam: options.seam,
     };
@@ -674,5 +721,326 @@ fn a_rollback_writes_the_earlier_revision_and_keeps_its_manifest() {
         fs::write(ctx.home.join("CLAUDE.md"), "edit\n").unwrap();
         assert_eq!(ctx.projector.check().unwrap().state, StateName::Paused);
         assert!(ctx.projector.rollback(2).is_err());
+    });
+}
+
+/// Moves the home away and leaves a link to it under the old name, right before the re-check of
+/// the target whose path ends with `suffix`.
+struct SwapHome {
+    suffix: &'static str,
+    home: PathBuf,
+    moved: PathBuf,
+}
+
+impl Seam for SwapHome {
+    fn before_recheck(&self, id: &TargetId) -> Interrupt {
+        if id.path.ends_with(self.suffix) && !self.moved.exists() {
+            fs::rename(&self.home, &self.moved).unwrap();
+            let linked = Command::new("ln")
+                .arg("-s")
+                .arg(&self.moved)
+                .arg(&self.home)
+                .status()
+                .unwrap();
+            assert!(linked.success());
+        }
+        Interrupt::Continue
+    }
+}
+
+/// Stops the core right after the manifest is written, before the journal is deleted.
+struct CrashAfterCommit;
+
+impl Seam for CrashAfterCommit {
+    fn after_commit(&self) -> Interrupt {
+        Interrupt::Crash
+    }
+}
+
+/// The sync after the rename of the target whose path ends with `suffix` fails.
+struct FailAfterRename(&'static str);
+
+impl Seam for FailAfterRename {
+    fn after_rename(&self, id: &TargetId) -> Interrupt {
+        if id.path.ends_with(self.0) {
+            Interrupt::Fail
+        } else {
+            Interrupt::Continue
+        }
+    }
+}
+
+#[test]
+fn a_crash_after_the_commit_never_reverts_the_committed_projection() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&second()).unwrap()
+    });
+    let mut crashing = options(Client::ClaudeCode);
+    crashing.seam = &CrashAfterCommit;
+    with(&tools, crashing, |ctx| {
+        assert_eq!(ctx.projector.apply(&revision), Err(interrupted()));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_some());
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1, 2]);
+    });
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let state = ctx.projector.check().unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v2"));
+        assert!(text(&ctx.home.join("rules/second.md")).contains("Second v2"));
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1, 2]);
+    });
+}
+
+#[test]
+fn a_failed_sync_after_a_rename_puts_that_target_back() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&second()).unwrap()
+    });
+    let seam = FailAfterRename("CLAUDE.md");
+    let mut failing = options(Client::ClaudeCode);
+    failing.seam = &seam;
+    with(&tools, failing, |ctx| {
+        assert!(ctx.projector.apply(&revision).is_err());
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+        assert!(text(&ctx.home.join("rules/second.md")).contains("Second v1"));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1]);
+    });
+}
+
+#[test]
+fn a_home_swapped_for_a_link_before_a_rename_is_never_written_through() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&second()).unwrap()
+    });
+    let home = created_home(&tools, Client::ClaudeCode);
+    let seam = SwapHome {
+        suffix: "CLAUDE.md",
+        moved: home.with_file_name("moved"),
+        home,
+    };
+    let mut swapping = options(Client::ClaudeCode);
+    swapping.seam = &seam;
+    with(&tools, swapping, |ctx| {
+        let result = ctx.projector.apply(&revision);
+        assert!(
+            !matches!(&result, Ok(state) if state.state == StateName::Ok),
+            "{result:?}"
+        );
+        assert!(text(&seam.moved.join("CLAUDE.md")).contains("Root v1"));
+    });
+}
+
+#[test]
+fn a_launch_during_generation_makes_the_projection_wait_and_writes_nothing() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let live = AtomicUsize::new(0);
+    let count = || live.load(Ordering::SeqCst);
+    let launch = || live.store(1, Ordering::SeqCst);
+    let mut launching = options(Client::ClaudeCode);
+    launching.live = &count;
+    launching.during_generate = &launch;
+    with(&tools, launching, |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Waiting, "{state:?}");
+        assert_eq!(state.reason.as_deref(), Some(CLIENT_RUNNING));
+        assert!(files(ctx.home).is_empty());
+        assert!(ctx.manifests.list(ACCOUNT).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn ade_trust_keys_survive_a_later_projection_and_read_as_no_drift() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::Codex), |ctx| {
+        let first = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&first).unwrap().state, StateName::Ok);
+        // Codex wrote the trust key through its app-server; ADE recorded it (3.2).
+        let config = ctx.home.join("config.toml");
+        let mut document: toml_edit::DocumentMut = text(&config).parse().unwrap();
+        document["hooks"]["state"]["k1"]["trusted_hash"] = toml_edit::value("sha256:c");
+        fs::write(&config, document.to_string()).unwrap();
+        let active = ctx.manifests.active(ACCOUNT).unwrap().unwrap();
+        let entry = ManifestEntry {
+            path: config.to_string_lossy().into_owned(),
+            kind: ade_core::homes::TargetKind::Key,
+            key_path: Some(vec![
+                "hooks".into(),
+                "state".into(),
+                "k1".into(),
+                "trusted_hash".into(),
+            ]),
+            hash: value_hash(&serde_json::Value::String("sha256:c".into())),
+            mode: None,
+            scope: Scope::CodexTrustKeys,
+            approval: ade_core::homes::Approval::HookDialog,
+            revision: active.revision.clone(),
+            owner: Owner::Ade,
+        };
+        ctx.manifests
+            .write(&with_trust(&active, 2, vec![entry]))
+            .unwrap();
+        assert_eq!(ctx.projector.check().unwrap().state, StateName::Ok);
+
+        let second = ctx.repo.revise(&second()).unwrap();
+        let state = ctx.projector.apply(&second).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        let config: toml::Table = toml::from_str(&text(&config)).unwrap();
+        assert_eq!(
+            config["hooks"]["state"]["k1"]["trusted_hash"].as_str(),
+            Some("sha256:c")
+        );
+        let active = ctx.manifests.active(ACCOUNT).unwrap().unwrap();
+        assert!(
+            active
+                .entries
+                .iter()
+                .any(|entry| entry.scope == Scope::CodexTrustKeys)
+        );
+        assert_eq!(ctx.projector.check().unwrap().state, StateName::Ok);
+    });
+}
+
+#[test]
+fn a_pause_at_the_first_projection_resolves_without_an_active_manifest() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let home = created_home(&tools, Client::ClaudeCode);
+    fs::write(home.join("CLAUDE.md"), "the owner's own\n").unwrap();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        assert_eq!(ctx.projector.get().unwrap().state, StateName::Never);
+        let revision = ctx.repo.revise(&first()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Paused, "{state:?}");
+        let pause = state.pause.unwrap();
+        let Resolved::Done(state) = ctx.projector.resolve(&pause.id, Choice::Restore).unwrap()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+    });
+}
+
+#[test]
+fn a_pause_whose_edit_was_undone_resolves_from_the_current_content() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        let projected = fs::read(ctx.home.join("CLAUDE.md")).unwrap();
+        fs::write(ctx.home.join("CLAUDE.md"), "edit\n").unwrap();
+        let pause = ctx.projector.check().unwrap().pause.unwrap();
+        fs::write(ctx.home.join("CLAUDE.md"), &projected).unwrap();
+        let Resolved::Refused(state) = ctx.projector.resolve(&pause.id, Choice::Restore).unwrap()
+        else {
+            panic!("the resolution ran on content the owner did not review");
+        };
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(state.pause.is_none());
+    });
+}
+
+#[test]
+fn taking_changes_refuses_content_changed_after_review() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        let notes = ctx.home.join("skills/demo/notes.md");
+        fs::write(&notes, "reviewed\n").unwrap();
+        let pause = ctx.projector.check().unwrap().pause.unwrap();
+        fs::write(&notes, "changed after review\n").unwrap();
+        let Resolved::Refused(state) = ctx
+            .projector
+            .resolve(&pause.id, Choice::TakeChanges)
+            .unwrap()
+        else {
+            panic!("bytes the owner never reviewed reached the source");
+        };
+        assert_eq!(state.state, StateName::Paused);
+        assert!(
+            !ctx.repo
+                .dir()
+                .join(".rulesync/skills/demo/notes.md")
+                .exists()
+        );
+    });
+}
+
+#[test]
+fn memory_adds_ade_memory_and_a_rollback_uses_the_recorded_inputs() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let servers = |ctx: &Ctx<'_>| -> BTreeSet<String> {
+        let config: toml::Table = toml::from_str(&text(&ctx.home.join("config.toml"))).unwrap();
+        config["mcp_servers"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let mut remembering = options(Client::Codex);
+    remembering.memory = true;
+    with(&tools, remembering, |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        assert!(servers(ctx).contains("ade-memory"));
+        let config: toml::Table = toml::from_str(&text(&ctx.home.join("config.toml"))).unwrap();
+        let entry = &config["mcp_servers"]["ade-memory"];
+        assert!(
+            entry["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("/bin/ade-memory")
+        );
+        assert_eq!(entry["env_vars"].as_array().unwrap().len(), 3);
+    });
+    with(&tools, options(Client::Codex), |ctx| {
+        let revision = ctx.repo.revise(&second()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        assert!(!servers(ctx).contains("ade-memory"));
+
+        let state = ctx.projector.rollback(1).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(servers(ctx).contains("ade-memory"));
+        assert!(ctx.projector.rollback(0).is_err());
     });
 }

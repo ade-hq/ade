@@ -621,6 +621,15 @@ impl Manager {
         }
         drop(turn);
         let spec = plan.spec.clone();
+        // homes.md 1.8 and 1.9: the account's drift check before the launch, and its lock held
+        // while the process starts, so no projection or trust write runs across the spawn.
+        let account_lock = plan.recorded["account_id"]
+            .as_str()
+            .map(|account_id| service.before_launch(account_id));
+        let _account_held = account_lock.as_ref().map(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let result = self.spawn(
             service,
             store,

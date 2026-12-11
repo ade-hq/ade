@@ -131,7 +131,7 @@ pub(crate) struct Service {
     pub(crate) sandbox_operations: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
     pub(crate) ci: crate::ci::Cache,
-    git: GitRunner,
+    pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
     pub(crate) lan: crate::lan::Lan,
@@ -819,6 +819,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let mut lan_refresh =
         tokio::time::interval_at(tokio::time::Instant::now() + lan_period, lan_period);
     lan_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // homes.md 1.8: journal recovery after a start, and waiting projections once their client
+    // has stopped (after a generation's exit).
+    let mut projection_tick = tokio::time::interval(std::time::Duration::from_secs(15));
+    projection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {
             _ = &mut stop => break Ok(()),
@@ -858,6 +862,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = lan_refresh.tick() => {
                 let service = service.clone();
                 clients.spawn_blocking(move || service.lan.refresh(&service));
+            }
+            _ = projection_tick.tick() => {
+                let service = service.clone();
+                clients.spawn_blocking(move || service.projection_tick());
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

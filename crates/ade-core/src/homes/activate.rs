@@ -46,11 +46,22 @@ pub struct Step {
 pub enum Interrupt {
     Continue,
     Crash,
+    /// The step fails as a failed sync or cleanup would (after a rename that landed).
+    Fail,
 }
 
-/// The fixtures' seam between preparing a target and its last re-check (1.8 step 3).
+/// The fixtures' seams: between preparing a target and its last re-check (1.8 step 3), right
+/// after its rename, and between the manifest write and the journal's deletion (the commit).
 pub trait Seam: Send + Sync {
     fn before_recheck(&self, _id: &TargetId) -> Interrupt {
+        Interrupt::Continue
+    }
+
+    fn after_rename(&self, _id: &TargetId) -> Interrupt {
+        Interrupt::Continue
+    }
+
+    fn after_commit(&self) -> Interrupt {
         Interrupt::Continue
     }
 }
@@ -189,10 +200,14 @@ impl Activator<'_> {
                 },
                 Err(error) if error == interrupted() => return Err(error),
                 Err(error) => {
-                    // The renamed targets go back; the journal stays if that fails too.
-                    self.revert(&entries[..index])?;
+                    // The renamed targets go back, this one included: its rename may have landed
+                    // before a failed sync or cleanup. The journal stays until each is settled.
+                    let foreign = self.revert(&entries[..=index])?;
                     self.journal.delete(account_id)?;
-                    return Err(error);
+                    if foreign.is_empty() {
+                        return Err(error);
+                    }
+                    return Ok(Activated::Stopped(foreign));
                 }
             };
             let mut foreign = vec![stopped];
@@ -268,10 +283,24 @@ impl Activator<'_> {
         let name = || id.path.clone();
         let io = |_: io::Error| ProjectionError::new(Reason::Io, name());
         self.refuse_links(path)?;
+        if write.is_some() {
+            ensure_parent(path).map_err(io)?;
+        }
+        // The approved root and the target's folder, by identity, before anything is staged
+        // (1.1): the same two must still be there right before the rename.
+        let root = self.roots.for_scope(scope);
+        let anchor = self.anchor(root, path);
         let recheck = |cleanup: &dyn Fn()| -> Result<Option<Put>, ProjectionError> {
             if seam && self.seam.before_recheck(id) == Interrupt::Crash {
                 cleanup();
                 return Err(interrupted());
+            }
+            if anchor.is_none()
+                || self.anchor(root, path) != anchor
+                || self.refuse_links(path).is_err()
+            {
+                cleanup();
+                return Err(ProjectionError::new(Reason::Link, name()));
             }
             let live = self.observe(kind, id, scope);
             if expect.matches(&live) {
@@ -283,7 +312,7 @@ impl Activator<'_> {
         };
         match (kind, write) {
             (TargetKind::File, Some(Payload::File { bytes, mode })) => {
-                let parent = ensure_parent(path).map_err(io)?;
+                let parent = path.parent().unwrap_or(Path::new("/")).to_path_buf();
                 let temporary = beside(path, "tmp");
                 write_file(&temporary, bytes, *mode).map_err(io)?;
                 let cleanup = || {
@@ -293,6 +322,7 @@ impl Activator<'_> {
                     return Ok(changed);
                 }
                 std::fs::rename(&temporary, path).map_err(io)?;
+                self.landed(seam, id)?;
                 self.sync(&parent)?;
             }
             (TargetKind::File, None) => {
@@ -303,7 +333,6 @@ impl Activator<'_> {
                 self.sync(path.parent().unwrap_or(Path::new("/")))?;
             }
             (TargetKind::Dir, Some(Payload::Dir(files))) => {
-                ensure_parent(path).map_err(io)?;
                 let fresh = beside(path, "new");
                 build_dir(&fresh, files)?;
                 let cleanup = || {
@@ -320,6 +349,7 @@ impl Activator<'_> {
                     }
                 } else {
                     ade_platform::exchange_entries(&fresh, path).map_err(io)?;
+                    self.landed(seam, id)?;
                     std::fs::remove_dir_all(&fresh).map_err(io)?;
                 }
             }
@@ -356,7 +386,7 @@ impl Activator<'_> {
                 if written.as_deref() != post.hash() {
                     return Err(ProjectionError::new(Reason::Io, name()));
                 }
-                let parent = ensure_parent(path).map_err(io)?;
+                let parent = path.parent().unwrap_or(Path::new("/")).to_path_buf();
                 let temporary = beside(path, "tmp");
                 write_file(&temporary, &after, mode).map_err(io)?;
                 let cleanup = || {
@@ -372,11 +402,41 @@ impl Activator<'_> {
                     return Ok(Put::Changed(Content::from_probe(&live)));
                 }
                 std::fs::rename(&temporary, path).map_err(io)?;
+                self.landed(seam, id)?;
                 self.sync(&parent)?;
             }
             _ => return Err(ProjectionError::new(Reason::Io, name())),
         }
         Ok(Put::Done)
+    }
+
+    /// The identity of the scope's root and of the target's folder, each a plain directory.
+    fn anchor(
+        &self,
+        root: &Path,
+        path: &Path,
+    ) -> Option<(ade_platform::FileId, ade_platform::FileId)> {
+        let parent = path.parent()?;
+        let plain = |dir: &Path| {
+            self.fs
+                .metadata(dir)
+                .is_ok_and(|meta| meta.kind == EntryKind::Dir)
+        };
+        if !plain(root) || !plain(parent) {
+            return None;
+        }
+        Some((
+            self.paths.file_id(root).ok()?,
+            self.paths.file_id(parent).ok()?,
+        ))
+    }
+
+    /// The fixtures' seam right after a rename landed.
+    fn landed(&self, seam: bool, id: &TargetId) -> Result<(), ProjectionError> {
+        if seam && self.seam.after_rename(id) == Interrupt::Fail {
+            return Err(ProjectionError::new(Reason::Io, id.path.clone()));
+        }
+        Ok(())
     }
 
     fn sync(&self, dir: &Path) -> Result<(), ProjectionError> {

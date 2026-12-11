@@ -1593,6 +1593,24 @@
       }
     },
     {
+      "name": "account projection get response for an account never projected",
+      "ref": "accounts.schema.json#/$defs/projection_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "projection": {
+            "state": "never",
+            "reason": null,
+            "paths": []
+          }
+        }
+      }
+    },
+    {
       "name": "account projection apply response waiting for the client",
       "ref": "accounts.schema.json#/$defs/projection_apply_response",
       "message": {

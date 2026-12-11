@@ -665,6 +665,7 @@ pub struct InstallResult {
 }
 
 wire_enum!(ProjectionStateName {
+    Never,
     Ok,
     Waiting,
     Paused,

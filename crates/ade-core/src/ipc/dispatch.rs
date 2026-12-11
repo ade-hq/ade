@@ -69,6 +69,9 @@ impl Call {
                 | Request::AccountSignIn(_)
                 | Request::AccountInstall(_)
                 | Request::AccountMove(_)
+                | Request::AccountProjectionApply(_)
+                | Request::AccountProjectionRollback(_)
+                | Request::AccountProjectionResolve(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
@@ -699,21 +702,17 @@ fn dispatch_module(
             )
             .map(object),
         Request::AccountProjectionApply(call) => service
-            .projection_change(
-                &store.lock().expect("store poisoned"),
-                &call.args.account_id,
-            )
+            .projection_apply(store, &call.args.account_id)
             .map(object),
         Request::AccountProjectionRollback(call) => service
-            .projection_change(
-                &store.lock().expect("store poisoned"),
-                &call.args.account_id,
-            )
+            .projection_rollback(store, &call.args.account_id, call.args.manifest)
             .map(object),
         Request::AccountProjectionResolve(call) => service
-            .projection_change(
-                &store.lock().expect("store poisoned"),
+            .projection_resolve(
+                store,
                 &call.args.account_id,
+                &call.args.pause_id,
+                call.args.choice,
             )
             .map(object),
         Request::AccountProjectSet(call) => service

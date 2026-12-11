@@ -68,6 +68,7 @@ pub(crate) struct Registry {
     // always the list `account.probe_home` accepts paths from.
     scan: Mutex<Option<ScanMemory>>,
     versions: versions::Cache,
+    pub(crate) projections: projection::Projections,
 }
 
 /// How long a scan result answers `account.detect` without walking again.
@@ -89,6 +90,7 @@ impl Default for Registry {
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
+            projections: projection::Projections::default(),
         }
     }
 }
@@ -721,7 +723,7 @@ impl Service {
             self.accounts.limits.refresh_verdict(reading, at, false);
         }
         account.home.state = home_state(row.canonical.as_path());
-        self.with_projection_state(&mut account);
+        self.with_projection_state(&mut account, row.canonical.as_path());
         let mut observed = self
             .accounts
             .observed
@@ -747,7 +749,7 @@ impl Service {
             now(),
         );
         account.home.state = home_state(row.canonical.as_path());
-        self.with_projection_state(&mut account);
+        self.with_projection_state(&mut account, row.canonical.as_path());
         self.accounts
             .observed
             .lock()

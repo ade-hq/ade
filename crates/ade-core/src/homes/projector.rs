@@ -8,8 +8,8 @@ use ade_platform::Paths;
 use serde_json::{Value, json};
 
 use super::{
-    ProjectionError, Reason, Roots, Scope, TargetId, TargetKind,
-    activate::{Activated, Activator, Foreign, Seam, Step},
+    Owner, ProjectionError, Reason, Roots, Scope, TargetId, TargetKind,
+    activate::{Activated, Activator, Foreign, Interrupt, Seam, Step, interrupted},
     drift::{self, DriftKind},
     fs::HomeFs,
     hashing::probe,
@@ -21,6 +21,8 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateName {
+    /// No projection has run for the account yet.
+    Never,
     Ok,
     Waiting,
     Paused,
@@ -30,6 +32,7 @@ pub enum StateName {
 impl StateName {
     pub fn name(self) -> &'static str {
         match self {
+            StateName::Never => "never",
             StateName::Ok => "ok",
             StateName::Waiting => "waiting",
             StateName::Paused => "paused",
@@ -39,6 +42,7 @@ impl StateName {
 
     fn parse(name: &str) -> Option<Self> {
         [
+            StateName::Never,
             StateName::Ok,
             StateName::Waiting,
             StateName::Paused,
@@ -135,6 +139,18 @@ pub struct Pause {
     /// Names the pause a resolution answers.
     pub id: String,
     pub targets: Vec<PausedTarget>,
+    /// The revision whose activation paused, when there is one: «Вернуть версию adehq» writes it
+    /// when no manifest is active yet (a first projection).
+    pub revision: Option<String>,
+}
+
+/// What a generation read besides the revision, recorded with its manifest so a rollback
+/// generates from the same inputs (1.10).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Inputs {
+    pub catalogue: Vec<super::catalogue::CatalogueServer>,
+    /// ADE's `ade-memory` key was generated (a project's memory is on).
+    pub memory: bool,
 }
 
 /// What waits for the client to stop.
@@ -179,6 +195,7 @@ impl ProjectionState {
             "pause": self.pause.as_ref().map(|pause| json!({
                 "id": pause.id,
                 "targets": pause.targets.iter().map(PausedTarget::to_json).collect::<Vec<_>>(),
+                "revision": pause.revision,
             })),
             "pending": match &self.pending {
                 None => Value::Null,
@@ -193,6 +210,10 @@ impl ProjectionState {
         let pause = match value.get("pause")? {
             Value::Null => None,
             pause => Some(Pause {
+                revision: pause
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 id: pause.get("id")?.as_str()?.to_owned(),
                 targets: pause
                     .get("targets")?
@@ -233,7 +254,7 @@ impl ProjectionState {
         })
     }
 
-    fn paused(foreign: &[PausedTarget]) -> Self {
+    fn paused(foreign: &[PausedTarget], revision: Option<String>) -> Self {
         ProjectionState {
             state: StateName::Paused,
             reason: Some(FOREIGN_WRITE.to_owned()),
@@ -244,6 +265,7 @@ impl ProjectionState {
             pause: Some(Pause {
                 id: uuid::Uuid::now_v7().to_string(),
                 targets: foreign.to_vec(),
+                revision,
             }),
             pending: None,
             pinned: Vec::new(),
@@ -277,11 +299,50 @@ impl StateStore {
                 .ok()
                 .and_then(|value| ProjectionState::from_json(&value))
                 .ok_or_else(|| ProjectionError::new(Reason::Io, "state.json")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(ProjectionState::default())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ProjectionState {
+                state: StateName::Never,
+                ..ProjectionState::default()
+            }),
             Err(_) => Err(ProjectionError::new(Reason::Io, "state.json")),
         }
+    }
+
+    fn inputs_file(&self, account_id: &str, n: u64) -> Result<PathBuf, ProjectionError> {
+        Ok(self
+            .root
+            .join(account_component(account_id)?)
+            .join(format!("{n}.inputs.json")))
+    }
+
+    /// The inputs of manifest `n`, written before the manifest itself.
+    pub fn write_inputs(
+        &self,
+        account_id: &str,
+        n: u64,
+        inputs: &Inputs,
+    ) -> Result<(), ProjectionError> {
+        let failed = |_| ProjectionError::new(Reason::Io, format!("{n}.inputs.json"));
+        let path = self.inputs_file(account_id, n)?;
+        let dir = path.parent().unwrap_or(&self.root).to_path_buf();
+        self.paths.ensure_private_dir(&dir).map_err(failed)?;
+        let bytes = serde_json::to_vec(inputs)
+            .map_err(|_| ProjectionError::new(Reason::Io, format!("{n}.inputs.json")))?;
+        let temporary = dir.join(format!("{n}.inputs.json.tmp"));
+        let _ = std::fs::remove_file(&temporary);
+        let mut file = self.paths.create_private_file(&temporary).map_err(failed)?;
+        file.write_all(&bytes)
+            .map_err(|_| ProjectionError::new(Reason::Io, format!("{n}.inputs.json")))?;
+        self.paths.sync_file(&file).map_err(failed)?;
+        drop(file);
+        std::fs::rename(&temporary, &path)
+            .map_err(|_| ProjectionError::new(Reason::Io, format!("{n}.inputs.json")))?;
+        self.paths.sync_dir(&dir).map_err(failed)
+    }
+
+    pub fn read_inputs(&self, account_id: &str, n: u64) -> Result<Inputs, ProjectionError> {
+        let missing = || ProjectionError::new(Reason::Source, format!("{n}.inputs.json"));
+        let bytes = std::fs::read(self.inputs_file(account_id, n)?).map_err(|_| missing())?;
+        serde_json::from_slice(&bytes).map_err(|_| missing())
     }
 
     pub fn write(&self, account_id: &str, state: &ProjectionState) -> Result<(), ProjectionError> {
@@ -309,13 +370,19 @@ impl StateStore {
 /// The scratch generation of a revision for the account (1.7), against its active manifest. The
 /// production one runs the engine with the pinned Rulesync; the fixtures supply projections.
 pub trait Generate {
+    /// `inputs` are a rollback's recorded ones; `None` reads them as they are now. Returns the
+    /// projection and the inputs it read.
     fn generate(
         &self,
         revision: &str,
         n: u64,
         active: Option<&Manifest>,
-    ) -> Result<Projection, ProjectionError>;
+        inputs: Option<&Inputs>,
+    ) -> Result<(Projection, Inputs), ProjectionError>;
 }
+
+/// An importer's answer when the bytes it read are not the ones the owner reviewed.
+pub const CHANGED_AFTER_REVIEW: &str = "changed after review";
 
 /// «Взять изменения в источник» (1.9): the reviewed targets become a new source revision through
 /// the checks of section 5. Returns the revision.
@@ -367,8 +434,12 @@ pub struct Projector<'a> {
     pub states: &'a StateStore,
     pub table: &'a dyn ProcessTable,
     pub home: &'a ClientHome,
-    /// Live ADE generations on the account: any one keeps the projection waiting (1.8).
-    pub live_generations: usize,
+    /// Live ADE generations on the account, counted when asked: any one keeps the projection
+    /// waiting (1.8).
+    pub live_generations: &'a dyn Fn() -> usize,
+    /// The account's lock, held by an activation and by ADE's own launches on the account, so no
+    /// launch starts between the last client check and the commit.
+    pub lock: &'a std::sync::Mutex<()>,
     pub generator: &'a dyn Generate,
     pub importer: &'a dyn Import,
     pub seam: &'a dyn Seam,
@@ -471,7 +542,7 @@ impl Projector<'_> {
 
     /// No live ADE generation on the account, and no process of the client's program in the home.
     pub fn client_stopped(&self) -> bool {
-        self.live_generations == 0 && processes_in_home(self.table, self.home).is_empty()
+        (self.live_generations)() == 0 && processes_in_home(self.table, self.home).is_empty()
     }
 
     fn save(&self, state: ProjectionState) -> Result<ProjectionState, ProjectionError> {
@@ -483,8 +554,9 @@ impl Projector<'_> {
         &self,
         targets: Vec<PausedTarget>,
         pinned: Vec<u64>,
+        revision: Option<&str>,
     ) -> Result<ProjectionState, ProjectionError> {
-        let mut state = ProjectionState::paused(&targets);
+        let mut state = ProjectionState::paused(&targets, revision.map(str::to_owned));
         state.pinned = pinned;
         self.save(state)
     }
@@ -564,7 +636,7 @@ impl Projector<'_> {
         &self,
         active: Option<&Manifest>,
     ) -> Result<Option<Vec<PausedTarget>>, ProjectionError> {
-        let foreign = self.activator().recover(self.account_id)?;
+        let foreign = self.recover()?;
         if !foreign.is_empty() {
             return Ok(Some(paused_from(&foreign)));
         }
@@ -577,6 +649,18 @@ impl Projector<'_> {
         Ok(None)
     }
 
+    /// A journal left by a stop (1.8). One whose number has a committed manifest belongs to a
+    /// finished projection: it is deleted and nothing is reverted.
+    pub fn recover(&self) -> Result<Vec<Foreign>, ProjectionError> {
+        if let Some(journal) = self.journal.read(self.account_id)?
+            && self.manifests.list(self.account_id)?.contains(&journal.n)
+        {
+            self.journal.delete(self.account_id)?;
+            return Ok(Vec::new());
+        }
+        self.activator().recover(self.account_id)
+    }
+
     fn next_number(&self) -> Result<u64, ProjectionError> {
         Ok(self
             .manifests
@@ -585,22 +669,54 @@ impl Projector<'_> {
             .map_or(1, |n| n + 1))
     }
 
-    /// Activates and commits, or pauses.
+    /// Activates and commits, or pauses. The client is checked again under the account's lock,
+    /// which ADE's launches also take, right before the first write; a client that started during
+    /// generation makes the work wait (`pending`), or refuses it when nothing can wait.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         projection: &Projection,
+        inputs: &Inputs,
         active: Option<&Manifest>,
         reviewed: Option<&Pause>,
         mut pinned: Vec<u64>,
         pin: Option<u64>,
+        revision: &str,
+        pending: Option<Pending>,
     ) -> Result<ProjectionState, ProjectionError> {
+        let _held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.client_stopped() {
+            return match pending {
+                Some(pending) => self.wait(self.states.read(self.account_id)?, pending),
+                None => Err(ProjectionError::new(Reason::NotApproved, CLIENT_RUNNING)),
+            };
+        }
         let n = self.next_number()?;
         let steps = steps(projection, active, reviewed);
         match self.activator().activate(self.account_id, n, &steps)? {
             Activated::Done => {
-                let manifest =
+                let mut manifest =
                     Manifest::from_projection(self.account_id, n, self.generator_name, projection);
+                // ADE's Codex trust keys stay listed: a projection never writes them (3.2).
+                for entry in active
+                    .into_iter()
+                    .flat_map(|active| &active.entries)
+                    .filter(|entry| entry.scope == Scope::CodexTrustKeys)
+                {
+                    if manifest.entries.iter().all(|listed| {
+                        listed.path != entry.path || listed.key_path != entry.key_path
+                    }) {
+                        manifest.entries.push(entry.clone());
+                    }
+                }
+                self.states.write_inputs(self.account_id, n, inputs)?;
                 self.manifests.write(&manifest)?;
+                if self.seam.after_commit() == Interrupt::Crash {
+                    return Err(interrupted());
+                }
                 self.journal.delete(self.account_id)?;
                 pinned.extend(pin);
                 pinned.sort_unstable();
@@ -612,7 +728,7 @@ impl Projector<'_> {
                 })
             }
             Activated::Refused(foreign) | Activated::Stopped(foreign) => {
-                self.pause(paused_from(&foreign), pinned)
+                self.pause(paused_from(&foreign), pinned, Some(revision))
             }
         }
     }
@@ -642,17 +758,29 @@ impl Projector<'_> {
         let pinned = state.pinned.clone();
         let active = self.manifests.active(self.account_id)?;
         if let Some(pause) = self.prepare(active.as_ref())? {
-            return self.pause(pause, pinned);
+            return self.pause(pause, pinned, Some(revision));
         }
         let n = self.next_number()?;
-        let projection = match self.generator.generate(revision, n, active.as_ref()) {
-            Ok(projection) => projection,
+        let (projection, inputs) = match self.generator.generate(revision, n, active.as_ref(), None)
+        {
+            Ok(generated) => generated,
             Err(error) => return Err(self.fail(error, pinned)),
         };
-        self.run(&projection, active.as_ref(), None, pinned, None)
+        self.run(
+            &projection,
+            &inputs,
+            active.as_ref(),
+            None,
+            pinned,
+            None,
+            revision,
+            Some(Pending::Apply(revision.to_owned())),
+        )
     }
 
-    /// Rolls back to a kept manifest's revision (1.10).
+    /// Rolls back to a kept manifest's revision (1.10), generated from the inputs recorded with
+    /// it. Only targets the active or the chosen manifest lists as ADE's are touched; manifest 0
+    /// (adoption) is never a rollback target.
     pub fn rollback(&self, n: u64) -> Result<ProjectionState, ProjectionError> {
         let state = self.states.read(self.account_id)?;
         if state.state == StateName::Paused {
@@ -661,7 +789,7 @@ impl Projector<'_> {
                 "the account is paused",
             ));
         }
-        if !self.manifests.list(self.account_id)?.contains(&n) {
+        if n == 0 || !self.manifests.list(self.account_id)?.contains(&n) {
             return Err(ProjectionError::new(
                 Reason::NotApproved,
                 format!("{n}.json"),
@@ -672,19 +800,45 @@ impl Projector<'_> {
         }
         let pinned = state.pinned.clone();
         let active = self.manifests.active(self.account_id)?;
-        if let Some(pause) = self.prepare(active.as_ref())? {
-            return self.pause(pause, pinned);
-        }
         let chosen = self.manifests.read(self.account_id, n)?;
-        let next = self.next_number()?;
-        let projection = match self
-            .generator
-            .generate(&chosen.revision, next, active.as_ref())
-        {
-            Ok(projection) => projection,
+        if let Some(pause) = self.prepare(active.as_ref())? {
+            return self.pause(pause, pinned, Some(&chosen.revision));
+        }
+        let recorded = match self.states.read_inputs(self.account_id, n) {
+            Ok(inputs) => inputs,
             Err(error) => return Err(self.fail(error, pinned)),
         };
-        self.run(&projection, active.as_ref(), None, pinned, Some(n))
+        let next = self.next_number()?;
+        let (mut projection, inputs) =
+            match self
+                .generator
+                .generate(&chosen.revision, next, active.as_ref(), Some(&recorded))
+            {
+                Ok(generated) => generated,
+                Err(error) => return Err(self.fail(error, pinned)),
+            };
+        let listed = |id: &TargetId| {
+            [Some(&chosen), active.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|manifest| {
+                    manifest
+                        .entry(id)
+                        .is_some_and(|entry| entry.owner == Owner::Ade)
+                })
+        };
+        projection.targets.retain(|target| listed(&target.id));
+        projection.deletions.retain(|id| listed(id));
+        self.run(
+            &projection,
+            &inputs,
+            active.as_ref(),
+            None,
+            pinned,
+            Some(n),
+            &chosen.revision,
+            Some(Pending::Rollback(n)),
+        )
     }
 
     /// Runs what waits for the client, once it has stopped (1.8: when the account's generations
@@ -698,11 +852,33 @@ impl Projector<'_> {
         }
     }
 
-    /// The scheduled check of 1.9: a foreign write pauses the account.
+    /// The scheduled check of 1.9: a journal left by a stop is recovered (when the client is
+    /// stopped), and a foreign write pauses the account. A waiting projection runs once the client
+    /// has stopped.
     pub fn check(&self) -> Result<ProjectionState, ProjectionError> {
+        let state = self.states.read(self.account_id)?;
+        if state.state == StateName::Waiting && self.client_stopped() {
+            return self.retry();
+        }
+        self.drift_check()
+    }
+
+    /// The check of 1.9 without running waiting work: a journal left by a stop is recovered while
+    /// the client is stopped, and a foreign write pauses the account.
+    pub fn drift_check(&self) -> Result<ProjectionState, ProjectionError> {
         let state = self.states.read(self.account_id)?;
         if state.state == StateName::Paused {
             return Ok(state);
+        }
+        if self.client_stopped() {
+            let _held = self
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let foreign = self.recover()?;
+            if !foreign.is_empty() {
+                return self.pause(paused_from(&foreign), state.pinned, None);
+            }
         }
         let Some(active) = self.manifests.active(self.account_id)? else {
             return Ok(state);
@@ -711,11 +887,66 @@ impl Projector<'_> {
         if drift.is_empty() {
             return Ok(state);
         }
-        self.pause(drift, state.pinned)
+        self.pause(drift, state.pinned, None)
+    }
+
+    /// The paused targets as they are now, and any other drift: what a refreshed pause shows. A
+    /// target that holds the active manifest's content again has left the pause.
+    fn refreshed(&self, pause: &Pause, active: Option<&Manifest>) -> Vec<PausedTarget> {
+        let mut fresh: Vec<PausedTarget> = pause
+            .targets
+            .iter()
+            .map(|target| PausedTarget {
+                found: self.live(target),
+                refused: if self.live(target).is_none() {
+                    target.refused.clone()
+                } else {
+                    Vec::new()
+                },
+                ..target.clone()
+            })
+            .filter(|target| {
+                let expected = active
+                    .and_then(|active| active.entry(&target.target))
+                    .map(|entry| entry.hash.as_str());
+                expected.is_none() || target.found.as_ref().and_then(Content::hash) != expected
+            })
+            .collect();
+        for drift in active.map(|active| self.drift(active)).unwrap_or_default() {
+            if fresh.iter().all(|known| known.target != drift.target) {
+                fresh.push(drift);
+            }
+        }
+        fresh
+    }
+
+    fn refresh(
+        &self,
+        pause: &Pause,
+        active: Option<&Manifest>,
+        pinned: Vec<u64>,
+    ) -> Result<Resolved, ProjectionError> {
+        let fresh = self.refreshed(pause, active);
+        if fresh.is_empty() {
+            return self
+                .save(ProjectionState {
+                    state: if active.is_some() {
+                        StateName::Ok
+                    } else {
+                        StateName::Never
+                    },
+                    pinned,
+                    ..ProjectionState::default()
+                })
+                .map(Resolved::Refused);
+        }
+        self.pause(fresh, pinned, pause.revision.as_deref())
+            .map(Resolved::Refused)
     }
 
     /// Answers the pause `pause_id` (1.9). The paused targets are hashed again first: content that
-    /// changed after review, or a refused entry, refuses the resolution and refreshes the pause.
+    /// changed after review, or a refused entry, refuses the resolution and refreshes the pause
+    /// from the content as it is now.
     pub fn resolve(&self, pause_id: &str, choice: Choice) -> Result<Resolved, ProjectionError> {
         let state = self.states.read(self.account_id)?;
         let Some(pause) = state
@@ -735,39 +966,48 @@ impl Projector<'_> {
             .all(|target| target.found.is_some() && self.live(target) == target.found);
         let active = self.manifests.active(self.account_id)?;
         if !reviewed_holds {
-            let mut fresh = active
-                .as_ref()
-                .map(|active| self.drift(active))
-                .unwrap_or_default();
-            if fresh.is_empty() {
-                fresh = pause.targets.clone();
-            }
-            return self.pause(fresh, pinned).map(Resolved::Refused);
+            return self.refresh(&pause, active.as_ref(), pinned);
         }
         // A journal left by a stop is recovered first; what it finds joins a new review.
-        let foreign = self.activator().recover(self.account_id)?;
+        let foreign = self.recover()?;
         if !foreign.is_empty() {
             return self
-                .pause(paused_from(&foreign), pinned)
+                .pause(paused_from(&foreign), pinned, pause.revision.as_deref())
                 .map(Resolved::Refused);
         }
-        let Some(active) = active else {
-            return Err(ProjectionError::new(
-                Reason::NotApproved,
-                "no active manifest",
-            ));
-        };
         let revision = match choice {
-            Choice::Restore => active.revision.clone(),
-            Choice::TakeChanges => self.importer.import(&pause.targets)?,
+            Choice::Restore => match (&active, &pause.revision) {
+                (Some(active), _) => active.revision.clone(),
+                (None, Some(revision)) => revision.clone(),
+                (None, None) => {
+                    return Err(ProjectionError::new(Reason::NotApproved, "no revision"));
+                }
+            },
+            Choice::TakeChanges => match self.importer.import(&pause.targets) {
+                Ok(revision) => revision,
+                Err(error) if error.item.as_deref() == Some(CHANGED_AFTER_REVIEW) => {
+                    return self.refresh(&pause, active.as_ref(), pinned);
+                }
+                Err(error) => return Err(error),
+            },
         };
         let n = self.next_number()?;
-        let projection = match self.generator.generate(&revision, n, Some(&active)) {
-            Ok(projection) => projection,
-            Err(error) => return Err(self.fail(error, pinned)),
-        };
-        self.run(&projection, Some(&active), Some(&pause), pinned, None)
-            .map(Resolved::Done)
+        let (projection, inputs) =
+            match self.generator.generate(&revision, n, active.as_ref(), None) {
+                Ok(generated) => generated,
+                Err(error) => return Err(self.fail(error, pinned)),
+            };
+        self.run(
+            &projection,
+            &inputs,
+            active.as_ref(),
+            Some(&pause),
+            pinned,
+            None,
+            &revision,
+            None,
+        )
+        .map(Resolved::Done)
     }
 }
 
@@ -783,6 +1023,7 @@ mod tests {
             paths: vec!["/h/CLAUDE.md".into()],
             pause: Some(Pause {
                 id: "p1".into(),
+                revision: Some("r1".into()),
                 targets: vec![
                     PausedTarget {
                         target: TargetId::file("/h/CLAUDE.md"),

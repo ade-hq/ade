@@ -61,6 +61,8 @@ pub trait Launcher {
 /// Why trust stays unwritten: the role shows `hooks_pending` and the owner trusts in `/hooks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fallback {
+    /// A process of the home runs (1.8): the trust write waits for it, like a projection.
+    ClientRunning,
     /// The home has a plugin that is not switched off: ADE starts no app-server there.
     Plugin,
     /// The app-server could not be started or did not answer.
@@ -106,6 +108,10 @@ pub struct Truster<'a> {
     pub data: &'a Path,
     /// The manifest that lists ADE's `hooks.json`.
     pub active: &'a Manifest,
+    /// No process of the home runs, checked when asked (1.8).
+    pub stopped: &'a dyn Fn() -> bool,
+    /// The account's lock, held through the write as a projection holds it.
+    pub lock: &'a std::sync::Mutex<()>,
 }
 
 struct Listed {
@@ -128,12 +134,17 @@ impl Truster<'_> {
 
     /// Steps 1 and 2. `None` carries the fallback.
     fn list(&self) -> Result<(Box<dyn AppServer>, Listed), Fallback> {
+        if !(self.stopped)() {
+            return Err(Fallback::ClientRunning);
+        }
         if codex_hooks::enabled_plugin(self.fs, self.home) {
             return Err(Fallback::Plugin);
         }
+        // Only a `hooks.json` the manifest lists as ADE's own is trusted.
         let expected_hash = self
             .active
             .entry(&TargetId::file(self.hooks_file().to_string_lossy()))
+            .filter(|entry| entry.owner == Owner::Ade)
             .map(|entry| entry.hash.clone())
             .ok_or(Fallback::FileChanged)?;
         let mut server = self
@@ -204,6 +215,10 @@ impl Truster<'_> {
 
     /// Steps 4 to 6, after the owner approved `shown`.
     pub fn approve(&self, shown: &Review) -> Trust {
+        let _held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut retried = false;
         loop {
             let (mut server, listed) = match self.list() {
@@ -291,6 +306,94 @@ pub fn trust_key_path(key: &str) -> String {
     format!("hooks.state.{}.trusted_hash", Value::String(key.to_owned()))
 }
 
+/// The production launcher: `<codex> app-server` with `CODEX_HOME` set to the home, over its
+/// stdio. The process is ended when the server is dropped, or after `DEADLINE` at the latest.
+pub struct ProcessLauncher {
+    pub program: PathBuf,
+}
+
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct ChildServer {
+    child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+    server: StdioAppServer<std::io::BufReader<std::process::ChildStdout>, std::process::ChildStdin>,
+}
+
+impl Drop for ChildServer {
+    fn drop(&mut self) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl AppServer for ChildServer {
+    fn user_layer(&mut self) -> Result<UserLayer, Unavailable> {
+        self.server.user_layer()
+    }
+
+    fn hooks_list(&mut self, cwd: &Path) -> Result<Vec<HookRecord>, Unavailable> {
+        self.server.hooks_list(cwd)
+    }
+
+    fn trust(
+        &mut self,
+        edits: &[(String, String)],
+        expected_version: &str,
+    ) -> Result<(), WriteError> {
+        self.server.trust(edits, expected_version)
+    }
+}
+
+impl Launcher for ProcessLauncher {
+    fn start(&self, home: &Path) -> Result<Box<dyn AppServer>, Unavailable> {
+        let mut child = std::process::Command::new(&self.program)
+            .arg("app-server")
+            .env("CODEX_HOME", home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| Unavailable)?;
+        let input = child.stdin.take().ok_or(Unavailable)?;
+        let output = child.stdout.take().ok_or(Unavailable)?;
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let watched = std::sync::Arc::downgrade(&child);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while let Some(child) = watched.upgrade() {
+                let mut child = child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !matches!(child.try_wait(), Ok(None)) {
+                    return;
+                }
+                if started.elapsed() >= DEADLINE {
+                    let _ = child.kill();
+                    return;
+                }
+                drop(child);
+                std::thread::park_timeout(std::time::Duration::from_millis(100));
+            }
+        });
+        let server = match StdioAppServer::open(std::io::BufReader::new(output), input) {
+            Ok(server) => server,
+            Err(Unavailable) => {
+                let mut child = child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Unavailable);
+            }
+        };
+        Ok(Box::new(ChildServer { child, server }))
+    }
+}
+
 /// `codex app-server` over its stdio, one JSON-RPC message per line.
 pub struct StdioAppServer<R: BufRead, W: Write> {
     output: R,
@@ -369,20 +472,33 @@ fn text(value: &Value, name: &str) -> Option<String> {
     value.get(name).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// An optional field of the pinned `hooks/list` shape: absent or null is `None`; any other type
+/// makes the whole record malformed, never `None`.
+fn optional<T>(value: &Value, name: &str, read: fn(&Value) -> Option<T>) -> Option<Option<T>> {
+    match value.get(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(field) => read(field).map(Some),
+    }
+}
+
+fn as_text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
 fn record(value: &Value) -> Option<HookRecord> {
     Some(HookRecord {
         key: text(value, "key")?,
         event_name: text(value, "eventName")?,
-        matcher: text(value, "matcher"),
+        matcher: optional(value, "matcher", as_text)?,
         handler_type: text(value, "handlerType")?,
-        command: text(value, "command"),
+        command: optional(value, "command", as_text)?,
         is_async: value.get("async")?.as_bool()?,
-        timeout_sec: value.get("timeoutSec").and_then(Value::as_u64),
-        status_message: text(value, "statusMessage"),
-        additional_context_limit: value.get("additionalContextLimit").and_then(Value::as_u64),
+        timeout_sec: optional(value, "timeoutSec", Value::as_u64)?,
+        status_message: optional(value, "statusMessage", as_text)?,
+        additional_context_limit: optional(value, "additionalContextLimit", Value::as_u64)?,
         source_path: text(value, "sourcePath")?,
         source: text(value, "source")?,
-        plugin_id: text(value, "pluginId"),
+        plugin_id: optional(value, "pluginId", as_text)?,
         is_managed: value.get("isManaged")?.as_bool()?,
         enabled: value.get("enabled")?.as_bool()?,
         current_hash: text(value, "currentHash")?,
@@ -614,13 +730,118 @@ mod tests {
         }))
     }
 
-    fn trust_for<'a>(fixture: &'a Fixture, launcher: &'a Starts) -> Truster<'a> {
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn stopped() -> bool {
+        true
+    }
+
+    fn running() -> bool {
+        false
+    }
+
+    fn trust_for<'a>(fixture: &'a Fixture, launcher: &'a dyn Launcher) -> Truster<'a> {
         Truster {
             fs: &fixture.fs,
             launcher,
             home: &fixture.home,
             data: &fixture.data,
             active: &fixture.manifest,
+            stopped: &stopped,
+            lock: &LOCK,
+        }
+    }
+
+    #[test]
+    fn a_running_client_leaves_trust_unwritten_and_starts_no_app_server() {
+        let fixture = make();
+        let launcher = Starts {
+            codex: codex(listed(&fixture)),
+            started: RefCell::new(0),
+        };
+        let truster = Truster {
+            stopped: &running,
+            ..trust_for(&fixture, &launcher)
+        };
+        assert_eq!(truster.review(), Err(Fallback::ClientRunning));
+        assert_eq!(*launcher.started.borrow(), 0);
+    }
+
+    /// The real launcher never runs the program in a home with an enabled plugin.
+    #[test]
+    fn an_enabled_plugin_never_starts_the_real_app_server() {
+        if !Path::new("/bin/sh").exists() {
+            return;
+        }
+        let fixture = make();
+        std::fs::write(
+            fixture.home.join("config.toml"),
+            "[plugins.\"demo@market\"]\nenabled = true\n",
+        )
+        .unwrap();
+        let marker = fixture.data.join("started");
+        let program = fixture.data.join("codex");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        ade_platform::set_permission_bits(&program, 0o755).unwrap();
+        let launcher = ProcessLauncher { program };
+        let truster = trust_for(&fixture, &launcher);
+        assert_eq!(truster.review(), Err(Fallback::Plugin));
+        assert!(!marker.exists());
+    }
+
+    /// A `hooks/list` answer whose record has a field of the wrong type is a mismatch, never a
+    /// record with that field missing.
+    #[test]
+    fn a_malformed_record_makes_the_listing_unavailable() {
+        for (name, wrong) in [
+            ("timeoutSec", json!("5")),
+            ("matcher", json!(1)),
+            ("pluginId", json!(false)),
+            ("command", json!({})),
+        ] {
+            let (server_reads, client_writes) = std::io::pipe().unwrap();
+            let (client_reads, server_writes) = std::io::pipe().unwrap();
+            let mut hook = json!({
+                "key": "/h/hooks.json:session_start:0:0", "eventName": "sessionStart",
+                "matcher": null, "handlerType": "command", "command": "exec x", "async": false,
+                "timeoutSec": 5, "statusMessage": null, "additionalContextLimit": null,
+                "sourcePath": "/h/hooks.json", "source": "user", "pluginId": null,
+                "enabled": true, "isManaged": false, "currentHash": "sha256:c",
+                "trustStatus": "untrusted"});
+            hook[name] = wrong;
+            let server = std::thread::spawn(move || {
+                let mut reader = std::io::BufReader::new(server_reads);
+                let mut writer = server_writes;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 {
+                        break;
+                    }
+                    let message: Value = serde_json::from_str(&line).unwrap();
+                    let Some(id) = message.get("id") else {
+                        continue;
+                    };
+                    let result = match message["method"].as_str() {
+                        Some("hooks/list") => json!({"data": [{"cwd": "/h", "hooks": [hook],
+                            "warnings": [], "errors": []}]}),
+                        _ => json!({}),
+                    };
+                    writeln!(writer, "{}", json!({"id": id, "result": result})).unwrap();
+                }
+            });
+            let mut client =
+                StdioAppServer::open(std::io::BufReader::new(client_reads), client_writes).unwrap();
+            assert_eq!(
+                client.hooks_list(Path::new("/h")),
+                Err(Unavailable),
+                "{name}"
+            );
+            drop(client);
+            server.join().unwrap();
         }
     }
 

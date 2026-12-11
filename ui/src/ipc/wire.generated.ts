@@ -1953,7 +1953,7 @@ export type Common_AccountProjectEntry = {
 };
 
 export type Common_AccountProjectionState = {
-  state: "ok" | "waiting" | "paused" | "failed";
+  state: "never" | "ok" | "waiting" | "paused" | "failed";
   reason: Common_AccountProjectionReason | null;
   paths: Common_AbsPath[];
   pause?: Common_AccountProjectionPause;

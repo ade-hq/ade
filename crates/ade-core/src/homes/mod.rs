@@ -32,6 +32,7 @@ pub mod rows;
 pub mod rulesync;
 pub mod running;
 pub mod secrets;
+pub mod service;
 pub mod snapshot;
 pub mod source;
 
@@ -147,8 +148,9 @@ pub enum Scope {
     CodexTrustKeys,
 }
 
-/// The two folders a target of an account can live in: the account's home, and the OS user's
-/// home for the sidecar and shared rows. A read of a live target stays under its scope's folder.
+/// The two folders a target of an account can live in: the account's home (ADE's Codex trust keys
+/// included, which live in the home's `config.toml`), and the OS user's home for the sidecar and
+/// shared rows. A read of a live target stays under its scope's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roots {
     pub home: std::path::PathBuf,
@@ -158,8 +160,8 @@ pub struct Roots {
 impl Roots {
     pub fn for_scope(&self, scope: Scope) -> &std::path::Path {
         match scope {
-            Scope::CreatedHome | Scope::AdoptedHome => &self.home,
-            Scope::PlainHomeSidecar | Scope::UserShared | Scope::CodexTrustKeys => &self.user_home,
+            Scope::CreatedHome | Scope::AdoptedHome | Scope::CodexTrustKeys => &self.home,
+            Scope::PlainHomeSidecar | Scope::UserShared => &self.user_home,
         }
     }
 }

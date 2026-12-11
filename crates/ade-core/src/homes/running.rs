@@ -59,10 +59,11 @@ pub fn processes_in_home(table: &dyn ProcessTable, home: &ClientHome) -> Vec<u32
         .pids()
         .into_iter()
         .filter(|pid| {
-            table
-                .programs(*pid)
-                .iter()
-                .any(|program| home.programs.contains(program))
+            home.programs.is_empty()
+                || table
+                    .programs(*pid)
+                    .iter()
+                    .any(|program| home.programs.contains(program))
         })
         .filter(|pid| {
             let Some(name) = home_variable(home.client) else {
@@ -73,7 +74,8 @@ pub fn processes_in_home(table: &dyn ProcessTable, home: &ClientHome) -> Vec<u32
                     let value = PathBuf::from(value);
                     value.is_absolute() && resolved(&value) == home.home
                 }
-                Ok(None) => home.home == home.plain,
+                // Without the client's programs, only a process that names this home counts.
+                Ok(None) => !home.programs.is_empty() && home.home == home.plain,
                 Err(Unreadable) => false,
             }
         })

@@ -3208,11 +3208,11 @@
       "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
     },
     "AccountProjectionState": {
-      "description": "The account's projection (homes.md 1.8, 1.9): ok (the home holds the active manifest), waiting (reason client_running: it runs once no process of the home is left), paused (reason foreign_write: targets changed outside ADE; pause names them for a resolution), failed (reason: a projection_failed reason). paths are the targets concerned, empty for ok.",
+      "description": "The account's projection (homes.md 1.8, 1.9): never (no projection has completed yet), ok (the home holds the active manifest), waiting (reason client_running: it runs once no process of the home is left), paused (reason foreign_write: targets changed outside ADE; pause names them for a resolution), failed (reason: a projection_failed reason). paths are the targets concerned, empty for ok.",
       "type": "object",
       "required": ["state", "reason", "paths"],
       "properties": {
-        "state": { "enum": ["ok", "waiting", "paused", "failed"] },
+        "state": { "enum": ["never", "ok", "waiting", "paused", "failed"] },
         "reason": { "oneOf": [{ "$ref": "#/$defs/AccountProjectionReason" }, { "type": "null" }] },
         "paths": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/AbsPath" } },
         "pause": { "$ref": "#/$defs/AccountProjectionPause" }

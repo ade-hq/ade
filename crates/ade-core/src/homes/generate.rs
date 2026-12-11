@@ -7,17 +7,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde_json::json;
+
 use super::{
-    Client, Feature, ProjectionError, Reason, TargetKind, catalogue,
-    catalogue::CatalogueRecord,
+    Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind, catalogue,
+    catalogue::{CatalogueRecord, Fixed},
     codex_hooks,
     fs::{EntryKind, HomeFs},
     guard::Guard,
-    hashing::FILE_LIMIT,
+    hashing::{FILE_LIMIT, FileDigest, dir_hash, sha256_hex, value_hash},
+    journal::Content,
     manifest::Manifest,
-    project::{Approvals, Engine, OwnerRoot, ProjectRequest, Projection},
-    projector::{Generate, Import, PausedTarget},
-    rows::HomeSpec,
+    project::{Approvals, Engine, OwnerRoot, Payload, ProjectRequest, Projection, Target},
+    projector::{CHANGED_AFTER_REVIEW, Generate, Import, Inputs, PausedTarget},
+    rows::{HomeClass, HomeSpec},
     source::{Change, ReviseError, SourceRepo},
 };
 
@@ -34,6 +37,25 @@ pub struct EngineGenerator<'a> {
     /// The home, canonical.
     pub canonical_home: &'a Path,
     pub catalogue: &'a dyn CatalogueRecord,
+    /// A project on the account has its memory on (S11-d): the created Codex home gets ADE's
+    /// `mcp_servers.ade-memory` key (2.2, section 4).
+    pub memory: bool,
+}
+
+/// `<data>/bin/ade-memory`: the memory launcher.
+pub fn ade_memory(data: &Path) -> PathBuf {
+    data.join("bin").join(ade_memory::entry::SERVER_NAME)
+}
+
+/// The Codex key of ADE's memory server: the launcher, passed the variables of every mode by name.
+/// A launch without them (another project, or a `codex` outside ADE) gets a server with no tools.
+pub fn memory_entry(data: &Path) -> serde_json::Value {
+    use ade_memory::launcher::{BUNDLED_DIR_VAR, MODEL_NETWORK_VAR, OWNER_PROJECT_VAR};
+    json!({
+        "command": ade_memory(data).to_string_lossy(),
+        "args": [],
+        "env_vars": [OWNER_PROJECT_VAR, BUNDLED_DIR_VAR, MODEL_NETWORK_VAR],
+    })
 }
 
 impl Generate for EngineGenerator<'_> {
@@ -42,10 +64,23 @@ impl Generate for EngineGenerator<'_> {
         revision: &str,
         n: u64,
         active: Option<&Manifest>,
-    ) -> Result<Projection, ProjectionError> {
-        // A revision is the source commit, plus the hash of each owner's tree it read; the trees
-        // are read again as they are now (1.6).
-        let commit = revision.split('+').next().unwrap_or(revision);
+        inputs: Option<&Inputs>,
+    ) -> Result<(Projection, Inputs), ProjectionError> {
+        // A revision is the source commit, plus the hash of each owner's tree it read (1.6). The
+        // trees are read again as they are now; a revision that names other trees cannot be
+        // generated again.
+        let mut parts = revision.split('+');
+        let commit = parts.next().unwrap_or(revision);
+        let trees: Vec<&str> = parts.collect();
+        // ADE's Codex trust keys are not Rulesync output and never a deletion: the projector
+        // keeps them listed (3.2).
+        let engine_active = active.map(|manifest| {
+            let mut manifest = manifest.clone();
+            manifest
+                .entries
+                .retain(|entry| entry.scope != Scope::CodexTrustKeys);
+            manifest
+        });
         let generated = self.engine.project(&ProjectRequest {
             account_id: self.account_id,
             n,
@@ -55,8 +90,21 @@ impl Generate for EngineGenerator<'_> {
             owner_trees: self.owner_trees,
             home: self.home,
             approvals: self.approvals,
-            active,
+            active: engine_active.as_ref(),
         })?;
+        if !trees.is_empty() && trees != generated.snapshot_hashes {
+            return Err(ProjectionError::new(
+                Reason::Source,
+                "the owner's tree changed since this revision",
+            ));
+        }
+        let inputs = match inputs {
+            Some(inputs) => inputs.clone(),
+            None => Inputs {
+                catalogue: self.catalogue.servers()?,
+                memory: self.memory,
+            },
+        };
         let mut projection = generated.projection;
         if self.client == Client::Codex {
             codex_hooks::extend(
@@ -72,11 +120,49 @@ impl Generate for EngineGenerator<'_> {
                 self.data,
                 self.approvals,
                 self.canonical_home,
-                self.catalogue,
+                &Fixed(inputs.catalogue.clone()),
                 &generated.protected,
             )?;
+            if inputs.memory
+                && self.home.class == HomeClass::Created
+                && self.approvals.created_home_consent
+                && !generated.protected.contains(ade_memory::entry::SERVER_NAME)
+            {
+                self.add_memory(&mut projection);
+            }
         }
-        Ok(projection)
+        Ok((projection, inputs))
+    }
+}
+
+impl EngineGenerator<'_> {
+    fn add_memory(&self, projection: &mut Projection) {
+        let config = self
+            .canonical_home
+            .join("config.toml")
+            .to_string_lossy()
+            .into_owned();
+        let id = TargetId::key(config, &["mcp_servers", ade_memory::entry::SERVER_NAME]);
+        if projection.targets.iter().any(|target| target.id == id) {
+            return;
+        }
+        let value = memory_entry(self.data);
+        projection.deletions.retain(|deletion| *deletion != id);
+        projection.targets.push(Target {
+            id,
+            client: Client::Codex,
+            feature: Feature::Mcp,
+            kind: TargetKind::Key,
+            listed: self.home.root.join("config.toml"),
+            scope: Scope::CreatedHome,
+            approval: Approval::CreatedHomeConsent,
+            hash: value_hash(&value),
+            mode: None,
+            payload: Payload::Key(value),
+        });
+        projection
+            .targets
+            .sort_by(|left, right| left.id.cmp(&right.id));
     }
 }
 
@@ -95,7 +181,7 @@ impl SkillImporter<'_> {
         &self,
         dir: &Path,
         prefix: &str,
-        out: &mut Vec<(String, Vec<u8>)>,
+        out: &mut Vec<(String, Vec<u8>, u32)>,
     ) -> Result<(), ProjectionError> {
         let guard = Guard::new(self.fs, self.home);
         let entries = self
@@ -114,7 +200,12 @@ impl SkillImporter<'_> {
                         .fs
                         .read(&resolved, FILE_LIMIT)
                         .map_err(|_| ProjectionError::new(Reason::Io, relative.clone()))?;
-                    out.push((relative, bytes));
+                    let mode = self
+                        .fs
+                        .metadata(&resolved)
+                        .map_err(|_| ProjectionError::new(Reason::Io, relative.clone()))?
+                        .mode;
+                    out.push((relative, bytes, mode));
                 }
                 EntryKind::Dir => self.files(&path, &format!("{relative}/"), out)?,
                 EntryKind::Link => return Err(ProjectionError::new(Reason::Link, relative)),
@@ -166,17 +257,36 @@ impl Import for SkillImporter<'_> {
             names.insert(name.to_owned());
             let prefix = format!(".rulesync/skills/{name}/");
             let mut live = Vec::new();
-            if target.found != Some(super::journal::Content::Absent) {
+            if target.found != Some(Content::Absent) {
                 self.files(Path::new(&target.target.path), &prefix, &mut live)?;
+            }
+            // Exactly the bytes the owner reviewed go into the source: what was read must hash to
+            // the content recorded at the pause (1.9).
+            let digests: Vec<FileDigest> = live
+                .iter()
+                .map(|(path, bytes, mode)| FileDigest {
+                    path: path[prefix.len()..].to_owned(),
+                    mode: *mode,
+                    sha256: sha256_hex(bytes),
+                })
+                .collect();
+            let read = match target.found {
+                Some(Content::Absent) => None,
+                _ => Some(dir_hash(&digests)),
+            };
+            if read.as_deref() != target.found.as_ref().and_then(Content::hash) {
+                return Err(ProjectionError::new(Reason::Source, CHANGED_AFTER_REVIEW));
             }
             let mut existing = Vec::new();
             source_files(&self.source.dir().join(&prefix), &prefix, &mut existing);
             change.remove.extend(
                 existing
                     .into_iter()
-                    .filter(|path| live.iter().all(|(listed, _)| listed != path)),
+                    .filter(|path| live.iter().all(|(listed, _, _)| listed != path)),
             );
-            change.put.extend(live);
+            change
+                .put
+                .extend(live.into_iter().map(|(path, bytes, _)| (path, bytes)));
         }
         change.message = format!(
             "Take the home's changes to {}",

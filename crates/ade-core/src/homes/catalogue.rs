@@ -25,7 +25,7 @@ use super::{
 /// The launch variable that names the servers on for the role's project.
 pub const ON_VARIABLE: &str = "ADE_MCP_ON";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Place {
     /// «По проектам»: attached per launch, with a project switch.
     PerProject,
@@ -33,7 +33,7 @@ pub enum Place {
     Everywhere,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Transport {
     Stdio,
     /// A remote server.
@@ -41,7 +41,7 @@ pub enum Transport {
 }
 
 /// One catalogue server as the record holds it: names and references only.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CatalogueServer {
     pub name: String,
     pub place: Place,
