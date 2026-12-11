@@ -433,7 +433,30 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     let preview = build.pack();
     assert!(!fixture.root.join(".adehq").exists());
     let excerpt = text(&preview, "transcript.md");
-    assert!(excerpt.contains("Failed tool result:"));
+    assert!(excerpt.contains(concat!(
+        "Failed tool result: Exit code 2\n",
+        "ls: cannot access '/nonexistent-dir-for-the-recording': No such file or directory"
+    )));
+    let failed_results: Vec<_> = excerpt
+        .lines()
+        .filter_map(|line| line.strip_prefix("Failed tool result: "))
+        .collect();
+    let (recorded_failure, synthetic_failures) = failed_results.split_first().unwrap();
+    assert_eq!(*recorded_failure, "Exit code 2");
+    assert_eq!(synthetic_failures.len(), 4);
+    // The successful command echoes its output, so only the call should contain this text.
+    assert_eq!(
+        excerpt
+            .lines()
+            .filter(|line| line.contains("hello from the tool"))
+            .collect::<Vec<_>>(),
+        ["Tool: Bash echo hello from the tool"]
+    );
+    assert!(preview.parts.iter().any(|part| matches!(
+        part,
+        AdapterHandoverPart::Transcript(part)
+            if part.detail.as_ref().is_some_and(|detail| detail.tool_results_left_out == 1)
+    )));
     assert!(
         excerpt
             .lines()
@@ -447,7 +470,6 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
 
     assert!(excerpt.contains(&format!("{} {REDACTED}", "a".repeat(3_950))));
     assert!(excerpt.contains(&format!("{} {REDACTED}", "a".repeat(462))));
-    assert!(!excerpt.contains("Tool result:"));
     assert!(!excerpt.contains("[adehq handover"));
     assert!(!excerpt.contains("Partial note"));
     assert!(!excerpt.contains("sk-"));
@@ -497,6 +519,74 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
         |item| matches!(item, DialogueItem::Message { text, truncated: true, .. }
         if text.starts_with("Message key: ") && text.len() == 8_000 && !text.contains("-----END"))
     ));
+}
+
+#[test]
+fn transcript_byte_limit_drops_oldest_entries_and_marks_the_cut() {
+    let mut fixture = Fixture::new();
+    let padding = "界".repeat(3_000);
+    let oldest = format!("Oldest message {padding}");
+    let first_reply = format!("First reply {padding}");
+    let latest = format!("Latest message {padding}");
+    let last_reply = format!("Last reply {padding}");
+    let recording = [
+        user(oldest.as_str()),
+        assistant(json!([{"type": "text", "text": first_reply}])),
+        user(latest.as_str()),
+        assistant(json!([{"type": "text", "text": last_reply}])),
+    ]
+    .concat();
+    let generation = fixture.generation(&recording);
+    let mut build = fixture.build();
+    build.generation = Some(&generation);
+    let pack = build.pack();
+    let transcript = text(&pack, "transcript.md");
+    let omitted = format!("User: {oldest}\n").len();
+    let marker = format!("[cut by adehq: {omitted} more bytes]");
+    let body = transcript
+        .strip_suffix(&marker)
+        .expect("transcript cut marker");
+    assert!(body.lines().eq([
+        format!("Agent: {first_reply}").as_str(),
+        format!("User: {latest}").as_str(),
+        format!("Agent: {last_reply}").as_str(),
+    ]));
+    assert!(transcript.len() <= 32 * 1024);
+    assert!(pack.parts.iter().any(|part| matches!(
+        part,
+        AdapterHandoverPart::Transcript(part)
+            if part.state == AdapterHandoverPartState::Cut && part.bytes == transcript.len() as u64
+    )));
+}
+
+#[test]
+fn worktree_byte_limit_cuts_a_long_untracked_listing() {
+    let fixture = Fixture::new();
+    let padding = "界".repeat(40);
+    for index in 0..205 {
+        let path = fixture
+            .root
+            .join(format!("untracked-{index:03}-{padding}.txt"));
+        fs::write(path, "").unwrap();
+    }
+    let pack = fixture.build().pack();
+    let worktree = text(&pack, "worktree.md");
+    assert!(worktree.contains(&format!("untracked-000-{padding}.txt")));
+    assert!(worktree.len() <= 16 * 1024);
+    let omitted = worktree
+        .lines()
+        .next_back()
+        .and_then(|line| line.strip_prefix("[cut by adehq: "))
+        .and_then(|line| line.strip_suffix(" more bytes]"))
+        .and_then(|bytes| bytes.parse::<usize>().ok());
+    assert!(omitted.is_some_and(|bytes| bytes > 0));
+    assert!(pack.parts.iter().any(|part| matches!(
+        part,
+        AdapterHandoverPart::Worktree(part)
+            if part.state == AdapterHandoverPartState::Cut
+                && part.bytes == worktree.len() as u64
+                && part.detail.as_ref().is_some_and(|detail| detail.untracked == 205)
+    )));
 }
 
 #[test]
