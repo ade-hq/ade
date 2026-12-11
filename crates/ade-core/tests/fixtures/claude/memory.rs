@@ -162,11 +162,35 @@ fn run_entry(entry: &Value, input: &str) -> String {
     support::talk(&spawn, input)
 }
 
-/// A role of the fixture's project under its own key, so several can run side by side.
-fn start_role(fixture: &mut Fixture, key: &str) -> Value {
-    let mut args = fixture.start_args();
-    args["role"]["key"] = json!(key);
-    ok(fixture.write("agent.start", args))
+/// A fresh Claude fixture with `prepare` applied, its role started (a single-agent project has the
+/// one role `agent`), and the arguments the fake `claude` was started with.
+fn claude_launch(prepare: impl FnOnce(&mut Fixture)) -> (Fixture, Value, Vec<String>) {
+    let (mut fixture, starts) = claude();
+    fixture.account();
+    prepare(&mut fixture);
+    let started = fixture.start();
+    let args = poll("the role's launch", || {
+        starts.lock().unwrap().first().map(|s| s.args.clone())
+    });
+    (fixture, started, args)
+}
+
+/// The same for a Qwen role: the fixture, the start result and the environment of the launch.
+fn qwen_launch(
+    prepare: impl FnOnce(&mut Fixture, &Path),
+) -> (Fixture, Value, BTreeMap<String, String>) {
+    let (mut fixture, starts) = qwen();
+    let (account, home) = qwen_account(&mut fixture);
+    prepare(&mut fixture, &home);
+    let started = start_qwen(&mut fixture, &account);
+    let env = poll("the launch", || {
+        starts.lock().unwrap().first().map(|s| s.env.clone())
+    });
+    (fixture, started, env)
+}
+
+fn has_mcp_config(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--mcp-config")
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -185,12 +209,9 @@ fn a_claude_role_of_a_project_with_memory_on_gets_the_entry_and_the_entry_works(
     if !support::posix() {
         return;
     }
-    let (mut fixture, starts) = claude();
-    fixture.account();
-    let workspace = set_up_bundled(&fixture, Switch::On);
-    let started = start_role(&mut fixture, "r1");
-    let args = poll("the role's launch", || {
-        starts.lock().unwrap().first().map(|s| s.args.clone())
+    let mut workspace = PathBuf::new();
+    let (fixture, started, args) = claude_launch(|fixture| {
+        workspace = set_up_bundled(fixture, Switch::On);
     });
     let dir = generation_dir(&fixture, &started);
     let config_path = dir.join("claude-mcp.json");
@@ -218,66 +239,48 @@ fn memory_off_or_not_set_up_attaches_nothing() {
     if !support::posix() {
         return;
     }
-    let (mut fixture, starts) = claude();
-    fixture.account();
-    let data = data_of(&fixture);
     // Never set up: nothing, whatever the switch says.
-    save_switch(&data, &fixture.project, Switch::On).unwrap();
-    let first = start_role(&mut fixture, "r2");
-    poll("a launch", || starts.lock().unwrap().first().map(|_| ()));
+    let (fixture, started, args) = claude_launch(|fixture| {
+        save_switch(&data_of(fixture), &fixture.project, Switch::On).unwrap();
+    });
+    assert!(!has_mcp_config(&args));
     assert!(
-        !starts.lock().unwrap()[0]
-            .args
-            .contains(&"--mcp-config".to_owned())
-    );
-    assert!(
-        !generation_dir(&fixture, &first)
+        !generation_dir(&fixture, &started)
             .join("claude-mcp.json")
             .exists()
     );
 
     // Set up, switched off: nothing.
-    set_up_bundled(&fixture, Switch::Off);
-    let second = start_role(&mut fixture, "r3");
-    poll("a second launch", || {
-        (starts.lock().unwrap().len() > 1).then_some(())
+    let (fixture, started, args) = claude_launch(|fixture| {
+        set_up_bundled(fixture, Switch::Off);
     });
+    assert!(!has_mcp_config(&args));
     assert!(
-        !starts.lock().unwrap()[1]
-            .args
-            .contains(&"--mcp-config".to_owned())
-    );
-    assert!(
-        !generation_dir(&fixture, &second)
+        !generation_dir(&fixture, &started)
             .join("claude-mcp.json")
             .exists()
     );
 
-    // «Как в каталоге»: off while the catalogue's default is off, on once it is on.
-    save_switch(&data, &fixture.project, Switch::AsCatalogue).unwrap();
-    let third = start_role(&mut fixture, "r4");
-    poll("a third launch", || {
-        (starts.lock().unwrap().len() > 2).then_some(())
+    // «Как в каталоге»: off while the catalogue's default is off ...
+    let (fixture, started, args) = claude_launch(|fixture| {
+        set_up_bundled(fixture, Switch::AsCatalogue);
     });
+    assert!(!has_mcp_config(&args));
     assert!(
-        !generation_dir(&fixture, &third)
+        !generation_dir(&fixture, &started)
             .join("claude-mcp.json")
             .exists()
     );
-    save_catalogue_default(&data, true).unwrap();
-    let fourth = start_role(&mut fixture, "r5");
-    poll("a fourth launch", || {
-        (starts.lock().unwrap().len() > 3).then_some(())
+    // ... and on once the catalogue's default is on.
+    let (fixture, started, args) = claude_launch(|fixture| {
+        set_up_bundled(fixture, Switch::AsCatalogue);
+        save_catalogue_default(&data_of(fixture), true).unwrap();
     });
+    assert!(has_mcp_config(&args));
     assert!(
-        generation_dir(&fixture, &fourth)
+        generation_dir(&fixture, &started)
             .join("claude-mcp.json")
             .is_file()
-    );
-    assert!(
-        starts.lock().unwrap()[3]
-            .args
-            .contains(&"--mcp-config".to_owned())
     );
 }
 
@@ -286,26 +289,22 @@ fn an_owner_basic_memory_entry_stays_and_his_ade_memory_name_wins() {
     if !support::posix() {
         return;
     }
-    let (mut fixture, starts) = claude();
-    fixture.account();
-    set_up_bundled(&fixture, Switch::On);
     // His home has a `basic-memory` server of his own: it does not collide, stays exactly as it is,
     // and the launch still gets ADE's entry.
-    let owner_file = fixture.account_home.join(".claude.json");
-    fs::write(
-        &owner_file,
-        r#"{"history": [1, 2], "mcpServers": {"basic-memory": {"command": "his-bm", "args": ["mcp"]}}}"#,
-    )
-    .unwrap();
-    let before = hash(&owner_file);
-    let started = start_role(&mut fixture, "r6");
-    poll("the launch", || starts.lock().unwrap().first().map(|_| ()));
+    let mut owner_file = PathBuf::new();
+    let mut before = Vec::new();
+    let (fixture, started, args) = claude_launch(|fixture| {
+        set_up_bundled(fixture, Switch::On);
+        owner_file = fixture.account_home.join(".claude.json");
+        fs::write(
+            &owner_file,
+            r#"{"history": [1, 2], "mcpServers": {"basic-memory": {"command": "his-bm", "args": ["mcp"]}}}"#,
+        )
+        .unwrap();
+        before = hash(&owner_file);
+    });
+    assert!(has_mcp_config(&args));
     let dir = generation_dir(&fixture, &started);
-    assert!(
-        starts.lock().unwrap()[0]
-            .args
-            .contains(&"--mcp-config".to_owned())
-    );
     let config: Value =
         serde_json::from_slice(&fs::read(dir.join("claude-mcp.json")).unwrap()).unwrap();
     assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
@@ -313,22 +312,17 @@ fn an_owner_basic_memory_entry_stays_and_his_ade_memory_name_wins() {
     assert_eq!(hash(&owner_file), before, "his file was not touched");
 
     // A server of his named `ade-memory` wins: ADE leaves its entry out.
-    fs::write(
-        &owner_file,
-        r#"{"mcpServers": {"ade-memory": {"command": "his-own"}}}"#,
-    )
-    .unwrap();
-    let again = start_role(&mut fixture, "r7");
-    poll("the second launch", || {
-        (starts.lock().unwrap().len() > 1).then_some(())
+    let (fixture, started, args) = claude_launch(|fixture| {
+        set_up_bundled(fixture, Switch::On);
+        fs::write(
+            fixture.account_home.join(".claude.json"),
+            r#"{"mcpServers": {"ade-memory": {"command": "his-own"}}}"#,
+        )
+        .unwrap();
     });
+    assert!(!has_mcp_config(&args));
     assert!(
-        !starts.lock().unwrap()[1]
-            .args
-            .contains(&"--mcp-config".to_owned())
-    );
-    assert!(
-        !generation_dir(&fixture, &again)
+        !generation_dir(&fixture, &started)
             .join("claude-mcp.json")
             .exists()
     );
@@ -345,9 +339,8 @@ fn qwen_account(fixture: &mut Fixture) -> (Value, PathBuf) {
     (account["id"].clone(), home)
 }
 
-fn start_qwen(fixture: &mut Fixture, account: &Value, key: &str) -> Value {
+fn start_qwen(fixture: &mut Fixture, account: &Value) -> Value {
     let mut args = fixture.start_args();
-    args["role"]["key"] = json!(key);
     args["client"] = json!("qwen_code");
     args["account_id"] = account.clone();
     ok(fixture.write("agent.start", args))
@@ -358,19 +351,18 @@ fn a_qwen_role_gets_the_entry_with_hooks_on_beside_an_owner_server() {
     if !support::posix() {
         return;
     }
-    let (mut fixture, starts) = qwen();
-    let (account, home) = qwen_account(&mut fixture);
-    let workspace = set_up_bundled(&fixture, Switch::On);
-    let settings = home.join("settings.json");
-    fs::write(
-        &settings,
-        r#"{"mcpServers": {"basic-memory": {"command": "his-bm"}}}"#,
-    )
-    .unwrap();
-    let before = hash(&settings);
-    let started = start_qwen(&mut fixture, &account, "q1");
-    let launch_env = poll("the launch", || {
-        starts.lock().unwrap().first().map(|s| s.env.clone())
+    let mut workspace = PathBuf::new();
+    let mut settings = PathBuf::new();
+    let mut before = Vec::new();
+    let (fixture, started, launch_env) = qwen_launch(|fixture, home| {
+        workspace = set_up_bundled(fixture, Switch::On);
+        settings = home.join("settings.json");
+        fs::write(
+            &settings,
+            r#"{"mcpServers": {"basic-memory": {"command": "his-bm"}}}"#,
+        )
+        .unwrap();
+        before = hash(&settings);
     });
     let defaults_path = generation_dir(&fixture, &started).join("qwen-defaults.json");
     assert_eq!(
@@ -395,14 +387,11 @@ fn a_qwen_role_with_hooks_off_still_gets_a_defaults_file_with_the_entry_only() {
     if !support::posix() {
         return;
     }
-    let (mut fixture, starts) = qwen();
-    let (account, home) = qwen_account(&mut fixture);
-    let workspace = set_up_bundled(&fixture, Switch::On);
+    let mut workspace = PathBuf::new();
     // The owner turned the hooks off: ADE adds none, and memory has its own switch.
-    fs::write(home.join("settings.json"), r#"{"disableAllHooks": true}"#).unwrap();
-    let started = start_qwen(&mut fixture, &account, "q2");
-    let launch_env = poll("the launch", || {
-        starts.lock().unwrap().first().map(|s| s.env.clone())
+    let (fixture, started, launch_env) = qwen_launch(|fixture, home| {
+        workspace = set_up_bundled(fixture, Switch::On);
+        fs::write(home.join("settings.json"), r#"{"disableAllHooks": true}"#).unwrap();
     });
     let defaults_path = generation_dir(&fixture, &started).join("qwen-defaults.json");
     assert_eq!(
@@ -421,18 +410,13 @@ fn a_qwen_role_with_hooks_off_still_gets_a_defaults_file_with_the_entry_only() {
     assert_eq!(run_entry(entry, SESSION), OUT);
 
     // Memory off with hooks off: no file, no variable.
-    save_switch(&data_of(&fixture), &fixture.project, Switch::Off).unwrap();
-    let off = start_qwen(&mut fixture, &account, "q3");
-    poll("the second launch", || {
-        (starts.lock().unwrap().len() > 1).then_some(())
+    let (fixture, started, launch_env) = qwen_launch(|fixture, home| {
+        set_up_bundled(fixture, Switch::Off);
+        fs::write(home.join("settings.json"), r#"{"disableAllHooks": true}"#).unwrap();
     });
+    assert!(!launch_env.contains_key("QWEN_CODE_SYSTEM_DEFAULTS_PATH"));
     assert!(
-        !starts.lock().unwrap()[1]
-            .env
-            .contains_key("QWEN_CODE_SYSTEM_DEFAULTS_PATH")
-    );
-    assert!(
-        !generation_dir(&fixture, &off)
+        !generation_dir(&fixture, &started)
             .join("qwen-defaults.json")
             .exists()
     );
