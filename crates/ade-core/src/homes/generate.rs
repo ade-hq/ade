@@ -17,7 +17,7 @@ use super::{
     guard::Guard,
     hashing::{FILE_LIMIT, FileDigest, dir_hash, sha256_hex, value_hash},
     journal::Content,
-    manifest::Manifest,
+    manifest::{Manifest, ManifestStore},
     project::{Approvals, Engine, OwnerRoot, Payload, ProjectRequest, Projection, Target},
     projector::{CHANGED_AFTER_REVIEW, Generate, Import, Inputs, PausedTarget},
     rows::{HomeClass, HomeSpec},
@@ -40,6 +40,38 @@ pub struct EngineGenerator<'a> {
     /// A project on the account has its memory on (S11-d): the created Codex home gets ADE's
     /// `mcp_servers.ade-memory` key (2.2, section 4).
     pub memory: bool,
+}
+
+/// Use the latest approved roots and targets even when restarting waiting work or applying again.
+pub(super) struct AdoptionGenerator<'a> {
+    pub generator: EngineGenerator<'a>,
+    pub manifests: &'a ManifestStore,
+}
+
+impl Generate for AdoptionGenerator<'_> {
+    fn generate(
+        &self,
+        revision: &str,
+        n: u64,
+        active: Option<&Manifest>,
+        inputs: Option<&Inputs>,
+    ) -> Result<(Projection, Inputs), ProjectionError> {
+        let Some((baseline, adoption)) = self.manifests.read_adoption(self.generator.account_id)?
+        else {
+            return self.generator.generate(revision, n, active, inputs);
+        };
+        let generator = EngineGenerator {
+            features: &adoption.features(),
+            owner_trees: &adoption.owner_roots,
+            approvals: &adoption.approvals(&baseline),
+            ..self.generator
+        };
+        let generated = generator.generate(revision, n, active, inputs)?;
+        if active.is_some_and(|active| active.n == baseline.n) {
+            adoption.verify_projection(&baseline, &generated.0)?;
+        }
+        Ok(generated)
+    }
 }
 
 /// `<data>/bin/ade-memory`: the memory launcher.

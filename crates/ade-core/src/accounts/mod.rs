@@ -518,7 +518,11 @@ impl Service {
         principal: &Principal,
         args: &UpdateArgs,
     ) -> Result<AccountResult> {
-        use crate::homes::handover::{AwaitingActivation, FirstProjection};
+        use crate::homes::handover::FirstProjection;
+        let lock = args.projection.map(|_| self.account_lock(&args.account_id));
+        let projection = lock
+            .as_ref()
+            .map(|lock| lock.lock().expect("projection poisoned"));
         let mut store = store.lock().expect("store poisoned");
         let mut row = get(&store, &args.account_id)?;
         let adoption = if let Some(choice) = &args.handover {
@@ -611,21 +615,24 @@ impl Service {
             // fails, the review stays usable and the next attempt appends a baseline.
             let adoption = adoption
                 .map(|(baseline, inputs)| {
-                    self.generator_manifests()
-                        .write_adoption(baseline, &inputs)
+                    self.queue_handover(baseline, &inputs)
                         .map(|baseline| (baseline, inputs))
-                        .map_err(generator_choices::projection_error)
                 })
                 .transpose()?;
             store
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
-            let account = self.publish_account(row, false);
+            let canonical = row.canonical.clone();
+            let mut account = self.publish_account(row, false);
+            if adoption.is_some() {
+                self.clear_generator_review(&account.id);
+            }
             drop(store);
             drop(_pass);
+            drop(projection);
             if let Some((baseline, inputs)) = adoption {
-                self.clear_generator_review(&account.id);
-                AwaitingActivation.start(&baseline, &inputs);
+                self.start(&baseline, &inputs);
+                self.with_projection_state(&mut account, canonical.as_path());
             }
             return Ok(AccountResult { account });
         }

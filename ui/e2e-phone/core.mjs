@@ -248,6 +248,7 @@ async function rulesyncHandover(home, root, { action, accountId }) {
 
   let manifest = null;
   let number = null;
+  let projection = null;
   if (accountId) {
     const directory = resolve(
       await realpath(root),
@@ -264,17 +265,28 @@ async function rulesyncHandover(home, root, { action, accountId }) {
         const path = resolve(directory, `${n}.json`);
         if ((await realpath(path)) !== path) return null;
         const stored = JSON.parse(await readFile(path, "utf8"));
+        const owners = stored.entries.map(({ path, owner }) => ({
+          path,
+          owner,
+        }));
         if (stored.adoption) {
           number = stored.n;
-          manifest = stored.entries.map(({ path, owner }) => ({ path, owner }));
+          manifest = owners;
           break;
         }
+        projection ??= owners;
       }
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   }
-  return { source, hashes: await fixtureHomeHashes(adopted), number, manifest };
+  return {
+    source,
+    hashes: await fixtureHomeHashes(adopted),
+    number,
+    manifest,
+    projection,
+  };
 }
 
 export async function startRealCore(

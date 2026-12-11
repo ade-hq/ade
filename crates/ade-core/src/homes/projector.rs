@@ -807,11 +807,16 @@ impl Projector<'_> {
         if state.state == StateName::Paused {
             return Ok(state);
         }
+        let active = self.manifests.active(self.account_id)?;
+        let adoption = self.manifests.read_adoption(self.account_id)?;
+        let revision = adoption
+            .as_ref()
+            .filter(|(baseline, _)| active.as_ref().is_some_and(|active| active.n == baseline.n))
+            .map_or(revision, |(baseline, _)| baseline.revision.as_str());
         if !self.client_stopped() {
             return self.wait(state, Pending::Apply(revision.to_owned()));
         }
         let pinned = state.pinned.clone();
-        let active = self.manifests.active(self.account_id)?;
         if let Some(pause) = self.prepare(active.as_ref())? {
             return self.pause(pause, pinned, Some(revision));
         }
@@ -849,7 +854,11 @@ impl Projector<'_> {
                 "the account is paused",
             ));
         }
-        if n == 0 || !self.manifests.list(self.account_id)?.contains(&n) {
+        let adoption = self.manifests.read_adoption(self.account_id)?;
+        if n == 0
+            || adoption.is_some_and(|(baseline, _)| n <= baseline.n)
+            || !self.manifests.list(self.account_id)?.contains(&n)
+        {
             return Err(ProjectionError::new(
                 Reason::NotApproved,
                 format!("{n}.json"),
@@ -1071,10 +1080,13 @@ impl Projector<'_> {
         let revision = match choice {
             Choice::Restore => match (&active, &pause.revision) {
                 (Some(active), _) => {
-                    recorded = Some(match self.states.read_inputs(self.account_id, active.n) {
-                        Ok(inputs) => inputs,
-                        Err(error) => return Err(self.fail(error, pinned)),
-                    });
+                    let adoption = self.manifests.read_adoption(self.account_id)?;
+                    if !adoption.is_some_and(|(baseline, _)| baseline.n == active.n) {
+                        recorded = Some(match self.states.read_inputs(self.account_id, active.n) {
+                            Ok(inputs) => inputs,
+                            Err(error) => return Err(self.fail(error, pinned)),
+                        });
+                    }
                     active.revision.clone()
                 }
                 (None, Some(revision)) => revision.clone(),

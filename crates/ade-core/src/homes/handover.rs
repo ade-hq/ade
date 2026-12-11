@@ -47,6 +47,36 @@ impl Inputs {
             ..Approvals::default()
         }
     }
+
+    /// The first write must still match every selected output the owner reviewed.
+    pub(super) fn verify_projection(
+        &self,
+        baseline: &Manifest,
+        projection: &super::project::Projection,
+    ) -> Result<(), ProjectionError> {
+        let matches = projection.revision == baseline.revision
+            && projection.deletions.is_empty()
+            && projection.targets.len() == baseline.entries.len()
+            && self.generated_hashes.len() == baseline.entries.len()
+            && baseline
+                .entries
+                .iter()
+                .zip(&self.generated_hashes)
+                .all(|(entry, hash)| {
+                    projection
+                        .targets
+                        .iter()
+                        .any(|target| target.id == entry.id() && target.hash == *hash)
+                });
+        if matches {
+            Ok(())
+        } else {
+            Err(ProjectionError::new(
+                Reason::NotApproved,
+                "handover output changed since review",
+            ))
+        }
+    }
 }
 
 pub struct Review {
@@ -230,14 +260,7 @@ pub fn approve(
     Ok((manifest, inputs))
 }
 
-/// S11-b implements this seam using its client-stopped projector and per-account lock.
 /// The account row must already be committed as `ade` and its adoption manifest durable.
 pub trait FirstProjection {
     fn start(&self, baseline: &Manifest, inputs: &Inputs);
-}
-
-pub struct AwaitingActivation;
-
-impl FirstProjection for AwaitingActivation {
-    fn start(&self, _baseline: &Manifest, _inputs: &Inputs) {}
 }

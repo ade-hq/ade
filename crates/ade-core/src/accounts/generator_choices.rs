@@ -16,7 +16,7 @@ use crate::{
     homes::{
         Feature, HomeFs, ProjectionError, Roots, StdFs,
         detect::{Detection, SourceHint},
-        handover::{self, Inputs, Review},
+        handover::{self, FirstProjection, Inputs, Review},
         layer::{
             LayerPaths,
             build::{LayerBuilder, Selection, list_items},
@@ -26,6 +26,7 @@ use crate::{
         },
         manifest::{Manifest, ManifestStore},
         project::{Approvals, Engine, OwnerRoot, ProjectRequest},
+        projector::{Pending, ProjectionState, StateName, StateStore as ProjectionStates},
         rows::HomeSpec,
         rulesync::Runtime,
         source::{RunnerGit, SourceRepo},
@@ -49,6 +50,28 @@ pub(super) struct Choices {
     reviews: Mutex<HashMap<String, SavedReview>>,
     layer: Mutex<()>,
     source: Mutex<()>,
+}
+
+impl FirstProjection for Service {
+    fn start(&self, baseline: &Manifest, inputs: &Inputs) {
+        let manifests = self.generator_manifests();
+        let pending = manifests
+            .active(&baseline.account_id)
+            .is_ok_and(|active| active.is_some_and(|active| active.n == baseline.n));
+        let approved = manifests
+            .read_adoption(&baseline.account_id)
+            .is_ok_and(|adoption| {
+                adoption
+                    .is_some_and(|(stored, approved)| stored == *baseline && approved == *inputs)
+            });
+        if pending
+            && approved
+            && let Some(store) = self.store_handle()
+        {
+            // The ordinary S11-b path publishes the result and persists failures or a client wait.
+            let _ = self.projection_apply(&store, &baseline.account_id);
+        }
+    }
 }
 
 struct SavedReview {
@@ -587,6 +610,27 @@ impl Service {
     pub(super) fn generator_manifests(&self) -> ManifestStore {
         let paths = &self.platform.paths;
         ManifestStore::new(paths.dirs().data.join("projection"), Arc::clone(paths))
+    }
+
+    pub(super) fn queue_handover(&self, baseline: Manifest, inputs: &Inputs) -> Result<Manifest> {
+        let baseline = self
+            .generator_manifests()
+            .write_adoption(baseline, inputs)
+            .map_err(projection_error)?;
+        let paths = &self.platform.paths;
+        let states = ProjectionStates::new(paths.dirs().data.join("projection"), Arc::clone(paths));
+        // The periodic S11-b pass can pick up the work if the core exits just after the row commits.
+        states
+            .write(
+                &baseline.account_id,
+                &ProjectionState {
+                    state: StateName::Waiting,
+                    pending: Some(Pending::Apply(baseline.revision.clone())),
+                    ..ProjectionState::default()
+                },
+            )
+            .map_err(projection_error)?;
+        Ok(baseline)
     }
 
     fn owned_manifests(&self, store: &Store, account_id: &str) -> Result<Vec<Manifest>> {

@@ -240,6 +240,7 @@ test("hands over selected Rulesync files and retries a second handover after a r
       hashes: Record<string, string>;
       number: number | null;
       manifest: { path: string; owner: string }[] | null;
+      projection: { path: string; owner: string }[] | null;
     };
   };
   expect((await request.post(`${endpoint}?action=read&path=..`)).status()).toBe(
@@ -325,7 +326,14 @@ test("hands over selected Rulesync files and retries a second handover after a r
     expect(after.manifest).toEqual([
       { path: `${claudeHome}/rules/owner-handover.md`, owner: "ade" },
     ]);
-    expect(after.hashes).toEqual(before.hashes);
+    expect(after.projection).toEqual(after.manifest);
+    expect(after.hashes["rules/owner-handover.md"]).not.toBe(
+      before.hashes["rules/owner-handover.md"],
+    );
+    expect(after.hashes).toEqual({
+      ...before.hashes,
+      "rules/owner-handover.md": after.hashes["rules/owner-handover.md"],
+    });
 
     await accountMenu(added).click();
     await added.getByRole("button", { name: "Изменить: Claude Code" }).click();
@@ -349,18 +357,26 @@ test("hands over selected Rulesync files and retries a second handover after a r
     await expect(choices.getByRole("alert")).toBeVisible();
     await expect(stopped).toBeVisible();
     const interrupted = await disk("read", accountId);
-    expect(interrupted.number).toBe(1);
+    expect(interrupted.number).toBeGreaterThan(after.number ?? -1);
     expect(interrupted.manifest).toEqual([
       { path: `${claudeHome}/rules/owner-kept.md`, owner: "ade" },
     ]);
-    expect(interrupted.hashes).toEqual(before.hashes);
+    expect(interrupted.projection).toBeNull();
+    expect(interrupted.hashes).toEqual(after.hashes);
 
     await disk("unblock_row");
     await handover.click();
     await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
-    expect(await disk("read", accountId)).toEqual({
-      ...interrupted,
-      number: 2,
+    const retried = await disk("read", accountId);
+    expect(retried.number).toBe((interrupted.number ?? -1) + 1);
+    expect(retried.manifest).toEqual(interrupted.manifest);
+    expect(retried.projection).toEqual(retried.manifest);
+    expect(retried.hashes["rules/owner-kept.md"]).not.toBe(
+      after.hashes["rules/owner-kept.md"],
+    );
+    expect(retried.hashes).toEqual({
+      ...after.hashes,
+      "rules/owner-kept.md": retried.hashes["rules/owner-kept.md"],
     });
   } finally {
     await disk("clean");

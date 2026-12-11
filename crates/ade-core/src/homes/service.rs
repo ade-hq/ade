@@ -13,7 +13,7 @@ use super::{
     Client, Feature, ProjectionError, Reason, Roots, StdFs,
     activate::Seam,
     catalogue::CatalogueRecord,
-    generate::{EngineGenerator, SkillImporter},
+    generate::{AdoptionGenerator, EngineGenerator, SkillImporter},
     journal::JournalStore,
     manifest::{Manifest, ManifestStore},
     project::{Approvals, Engine, Projection},
@@ -247,18 +247,21 @@ pub fn run(
             runtime,
             source: &repo,
         });
-    let production = engine.as_ref().map(|engine| EngineGenerator {
-        engine,
-        account_id: &account.account_id,
-        client: account.client,
-        features: &Feature::ALL,
-        owner_trees: &[],
-        home: &spec,
-        approvals: &approvals,
-        data: &data,
-        canonical_home: &account.home,
-        catalogue: ctx.catalogue,
-        memory: ctx.memory,
+    let production = engine.as_ref().map(|engine| AdoptionGenerator {
+        manifests: &manifests,
+        generator: EngineGenerator {
+            engine,
+            account_id: &account.account_id,
+            client: account.client,
+            features: &Feature::ALL,
+            owner_trees: &[],
+            home: &spec,
+            approvals: &approvals,
+            data: &data,
+            canonical_home: &account.home,
+            catalogue: ctx.catalogue,
+            memory: ctx.memory,
+        },
     });
     let missing = Unprovisioned(
         runtime
