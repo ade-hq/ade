@@ -81,6 +81,14 @@ for (const size of widths) {
       ).toBeVisible();
       expect(await sideways(page)).toBeLessThanOrEqual(0);
       await capture(page, info, "catalogue");
+      if (!phone) {
+        // The content panel scrolls inside the window here: a second shot
+        // shows the MCP servers, memory and the account folders.
+        await section
+          .getByRole("heading", { level: 4, name: "MCP-серверы" })
+          .evaluate((element) => element.scrollIntoView({ block: "start" }));
+        await capture(page, info, "catalogue-2", false);
+      }
     });
 
     test("project overrides on the project's «Настройки»", async ({
