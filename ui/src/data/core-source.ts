@@ -503,6 +503,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     terminalClient: () => (connection().state === "live" ? client : undefined),
     dialogueUpdates: store.dialogueUpdates,
     dialogueResync: store.dialogueResync,
+    dialogueSnapshots: store.dialogueSnapshots,
     terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
     terminals: (projectId) =>
       store

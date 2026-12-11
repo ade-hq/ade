@@ -190,6 +190,7 @@ export function createProjectTerminals(
       core.dialogueUpdates().get(terminalId),
     /** Counts the times the core's events were taken up again after a gap. */
     dialogueResync: core.dialogueResync,
+    dialogueSnapshots: core.dialogueSnapshots,
     close,
     respawn,
     createShell: () =>
@@ -638,6 +639,7 @@ export function ProjectTerminals(props: {
                   client={client}
                   terminalId={() => current().id}
                   grown={() => props.controls.dialogueUpdate(current().id)}
+                  reread={props.controls.dialogueSnapshots}
                   nudge={() => {
                     const agent = current().agent;
                     return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${props.controls.dialogueResync()}`;

@@ -248,6 +248,8 @@ export interface CoreActions {
   dialogueUpdates(): ReadonlyMap<string, { generation: number; size: number }>;
   /** Counts the times the core's events were taken up again after a gap. */
   dialogueResync(): number;
+  /** Counts the snapshots installed afresh after the first. */
+  dialogueSnapshots(): number;
   terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];
   createTerminal(

@@ -186,22 +186,36 @@ pub(super) fn before(
         if lo == 0 {
             break;
         }
-        if head.len() as u64 > MAX_LINE {
-            // The line being read is longer than a record may be: drop what was
-            // read of it and read on, back to the newline that ends the line
-            // before it, keeping none of the bytes in between.
+        // Read the chunk before `lo`. `head` is the line being read, its start not
+        // found yet. A line longer than `MAX_LINE` is skipped, and is never held
+        // past that bound: the check is made on the chunk before it is added.
+        let next = lo.saturating_sub(CHUNK);
+        let len = usize::try_from(lo - next).map_err(|_| invalid())?;
+        file.seek(SeekFrom::Start(next))?;
+        file.read_exact(&mut buffer[..len])?;
+        lo = next;
+        let mut newline = buffer[..len].iter().rposition(|byte| *byte == b'\n');
+        let line = head.len() as u64 + newline.map_or(len as u64, |index| (len - index - 1) as u64);
+        if line > MAX_LINE {
+            // Drop what was read of it and read on, back to the newline that ends
+            // the line before it, keeping none of the bytes in between.
             head.clear();
             let mut start = None;
-            while lo > 0 && start.is_none() {
+            loop {
+                if let Some(index) = newline {
+                    head.extend_from_slice(&buffer[..=index]);
+                    start = Some(lo + index as u64 + 1);
+                    break;
+                }
+                if lo == 0 {
+                    break;
+                }
                 let next = lo.saturating_sub(CHUNK);
                 let len = usize::try_from(lo - next).map_err(|_| invalid())?;
                 file.seek(SeekFrom::Start(next))?;
                 file.read_exact(&mut buffer[..len])?;
                 lo = next;
-                if let Some(index) = buffer[..len].iter().rposition(|byte| *byte == b'\n') {
-                    head.extend_from_slice(&buffer[..=index]);
-                    start = Some(lo + index as u64 + 1);
-                }
+                newline = buffer[..len].iter().rposition(|byte| *byte == b'\n');
             }
             from = start.unwrap_or(0);
             if from == 0 {
@@ -209,15 +223,7 @@ pub(super) fn before(
             }
             continue;
         }
-        let next = lo.saturating_sub(CHUNK);
-        let len = usize::try_from(lo - next).map_err(|_| invalid())?;
-        file.seek(SeekFrom::Start(next))?;
-        file.read_exact(&mut buffer[..len])?;
-        let mut joined = Vec::with_capacity(len + head.len());
-        joined.extend_from_slice(&buffer[..len]);
-        joined.extend_from_slice(&head);
-        head = joined;
-        lo = next;
+        head.splice(0..0, buffer[..len].iter().copied());
     }
     Ok(Page {
         items: collected.into_iter().rev().flatten().collect(),

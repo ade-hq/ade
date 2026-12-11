@@ -562,6 +562,39 @@ fn a_record_above_8_mib_is_skipped_in_both_directions_and_the_page_goes_on() {
 }
 
 #[test]
+fn a_record_of_exactly_8_mib_is_read_and_one_byte_more_is_skipped_in_both_directions() {
+    const MAX: usize = 8 * 1024 * 1024;
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("edge.jsonl");
+    // The limit counts the line with its newline, as the forward read does.
+    let base = user_line("").len();
+    let exact = user_line(&"e".repeat(MAX - 1 - base));
+    let over = user_line(&"o".repeat(MAX - base));
+    assert_eq!(exact.len() + 1, MAX);
+    assert_eq!(over.len() + 1, MAX + 1);
+    write_lines(
+        &path,
+        &[
+            user_line("first"),
+            exact,
+            user_line("second"),
+            over,
+            user_line("third"),
+        ],
+    );
+    let lengths = |items: &[DialogueItem]| -> Vec<usize> {
+        items.iter().map(|item| text_of(item).len()).collect()
+    };
+    // The 8 MiB record is read (its text cut to 8,000 characters); the one byte
+    // longer is not.
+    let backward = page::before(&path, &Claude, None, 50).ok().expect("page");
+    assert_eq!(lengths(&backward.items), [5, 8_000, 6, 5]);
+    assert_eq!(backward.start, 0);
+    let forward = page::after(&path, &Claude, 0, 50).ok().expect("page");
+    assert_eq!(lengths(&forward.items), [5, 8_000, 6, 5]);
+}
+
+#[test]
 fn lines_that_yield_nothing_end_a_backward_read_without_items() {
     let folder = tempfile::tempdir().expect("folder");
     let path = folder.path().join("noise.jsonl");

@@ -7,6 +7,9 @@ import type { Block, Item } from "./feed";
 /** A session file of one-item lines, ten bytes each, served as `dialogue.read` does. */
 class FakeFile {
   session = "s1";
+  /** The record does not exist yet. */
+  missing = false;
+  onRead: (() => void) | undefined;
   lines: string[] = [];
   requests: { after?: number; before?: number; limit?: number }[] = [];
 
@@ -29,6 +32,14 @@ class FakeFile {
 
   read(args: { after?: number; before?: number; limit?: number }) {
     this.requests.push(args);
+    this.onRead?.();
+    if (this.missing) {
+      return {
+        state: "unavailable",
+        client: "claude_code",
+        reason: "file_missing",
+      };
+    }
     const size = this.lines.length * 10;
     const limit = args.limit ?? 50;
     const wire = (from: number, to: number) => ({
@@ -67,21 +78,23 @@ function expired() {
   });
 }
 
-function mount(file: FakeFile) {
+function mount(file: FakeFile, options: { atEnd?: () => boolean } = {}) {
   const client = {
     request: async (_op: string, args: object) => file.read(args),
   } as unknown as CoreClient;
   return createRoot((dispose) => {
     const [grown, setGrown] = createSignal<unknown>(undefined);
     const [nudge, setNudge] = createSignal<unknown>(0);
+    const [reread, setReread] = createSignal<unknown>(0);
     const dialogue = createDialogue({
       client: () => client,
       terminalId: () => "t1",
       grown,
       nudge,
-      atEnd: () => true,
+      reread,
+      atEnd: options.atEnd ?? (() => true),
     });
-    return { dialogue, setGrown, setNudge, dispose };
+    return { dialogue, setGrown, setNudge, setReread, dispose };
   });
 }
 
@@ -178,5 +191,86 @@ test("events taken up again after a gap read what the journal lost", async () =>
   flush();
   await until(() => expect(dialogue.feed.blocks()).toHaveLength(6));
   expect(texts(dialogue.feed.blocks()).at(-1)).toBe("missed 5");
+  dispose();
+});
+
+test("a record that grows while the owner reads above the end keeps the cap and the place read", async () => {
+  const file = new FakeFile();
+  file.add(10);
+  const { dialogue, setGrown, dispose } = mount(file, { atEnd: () => false });
+  flush();
+  await until(() => expect(dialogue.feed.blocks()).toHaveLength(10));
+
+  file.add(HELD_LIMIT + 60, "later");
+  setGrown({ size: file.lines.length * 10 });
+  flush();
+  await until(() => expect(dialogue.atLatest()).toBe(false));
+  const held = dialogue.feed.blocks();
+  expect(held.length).toBeLessThanOrEqual(HELD_LIMIT);
+  // What the owner reads, at the top, did not move.
+  expect(texts(held)[0]).toBe("line 0");
+  dispose();
+});
+
+test("a long catch-up never holds more than the cap and one page", async () => {
+  const file = new FakeFile();
+  file.add(10);
+  const { dialogue, setGrown, dispose } = mount(file);
+  flush();
+  await until(() => expect(dialogue.feed.blocks()).toHaveLength(10));
+
+  let peak = 0;
+  file.onRead = () => {
+    flush();
+    peak = Math.max(peak, dialogue.feed.blocks().length);
+  };
+  file.add(1_500, "later");
+  setGrown({ size: file.lines.length * 10 });
+  flush();
+  await until(() =>
+    expect(texts(dialogue.feed.blocks()).at(-1)).toBe(file.lines.at(-1)),
+  );
+  // The follow page is 200 items: the most held is the cap and one page.
+  expect(peak).toBeLessThanOrEqual(HELD_LIMIT + 200);
+  expect(dialogue.feed.blocks().length).toBeLessThanOrEqual(HELD_LIMIT);
+  dispose();
+});
+
+test("a state installed afresh reads the newest page even when the session is the same", async () => {
+  const file = new FakeFile();
+  file.add(900);
+  const { dialogue, setReread, dispose } = mount(file);
+  flush();
+  await until(() => expect(dialogue.feed.blocks()).toHaveLength(50));
+  for (let step = 0; step < 13 && dialogue.atLatest(); step += 1) {
+    await dialogue.loadOlder();
+    flush();
+  }
+  await until(() => expect(dialogue.atLatest()).toBe(false));
+
+  // A turn was appended while no event reached the view, then the journal
+  // expired and the core's state was installed again. The session is the same.
+  file.add(1, "missed");
+  setReread(1);
+  flush();
+  await until(() => expect(dialogue.atLatest()).toBe(true));
+  expect(texts(dialogue.feed.blocks()).at(-1)).toBe("missed 900");
+  dispose();
+});
+
+test("growth while the file was missing reads it once it exists", async () => {
+  const file = new FakeFile();
+  file.add(3);
+  file.missing = true;
+  const { dialogue, setGrown, dispose } = mount(file);
+  flush();
+  await until(() => expect(dialogue.state().phase).toBe("unavailable"));
+
+  // The file is created; nothing about the agent changes but its growth.
+  file.missing = false;
+  setGrown({ size: file.lines.length * 10 });
+  flush();
+  await until(() => expect(dialogue.state().phase).toBe("ready"));
+  expect(dialogue.feed.blocks()).toHaveLength(3);
   dispose();
 });

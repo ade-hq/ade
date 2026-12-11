@@ -35,6 +35,12 @@ export function createDialogue(input: {
   nudge: () => unknown;
   /** Whether the view shows the end: only then are the oldest blocks dropped. */
   atEnd?: () => boolean;
+  /**
+   * Changes when the core's state was installed afresh (a snapshot, after a journal
+   * that no longer reached back): the newest page is read once, whatever the
+   * session and the window held.
+   */
+  reread?: () => unknown;
 }) {
   const feed = createFeed();
   const [state, setState] = createSignal<DialogueState>({ phase: "loading" });
@@ -46,6 +52,7 @@ export function createDialogue(input: {
   // What the reader decides by, kept plain: a signal's write shows after the next
   // flush, and the reads below follow writes of the same turn.
   let phase: DialogueState["phase"] = "loading";
+  let unavailable: Common_DialogueUnavailable | undefined;
   let hasOlder = false;
   let askingOlder = false;
   let onLatest = true;
@@ -84,12 +91,11 @@ export function createDialogue(input: {
         session = undefined;
         feed.reset([]);
         showOlder(false);
-        showState({
-          phase: "unavailable",
-          reason: result.reason ?? "file_unreadable",
-        });
+        unavailable = result.reason ?? "file_unreadable";
+        showState({ phase: "unavailable", reason: unavailable });
         return;
       }
+      unavailable = undefined;
       session = result.session_id;
       start = result.start ?? 0;
       end = result.end ?? 0;
@@ -147,10 +153,13 @@ export function createDialogue(input: {
           }
           feed.append(result.items ?? []);
           end = result.end ?? end;
-          if (!result.more) break;
+          // Page by page, so a long catch-up never holds more than the cap and one
+          // page: while the owner reads above the end, the newest overflow is
+          // dropped and the view offers the way back to the latest.
+          settle();
+          if (!onLatest || !result.more) break;
         }
-        settle();
-      } while (again && token === epoch);
+      } while (again && onLatest && token === epoch);
     } catch (problem) {
       if (token !== epoch) return;
       if (expired(problem)) {
@@ -165,16 +174,23 @@ export function createDialogue(input: {
   }
 
   /**
-   * Holds the blocks to the limit by dropping the oldest ones, which the view asks
-   * for again as the owner scrolls up. While the owner reads above the end nothing
-   * is dropped, so what they read does not move; the view calls this on its return.
+   * Holds the blocks to the limit. At the end, the oldest ones go, and the view
+   * asks for them again as the owner scrolls up. While the owner reads above the
+   * end, what they read must not move, so the newest ones go instead and the view
+   * offers the way back to the latest; the view calls this again on its return.
    */
   function settle() {
-    if (!(input.atEnd?.() ?? true)) return;
-    const edge = feed.trimOldest(HELD_LIMIT);
-    if (edge === null) return;
-    start = edge;
-    showOlder(true);
+    if (input.atEnd?.() ?? true) {
+      const edge = feed.trimOldest(HELD_LIMIT);
+      if (edge === null) return;
+      start = edge;
+      showOlder(true);
+      return;
+    }
+    const cut = feed.trimNewest(HELD_LIMIT);
+    if (cut === null) return;
+    end = cut;
+    showLatest(false);
   }
 
   /**
@@ -243,11 +259,32 @@ export function createDialogue(input: {
       reload();
     },
   );
-  // What grew reads what came after, while the newest blocks are held.
+  // What grew reads what came after, while the newest blocks are held, and a file
+  // that was not there, or not readable, is tried again.
   createEffect(
     () => input.grown(),
     () => {
-      if (started && phase === "ready" && onLatest) void follow();
+      if (!started) return;
+      if (phase === "ready") {
+        if (onLatest) void follow();
+      } else if (
+        phase === "unavailable" &&
+        (unavailable === "file_missing" || unavailable === "file_unreadable")
+      ) {
+        reload();
+      }
+    },
+  );
+  // A fresh install of the core's state reads the newest page once.
+  let rereadSeen = false;
+  createEffect(
+    () => input.reread?.(),
+    () => {
+      if (!rereadSeen) {
+        rereadSeen = true;
+        return;
+      }
+      if (started && phase !== "loading") reload();
     },
   );
   // A change of the agent, or events that may have been lost, reads what came

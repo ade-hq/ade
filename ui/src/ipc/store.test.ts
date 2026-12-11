@@ -94,6 +94,53 @@ it("counts the subscriptions taken up again, since a file's growth is not in the
     data: { cursor: { epoch, ev: 10 } },
   });
   await vi.waitFor(() => expect(store.dialogueResync()).toBe(1));
+  // A resume from the journal is not a fresh install.
+  expect(store.dialogueSnapshots()).toBe(0);
+  core.disconnect();
+});
+
+it("counts a snapshot installed after a journal expiry, which reads the files again", async () => {
+  const store = createCoreStore({ topics: ["terminals"] });
+  const core = new CoreHarness();
+  const client = await core.connect();
+  core.onRequest = (request) => {
+    const attempt = core.requests.filter(
+      (entry) => entry.op === "events.subscribe",
+    ).length;
+    if (attempt === 2) {
+      core.refuse(
+        request,
+        {
+          code: "cursor_expired",
+          admitted: false,
+          retryable: false,
+          message: "gone",
+          details: {},
+        },
+        10,
+      );
+    } else {
+      core.reply(
+        request,
+        {
+          sub: attempt,
+          cursor: { epoch, ev: 10 },
+          snapshot: { terminals: [] },
+        },
+        10,
+      );
+    }
+  };
+  await store.connect(client);
+  expect(store.dialogueSnapshots()).toBe(0);
+  core.frame({
+    t: "evt",
+    sub: 1,
+    name: "events.lagged",
+    data: { cursor: { epoch, ev: 10 } },
+  });
+  await vi.waitFor(() => expect(store.dialogueSnapshots()).toBe(1));
+  expect(store.dialogueResync()).toBe(1);
   core.disconnect();
 });
 

@@ -41,6 +41,8 @@ export function DialoguePane(props: {
   grown: () => unknown;
   /** Changes when the tab's agent does. */
   nudge: () => unknown;
+  /** Changes when the core's state was installed afresh. */
+  reread: () => unknown;
 }) {
   const heading = createUniqueId();
   let following = true;
@@ -49,6 +51,7 @@ export function DialoguePane(props: {
     terminalId: props.terminalId,
     grown: props.grown,
     nudge: props.nudge,
+    reread: props.reread,
     atEnd: () => following,
   });
   const { feed } = dialogue;

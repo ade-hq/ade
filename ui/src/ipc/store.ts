@@ -76,6 +76,10 @@ export function createCoreStore(
   // (a lag, a reconnect, an expired journal): an event may have been lost with the
   // gap, and what the client reads from files is not in a snapshot.
   const [dialogueResync, setDialogueResync] = createSignal(0);
+  // Counts the snapshots installed after the first: the state was taken afresh
+  // (the journal no longer reached back), and what a client read from files is
+  // read once more.
+  const [dialogueSnapshots, setDialogueSnapshots] = createSignal(0);
   let synced = false;
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
@@ -240,7 +244,10 @@ export function createCoreStore(
           setAccountsLive(withAccounts);
           setError(undefined);
           setStatus("live");
-          if (synced) setDialogueResync((count) => count + 1);
+          if (synced) {
+            setDialogueResync((count) => count + 1);
+            if (!resume) setDialogueSnapshots((count) => count + 1);
+          }
           synced = true;
         },
       );
@@ -313,6 +320,7 @@ export function createCoreStore(
     projectCiUpdates,
     dialogueUpdates,
     dialogueResync,
+    dialogueSnapshots,
     projectAccountChanges,
     lastExit,
     status,
