@@ -514,10 +514,17 @@ fn single_later(key: &str) -> Value {
     })
 }
 
+/// Git for the test's own setup and checks. A commit would start a detached `git maintenance run
+/// --auto`, which takes and drops `.git/objects/maintenance.lock` some milliseconds later: a
+/// background writer of its own in the folders whose bytes these tests compare. It is switched off
+/// here; the core's Git calls are not touched. `GIT_OPTIONAL_LOCKS` stays unset so that a control
+/// run of `git status` behaves as an owner's would.
 fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(directory)
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
         .args(arguments)
+        .env_remove("GIT_OPTIONAL_LOCKS")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_OBJECT_DIRECTORY")
@@ -1377,6 +1384,76 @@ fn a_folder_is_registered_in_place_and_left_byte_identical() {
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["result"]["creation"]["state"], "done");
     assert_eq!(digest(&folder), before);
+    assert_eq!(core.projects().len(), 1);
+}
+
+/// A tracked file whose stat differs from the index's entry and whose mtime equals the index's
+/// own: Git treats the entry as racily clean, so a plain `git status` re-reads the file and
+/// rewrites `.git/index`.
+fn racy_repository(folder: &Path) {
+    fs::create_dir_all(folder).unwrap();
+    git(folder, &["init", "-b", "main"]);
+    let tracked = folder.join("tracked.txt");
+    fs::write(&tracked, b"mine").unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&tracked).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+    git(folder, &["add", "tracked.txt"]);
+    git(
+        folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "-m",
+            "first",
+        ],
+    );
+    let index = fs::metadata(folder.join(".git").join("index"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    file.set_modified(index).unwrap();
+    fs::write(folder.join("README.md"), b"mine").unwrap();
+}
+
+#[test]
+fn a_racy_index_is_left_byte_identical_by_the_plan_and_the_registration() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    // The control: the same folder under a plain `git status` is rewritten, so the condition is
+    // live and this test cannot pass for want of it.
+    let control = core.projects.join("control");
+    racy_repository(&control);
+    let untouched = digest(&control);
+    git(&control, &["status", "--porcelain"]);
+    assert_ne!(
+        digest(&control),
+        untouched,
+        "a plain git status no longer rewrites a racy index: the fixture does not force the race"
+    );
+
+    let folder = core.projects.join("racy");
+    racy_repository(&folder);
+    let before = digest(&folder);
+    let args = json!({
+        "name": "Racy", "key": "racy", "code": {"kind": "folder", "path": folder},
+        "agent_mode": "single", "roles": [role("agent", "later", None)]
+    });
+    let (plan, _) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(digest(&folder), before, "the plan wrote into the folder");
+    let response = core.create(&args);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["result"]["creation"]["state"], "done");
+    assert_eq!(
+        digest(&folder),
+        before,
+        "the registration wrote into the folder"
+    );
     assert_eq!(core.projects().len(), 1);
 }
 
