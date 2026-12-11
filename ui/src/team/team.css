@@ -1811,7 +1811,8 @@ textarea.role-input {
   gap: var(--space-2);
 }
 
-@container (max-width: 24rem) {
+/* A phone's width, 390 px included: the buttons go under the role. */
+@container (max-width: 30rem) {
   .agent-row-waiting {
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas:
