@@ -1,0 +1,1246 @@
+//! `project.create` and its companions (ADE-113, projects.md 2.2 to 2.5 and 7), driven over the
+//! socket of the built core with a temporary projects root and a fixture `claude` that counts its
+//! launches. A crash is the core stopping at one of its fault points (`ADE_TEST_CREATE_FAULT`,
+//! test build only) or being killed from outside.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ade_platform::{IpcStream, Platform, PlatformConfig};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    runtime::{Builder, Runtime},
+    time::timeout,
+};
+use uuid::Uuid;
+
+const BOUND: Duration = Duration::from_secs(20);
+
+/// How a scratch core is set up.
+#[derive(Default, Clone)]
+struct Setup {
+    /// No `projects_root` setting: `~/project` of the scratch home, which does not exist yet.
+    default_root: bool,
+    /// Lines of the login shell's profile files (the core reads its Git environment from them).
+    profile: Option<String>,
+    /// The owner's global Git config.
+    gitconfig: Option<String>,
+}
+
+struct Client {
+    stream: Box<dyn IpcStream>,
+    runtime: Runtime,
+}
+
+impl Client {
+    fn connect(platform: &Platform) -> Self {
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let stream = runtime
+            .block_on(platform.ipc.connect(BOUND))
+            .expect("the core's socket")
+            .stream;
+        let mut client = Self { stream, runtime };
+        let welcome = client
+            .exchange(&json!({
+                "t": "hello", "protocol": {"versions": [1]},
+                "client": {"name": "create-test", "version": "1"},
+                "features": ["agents", "accounts", "create_project"]
+            }))
+            .expect("welcome");
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        assert!(
+            welcome["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("create_project")),
+            "{welcome}"
+        );
+        client
+    }
+
+    fn exchange(&mut self, frame: &Value) -> Result<Value, String> {
+        let body = serde_json::to_vec(frame).unwrap();
+        let size = u32::try_from(body.len() + 1).unwrap();
+        self.runtime.block_on(async {
+            timeout(BOUND, async {
+                let stream = &mut self.stream;
+                stream.write_u32(size).await.map_err(|e| e.to_string())?;
+                stream.write_u8(0).await.map_err(|e| e.to_string())?;
+                stream.write_all(&body).await.map_err(|e| e.to_string())?;
+                let size = stream.read_u32().await.map_err(|e| e.to_string())? as usize;
+                if !(2..=4_194_305).contains(&size) {
+                    return Err("frame size".to_owned());
+                }
+                stream.read_u8().await.map_err(|e| e.to_string())?;
+                let mut reply = vec![0; size - 1];
+                stream
+                    .read_exact(&mut reply)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::from_slice(&reply).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("timeout".to_owned()))
+        })
+    }
+
+    /// A request; an error is a connection that broke, not a refusal.
+    fn try_call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Result<Value, String> {
+        let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+        if let Some(op_id) = op_id {
+            frame["op_id"] = json!(op_id);
+        }
+        let response = self.exchange(&frame)?;
+        assert_eq!(response["id"], 1, "{response}");
+        Ok(response)
+    }
+
+    fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        self.try_call(op, args, op_id)
+            .unwrap_or_else(|failure| panic!("{op}: {failure}"))
+    }
+
+    fn mutate(&mut self, op: &str, args: Value) -> Value {
+        self.call(op, args, Some(Uuid::now_v7()))
+    }
+}
+
+struct Core {
+    base: PathBuf,
+    home: PathBuf,
+    xdg: PathBuf,
+    projects: PathBuf,
+    suffix: String,
+    state: PathBuf,
+    platform: Platform,
+    child: Option<Child>,
+    main: Client,
+    _scratch: TempDir,
+}
+
+fn native(base: &Path, suffix: &str) -> Platform {
+    ade_platform::native(PlatformConfig {
+        root_override: Some(base.to_owned()),
+        instance_suffix: Some(suffix.to_owned()),
+        ..PlatformConfig::default()
+    })
+    .unwrap()
+}
+
+impl Core {
+    fn start() -> Option<Self> {
+        Self::start_with(&Setup::default(), None)
+    }
+
+    fn start_with(setup: &Setup, fault: Option<&str>) -> Option<Self> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let xdg = base.join("xdg");
+        let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
+        let platform = native(&base, &suffix);
+        let projects = if setup.default_root {
+            home.join("project")
+        } else {
+            base.join("projects")
+        };
+        for dir in [
+            &home,
+            &xdg,
+            &base.join("config"),
+            &base.join("claude-state"),
+        ] {
+            platform.paths.ensure_private_dir(dir).unwrap();
+        }
+        if !setup.default_root {
+            platform.paths.ensure_private_dir(&projects).unwrap();
+            fs::write(
+                base.join("config/config.toml"),
+                format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
+            )
+            .unwrap();
+        } else {
+            fs::write(base.join("config/config.toml"), "config_version = 1\n").unwrap();
+        }
+        if let Some(profile) = &setup.profile {
+            for name in [".bash_profile", ".profile", ".zprofile"] {
+                fs::write(home.join(name), profile).unwrap();
+            }
+        }
+        if let Some(config) = &setup.gitconfig {
+            fs::write(home.join(".gitconfig"), config).unwrap();
+        }
+        let state = platform.paths.dirs().state.clone();
+        let child = Self::spawn(&base, &home, &xdg, &suffix, fault);
+        let main = Client::connect_when_up(&platform, &child);
+        let mut core = Self {
+            base,
+            home,
+            xdg,
+            projects,
+            suffix,
+            state,
+            platform,
+            child: Some(child),
+            main,
+            _scratch: scratch,
+        };
+        core.ready();
+        Some(core)
+    }
+
+    fn spawn(base: &Path, home: &Path, xdg: &Path, suffix: &str, fault: Option<&str>) -> Child {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ade-core"));
+        command
+            .args(["--service", "--test-loopback"])
+            .arg(base.join("port.json"))
+            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+            .arg(base)
+            .args(["--test-instance", suffix])
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_RUNTIME_DIR", xdg)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env_remove("ADE_TEST_CREATE_FAULT")
+            .stdin(Stdio::null());
+        if let Some(fault) = fault {
+            command.env("ADE_TEST_CREATE_FAULT", fault);
+        }
+        command.spawn().unwrap()
+    }
+
+    fn ready(&mut self) {
+        self.until("core ready", |core| {
+            core.main
+                .try_call("core.status", json!({}), None)
+                .is_ok_and(|status| status["result"]["core"]["state"] == "ready")
+        });
+    }
+
+    /// The core stops as a power cut would, and starts again (optionally with a fault point).
+    fn crash_and_restart(&mut self, fault: Option<&str>) {
+        let mut child = self.child.take().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        self.restart(fault);
+    }
+
+    /// The core has stopped by itself (a fault point); wait for it and start it again.
+    fn wait_for_crash_and_restart(&mut self, fault: Option<&str>) {
+        let mut child = self.child.take().unwrap();
+        let deadline = Instant::now() + BOUND;
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the core did not stop at its fault point"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        self.restart(fault);
+    }
+
+    fn restart(&mut self, fault: Option<&str>) {
+        let child = Self::spawn(&self.base, &self.home, &self.xdg, &self.suffix, fault);
+        self.main = Client::connect_when_up(&self.platform, &child);
+        self.child = Some(child);
+        self.ready();
+    }
+
+    fn until(&mut self, label: &str, mut ready: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + BOUND;
+        while !ready(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn call(&mut self, op: &str, args: Value) -> Value {
+        self.main.call(op, args, None)
+    }
+
+    fn mutate(&mut self, op: &str, args: Value) -> Value {
+        self.main.mutate(op, args)
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open_with_flags(
+            self.state.join("ade.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+    }
+
+    /// A second connection, for a request that waits while another one is answered.
+    fn another(&self) -> Client {
+        Client::connect(&native(&self.base, &self.suffix))
+    }
+
+    fn launches(&self) -> usize {
+        fs::read_to_string(self.base.join("claude-state/launches"))
+            .map_or(0, |text| text.lines().count())
+    }
+
+    /// A registered Claude account whose client is the counting fixture.
+    fn account(&mut self, label: &str) -> String {
+        let created = self.mutate(
+            "account.create",
+            json!({"client": "claude_code", "label": label, "kind": "subscription"}),
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let id = created["result"]["account"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let bin = self.home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let client = bin.join("claude");
+        let state = self.base.join("claude-state");
+        fs::write(
+            &client,
+            format!(
+                "#!/bin/sh\n\
+                 state='{state}'\n\
+                 if [ \"$1\" = --version ]; then echo '2.1.341 (Claude Code)'; exit 0; fi\n\
+                 if [ \"$1\" = auth ]; then\n\
+                 \x20 name=$(basename \"$CLAUDE_CONFIG_DIR\")\n\
+                 \x20 if [ -e \"$state/signedout-$name\" ]; then\n\
+                 \x20   printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"none\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
+                 \x20   exit 1\n\
+                 \x20 fi\n\
+                 \x20 printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' \"$CLAUDE_CONFIG_DIR\"\n\
+                 \x20 exit 0\n\
+                 fi\n\
+                 echo launched >> \"$state/launches\"\n\
+                 exec sleep 600\n",
+                state = state.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            Command::new("chmod")
+                .arg("755")
+                .arg(&client)
+                .status()
+                .unwrap()
+                .success()
+        );
+        self.check_sign_in(&id);
+        id
+    }
+
+    fn check_sign_in(&mut self, account: &str) {
+        let signed = self.call("account.check_sign_in", json!({"account_id": account}));
+        assert_eq!(signed["ok"], true, "{signed}");
+    }
+
+    /// The account's home folder name, which the fixture client's sign-out marker is named after.
+    fn sign_out(&self, account: &str) {
+        let database = self.database();
+        let home: String = database
+            .query_row(
+                "SELECT home_path FROM accounts WHERE id = ?1",
+                [account],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        let name = Path::new(&home)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        fs::write(
+            self.base
+                .join("claude-state")
+                .join(format!("signedout-{name}")),
+            b"",
+        )
+        .unwrap();
+    }
+
+    fn plan(&mut self, args: &Value) -> (Value, String) {
+        let response = self.call("project.plan", json!({"args": args}));
+        assert_eq!(response["ok"], true, "{response}");
+        (
+            response["result"]["plan"].clone(),
+            response["result"]["plan_hash"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    fn plan_continue(&mut self, id: &str) -> (Value, String) {
+        let response = self.call("project.plan", json!({"continue": id}));
+        assert_eq!(response["ok"], true, "{response}");
+        (
+            response["result"]["plan"].clone(),
+            response["result"]["plan_hash"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// Plan the answers and approve the plan as it stands.
+    fn create(&mut self, args: &Value) -> Value {
+        let (plan, hash) = self.plan(args);
+        assert_eq!(plan["problems"], json!([]), "{plan}");
+        self.mutate("project.create", json!({"args": args, "plan_hash": hash}))
+    }
+
+    fn continue_creation(&mut self, id: &str) -> Value {
+        let (plan, hash) = self.plan_continue(id);
+        assert_eq!(plan["problems"], json!([]), "{plan}");
+        self.mutate("project.create", json!({"continue": id, "plan_hash": hash}))
+    }
+
+    fn list(&mut self) -> Value {
+        let list = self.call("project.list", json!({}));
+        assert_eq!(list["ok"], true, "{list}");
+        list["result"].clone()
+    }
+
+    fn creations(&mut self) -> Vec<Value> {
+        self.list()["creations"].as_array().unwrap().clone()
+    }
+
+    fn creation(&mut self, id: &str) -> Option<Value> {
+        self.creations()
+            .into_iter()
+            .find(|creation| creation["id"] == id)
+    }
+
+    fn projects(&mut self) -> Vec<Value> {
+        self.list()["projects"].as_array().unwrap().clone()
+    }
+
+    fn roles(&mut self, project: &str) -> Vec<Value> {
+        let roles = self.call("role.list", json!({"project_id": project}));
+        assert_eq!(roles["ok"], true, "{roles}");
+        roles["result"]["roles"].as_array().unwrap().clone()
+    }
+
+    fn terminals(&mut self, project: &str) -> Vec<Value> {
+        let terminals = self.call("terminal.list", json!({"project_id": project}));
+        assert_eq!(terminals["ok"], true, "{terminals}");
+        terminals["result"]["terminals"].as_array().unwrap().clone()
+    }
+
+    fn operations(&self, op: &str) -> i64 {
+        self.database()
+            .query_row(
+                "SELECT count(*) FROM operations WHERE op = ?1",
+                [op],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn role_account(&self, role_id: &str) -> Option<String> {
+        self.database()
+            .query_row(
+                "SELECT account_id FROM role_accounts WHERE role_id = ?1",
+                [role_id],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+}
+
+impl Client {
+    /// The core was just started: its socket appears a moment later.
+    fn connect_when_up(platform: &Platform, child: &Child) -> Self {
+        let _ = child;
+        Self::connect(platform)
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.platform.lifetime.stop(Duration::from_secs(8));
+        if let Some(mut child) = self.child.take() {
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+fn role(key: &str, start: &str, account: Option<&str>) -> Value {
+    let mut role = json!({"key": key, "title": key, "client": "claude_code", "start": start});
+    if let Some(account) = account {
+        role["account_id"] = json!(account);
+    }
+    role
+}
+
+fn team(key: &str, account: Option<&str>) -> Value {
+    json!({
+        "name": "Created", "key": key, "code": {"kind": "new"}, "agent_mode": "team",
+        "roles": [role("pm", "now", account), role("lead", "later", account)]
+    })
+}
+
+fn single_later(key: &str) -> Value {
+    json!({
+        "name": "Created", "key": key, "code": {"kind": "new"}, "agent_mode": "single",
+        "roles": [role("agent", "later", None)]
+    })
+}
+
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .args(arguments)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn commit_count(directory: &Path) -> usize {
+    git(directory, &["rev-list", "--count", "--all"])
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Every file under a folder with its contents, hashed: the byte-identical check.
+fn digest(path: &Path) -> String {
+    fn walk(path: &Path, hasher: &mut Sha256) {
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            hasher.update(entry.to_string_lossy().as_bytes());
+            if entry.is_dir() {
+                walk(&entry, hasher);
+            } else {
+                hasher.update(fs::read(&entry).unwrap());
+            }
+        }
+    }
+    let mut hasher = Sha256::new();
+    walk(path, &mut hasher);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn error_code(response: &Value) -> &str {
+    assert_eq!(response["ok"], false, "{response}");
+    response["error"]["code"].as_str().unwrap()
+}
+
+/// Only an entry of the folder whose name does not start with `.git`.
+fn entries(path: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_new_project_is_created_in_a_missing_root_with_one_commit_and_one_launch() {
+    let setup = Setup {
+        default_root: true,
+        ..Setup::default()
+    };
+    let Some(mut core) = Core::start_with(&setup, None) else {
+        return;
+    };
+    assert!(!core.projects.exists(), "the default root is missing");
+    let account = core.account("Main");
+    let response = core.create(&team("first", Some(&account)));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let id = creation["id"].as_str().unwrap().to_owned();
+    let target = core.projects.join("first");
+    assert!(target.join(".git").is_dir());
+    assert_eq!(entries(&target), [".git"]);
+    assert_eq!(commit_count(&target), 1);
+    let message = git(&target, &["log", "-1", "--format=%B"]);
+    assert!(
+        message
+            .lines()
+            .any(|line| line == format!("ADE-Create: {id}")),
+        "{message}"
+    );
+    assert_eq!(
+        git(&target, &["log", "-1", "--format=%an <%ae>"]).trim(),
+        "ADE <ade@example.invalid>"
+    );
+    assert_eq!(
+        git(&target, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "main"
+    );
+    // Registered as a team, one project, the PM started once, the lead waiting with its account.
+    let project = response["result"]["project"].clone();
+    assert_eq!(project["agent_mode"], "team", "{project}");
+    assert!(project.get("creation").is_none(), "{project}");
+    let listed = core.projects();
+    assert_eq!(listed.len(), 1);
+    let project_id = project["id"].as_str().unwrap();
+    let roles = core.roles(project_id);
+    assert_eq!(roles.len(), 2, "{roles:?}");
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    let lead = roles.iter().find(|role| role["key"] == "lead").unwrap();
+    assert_ne!(pm["state"], "never_started", "{pm}");
+    assert_eq!(lead["state"], "never_started", "{lead}");
+    assert_eq!(
+        core.role_account(lead["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+    until_launches(&mut core, 1);
+    assert_eq!(core.terminals(project_id).len(), 1);
+    // The same request again returns the stored answer and starts nothing.
+    assert!(core.creations().is_empty(), "a done creation is not listed");
+}
+
+fn until_launches(core: &mut Core, wanted: usize) {
+    core.until("the fixture client's launch", |core| {
+        core.launches() == wanted
+    });
+}
+
+#[test]
+fn a_plan_that_changed_or_a_folder_with_a_file_writes_nothing() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let args = single_later("raced");
+    let (_, hash) = core.plan(&args);
+    let target = core.projects.join("raced");
+    // An empty folder appears between the plan and the «Да»: the plan changed.
+    fs::create_dir(&target).unwrap();
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "plan_changed", "{response}");
+    assert_eq!(response["error"]["admitted"], false);
+    assert_eq!(response["error"]["details"]["plan"]["found"], "empty_dir");
+    assert!(entries(&target).is_empty());
+    // A file in it is a refusal before the hash is compared.
+    fs::write(target.join("notes.txt"), b"mine").unwrap();
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "folder_not_empty", "{response}");
+    assert_eq!(entries(&target), ["notes.txt"]);
+    assert!(core.projects().is_empty());
+    assert!(core.creations().is_empty());
+    assert_eq!(core.operations("project.create"), 0);
+}
+
+/// The creation that a crash left, found in the list.
+fn failed_creation(core: &mut Core) -> Value {
+    let mut found = None;
+    core.until("the creation to be failed", |core| {
+        found = core
+            .creations()
+            .into_iter()
+            .find(|creation| creation["state"] == "failed");
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+fn assert_one_of_everything(core: &mut Core, key: &str) {
+    let target = core.projects.join(key);
+    assert_eq!(entries(&target), [".git"]);
+    assert_eq!(commit_count(&target), 1);
+    let projects = core.projects();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    let roles = core.roles(projects[0]["id"].as_str().unwrap());
+    assert_eq!(roles.len(), 2, "{roles:?}");
+    assert_eq!(core.launches(), 1, "exactly one launch of the PM");
+}
+
+#[test]
+fn a_crash_at_each_git_and_register_point_continues_to_one_of_everything() {
+    for (index, point) in [
+        "init_entered",
+        "after_init",
+        "after_commit",
+        "after_register",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(mut core) = Core::start_with(&Setup::default(), Some(&format!("{point}=crash")))
+        else {
+            return;
+        };
+        let account = core.account("Main");
+        let key = format!("crash-{index}");
+        let args = team(&key, Some(&account));
+        let (plan, hash) = core.plan(&args);
+        assert_eq!(plan["problems"], json!([]), "{point}: {plan}");
+        // The core stops inside this request.
+        let broken = core.main.try_call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        );
+        assert!(broken.is_err(), "{point}: the core answered {broken:?}");
+        core.wait_for_crash_and_restart(None);
+        let failed = failed_creation(&mut core);
+        assert_eq!(
+            failed["failure"]["error"]["code"], "interrupted",
+            "{point}: {failed}"
+        );
+        let id = failed["id"].as_str().unwrap().to_owned();
+        let response = core.continue_creation(&id);
+        assert_eq!(response["ok"], true, "{point}: {response}");
+        assert_eq!(response["result"]["creation"]["state"], "done", "{point}");
+        assert_one_of_everything(&mut core, &key);
+    }
+}
+
+#[test]
+fn a_crash_after_the_starts_admission_leaves_no_launch_and_a_lost_tab() {
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("start_admitted=crash")) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("lost-start", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let broken = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(broken.is_err(), "{broken:?}");
+    core.wait_for_crash_and_restart(None);
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    let response = core.continue_creation(&id);
+    assert_eq!(response["ok"], true, "{response}");
+    let project = response["result"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The start was admitted, so it is never sent again: no launch, and the tab is lost until the
+    // owner restarts it by hand.
+    assert_eq!(core.launches(), 0);
+    let tabs = core.terminals(&project);
+    assert_eq!(tabs.len(), 1, "{tabs:?}");
+    assert_eq!(tabs[0]["state"], "lost", "{tabs:?}");
+}
+
+#[test]
+fn a_crash_after_the_fixture_counted_its_launch_continues_to_exactly_one_launch() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_final=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("counted", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut other = core.another();
+    let sender = thread::spawn(move || {
+        let _ = other.try_call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        );
+    });
+    core.until("the last point of the create", |_| {
+        pause.path().join("before_final.reached").exists()
+    });
+    until_launches(&mut core, 1);
+    core.crash_and_restart(None);
+    let _ = sender.join();
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    let response = core.continue_creation(&id);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(core.launches(), 1);
+    let project = response["result"]["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tabs = core.terminals(&project);
+    assert_eq!(tabs.len(), 1, "{tabs:?}");
+    assert!(
+        matches!(
+            tabs[0]["state"].as_str(),
+            Some("lost" | "running" | "starting")
+        ),
+        "{tabs:?}"
+    );
+}
+
+#[test]
+fn an_owners_git_settings_never_reach_the_first_commit() {
+    let foreign = tempfile::tempdir().unwrap();
+    let marker = foreign.path().join("hook-ran");
+    let hooks = foreign.path().join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "prepare-commit-msg",
+    ] {
+        let hook = hooks.join(name);
+        fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+        Command::new("chmod")
+            .arg("755")
+            .arg(&hook)
+            .status()
+            .unwrap();
+    }
+    let git_dir = foreign.path().join("elsewhere.git");
+    let objects = foreign.path().join("objects");
+    let setup = Setup {
+        profile: Some(format!(
+            "export GIT_DIR='{}'\nexport GIT_OBJECT_DIRECTORY='{}'\n",
+            git_dir.display(),
+            objects.display()
+        )),
+        gitconfig: Some(format!(
+            "[user]\n\tname = Owner\n\temail = owner@example.com\n\tsigningkey = nothing\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {}\n[init]\n\tdefaultBranch = trunk\n",
+            hooks.display()
+        )),
+        ..Setup::default()
+    };
+    let Some(mut core) = Core::start_with(&setup, None) else {
+        return;
+    };
+    let args = single_later("isolated");
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    // The registration reads the repository the owner's way; this check is about the commit.
+    let target = core.projects.join("isolated");
+    assert!(target.join(".git").is_dir(), "{response}");
+    assert_eq!(commit_count(&target), 1);
+    assert_eq!(
+        git(&target, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "main"
+    );
+    assert_eq!(
+        git(&target, &["log", "-1", "--format=%an <%ae>"]).trim(),
+        "Owner <owner@example.com>"
+    );
+    let commit = git(&target, &["cat-file", "-p", "HEAD"]);
+    assert!(!commit.contains("gpgsig"), "{commit}");
+    assert!(!marker.exists(), "a hook of the owner ran");
+    assert!(!git_dir.exists(), "GIT_DIR was followed");
+    assert!(!objects.exists(), "GIT_OBJECT_DIRECTORY was followed");
+}
+
+/// A creation that stopped at its start because the account signed out, with its roles written.
+fn failed_at_start(core: &mut Core, key: &str) -> (String, String, Value) {
+    let account = core.account("Main");
+    let args = team(key, Some(&account));
+    let (_, hash) = core.plan(&args);
+    // The account signs out between the plan and the start: the stored state still says signed in.
+    core.sign_out(&account);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "account_unusable", "{response}");
+    assert_eq!(response["error"]["admitted"], true);
+    let creation = failed_creation(core);
+    assert_eq!(creation["failure"]["step"], "start", "{creation}");
+    let next = creation["failure"]["next"].as_array().unwrap();
+    assert!(next.contains(&json!("choose_account")), "{creation}");
+    assert_eq!(core.launches(), 0);
+    (creation["id"].as_str().unwrap().to_owned(), account, args)
+}
+
+#[test]
+fn another_account_starts_the_pm_under_a_new_approval_and_replaces_the_account_row() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let (id, first, _) = failed_at_start(&mut core, "choose");
+    let second = core.account("Second");
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let pm = core
+        .roles(&project)
+        .into_iter()
+        .find(|role| role["key"] == "pm")
+        .unwrap();
+    let pm_id = pm["id"].as_str().unwrap().to_owned();
+    assert_eq!(core.role_account(&pm_id).as_deref(), Some(first.as_str()));
+    let response = core.call(
+        "project.plan",
+        json!({"continue": id, "choose": {"key": "pm", "account_id": second}}),
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["result"]["plan"];
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let hash = response["result"]["plan_hash"].as_str().unwrap().to_owned();
+    // A hash of another plan is refused.
+    let stale = core.mutate(
+        "project.create_choose_account",
+        json!({"creation_id": id, "key": "pm", "account_id": second, "plan_hash": "0".repeat(64)}),
+    );
+    assert_eq!(error_code(&stale), "plan_changed", "{stale}");
+    let chosen = core.mutate(
+        "project.create_choose_account",
+        json!({"creation_id": id, "key": "pm", "account_id": second, "plan_hash": hash}),
+    );
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    assert_eq!(chosen["result"]["creation"]["state"], "done");
+    until_launches(&mut core, 1);
+    assert_eq!(core.role_account(&pm_id).as_deref(), Some(second.as_str()));
+}
+
+#[test]
+fn a_crash_after_the_choice_is_admitted_starts_the_pm_on_the_chosen_account_without_asking() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let (id, _, _) = failed_at_start(&mut core, "choice-crash");
+    let second = core.account("Second");
+    let response = core.call(
+        "project.plan",
+        json!({"continue": id, "choose": {"key": "pm", "account_id": second}}),
+    );
+    let hash = response["result"]["plan_hash"].as_str().unwrap().to_owned();
+    core.crash_and_restart(Some("choice_admitted=crash"));
+    let broken = core.main.try_call(
+        "project.create_choose_account",
+        json!({"creation_id": id, "key": "pm", "account_id": second, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(broken.is_err(), "{broken:?}");
+    core.wait_for_crash_and_restart(None);
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["id"], id.as_str());
+    // A continue plans from the stored values: the chosen account, no new question.
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let pm = plan["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["key"] == "pm")
+        .unwrap();
+    assert_eq!(pm["account_id"], second.as_str(), "{plan}");
+    let response = core.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(response["ok"], true, "{response}");
+    until_launches(&mut core, 1);
+}
+
+#[test]
+fn cancel_removes_the_roles_and_the_registration_and_keeps_the_folder() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let (id, _, _) = failed_at_start(&mut core, "cancelled");
+    let project = core.projects()[0].clone();
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let target = core.projects.join("cancelled");
+    let response = core.mutate("project.create_cancel", json!({"creation_id": id}));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "cancelled", "{creation}");
+    assert_eq!(
+        creation["left"],
+        json!([target.to_string_lossy()]),
+        "{creation}"
+    );
+    assert!(core.projects().is_empty());
+    assert!(target.join(".git").is_dir());
+    assert_eq!(commit_count(&target), 1);
+    // The cancelled creation stays listed until it is dismissed.
+    assert_eq!(core.creation(&id).unwrap()["state"], "cancelled");
+    // A new creation with the same key finds the folder and writes nothing: «Открыть проект».
+    let args = single_later("cancelled");
+    let (plan, _) = core.plan(&args);
+    let problem = &plan["problems"][0];
+    assert_eq!(problem["code"], "registered_before", "{plan}");
+    assert_eq!(problem["details"]["project_id"], project_id.as_str());
+    let (_, hash) = core.plan(&args);
+    let refused = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&refused), "registered_before", "{refused}");
+    assert_eq!(entries(&target), [".git"]);
+    // `project.register` restores the removed registration with its old id.
+    let restored = core.mutate(
+        "project.register",
+        json!({"path": target, "key": "cancelled", "name": "Created"}),
+    );
+    assert_eq!(restored["ok"], true, "{restored}");
+    assert_eq!(restored["result"]["outcome"], "restored");
+    assert_eq!(restored["result"]["project"]["id"], project_id.as_str());
+    // Cancelling it again returns the stored result; dismissing hides the row.
+    let again = core.mutate("project.create_cancel", json!({"creation_id": id}));
+    assert_eq!(again["result"]["creation"]["state"], "cancelled", "{again}");
+    let dismissed = core.call("project.creation_dismiss", json!({"creation_id": id}));
+    assert_eq!(dismissed["ok"], true, "{dismissed}");
+    assert!(core.creation(&id).is_none());
+    let twice = core.call("project.creation_dismiss", json!({"creation_id": id}));
+    assert_eq!(twice["ok"], true, "{twice}");
+}
+
+#[test]
+fn a_cancel_after_done_is_refused() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let response = core.create(&single_later("finished"));
+    assert_eq!(response["ok"], true, "{response}");
+    let id = response["result"]["creation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cancel = core.mutate("project.create_cancel", json!({"creation_id": id}));
+    assert_eq!(error_code(&cancel), "creation_finished", "{cancel}");
+    let dismiss = core.call("project.creation_dismiss", json!({"creation_id": id}));
+    assert_eq!(error_code(&dismiss), "creation_finished", "{dismiss}");
+    assert_eq!(core.projects().len(), 1);
+}
+
+#[test]
+fn a_cancel_during_the_last_start_wins_and_removes_the_pm() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_final=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("last-start", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the last point of the create", |_| {
+        pause.path().join("before_final.reached").exists()
+    });
+    let id = core.creations()[0]["id"].as_str().unwrap().to_owned();
+    let mut canceller = core.another();
+    let cancel_id = id.clone();
+    let cancel = thread::spawn(move || {
+        canceller.call(
+            "project.create_cancel",
+            json!({"creation_id": cancel_id}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the creation to be cancelling", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelling")
+    });
+    fs::write(pause.path().join("before_final.go"), b"").unwrap();
+    let created = create.join().unwrap();
+    assert_eq!(error_code(&created), "creation_cancelled", "{created}");
+    assert_eq!(created["error"]["admitted"], true);
+    let cancelled = cancel.join().unwrap();
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert_eq!(cancelled["result"]["creation"]["state"], "cancelled");
+    assert!(core.projects().is_empty());
+    assert!(core.terminals_all_closed());
+    assert!(core.projects.join("last-start/.git").is_dir());
+}
+
+impl Core {
+    /// Every terminal row of the store is closed.
+    fn terminals_all_closed(&self) -> bool {
+        self.database()
+            .query_row(
+                "SELECT count(*) FROM terminals WHERE state <> 'closed'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 0
+    }
+}
+
+#[test]
+fn a_restarted_cancel_does_not_remove_the_pm_again() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_final=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("restart-cancel", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        let _ = creator.try_call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        );
+    });
+    core.until("the last point of the create", |_| {
+        pause.path().join("before_final.reached").exists()
+    });
+    until_launches(&mut core, 1);
+    core.crash_and_restart(Some("after_role_remove=crash"));
+    let _ = create.join();
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    // The core stops after the PM's removal committed and before the undo item's mark.
+    let broken = core.main.try_call(
+        "project.create_cancel",
+        json!({"creation_id": id}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(broken.is_err(), "{broken:?}");
+    core.wait_for_crash_and_restart(None);
+    core.until("the restarted cancel to end", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelled")
+    });
+    assert_eq!(core.operations("role.remove"), 1);
+    assert!(core.projects().is_empty());
+}
+
+#[test]
+fn a_folder_whose_head_moved_after_the_approval_registers_nothing() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("register_check=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let folder = core.projects.join("existing");
+    fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-b", "main"]);
+    git(
+        &folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    let args = json!({
+        "name": "Existing", "key": "existing", "code": {"kind": "folder", "path": folder},
+        "agent_mode": "single", "roles": [role("agent", "later", None)]
+    });
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the register check", |_| {
+        pause.path().join("register_check.reached").exists()
+    });
+    git(
+        &folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "second",
+        ],
+    );
+    fs::write(pause.path().join("register_check.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "plan_changed", "{response}");
+    assert!(core.projects().is_empty());
+    let creation = failed_creation(&mut core);
+    assert_eq!(creation["failure"]["step"], "register", "{creation}");
+    assert_eq!(commit_count(&folder), 2);
+}
+
+#[test]
+fn a_folder_is_registered_in_place_and_left_byte_identical() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let folder = core.projects.join("kept");
+    fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-b", "main"]);
+    git(
+        &folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    fs::write(folder.join("README.md"), b"mine").unwrap();
+    let before = digest(&folder);
+    let args = json!({
+        "name": "Kept", "key": "kept", "code": {"kind": "folder", "path": folder},
+        "agent_mode": "single", "roles": [role("agent", "later", None)]
+    });
+    let response = core.create(&args);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["result"]["creation"]["state"], "done");
+    assert_eq!(digest(&folder), before);
+    assert_eq!(core.projects().len(), 1);
+}
+
+#[test]
+fn a_creation_that_is_not_done_blocks_its_key_until_it_is_dismissed() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let (id, _, _) = failed_at_start(&mut core, "blocked");
+    let other = json!({
+        "name": "Other", "key": "other", "code": {"kind": "folder", "path": core.projects.join("blocked")},
+        "agent_mode": "single", "roles": [role("agent", "later", None)]
+    });
+    let (plan, _) = core.plan(&other);
+    assert!(
+        plan["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["code"] == "creation_in_progress"),
+        "{plan}"
+    );
+    // A creation that runs or is being cancelled cannot be dismissed; a failed one can.
+    let dismissed = core.call("project.creation_dismiss", json!({"creation_id": id}));
+    assert_eq!(dismissed["ok"], true, "{dismissed}");
+    assert!(core.creation(&id).is_none());
+    let (plan, _) = core.plan(&other);
+    assert!(
+        !plan["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|problem| problem["code"] == "creation_in_progress"),
+        "{plan}"
+    );
+}

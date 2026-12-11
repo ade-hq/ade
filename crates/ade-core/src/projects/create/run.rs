@@ -378,6 +378,10 @@ impl<'a, 'c> Run<'a, 'c> {
         } else {
             publish_updated(service, &record);
         }
+        if matches!(kind, Kind::Choose(_)) {
+            // The choice is admitted and the start has not been sent (projects.md 7.3).
+            fault::point("choice_admitted");
+        }
         Ok(Admit::Running(Box::new(Self {
             service,
             store,
@@ -735,6 +739,7 @@ impl<'a, 'c> Run<'a, 'c> {
             return Ok(());
         }
         if self.record.kind == CreationKind::Folder {
+            fault::point("register_check");
             self.check_folder_evidence()?;
         }
         let args = RegisterArgs {
@@ -973,6 +978,7 @@ impl<'a, 'c> Run<'a, 'c> {
         done.failure = None;
         done.args = None;
         done.updated_at = at;
+        let announced = project.clone();
         let result = crate::ipc::object(CreationResult {
             creation: super::creation_view(&done),
             project,
@@ -1008,6 +1014,11 @@ impl<'a, 'c> Run<'a, 'c> {
             publish_operation(self.service, &guard, self.request.op_id);
         }
         publish_updated(self.service, &done);
+        // The registration announced the project before its mode and its creation were final.
+        self.service.hub.publish(
+            SubscriptionData::ProjectUpdated { project: announced },
+            Some(project_id),
+        );
         self.record = done;
         Ok(result)
     }

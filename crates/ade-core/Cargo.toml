@@ -22,6 +22,10 @@ name = "project_plan"
 required-features = ["test-loopback"]
 
 [[test]]
+name = "project_create"
+required-features = ["test-loopback"]
+
+[[test]]
 name = "sandbox_project"
 required-features = ["sandbox", "test-loopback"]
 
