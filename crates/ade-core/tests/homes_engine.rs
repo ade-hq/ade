@@ -1046,9 +1046,9 @@ fn manifests_are_stored_atomically_and_pruned_to_five() {
             })
             .unwrap();
     }
-    assert_eq!(store.list("a1").unwrap(), (0..8).collect::<Vec<_>>());
-    assert_eq!(store.active("a1").unwrap().unwrap().n, 7);
-    assert_eq!(store.read("a1", 2).unwrap().n, 2);
+    assert_eq!(store.list(ACCOUNT).unwrap(), (0..8).collect::<Vec<_>>());
+    assert_eq!(store.active(ACCOUNT).unwrap().unwrap().n, 7);
+    assert_eq!(store.read(ACCOUNT, 2).unwrap().n, 2);
     // Rewriting an existing manifest is refused: the commit point is written once.
     assert!(
         store
@@ -1059,9 +1059,18 @@ fn manifests_are_stored_atomically_and_pruned_to_five() {
             .is_err()
     );
     // A rollback names manifest 1; the last five are kept besides.
-    assert_eq!(store.prune("a1", &[1]).unwrap(), vec![0, 2]);
-    assert_eq!(store.list("a1").unwrap(), vec![1, 3, 4, 5, 6, 7]);
-    let text = fs::read_to_string(machine.paths.dirs().data.join("projection/a1/7.json")).unwrap();
+    assert_eq!(store.prune(ACCOUNT, &[1]).unwrap(), vec![0, 2]);
+    assert_eq!(store.list(ACCOUNT).unwrap(), vec![1, 3, 4, 5, 6, 7]);
+    let text = fs::read_to_string(
+        machine
+            .paths
+            .dirs()
+            .data
+            .join("projection")
+            .join(ACCOUNT)
+            .join("7.json"),
+    )
+    .unwrap();
     assert!(
         !text.contains("Root rule body"),
         "a manifest holds hashes, never content"
@@ -1525,6 +1534,7 @@ fn global_and_output_roots_are_read_as_rulesync_resolves_them() {
         "global/rulesync.jsonc",
         r#"{"global": true, "targets": ["claudecode"], "features": ["rules"], "outputRoots": ["../elsewhere"]}"#,
     );
+    fs::create_dir_all(home.join("global/.rulesync")).unwrap();
     let found = detection(&machine, &machine.fs, &homes, &[home.join("global")]);
     assert_eq!(
         find(&found, &claude, "/.claude/CLAUDE.md").owner,
