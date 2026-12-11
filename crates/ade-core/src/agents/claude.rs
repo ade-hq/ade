@@ -4,6 +4,7 @@ pub mod carry;
 mod launch;
 mod usage;
 
+pub use super::memory::MemoryAttach;
 pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};

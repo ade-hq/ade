@@ -4,6 +4,22 @@ use ade_core::supervisor::{Options, StartError, run};
 use ade_platform::{Platform, PlatformConfig, portable::names::ENV_DUMP_FLAG};
 
 fn main() -> ExitCode {
+    // The launcher of every memory entry (homes.md 4.2): this binary started as
+    // `<data>/bin/ade-memory`, or as `ade-core --ade-memory <data dir>`.
+    let argv0 = env::args_os().next().map(std::path::PathBuf::from);
+    if let Some(argv0) = argv0.as_deref() {
+        let mut rest = env::args_os().skip(1);
+        let by_name = argv0
+            .file_stem()
+            .is_some_and(|stem| stem == ade_memory::launcher::LAUNCHER_NAME);
+        let by_flag = rest
+            .next()
+            .is_some_and(|arg| arg == ade_memory::launcher::LAUNCHER_FLAG);
+        if by_name || by_flag {
+            let args = env::args_os().skip(if by_flag { 2 } else { 1 });
+            return ade_memory::launcher::launcher_main(argv0, args);
+        }
+    }
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),

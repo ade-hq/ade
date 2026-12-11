@@ -1,0 +1,226 @@
+//! Fakes for the S11-d tests: a `basic-memory` program that records how it is started, a fake
+//! Python, and a fake machine (home, data folder, his config folder). Nothing here touches the real
+//! machine's Basic Memory: every path is inside a temporary folder.
+#![allow(dead_code)]
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use ade_memory::{config::EnvMap, launcher::Spawn};
+
+pub const FAKE_BM: &str = include_str!("fake-basic-memory.sh");
+pub const FAKE_PY: &str = include_str!("fake-python.sh");
+
+pub fn write_script(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Make everything under `path` writable again, so a temporary folder can be removed.
+pub fn unlock(path: &Path) {
+    let _ = Command::new("chmod").args(["-R", "u+w"]).arg(path).status();
+}
+
+pub struct Machine {
+    pub root: tempfile::TempDir,
+    pub home: PathBuf,
+    pub data: PathBuf,
+    /// The fake uv tool environment: `bin/basic-memory` and `lib/python3.12/site-packages/...`.
+    pub tool: PathBuf,
+    /// His config folder, `~/.basic-memory`.
+    pub config: PathBuf,
+    pub record: PathBuf,
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        unlock(self.root.path());
+    }
+}
+
+impl Machine {
+    /// A machine with a fake Basic Memory of `version` on `PATH` (`None`: none installed).
+    pub fn new(version: Option<&str>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let machine = Self {
+            home: base.join("home"),
+            data: base.join("data"),
+            tool: base.join("uv-tool"),
+            config: base.join("home").join(".basic-memory"),
+            record: base.join("record.txt"),
+            root,
+        };
+        fs::create_dir_all(&machine.home).unwrap();
+        fs::create_dir_all(&machine.data).unwrap();
+        if let Some(version) = version {
+            write_script(&machine.tool.join("bin").join("basic-memory"), FAKE_BM);
+            fs::create_dir_all(
+                machine
+                    .tool
+                    .join("lib/python3.12/site-packages")
+                    .join(format!("basic_memory-{version}.dist-info")),
+            )
+            .unwrap();
+        }
+        machine
+    }
+
+    /// The environment of an ADE process on this machine, with inherited Basic Memory variables
+    /// that must never reach the program.
+    pub fn env(&self) -> EnvMap {
+        let mut env = EnvMap::new();
+        let path = format!("{}:/usr/bin:/bin", self.tool.join("bin").display());
+        for (name, value) in [
+            ("PATH", path.as_str()),
+            ("HOME", self.home.to_str().unwrap()),
+            ("FAKE_BM_RECORD", self.record.to_str().unwrap()),
+            ("BASIC_MEMORY_HOME", "/inherited/home"),
+            ("BASIC_MEMORY_PROJECT", "inherited"),
+            ("BASIC_MEMORY_MCP_PROJECT", "inherited"),
+            ("BASIC_MEMORY_FORCE_CLOUD", "true"),
+            ("BASIC_MEMORY_AUTO_UPDATE", "true"),
+        ] {
+            env.insert(name.into(), value.into());
+        }
+        env
+    }
+
+    /// His `config.json` as the fake writes it, with `projects.txt` for the fake's own use.
+    pub fn seed_config(&self, names: &[&str], project_root: Option<&str>) {
+        fs::create_dir_all(&self.config).unwrap();
+        let projects: Vec<String> = names
+            .iter()
+            .map(|n| {
+                format!(
+                    r#""{n}": {{"path": "{}/notes/{n}", "mode": "local"}}"#,
+                    self.config.display()
+                )
+            })
+            .collect();
+        let root = project_root
+            .map(|r| format!(r#", "project_root": "{r}""#))
+            .unwrap_or_default();
+        fs::write(
+            self.config.join("config.json"),
+            format!(
+                r#"{{"projects": {{{}}}, "auto_update": false, "database_backend": "sqlite"{root}}}
+"#,
+                projects.join(", ")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            self.config.join("projects.txt"),
+            names.iter().map(|n| format!("{n}\n")).collect::<String>(),
+        )
+        .unwrap();
+    }
+
+    /// Lock his config folder against everyone but the vendor's program (which unlocks it itself).
+    pub fn lock_config(&self) {
+        let _ = Command::new("chmod")
+            .args(["-R", "a-w"])
+            .arg(&self.config)
+            .status();
+    }
+
+    pub fn invocations(&self) -> Vec<Invocation> {
+        let Ok(text) = fs::read_to_string(&self.record) else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        let mut current: Option<Invocation> = None;
+        for line in text.lines() {
+            if let Some(args) = line.strip_prefix("run: ") {
+                current = Some(Invocation {
+                    args: args.to_owned(),
+                    ..Invocation::default()
+                });
+            } else if line == "end" {
+                all.extend(current.take());
+            } else if let Some(invocation) = current.as_mut() {
+                if let Some(value) = line.strip_prefix("stdin_tty=") {
+                    invocation.stdin_tty = value == "1";
+                } else if let Some(value) = line.strip_prefix("stdout_tty=") {
+                    invocation.stdout_tty = value == "1";
+                } else if let Some(pair) = line.strip_prefix("env: ") {
+                    let (name, value) = pair.split_once('=').unwrap();
+                    invocation.env.insert(name.to_owned(), value.to_owned());
+                } else if let Some(folder) = line.strip_prefix("folder: ") {
+                    invocation.folder = Some(folder.to_owned());
+                }
+            }
+        }
+        all
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Invocation {
+    pub args: String,
+    pub stdin_tty: bool,
+    pub stdout_tty: bool,
+    pub env: BTreeMap<String, String>,
+    pub folder: Option<String>,
+}
+
+/// Every file under `dir` with its size and content, to compare before and after.
+pub fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                into.insert(format!("{name}/"), Vec::new());
+                walk(base, &path, into);
+            } else {
+                into.insert(name, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut into = BTreeMap::new();
+    if dir.exists() {
+        walk(dir, dir, &mut into);
+    }
+    into
+}
+
+/// Start a spawn spec as a client would, send `input`, close stdin and return stdout.
+pub fn talk(spawn: &Spawn, input: &str) -> String {
+    let mut child = Command::new(&spawn.program)
+        .args(&spawn.args)
+        .env_clear()
+        .envs(&spawn.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child.wait().unwrap();
+    out
+}

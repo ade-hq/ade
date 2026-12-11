@@ -6,6 +6,7 @@ version = 4
 name = "ade-core"
 version = "0.1.0"
 dependencies = [
+ "ade-memory",
  "ade-platform",
  "base64 0.23.1",
  "boon",
@@ -45,6 +46,16 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
+]
+
+[[package]]
+name = "ade-memory"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
