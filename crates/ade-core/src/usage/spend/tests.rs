@@ -464,7 +464,7 @@ fn a_limit_folds_the_rows_beyond_it_into_one_rest_row() {
         put(
             &fixture,
             (project, "r", None),
-            ("m", "s", BASE),
+            ("m", ["s1", "s2", "s3", "s4", "s5"][index], BASE),
             [size, 0, 0, 0],
         );
     }
@@ -496,7 +496,7 @@ fn a_thousand_and_one_rows_give_a_thousand_and_a_rest_row() {
     let fixture = Fixture::new();
     for index in 0..1001_u32 {
         fixture.bucket(BucketSpec {
-            session: "s",
+            session: Box::leak(format!("s{index}").into_boxed_str()),
             terminal: "t-one",
             ..BucketSpec::new(
                 Box::leak(format!("q{index:04}").into_boxed_str()),
@@ -757,10 +757,13 @@ fn tab(
     account: Option<&'static str>,
     span: (i64, Option<i64>),
 ) {
+    // A terminal has its own role: `terminals.role_id` is unique.
+    let own = format!("role-{terminal}");
+    fixture.role(&own, project, terminal, role, false);
     fixture.tab(
         terminal,
         project,
-        Some(role),
+        Some(&own),
         "running",
         1,
         client,
@@ -929,7 +932,7 @@ fn client_project_role_and_a_null_account_narrow_the_launches_and_a_model_filter
     );
     assert_eq!(
         launch_counts(&coverage(UsageSpendFilter {
-            role_id: Some("r3".into()),
+            role_id: Some("role-t-p2".into()),
             ..UsageSpendFilter::default()
         })),
         [(ClaudeCode, UsageIntake::Supported, 1, 0)]
@@ -1063,7 +1066,7 @@ fn models_count_sessions_hours_roles_projects_and_kinds_of_a_seeded_ledger() {
             dev.measures.projects,
             dev.measures.usage_hours
         ),
-        (2, 2, 3)
+        (2, 2, 2)
     );
     assert_eq!(review.measures.tokens, tokens(30, 0, 0, 15));
     assert_eq!(
