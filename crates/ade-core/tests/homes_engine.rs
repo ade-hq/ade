@@ -9,8 +9,8 @@ use std::{
 };
 
 use ade_core::homes::{
-    Approval, Client, Feature, HomeFs, Owner, ProjectionError, Reason, RecordingFs, Scope, StdFs,
-    TargetId, TargetKind,
+    Approval, Client, Feature, HomeFs, Owner, ProjectionError, Reason, RecordingFs, Roots, Scope,
+    StdFs, TargetId, TargetKind,
     detect::{self, DetectInput},
     drift::{self, DriftKind, State},
     hashing::{self, parse_document},
@@ -24,6 +24,17 @@ use ade_core::homes::{
 use ade_platform::{Paths, fake::test_paths, fixture_fs};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+/// An account id as ADE makes it: a UUID.
+const ACCOUNT: &str = "0193f0e8-1111-7222-8333-444455556666";
+
+/// The folders a manifest's scopes are read under: the home itself and the fake user's home.
+fn roots_of(machine: &Machine, home: &HomeSpec) -> Roots {
+    Roots {
+        home: home.root.clone(),
+        user_home: machine.home(),
+    }
+}
 
 struct Machine {
     _dir: TempDir,
@@ -59,7 +70,7 @@ impl Machine {
             .data
             .join("accounts")
             .join(client.slug())
-            .join("a1");
+            .join(ACCOUNT);
         fs::create_dir_all(&root).unwrap();
         HomeSpec {
             client,
@@ -133,6 +144,7 @@ fn consent() -> Approvals {
     Approvals {
         created_home_consent: true,
         handovers: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 
@@ -147,6 +159,7 @@ fn run(
     translate(
         &machine.fs,
         &TranslateRequest {
+            account_id: ACCOUNT,
             client,
             features: &Feature::ALL,
             revision: "r1",
@@ -370,6 +383,7 @@ fn whole_file_outputs_yield_exactly_the_keys_of_their_rows() {
         &Approvals {
             created_home_consent: false,
             handovers,
+            hooks: Vec::new(),
         },
     )
     .unwrap();
@@ -433,6 +447,7 @@ fn an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other() {
 
     let handed = Approvals {
         created_home_consent: false,
+        hooks: Vec::new(),
         handovers: vec![Handover {
             target: alpha.clone(),
             scope: Scope::PlainHomeSidecar,
@@ -468,6 +483,7 @@ fn an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other() {
     // A handover that names another scope than the row's covers nothing.
     let wrong = Approvals {
         created_home_consent: false,
+        hooks: Vec::new(),
         handovers: vec![Handover {
             target: alpha,
             scope: Scope::AdoptedHome,
@@ -713,7 +729,7 @@ fn a_target_the_active_manifest_lists_but_the_output_lacks_becomes_a_deletion() 
         &consent(),
     )
     .unwrap();
-    let mut manifest = Manifest::from_projection("a1", 1, "rulesync@46.0.0", &first);
+    let mut manifest = Manifest::from_projection(ACCOUNT, 1, "rulesync@46.0.0", &first);
     let gone = manifest.entries[0].clone();
     manifest
         .entries
@@ -730,6 +746,7 @@ fn a_target_the_active_manifest_lists_but_the_output_lacks_becomes_a_deletion() 
     let second = translate(
         &machine.fs,
         &TranslateRequest {
+            account_id: ACCOUNT,
             client: Client::ClaudeCode,
             features: &Feature::ALL,
             revision: "r2",
@@ -804,7 +821,7 @@ fn projected_home(machine: &Machine) -> (HomeSpec, Manifest) {
     )
     .unwrap();
     materialize(&projection);
-    let manifest = Manifest::from_projection("a1", 1, "rulesync@46.0.0", &projection);
+    let manifest = Manifest::from_projection(ACCOUNT, 1, "rulesync@46.0.0", &projection);
     (home, manifest)
 }
 
@@ -812,7 +829,7 @@ fn projected_home(machine: &Machine) -> (HomeSpec, Manifest) {
 fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
     let machine = Machine::new();
     let (home, manifest) = projected_home(&machine);
-    let report = drift::check(&machine.fs, &manifest);
+    let report = drift::check(&machine.fs, &roots_of(&machine, &home), &manifest);
     assert_eq!(report.findings, vec![]);
     assert_eq!(report.state, State::Ok);
 
@@ -824,7 +841,7 @@ fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
     settings.as_object_mut().unwrap().remove("hooks");
     fs::write(home.root.join("settings.json"), settings.to_string()).unwrap();
     fs::remove_file(home.root.join("skills/demo/helper.sh")).unwrap();
-    let report = drift::check(&machine.fs, &manifest);
+    let report = drift::check(&machine.fs, &roots_of(&machine, &home), &manifest);
     assert_eq!(report.state, State::Paused);
     let by_path = |suffix: &str| {
         report
@@ -848,7 +865,7 @@ fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
         &home.root.join("rules/second.md"),
     )
     .unwrap();
-    let report = drift::check(&machine.fs, &manifest);
+    let report = drift::check(&machine.fs, &roots_of(&machine, &home), &manifest);
     let finding = report
         .findings
         .iter()
@@ -872,7 +889,7 @@ fn an_env_file_and_a_link_in_a_skill_directory_pause_it_by_name_and_are_never_op
     .unwrap();
 
     let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
-    let report = drift::check(&traced, &manifest);
+    let report = drift::check(&traced, &roots_of(&machine, &home), &manifest);
 
     assert_eq!(report.state, State::Paused);
     assert_eq!(report.findings.len(), 1);
@@ -923,7 +940,7 @@ fn the_credential_guard_runs_before_every_hash() {
         "id_rsa",
         "x.pem",
     ] {
-        let probe = hashing::probe_file(&traced, &home.join(name));
+        let probe = hashing::probe_file(&traced, &home, &home.join(name));
         assert!(
             matches!(probe, hashing::Probe::Blocked { .. }),
             "{name} was not refused"
@@ -935,12 +952,12 @@ fn the_credential_guard_runs_before_every_hash() {
     // and a path whose parent resolves to a credential name is refused by the resolved name.
     fs::write(home.join("ok.json"), "{}").unwrap();
     assert!(matches!(
-        hashing::probe_file(&traced, &home.join("ok.json")),
+        hashing::probe_file(&traced, &home, &home.join("ok.json")),
         hashing::Probe::Present { .. }
     ));
     fixture_fs::link_file(&home.join("auth.json"), &home.join("innocent.md")).unwrap();
     assert_eq!(
-        hashing::probe_file(&traced, &home.join("innocent.md")),
+        hashing::probe_file(&traced, &home, &home.join("innocent.md")),
         hashing::Probe::Link
     );
     assert!(
@@ -970,7 +987,15 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
             scope: Scope::PlainHomeSidecar,
         },
     ];
-    let manifest = adopted(&machine.fs, "a2", "abc", "rulesync@46.0.0", &handed).unwrap();
+    let manifest = adopted(
+        &machine.fs,
+        &roots_of(&machine, &plain),
+        "a2",
+        "abc",
+        "rulesync@46.0.0",
+        &handed,
+    )
+    .unwrap();
     assert_eq!(manifest.n, 0);
     assert_eq!(manifest.entries[0].hash, hashing::sha256_hex(b"mine\n"));
     assert_eq!(
@@ -992,7 +1017,17 @@ fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
         kind: TargetKind::File,
         scope: Scope::AdoptedHome,
     }];
-    assert!(adopted(&machine.fs, "a2", "abc", "rulesync@46.0.0", &missing).is_err());
+    assert!(
+        adopted(
+            &machine.fs,
+            &roots_of(&machine, &plain),
+            "a2",
+            "abc",
+            "rulesync@46.0.0",
+            &missing
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1406,13 +1441,157 @@ fn what_ade_already_owns_is_reported_as_ours() {
         manifests: &[&manifest],
     });
     let report = found.home(&home.root).unwrap();
-    assert!(!report.targets.is_empty());
-    assert!(
-        report
+    // Every target the manifest lists is ADE's, one by one.
+    for entry in &manifest.entries {
+        let id = entry.id();
+        let target = report
             .targets
             .iter()
-            .all(|target| target.owner == Owner::Ade)
+            .find(|target| target.id == id)
+            .unwrap_or_else(|| panic!("no attribution for {id}"));
+        assert_eq!(target.owner, Owner::Ade, "{id}");
+    }
+    // A map the manifest lists server by server is not ADE's as a whole: the owner's other
+    // servers in it stay theirs.
+    let map = report
+        .targets
+        .iter()
+        .find(|target| {
+            target
+                .id
+                .to_string()
+                .ends_with("/.claude.json [mcpServers]")
+        })
+        .expect("the server map");
+    assert_ne!(map.owner, Owner::Ade);
+    assert!(report.targets.iter().any(
+        |target| target.id.to_string().ends_with("[mcpServers.alpha]")
+            && target.owner == Owner::Ade
+    ));
+}
+
+#[test]
+fn a_foreign_profile_linked_to_an_ade_target_is_external_whatever_the_manifest_says() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    // Another manager's profile: its rules directory is a link into ADE's created home.
+    let foreign = machine.home().join("manager/claude9");
+    fs::create_dir_all(&foreign).unwrap();
+    link_dir(&home.root.join("rules"), &foreign.join("rules"));
+    let other = HomeSpec {
+        client: Client::ClaudeCode,
+        class: HomeClass::AdoptedOther,
+        root: foreign.clone(),
+        user_home: machine.home(),
+    };
+    let homes = [home.clone(), other];
+    let found = detect::detect(&DetectInput {
+        fs: &machine.fs,
+        user_home: &machine.home(),
+        xdg_config_home: None,
+        extra_source_dirs: &[],
+        homes: &homes,
+        manifests: &[&manifest],
+    });
+    let target = find(&found, &foreign, "/rules/second.md");
+    assert_eq!(target.owner, Owner::External);
+    assert!(
+        target
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("link into the home"))
     );
+}
+
+#[test]
+fn global_and_output_roots_are_read_as_rulesync_resolves_them() {
+    let machine = Machine::new();
+    let home = machine.home();
+    put(&home, ".claude/CLAUDE.md", "plain\n");
+    put(&home, ".claude/skills/s1/SKILL.md", "s1\n");
+    put(&home, ".codex/AGENTS.md", "plain\n");
+    put(&home, ".codex/config.toml", "");
+    put(&home, ".agents/skills/s2/SKILL.md", "s2\n");
+    let homes = [
+        machine.plain(Client::ClaudeCode),
+        machine.plain(Client::Codex),
+    ];
+    let claude = home.join(".claude");
+    let codex = home.join(".codex");
+
+    // `global: true` with output roots: the roots do not apply, the plain homes are written.
+    put(
+        &home,
+        "global/rulesync.jsonc",
+        r#"{"global": true, "targets": ["claudecode"], "features": ["rules"], "outputRoots": ["../elsewhere"]}"#,
+    );
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("global")]);
+    assert_eq!(
+        find(&found, &claude, "/.claude/CLAUDE.md").owner,
+        Owner::External
+    );
+
+    // A map of roots by target: each target is read under its own roots only. Codex's root is
+    // the home; Claude Code's is a folder that holds neither client home.
+    fs::remove_dir_all(home.join("global")).unwrap();
+    put(
+        &home,
+        "map/rulesync.jsonc",
+        r#"{"global": false, "targets": ["claudecode", "codexcli"], "features": ["skills"],
+            "outputRoots": {"codexcli": [".."], "claudecode": ["../elsewhere"]}}"#,
+    );
+    fs::create_dir_all(home.join("map/.rulesync")).unwrap();
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("map")]);
+    assert_eq!(
+        find(&found, &codex, "/.agents/skills/s2").owner,
+        Owner::External
+    );
+    assert_eq!(
+        find(&found, &claude, "/.claude/skills/s1").owner,
+        Owner::Unknown
+    );
+
+    // A plain list of roots applies to every target.
+    fs::remove_dir_all(home.join("map")).unwrap();
+    put(
+        &home,
+        "list/rulesync.jsonc",
+        r#"{"global": false, "targets": ["claudecode", "codexcli"], "features": ["skills"],
+            "outputRoots": [".."]}"#,
+    );
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("list")]);
+    assert_eq!(
+        find(&found, &claude, "/.claude/skills/s1").owner,
+        Owner::External
+    );
+    assert_eq!(
+        find(&found, &codex, "/.agents/skills/s2").owner,
+        Owner::External
+    );
+}
+
+#[test]
+fn antigravity_project_rows_are_attributed_where_they_land_in_a_home() {
+    let machine = Machine::new();
+    let home = machine.home();
+    put(&home, ".agents/skills/s2/SKILL.md", "s2\n");
+    put(&home, ".codex/config.toml", "");
+    put(
+        &home,
+        "tools/rulesync.jsonc",
+        r#"{"global": false, "targets": ["antigravity-cli"], "features": ["skills"], "outputRoots": [".."]}"#,
+    );
+    fs::create_dir_all(home.join("tools/.rulesync")).unwrap();
+    let homes = [
+        machine.plain(Client::Antigravity),
+        machine.plain(Client::Codex),
+    ];
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("tools")]);
+    // Antigravity's project layout puts its skills in `.agents/skills`, the folder the plain
+    // Codex home shares: the row is attributed there, with the target named in the evidence.
+    let shared = find(&found, &home.join(".codex"), "/.agents/skills/s2");
+    assert_eq!(shared.owner, Owner::External);
+    assert!(shared.evidence[0].contains("antigravity-cli"));
 }
 
 // The owner's-tree snapshot (1.6).
@@ -1432,8 +1611,14 @@ fn owner_fixture(machine: &Machine) -> PathBuf {
         "---\nname: demo\n---\nbody\n",
     );
     put(&tree, "skills/demo/run.sh", "echo\n");
-    put(&tree, "skills/demo/.env", "TOKEN=hunter2\n");
-    put(&tree, "skills/demo/id_rsa", "key\n");
+    // A skill that holds credential files is left out whole, listed by its name.
+    put(
+        &tree,
+        "skills/keys/SKILL.md",
+        "---\nname: keys\n---\nbody\n",
+    );
+    put(&tree, "skills/keys/.env", "TOKEN=hunter2\n");
+    put(&tree, "skills/keys/id_rsa", "key\n");
     put(
         &tree,
         "skills/nightly/SKILL.md",
@@ -1521,11 +1706,13 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
     assert_eq!(
         names,
         [
+            "antigravity",
+            "gemini.jsonc",
             "mcp.jsonc",
+            "projects",
             "rules/loop.md",
-            "skills/demo/.env",
-            "skills/demo/id_rsa",
             "skills/demo/linked.md",
+            "skills/keys",
             "skills/nightly"
         ]
         .into_iter()
@@ -1538,8 +1725,22 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
             .any(|item| item.item == "skills/demo/linked.md" && item.why == RefusedWhy::Link)
     );
     assert!(taken.left_out.iter().any(
+        |item| item.item == "skills/keys" && matches!(item.why, RefusedWhy::Credential(_))
+    ));
+    assert!(
+        taken
+            .left_out
+            .iter()
+            .any(|item| item.item == "antigravity" && item.why == RefusedWhy::OutsideSource)
+    );
+    assert!(taken.left_out.iter().any(
         |item| matches!(&item.why, RefusedWhy::LiteralSecret { server, .. } if server == "leaky")
     ));
+    // Every server name of the owner's file is protected, the left-out one too.
+    assert_eq!(
+        taken.protected,
+        ["leaky", "ok"].map(str::to_owned).into_iter().collect()
+    );
     assert!(
         taken
             .left_out
@@ -1591,10 +1792,10 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
     let edited = snapshot::take(&machine.fs, &tree, &third).unwrap();
     assert_ne!(edited.hash, taken.hash);
     assert_eq!(
-        snapshot::revision("c0", Some(&edited)),
+        snapshot::revision("c0", std::slice::from_ref(&edited)),
         format!("c0+{}", edited.hash)
     );
-    assert_eq!(snapshot::revision("c0", None), "c0");
+    assert_eq!(snapshot::revision("c0", &[]), "c0");
 }
 
 #[test]
@@ -1637,4 +1838,325 @@ fn a_tree_that_is_not_a_directory_or_is_a_credential_folder_is_refused() {
         Reason::Guard
     );
     assert!(!dest.exists());
+}
+
+// Fix round 1: links, deletions, permission bits and plan classification.
+
+#[test]
+fn an_unselected_linked_target_is_reported_and_never_stops_the_projection() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let plain = machine.plain(Client::ClaudeCode);
+    // The owner's profiles use links: the whole skills folder of the plain home is one.
+    fs::create_dir_all(machine.root.join("shared-skills")).unwrap();
+    fs::create_dir_all(&plain.root).unwrap();
+    fixture_fs::link_directory(
+        &machine.root.join("shared-skills"),
+        &plain.root.join("skills"),
+    )
+    .unwrap();
+    let preview = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals::default(),
+    )
+    .unwrap();
+    assert!(preview.targets.is_empty());
+    let linked: Vec<_> = preview
+        .left_to_writer
+        .iter()
+        .filter(|candidate| candidate.link)
+        .collect();
+    assert_eq!(linked.len(), 1);
+    assert!(linked[0].id.path.ends_with("/shared-skills/demo"));
+    assert!(preview.left_to_writer.len() > 1);
+
+    // The owner hands over the other targets: they go ahead, the linked one stays reported.
+    let handovers = preview
+        .left_to_writer
+        .iter()
+        .filter(|candidate| !candidate.link)
+        .map(|candidate| Handover {
+            target: candidate.id.clone(),
+            scope: candidate.scope,
+        })
+        .collect();
+    let partial = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals {
+            created_home_consent: false,
+            handovers,
+            hooks: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(partial.targets.len(), preview.left_to_writer.len() - 1);
+    assert_eq!(partial.left_to_writer.len(), 1);
+
+    // Handing over the linked target itself is what stops the run.
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals {
+            created_home_consent: false,
+            handovers: vec![Handover {
+                target: linked[0].id.clone(),
+                scope: linked[0].scope,
+            }],
+            hooks: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Link);
+}
+
+#[test]
+fn a_deletion_needs_the_approval_a_write_needs_and_the_same_account() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let plain = machine.plain(Client::ClaudeCode);
+    fs::create_dir_all(&plain.root).unwrap();
+    let preview = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals::default(),
+    )
+    .unwrap();
+    let mut handovers: Vec<Handover> = preview
+        .left_to_writer
+        .iter()
+        .map(|candidate| Handover {
+            target: candidate.id.clone(),
+            scope: candidate.scope,
+        })
+        .collect();
+    let retired_path = plain.root.join("rules/retired.md");
+    let retired = TargetId::file(retired_path.to_string_lossy());
+    let created = machine.created(Client::ClaudeCode);
+    let first = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &created,
+        &consent(),
+    )
+    .unwrap();
+    let mut manifest = Manifest::from_projection(ACCOUNT, 1, "rulesync@46.0.0", &first);
+    let template = manifest.entries[0].clone();
+    manifest.entries = vec![ade_core::homes::manifest::ManifestEntry {
+        path: retired.path.clone(),
+        kind: TargetKind::File,
+        key_path: None,
+        scope: Scope::AdoptedHome,
+        ..template
+    }];
+    let project = |approvals: &Approvals, manifest: &Manifest| {
+        translate(
+            &machine.fs,
+            &TranslateRequest {
+                account_id: ACCOUNT,
+                client: Client::ClaudeCode,
+                features: &Feature::ALL,
+                revision: "r2",
+                scratch: &scratch,
+                plan: &plan,
+                home: &plain,
+                approvals,
+                active: Some(manifest),
+            },
+        )
+    };
+    let approvals = |handovers: &[Handover]| Approvals {
+        created_home_consent: false,
+        handovers: handovers.to_vec(),
+        hooks: Vec::new(),
+    };
+    // Every write is handed over; the removal of the retired file is not: nothing is proposed.
+    let error = project(&approvals(&handovers), &manifest).unwrap_err();
+    assert_eq!(error.reason, Reason::NotApproved);
+    assert!(error.item.unwrap().contains("retired.md"));
+    // A handover of another scope than the entry's covers nothing.
+    handovers.push(Handover {
+        target: retired.clone(),
+        scope: Scope::PlainHomeSidecar,
+    });
+    assert_eq!(
+        project(&approvals(&handovers), &manifest)
+            .unwrap_err()
+            .reason,
+        Reason::NotApproved
+    );
+    handovers.pop();
+    handovers.push(Handover {
+        target: retired.clone(),
+        scope: Scope::AdoptedHome,
+    });
+    let done = project(&approvals(&handovers), &manifest).unwrap();
+    assert_eq!(done.deletions, vec![retired]);
+
+    // A manifest of another account is never applied.
+    let mut other = manifest.clone();
+    other.account_id = "0193f0e8-9999-7222-8333-444455556666".to_owned();
+    assert_eq!(
+        project(&approvals(&handovers), &other).unwrap_err().reason,
+        Reason::NotApproved
+    );
+}
+
+#[test]
+fn a_change_of_permission_bits_alone_changes_the_hash_and_pauses_the_target() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    let roots = roots_of(&machine, &home);
+    assert_eq!(
+        drift::check(&machine.fs, &roots, &manifest).state,
+        State::Ok
+    );
+
+    // A file: the same bytes with one permission bit changed.
+    let bits = |path: &Path| ade_platform::permission_bits(&fs::metadata(path).unwrap());
+    let rule = home.root.join("rules/second.md");
+    let original = bits(&rule);
+    let before = hashing::probe_file(&machine.fs, &home.root, &rule);
+    ade_platform::set_permission_bits(&rule, original ^ 0o100).unwrap();
+    let report = drift::check(&machine.fs, &roots, &manifest);
+    assert_eq!(report.state, State::Paused, "{report:?}");
+    ade_platform::set_permission_bits(&rule, original).unwrap();
+    assert_eq!(hashing::probe_file(&machine.fs, &home.root, &rule), before);
+    assert_eq!(
+        drift::check(&machine.fs, &roots, &manifest).state,
+        State::Ok
+    );
+
+    // A skill directory: one file of it differs by a permission bit, then by a special bit.
+    let skill = home.root.join("skills/demo");
+    let helper = skill.join("helper.sh");
+    let original = bits(&helper);
+    let dir_before = hashing::probe_dir(&machine.fs, &home.root, &skill);
+    ade_platform::set_permission_bits(&helper, original ^ 0o100).unwrap();
+    assert_ne!(
+        hashing::probe_dir(&machine.fs, &home.root, &skill),
+        dir_before
+    );
+    ade_platform::set_permission_bits(&helper, original | 0o2000).unwrap();
+    assert_ne!(
+        hashing::probe_dir(&machine.fs, &home.root, &skill),
+        dir_before
+    );
+    ade_platform::set_permission_bits(&helper, original).unwrap();
+    assert_eq!(
+        hashing::probe_dir(&machine.fs, &home.root, &skill),
+        dir_before
+    );
+}
+
+#[test]
+fn a_parent_link_that_leaves_the_approved_folder_is_never_read_through() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    let roots = roots_of(&machine, &home);
+    // The home's skills folder becomes a link to a folder outside it, with the same names.
+    let outside = machine.root.join("outside");
+    fs::create_dir_all(outside.join("demo")).unwrap();
+    fs::write(outside.join("demo/SKILL.md"), "outside\n").unwrap();
+    fs::remove_dir_all(home.root.join("skills")).unwrap();
+    fixture_fs::link_directory(&outside, &home.root.join("skills")).unwrap();
+
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    let report = drift::check(&traced, &roots, &manifest);
+    assert_eq!(report.state, State::Paused);
+    assert!(
+        traced
+            .opened()
+            .iter()
+            .all(|path| !path.starts_with(&outside)),
+        "{:?}",
+        traced.opened()
+    );
+    let probe = hashing::probe_dir(&traced, &home.root, &home.root.join("skills/demo"));
+    assert!(
+        !matches!(probe, hashing::Probe::Present { .. }),
+        "{probe:?}"
+    );
+    assert!(hashing::digest_tree(&traced, &home.root).is_err());
+}
+
+#[test]
+fn every_operation_of_a_plan_is_classified_and_an_empty_folder_is_a_stray_output() {
+    let machine = Machine::new();
+    let home = machine.created(Client::ClaudeCode);
+
+    // A key operation on a file the run did not write, or on a key no row owns.
+    let key = |path: &str, key: &str| {
+        json!({"action": "write", "kind": "key", "feature": "mcp", "path": path,
+               "key": key, "keyPath": [key]})
+    };
+    for (name, extra) in [
+        ("key-elsewhere", key(".claude/notes.md", "mcpServers")),
+        ("key-unknown", key(".claude.json", "somethingNew")),
+    ] {
+        let scratch = machine.root.join(name);
+        claude_scratch(&scratch);
+        let error = run(
+            &machine,
+            Client::ClaudeCode,
+            &scratch,
+            &plan_of(&CLAUDE_FILES, vec![extra]),
+            &home,
+            &consent(),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Reason::UnexpectedOutput, "{name}");
+        assert!(error.item.unwrap().contains("key operation"), "{name}");
+    }
+    // A key operation of a row the file owns is fine.
+    let scratch = machine.root.join("key-known");
+    let plan = plan_of(&CLAUDE_FILES, vec![key(".claude.json", "mcpServers")]);
+    claude_scratch(&scratch);
+    assert!(
+        run(
+            &machine,
+            Client::ClaudeCode,
+            &scratch,
+            &plan,
+            &home,
+            &consent()
+        )
+        .is_ok()
+    );
+
+    // An empty folder in the output is not bookkeeping: it names the folder.
+    let scratch = machine.root.join("empty");
+    let plan = claude_scratch(&scratch);
+    fs::create_dir_all(scratch.join(".claude/rules/empty-folder")).unwrap();
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::UnexpectedOutput);
+    assert!(error.item.unwrap().contains("empty-folder"));
 }

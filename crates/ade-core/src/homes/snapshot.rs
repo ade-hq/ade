@@ -11,6 +11,7 @@
 //! outside `dest`, and nothing of the tree enters the source repository.
 
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
 };
@@ -26,29 +27,51 @@ use super::{
     source::{RefusedItem, RefusedWhy, SKILL_FILE_LIMIT, TEXT_LIMIT, check_item},
 };
 
-/// The folder of the snapshot inside the scratch directory.
+/// The folder of the first snapshot inside the scratch directory; later roots follow as
+/// `owner-tree-1`, `owner-tree-2` (see [`folder`]).
 pub const FOLDER: &str = "owner-tree";
 
 const DEPTH_LIMIT: usize = 16;
 
+/// The scratch folder of the owner's root number `index` (0 is the first, which wins least).
+pub fn folder(index: usize) -> String {
+    if index == 0 {
+        FOLDER.to_owned()
+    } else {
+        format!("{FOLDER}-{index}")
+    }
+}
+
+/// Whether a name at the top of the scratch directory is one of the snapshots, an input of the
+/// run and not an output.
+pub fn is_folder(name: &str) -> bool {
+    name == FOLDER
+        || name
+            .strip_prefix("owner-tree-")
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// What was copied, as a `dir` hash, and what was left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
-    /// The folder given to Rulesync as its second input root.
+    /// The folder given to Rulesync as an input root.
     pub dir: PathBuf,
     /// The `dir` hash of the copy: the part that joins the revision.
     pub hash: String,
     /// Items left out, by name and reason, sorted. Never their content.
     pub left_out: Vec<RefusedItem>,
+    /// Every MCP server name of the owner's `mcp.jsonc`, in the shared map and in every
+    /// tool-scoped map, including servers left out: ADE's server of the same name is dropped for
+    /// every client (2 + A).
+    pub protected: BTreeSet<String>,
 }
 
-/// The revision of a generation: the source commit, plus the snapshot's hash when an owner's
-/// tree was read (1.6).
-pub fn revision(commit: &str, snapshot: Option<&Snapshot>) -> String {
-    match snapshot {
-        Some(snapshot) => format!("{commit}+{}", snapshot.hash),
-        None => commit.to_owned(),
-    }
+/// The revision of a generation: the source commit, plus the hash of each owner's tree that was
+/// read, in the order of his input roots (1.6).
+pub fn revision(commit: &str, snapshots: &[Snapshot]) -> String {
+    snapshots.iter().fold(commit.to_owned(), |text, snapshot| {
+        format!("{text}+{}", snapshot.hash)
+    })
 }
 
 struct Copied {
@@ -57,14 +80,15 @@ struct Copied {
     mode: u32,
 }
 
-/// Copies the owner's tree (his `.rulesync` folder) into `dest`, which must not exist yet.
+/// Copies the owner's tree (his `.rulesync` folder) into `dest`, which must not exist yet. Every
+/// path is read under the tree's own resolved root.
 pub fn take(fs: &dyn HomeFs, tree: &Path, dest: &Path) -> Result<Snapshot, ProjectionError> {
-    let guard = Guard::new(fs);
     let tree_error = |reason| ProjectionError::new(reason, FOLDER);
-    guard.admit(tree).map_err(|_| tree_error(Reason::Guard))?;
     let root = fs
         .canonicalize(tree)
         .map_err(|_| tree_error(Reason::Source))?;
+    let guard = Guard::new(fs, &root);
+    guard.admit(tree).map_err(|_| tree_error(Reason::Guard))?;
     if fs
         .metadata(&root)
         .map_err(|_| tree_error(Reason::Source))?
@@ -76,9 +100,11 @@ pub fn take(fs: &dyn HomeFs, tree: &Path, dest: &Path) -> Result<Snapshot, Proje
 
     let mut files = Vec::new();
     let mut left_out = Vec::new();
-    rules(fs, &root, &mut files, &mut left_out);
-    skills(fs, &root, &mut files, &mut left_out);
-    mcp(fs, &root, &mut files, &mut left_out);
+    let mut protected = BTreeSet::new();
+    undefined(fs, &root, &mut left_out);
+    rules(&guard, fs, &root, &mut files, &mut left_out);
+    skills(&guard, fs, &root, &mut files, &mut left_out);
+    mcp(&guard, fs, &root, &mut files, &mut left_out, &mut protected);
 
     std::fs::create_dir(dest).map_err(|_| ProjectionError::new(Reason::Io, FOLDER))?;
     let mut digests = Vec::new();
@@ -96,7 +122,31 @@ pub fn take(fs: &dyn HomeFs, tree: &Path, dest: &Path) -> Result<Snapshot, Proje
         dir: dest.to_owned(),
         hash: dir_hash(&digests),
         left_out,
+        protected,
     })
+}
+
+/// The top-level entries of his tree that are not copied: folders and files Rulesync does not
+/// define here (the reference setup's `antigravity/`, `projects/` and `gemini.jsonc`) are listed
+/// by name, and never opened. His `hooks.jsonc` is left alone without a listing (3.4).
+fn undefined(fs: &dyn HomeFs, root: &Path, left_out: &mut Vec<RefusedItem>) {
+    let Ok(entries) = fs.read_dir(root) else {
+        return left(left_out, "", RefusedWhy::Invalid);
+    };
+    for entry in entries {
+        let name = entry.text();
+        if matches!(
+            name.as_str(),
+            "rules" | "skills" | "mcp.jsonc" | "hooks.jsonc"
+        ) {
+            continue;
+        }
+        let why = match refused_name(&name) {
+            Some(rule) => RefusedWhy::Credential(rule),
+            None => RefusedWhy::OutsideSource,
+        };
+        left(left_out, name, why);
+    }
 }
 
 fn write(path: &Path, file: &Copied) -> io::Result<()> {
@@ -119,20 +169,25 @@ fn kind(fs: &dyn HomeFs, path: &Path) -> Option<EntryKind> {
     fs.metadata(path).ok().map(|meta| meta.kind)
 }
 
-/// Reads one file after the guard has admitted it. `item` names it if it is left out.
+/// Reads one file after the guard has admitted it, from the path the guard resolved. `item`
+/// names it if it is left out.
 fn read_file(
+    guard: &Guard<'_>,
     fs: &dyn HomeFs,
     path: &Path,
     item: &str,
     limit: usize,
     left_out: &mut Vec<RefusedItem>,
 ) -> Option<(Vec<u8>, u32)> {
-    if let Err(rule) = Guard::new(fs).admit(path) {
-        left(left_out, item, RefusedWhy::Credential(rule));
-        return None;
-    }
+    let resolved = match guard.admit(path) {
+        Ok(resolved) => resolved,
+        Err(rule) => {
+            left(left_out, item, RefusedWhy::Credential(rule));
+            return None;
+        }
+    };
     let mode = fs.metadata(path).map(|meta| meta.mode).unwrap_or(0);
-    match fs.read(path, limit as u64) {
+    match fs.read(&resolved, limit as u64) {
         Ok(bytes) => Some((bytes, mode)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             left(left_out, item, RefusedWhy::TooLarge);
@@ -146,7 +201,13 @@ fn read_file(
 }
 
 /// `rules/*.md`. Anything else in the folder is something Rulesync does not define.
-fn rules(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut Vec<RefusedItem>) {
+fn rules(
+    guard: &Guard<'_>,
+    fs: &dyn HomeFs,
+    root: &Path,
+    files: &mut Vec<Copied>,
+    left_out: &mut Vec<RefusedItem>,
+) {
     let dir = root.join("rules");
     match kind(fs, &dir) {
         Some(EntryKind::Dir) => {}
@@ -166,9 +227,14 @@ fn rules(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut V
         match entry.kind {
             EntryKind::Link => left(left_out, item, RefusedWhy::Link),
             EntryKind::File if name.ends_with(".md") => {
-                let Some((bytes, mode)) =
-                    read_file(fs, &dir.join(&entry.name), &item, TEXT_LIMIT, left_out)
-                else {
+                let Some((bytes, mode)) = read_file(
+                    guard,
+                    fs,
+                    &dir.join(&entry.name),
+                    &item,
+                    TEXT_LIMIT,
+                    left_out,
+                ) else {
                     continue;
                 };
                 let refused = check_item(&format!(".rulesync/{item}"), &bytes);
@@ -187,10 +253,17 @@ fn rules(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut V
     }
 }
 
-/// `skills/<name>/...`: every regular file of a skill folder, below the per-path check. A path
-/// the check refuses or a link is listed and skipped; a skill whose `SKILL.md` 1.6 does not
-/// accept is left out whole.
-fn skills(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut Vec<RefusedItem>) {
+/// `skills/<name>/...`: every regular file of a skill folder. A skill that holds a credential
+/// name anywhere inside is omitted whole and listed by name, and none of its files is opened. A
+/// link inside it is listed and skipped, never followed (5.3). A skill whose `SKILL.md` 1.6 does
+/// not accept is omitted too.
+fn skills(
+    guard: &Guard<'_>,
+    fs: &dyn HomeFs,
+    root: &Path,
+    files: &mut Vec<Copied>,
+    left_out: &mut Vec<RefusedItem>,
+) {
     let dir = root.join("skills");
     match kind(fs, &dir) {
         Some(EntryKind::Dir) => {}
@@ -210,16 +283,14 @@ fn skills(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut 
         match entry.kind {
             EntryKind::Link => left(left_out, item, RefusedWhy::Link),
             EntryKind::Dir => {
+                let path = dir.join(&entry.name);
+                if let Some(rule) = credential_inside(fs, &path, 0) {
+                    left(left_out, item, RefusedWhy::Credential(rule));
+                    continue;
+                }
                 let mut copied = Vec::new();
                 let mut skipped = Vec::new();
-                skill_folder(
-                    fs,
-                    &dir.join(&entry.name),
-                    &item,
-                    0,
-                    &mut copied,
-                    &mut skipped,
-                );
+                skill_folder(guard, fs, &path, &item, 0, &mut copied, &mut skipped);
                 let whole = copied
                     .iter()
                     .find(|file| file.rel == format!("{item}/SKILL.md"))
@@ -237,7 +308,25 @@ fn skills(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut 
     }
 }
 
+/// The rule of the first credential name below `dir`, found by names alone: nothing is opened.
+fn credential_inside(fs: &dyn HomeFs, dir: &Path, depth: usize) -> Option<&'static str> {
+    let entries = fs.read_dir(dir).ok()?;
+    for entry in entries {
+        if let Some(rule) = refused_name(&entry.text()) {
+            return Some(rule);
+        }
+        if entry.kind == EntryKind::Dir
+            && depth < DEPTH_LIMIT
+            && let Some(rule) = credential_inside(fs, &dir.join(&entry.name), depth + 1)
+        {
+            return Some(rule);
+        }
+    }
+    None
+}
+
 fn skill_folder(
+    guard: &Guard<'_>,
     fs: &dyn HomeFs,
     dir: &Path,
     prefix: &str,
@@ -251,24 +340,21 @@ fn skill_folder(
     for entry in entries {
         let name = entry.text();
         let item = format!("{prefix}/{name}");
-        if let Some(rule) = refused_name(&name) {
-            left(skipped, item, RefusedWhy::Credential(rule));
-            continue;
-        }
         let path = dir.join(&entry.name);
         match entry.kind {
             EntryKind::Link => left(skipped, item, RefusedWhy::Link),
             EntryKind::Other => left(skipped, item, RefusedWhy::Invalid),
             EntryKind::Dir if depth >= DEPTH_LIMIT => left(skipped, item, RefusedWhy::TooLarge),
             EntryKind::Dir => {
-                if let Err(rule) = Guard::new(fs).admit(&path) {
+                if let Err(rule) = guard.admit(&path) {
                     left(skipped, item, RefusedWhy::Credential(rule));
                 } else {
-                    skill_folder(fs, &path, &item, depth + 1, copied, skipped);
+                    skill_folder(guard, fs, &path, &item, depth + 1, copied, skipped);
                 }
             }
             EntryKind::File => {
-                if let Some((bytes, mode)) = read_file(fs, &path, &item, SKILL_FILE_LIMIT, skipped)
+                if let Some((bytes, mode)) =
+                    read_file(guard, fs, &path, &item, SKILL_FILE_LIMIT, skipped)
                 {
                     copied.push(Copied {
                         rel: item,
@@ -283,8 +369,16 @@ fn skill_folder(
 
 /// `mcp.jsonc` whole, minus each server that holds a literal value in `env`, `headers` or an
 /// auth field, and minus a `qwencode` block (1.6). A `${VAR}` reference stays a reference. The
-/// copy is written as plain JSON, which Rulesync reads as JSONC.
-fn mcp(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut Vec<RefusedItem>) {
+/// copy is written as plain JSON, which Rulesync reads as JSONC. Every server name, left out or
+/// not, in the shared map or a tool-scoped one, is recorded as protected.
+fn mcp(
+    guard: &Guard<'_>,
+    fs: &dyn HomeFs,
+    root: &Path,
+    files: &mut Vec<Copied>,
+    left_out: &mut Vec<RefusedItem>,
+    protected: &mut BTreeSet<String>,
+) {
     const ITEM: &str = "mcp.jsonc";
     let path = root.join(ITEM);
     match kind(fs, &path) {
@@ -292,7 +386,7 @@ fn mcp(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut Vec
         Some(EntryKind::Link) => return left(left_out, ITEM, RefusedWhy::Link),
         _ => return,
     }
-    let Some((bytes, mode)) = read_file(fs, &path, ITEM, TEXT_LIMIT, left_out) else {
+    let Some((bytes, mode)) = read_file(guard, fs, &path, ITEM, TEXT_LIMIT, left_out) else {
         return;
     };
     let Some(Value::Object(mut document)) = jsonc::parse(&bytes) else {
@@ -313,6 +407,7 @@ fn mcp(fs: &dyn HomeFs, root: &Path, files: &mut Vec<Copied>, left_out: &mut Vec
         }
     }
     for servers in blocks {
+        protected.extend(servers.keys().cloned());
         let literal: Vec<(String, String)> = servers
             .iter()
             .filter_map(|(name, server)| {

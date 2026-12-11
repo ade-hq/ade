@@ -33,10 +33,10 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// The mode that enters a directory hash: whether the file is executable. Group and other write
-/// bits follow the umask of whoever wrote the file, so they do not decide equality.
+/// The mode that enters a hash: the permission bits (1.6 records each file's mode, and a change
+/// of mode alone is a foreign write).
 pub fn hashed_mode(mode: u32) -> u32 {
-    if mode & 0o111 != 0 { 0o755 } else { 0o644 }
+    mode & 0o7777
 }
 
 /// One regular file of a directory target.
@@ -147,11 +147,19 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-pub fn probe(fs: &dyn HomeFs, kind: TargetKind, path: &Path, key_path: Option<&[String]>) -> Probe {
+/// `root` is the folder the target belongs to (the account's home, or the user's home for a
+/// sidecar or shared row): the resolved target must stay under it.
+pub fn probe(
+    fs: &dyn HomeFs,
+    root: &Path,
+    kind: TargetKind,
+    path: &Path,
+    key_path: Option<&[String]>,
+) -> Probe {
     match kind {
-        TargetKind::File => probe_file(fs, path),
-        TargetKind::Dir => probe_dir(fs, path),
-        TargetKind::Key => probe_key(fs, path, key_path.unwrap_or(&[])),
+        TargetKind::File => probe_file(fs, root, path),
+        TargetKind::Dir => probe_dir(fs, root, path),
+        TargetKind::Key => probe_key(fs, root, path, key_path.unwrap_or(&[])),
     }
 }
 
@@ -173,15 +181,16 @@ fn stat(fs: &dyn HomeFs, path: &Path, want: EntryKind) -> Result<super::fs::Meta
     }
 }
 
-pub fn probe_file(fs: &dyn HomeFs, path: &Path) -> Probe {
+pub fn probe_file(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
     let meta = match stat(fs, path, EntryKind::File) {
         Ok(meta) => meta,
         Err(probe) => return probe,
     };
-    if let Err(rule) = Guard::new(fs).admit(path) {
-        return blocked(&display_name(path), rule);
-    }
-    match fs.read(path, FILE_LIMIT) {
+    let resolved = match Guard::new(fs, root).admit(path) {
+        Ok(resolved) => resolved,
+        Err(rule) => return blocked(&display_name(path), rule),
+    };
+    match fs.read(&resolved, FILE_LIMIT) {
         Ok(bytes) => Probe::Present {
             hash: sha256_hex(&bytes),
             mode: Some(meta.mode),
@@ -191,17 +200,28 @@ pub fn probe_file(fs: &dyn HomeFs, path: &Path) -> Probe {
     }
 }
 
-pub fn probe_dir(fs: &dyn HomeFs, path: &Path) -> Probe {
+pub fn probe_dir(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
     if let Err(probe) = stat(fs, path, EntryKind::Dir) {
         return probe;
     }
-    if let Err(rule) = Guard::new(fs).admit(path) {
-        return blocked(&display_name(path), rule);
-    }
+    let resolved = match Guard::new(fs, root).admit(path) {
+        Ok(resolved) => resolved,
+        Err(rule) => return blocked(&display_name(path), rule),
+    };
     let mut files = Vec::new();
     let mut refused = Vec::new();
     let mut links = Vec::new();
-    walk(fs, path, "", 0, &mut files, &mut refused, &mut links);
+    let guard = Guard::new(fs, root);
+    walk(
+        &guard,
+        fs,
+        &resolved,
+        "",
+        0,
+        &mut files,
+        &mut refused,
+        &mut links,
+    );
     if refused.is_empty() && links.is_empty() {
         Probe::Present {
             hash: dir_hash(&files),
@@ -212,7 +232,9 @@ pub fn probe_dir(fs: &dyn HomeFs, path: &Path) -> Probe {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
+    guard: &Guard<'_>,
     fs: &dyn HomeFs,
     dir: &Path,
     prefix: &str,
@@ -241,15 +263,18 @@ fn walk(
                 why: "not a regular file",
             }),
             EntryKind::File => {
-                if let Err(rule) = Guard::new(fs).admit(&path) {
-                    refused.push(Refusal {
-                        name: relative,
-                        why: rule,
-                    });
-                    continue;
-                }
+                let resolved = match guard.admit(&path) {
+                    Ok(resolved) => resolved,
+                    Err(rule) => {
+                        refused.push(Refusal {
+                            name: relative,
+                            why: rule,
+                        });
+                        continue;
+                    }
+                };
                 let mode = fs.metadata(&path).map(|meta| meta.mode).unwrap_or(0);
-                match fs.read(&path, FILE_LIMIT) {
+                match fs.read(&resolved, FILE_LIMIT) {
                     Ok(bytes) => files.push(FileDigest {
                         path: relative,
                         mode,
@@ -262,7 +287,7 @@ fn walk(
                 }
             }
             EntryKind::Dir => {
-                if let Err(rule) = Guard::new(fs).admit(&path) {
+                if let Err(rule) = guard.admit(&path) {
                     refused.push(Refusal {
                         name: relative,
                         why: rule,
@@ -274,6 +299,7 @@ fn walk(
                     });
                 } else {
                     walk(
+                        guard,
                         fs,
                         &path,
                         &format!("{relative}/"),
@@ -307,14 +333,15 @@ pub fn value_at<'a>(document: &'a Value, key_path: &[String]) -> Option<&'a Valu
         .try_fold(document, |value, segment| value.get(segment.as_str()))
 }
 
-pub fn probe_key(fs: &dyn HomeFs, path: &Path, key_path: &[String]) -> Probe {
+pub fn probe_key(fs: &dyn HomeFs, root: &Path, path: &Path, key_path: &[String]) -> Probe {
     if let Err(probe) = stat(fs, path, EntryKind::File) {
         return probe;
     }
-    if let Err(rule) = Guard::new(fs).admit(path) {
-        return blocked(&display_name(path), rule);
-    }
-    let bytes = match fs.read(path, FILE_LIMIT) {
+    let resolved = match Guard::new(fs, root).admit(path) {
+        Ok(resolved) => resolved,
+        Err(rule) => return blocked(&display_name(path), rule),
+    };
+    let bytes = match fs.read(&resolved, FILE_LIMIT) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Probe::Absent,
         Err(_) => return blocked(&display_name(path), "cannot be read"),
@@ -331,8 +358,56 @@ pub fn probe_key(fs: &dyn HomeFs, path: &Path, key_path: &[String]) -> Probe {
     }
 }
 
-/// A digest of a whole tree, links and modes included, for tests and diagnostics: it proves that
-/// a run changed nothing under a root. Reads through the real file system and follows nothing.
+/// The digest of a scratch tree as the engine computes it: every entry is read through the
+/// credential guard under `root`, a link or a refused name stops it, and nothing is followed.
+/// Returns the listed name that stopped it on failure.
+pub fn digest_tree(fs: &dyn HomeFs, root: &Path) -> Result<String, String> {
+    fn visit(
+        guard: &Guard<'_>,
+        fs: &dyn HomeFs,
+        dir: &Path,
+        prefix: &str,
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let entries = fs
+            .read_dir(dir)
+            .map_err(|_| prefix.trim_end_matches('/').to_owned())?;
+        for entry in entries {
+            let relative = format!("{prefix}{}", entry.text());
+            let path = dir.join(&entry.name);
+            let resolved = guard.admit(&path).map_err(|_| relative.clone())?;
+            match entry.kind {
+                EntryKind::File => {
+                    let mode = fs.metadata(&path).map(|meta| meta.mode).unwrap_or(0);
+                    let bytes = fs
+                        .read(&resolved, FILE_LIMIT)
+                        .map_err(|_| relative.clone())?;
+                    lines.push(format!(
+                        "F {relative} {:o} {}",
+                        hashed_mode(mode),
+                        sha256_hex(&bytes)
+                    ));
+                }
+                EntryKind::Dir if depth < DEPTH_LIMIT => {
+                    lines.push(format!("D {relative}"));
+                    visit(guard, fs, &path, &format!("{relative}/"), depth + 1, lines)?;
+                }
+                _ => return Err(relative),
+            }
+        }
+        Ok(())
+    }
+    let guard = Guard::new(fs, root);
+    let mut lines = Vec::new();
+    visit(&guard, fs, root, "", 0, &mut lines)?;
+    lines.sort();
+    Ok(sha256_hex(lines.join("\n").as_bytes()))
+}
+
+/// A fixture digest of a whole tree, links and modes included: it proves that a run changed
+/// nothing under a root. It reads through the real file system and follows nothing, so it is for
+/// tests only; the engine hashes through [`digest_tree`].
 pub fn tree_digest(root: &Path) -> io::Result<String> {
     let mut lines = Vec::new();
     collect(root, root, &mut lines)?;
@@ -386,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_hash_ignores_order_and_umask_but_not_content_or_the_executable_bit() {
+    fn a_directory_hash_ignores_order_but_not_content_or_any_permission_bit() {
         let file = |path: &str, mode: u32, body: &str| FileDigest {
             path: path.into(),
             mode,
@@ -395,7 +470,12 @@ mod tests {
         let base = dir_hash(&[file("SKILL.md", 0o644, "a"), file("run.sh", 0o755, "b")]);
         assert_eq!(
             base,
-            dir_hash(&[file("run.sh", 0o775, "b"), file("SKILL.md", 0o664, "a")])
+            dir_hash(&[file("run.sh", 0o755, "b"), file("SKILL.md", 0o644, "a")])
+        );
+        // A mode change alone, such as the group becoming able to write, changes the hash.
+        assert_ne!(
+            base,
+            dir_hash(&[file("SKILL.md", 0o664, "a"), file("run.sh", 0o755, "b")])
         );
         assert_ne!(
             base,

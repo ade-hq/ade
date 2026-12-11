@@ -227,6 +227,9 @@ pub struct Placement {
     pub listed: PathBuf,
     pub scope: Scope,
     pub area: PathBuf,
+    /// The folder of the scope the row belongs to: the home, or the OS user's home. Every
+    /// component between it and `listed` must be what it says, never a link.
+    pub base: PathBuf,
 }
 
 impl HomeSpec {
@@ -242,6 +245,7 @@ impl HomeSpec {
             listed: self.root.join(rest),
             scope: self.home_scope(),
             area: self.root.clone(),
+            base: self.root.clone(),
         }
     }
 
@@ -250,6 +254,7 @@ impl HomeSpec {
             listed: self.user_home.join(rel),
             scope: Scope::UserShared,
             area: self.user_home.join(area),
+            base: self.user_home.clone(),
         }
     }
 
@@ -265,6 +270,7 @@ impl HomeSpec {
                             area: listed.clone(),
                             listed,
                             scope: Scope::PlainHomeSidecar,
+                            base: self.user_home.clone(),
                         }
                     } else {
                         self.inside(".claude.json")

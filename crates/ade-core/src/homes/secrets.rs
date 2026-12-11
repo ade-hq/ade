@@ -9,9 +9,18 @@ const REFERENCE_MAPS: [&str; 3] = ["env", "headers", "http_headers"];
 /// Fields whose value is the name of an environment variable.
 const NAME_FIELDS: [&str; 1] = ["bearer_token_env_var"];
 /// Fields that hold the names of environment variables, as a list or as a map to names.
-const NAME_LISTS: [&str; 2] = ["env_vars", "env_http_headers"];
-/// Fields that carry a credential; a string anywhere below them must be a reference.
-const AUTH_FIELDS: [&str; 13] = [
+const NAME_LISTS: [&str; 3] = ["env_vars", "envvars", "env_http_headers"];
+/// Fields that carry a credential; a string anywhere below them must be a reference. The last
+/// six are the credential-bearing fields of the pinned Rulesync 46.0.0 schema (`McpServerSchema`
+/// in its `import-*.js`, and the list its Claude and Codex adapters strip): ADE refuses them in
+/// every spelling the schema accepts.
+const AUTH_FIELDS: [&str; 19] = [
+    "crushoauthclientsecret",
+    "oauth_client_secret",
+    "zcodeoauth",
+    "zerooauth",
+    "factorydroidoauth",
+    "dshoauth",
     "auth",
     "oauth",
     "authorization",
@@ -176,9 +185,34 @@ mod tests {
             ),
             (json!({"url": "https://user:pw@example.com/mcp"}), "url"),
             (json!({"url": "https://example.com/mcp?api_key=abc"}), "url"),
+            // The credential fields of the pinned Rulesync schema, in their spelling.
+            (
+                json!({"crushOauthClientSecret": "plain"}),
+                "crushOauthClientSecret",
+            ),
+            (
+                json!({"oauth_client_secret": "plain"}),
+                "oauth_client_secret",
+            ),
+            (
+                json!({"zcodeOauth": {"clientSecret": "plain"}}),
+                "zcodeOauth.clientSecret",
+            ),
         ] {
             let found = literal(server).expect("a literal value");
             assert_eq!(found, field);
         }
+    }
+
+    #[test]
+    fn the_schema_credential_fields_pass_as_references() {
+        for server in [
+            json!({"crushOauthClientSecret": "${CRUSH_SECRET}"}),
+            json!({"zeroOauth": {"clientSecret": "${ZERO_SECRET}"}}),
+            json!({"envVars": ["TOKEN_NAME", {"name": "OTHER", "source": "local"}]}),
+        ] {
+            assert_eq!(literal(server), None);
+        }
+        assert!(literal(json!({"envVars": ["not a name"]})).is_some());
     }
 }

@@ -9,6 +9,7 @@ pub mod drift;
 pub mod fs;
 pub mod guard;
 pub mod hashing;
+pub mod hooks;
 pub mod jsonc;
 pub mod manifest;
 pub mod plan;
@@ -129,6 +130,23 @@ pub enum Scope {
     PlainHomeSidecar,
     UserShared,
     CodexTrustKeys,
+}
+
+/// The two folders a target of an account can live in: the account's home, and the OS user's
+/// home for the sidecar and shared rows. A read of a live target stays under its scope's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    pub home: std::path::PathBuf,
+    pub user_home: std::path::PathBuf,
+}
+
+impl Roots {
+    pub fn for_scope(&self, scope: Scope) -> &std::path::Path {
+        match scope {
+            Scope::CreatedHome | Scope::AdoptedHome => &self.home,
+            Scope::PlainHomeSidecar | Scope::UserShared | Scope::CodexTrustKeys => &self.user_home,
+        }
+    }
 }
 
 impl Scope {

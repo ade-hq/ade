@@ -2,7 +2,7 @@
 //! skill directory or a source tree: the listed path and its resolved target must both pass, and
 //! a refused entry is named and never opened.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use super::HomeFs;
 
@@ -52,15 +52,21 @@ pub fn refused_name(name: &str) -> Option<Rule> {
 
 pub struct Guard<'a> {
     fs: &'a dyn HomeFs,
+    /// The approved folder, resolved: the account's home, the user's home, the scratch directory
+    /// or the owner's tree, whichever the read belongs to.
+    root: PathBuf,
 }
 
 impl<'a> Guard<'a> {
-    pub fn new(fs: &'a dyn HomeFs) -> Self {
-        Guard { fs }
+    pub fn new(fs: &'a dyn HomeFs, root: &Path) -> Self {
+        let root = fs.canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        Guard { fs, root }
     }
 
-    /// `Ok` when the listed path and its resolved target both pass. Resolving opens nothing.
-    pub fn admit(&self, path: &Path) -> Result<(), Rule> {
+    /// The resolved path when the listed path and its resolved target both pass and the target
+    /// stays under the approved root, so a link in a parent directory cannot lead out. The caller
+    /// opens the path returned, the one that was checked. Resolving opens nothing.
+    pub fn admit(&self, path: &Path) -> Result<PathBuf, Rule> {
         if let Some(rule) = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -87,7 +93,10 @@ impl<'a> Guard<'a> {
                 return Err("keyring or key folder");
             }
         }
-        Ok(())
+        if !resolved.starts_with(&self.root) {
+            return Err("leaves the approved folder");
+        }
+        Ok(resolved)
     }
 }
 

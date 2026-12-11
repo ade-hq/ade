@@ -7,7 +7,7 @@ use ade_platform::Paths;
 use serde_json::{Value, json};
 
 use super::{
-    Approval, Owner, ProjectionError, Reason, Scope, TargetId, TargetKind,
+    Approval, Owner, ProjectionError, Reason, Roots, Scope, TargetId, TargetKind,
     fs::HomeFs,
     hashing::{Probe, probe},
 };
@@ -254,6 +254,7 @@ pub struct HandedTarget {
 /// credential guard, and writes nothing.
 pub fn adopted(
     fs: &dyn HomeFs,
+    roots: &Roots,
     account_id: &str,
     revision: &str,
     generator: &str,
@@ -262,7 +263,13 @@ pub fn adopted(
     let mut entries = Vec::new();
     for target in handed {
         let path = std::path::Path::new(&target.id.path);
-        let (hash, mode) = match probe(fs, target.kind, path, target.id.key_path.as_deref()) {
+        let (hash, mode) = match probe(
+            fs,
+            roots.for_scope(target.scope),
+            target.kind,
+            path,
+            target.id.key_path.as_deref(),
+        ) {
             Probe::Present { hash, mode } => (hash, mode),
             Probe::Absent => {
                 return Err(ProjectionError::new(Reason::Io, target.id.to_string()));

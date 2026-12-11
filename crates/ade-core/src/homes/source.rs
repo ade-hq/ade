@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ade_platform::Paths;
 use serde_json::Value;
 
 use super::{
@@ -55,6 +56,9 @@ pub enum RefusedWhy {
     ScheduledTask,
     /// A `qwencode` block in `mcp.jsonc`.
     QwenMcpBlock,
+    /// A tool-scoped server map (`<tool>.mcpServers`) in ADE's own source: its servers are the
+    /// shared map's alone (2 + A), so one client cannot get a server the others lack.
+    ToolScopedMcp,
     /// An MCP server with a literal value in an env, header or auth field. The value is not kept.
     LiteralSecret {
         server: String,
@@ -79,6 +83,7 @@ impl RefusedWhy {
             | RefusedWhy::QwenChannel
             | RefusedWhy::ScheduledTask
             | RefusedWhy::QwenMcpBlock => "not supported in S11",
+            RefusedWhy::ToolScopedMcp => "only the shared server map is accepted",
             RefusedWhy::LiteralSecret { .. } => "holds a literal secret",
             RefusedWhy::Credential(_) => "a credential file",
             RefusedWhy::Link => "a link, never followed",
@@ -230,15 +235,15 @@ fn check_mcp(item: &str, bytes: &[u8]) -> Vec<RefusedItem> {
     if document.contains_key("qwencode") {
         return refuse(RefusedWhy::QwenMcpBlock);
     }
-    // The shared map and every tool-scoped `<tool>.mcpServers` block.
-    let scoped = document
-        .values()
-        .filter_map(|block| block.get("mcpServers"));
+    // ADE's own servers are the shared map's; a tool-scoped map is the owner's way to differ.
+    if document
+        .iter()
+        .any(|(key, block)| key != "mcpServers" && block.get("mcpServers").is_some())
+    {
+        return refuse(RefusedWhy::ToolScopedMcp);
+    }
     let mut refused = Vec::new();
-    for servers in document.get("mcpServers").into_iter().chain(scoped) {
-        let Some(servers) = servers.as_object() else {
-            continue;
-        };
+    if let Some(servers) = document.get("mcpServers").and_then(Value::as_object) {
         for (name, server) in servers {
             if let Some(field) = server.as_object().and_then(secrets::literal_field) {
                 refused.push(RefusedItem {
@@ -260,12 +265,22 @@ pub struct SourceRepo<'a> {
 }
 
 impl<'a> SourceRepo<'a> {
-    /// Opens the repository at `dir` (`<data>/source/`), creating it with ADE's `rulesync.jsonc`
-    /// as its first revision when there is none. `dir` must be a private directory the caller
-    /// made.
-    pub fn open(dir: PathBuf, git: &'a dyn SourceGit) -> Result<Self, ProjectionError> {
+    /// Opens ADE's source repository at `<data>/source/`, creating it with ADE's `rulesync.jsonc`
+    /// as its first revision. A repository without a commit is an initialization that was
+    /// interrupted: it is made again from the start. The folder is always ADE's own, never a path
+    /// the caller names.
+    pub fn open(paths: &dyn Paths, git: &'a dyn SourceGit) -> Result<Self, ProjectionError> {
+        let dir = paths.dirs().data.join("source");
+        paths
+            .ensure_private_dir(&dir)
+            .map_err(|_| ProjectionError::new(Reason::Io, "source"))?;
         let repo = SourceRepo { dir, git };
-        if !repo.dir.join(".git").exists() {
+        if !repo.dir.join(".git").exists() || repo.head().is_err() {
+            let git_dir = repo.dir.join(".git");
+            if git_dir.exists() {
+                std::fs::remove_dir_all(&git_dir)
+                    .map_err(|_| ProjectionError::new(Reason::Io, "source"))?;
+            }
             repo.git(&["init", "--template=", "-b", "main"])?;
             std::fs::write(repo.dir.join("rulesync.jsonc"), CONFIG)
                 .map_err(|_| ProjectionError::new(Reason::Io, "rulesync.jsonc"))?;
@@ -300,9 +315,18 @@ impl<'a> SourceRepo<'a> {
         }
     }
 
-    /// Commits one revision. Every item is checked first; one that S11 does not take refuses the
-    /// whole revision and nothing is written.
+    /// Back to the last revision: tracked files as committed, nothing untracked.
+    fn reset(&self) -> Result<(), ProjectionError> {
+        self.git(&["reset", "--hard", "HEAD"])?;
+        self.git(&["clean", "-fdq"]).map(|_| ())
+    }
+
+    /// Commits one revision. It starts from the last revision with nothing else on disk, checks
+    /// every item (one that S11 does not take refuses the whole revision and nothing is written),
+    /// applies the change and stages exactly the paths of the change. After any failure the tree
+    /// goes back to the last revision, so a retry never commits leftovers.
     pub fn revise(&self, change: &Change) -> Result<String, ReviseError> {
+        self.reset()?;
         let mut refused: Vec<RefusedItem> = change
             .put
             .iter()
@@ -319,20 +343,32 @@ impl<'a> SourceRepo<'a> {
         if !refused.is_empty() {
             return Err(ReviseError::Refused(refused));
         }
-        if let Err(error) = self.apply(change) {
-            // Leave the working tree as the last revision.
-            let _ = self.git(&["reset", "--hard", "HEAD"]);
-            let _ = self.git(&["clean", "-fd"]);
+        let committed = self
+            .apply(change)
+            .and_then(|()| self.stage(change))
+            .and_then(|()| {
+                let status = self.git(&["status", "--porcelain"])?;
+                if status.is_empty() {
+                    return Ok(());
+                }
+                self.commit(&change.message)
+            });
+        if let Err(error) = committed {
+            let _ = self.reset();
             return Err(error.into());
         }
-        // Only the paths `check_item` accepts were written, so the whole tree is the change.
-        self.git(&["add", "-A"])?;
-        let status = self.git(&["status", "--porcelain"])?;
-        if status.is_empty() {
-            return Ok(self.head()?);
-        }
-        self.commit(&change.message)?;
         Ok(self.head()?)
+    }
+
+    /// Stages the paths of the change and nothing else.
+    fn stage(&self, change: &Change) -> Result<(), ProjectionError> {
+        for rel in &change.remove {
+            self.git(&["rm", "-r", "-q", "--ignore-unmatch", "--", rel])?;
+        }
+        for (rel, _) in &change.put {
+            self.git(&["add", "--", rel])?;
+        }
+        Ok(())
     }
 
     fn apply(&self, change: &Change) -> Result<(), ProjectionError> {
@@ -506,6 +542,37 @@ mod tests {
                 r#"{"mcpServers": {"a": {"command": "x"}}}"#
             )
             .is_empty()
+        );
+        // The credential fields of the pinned Rulesync schema are checked too, and only the
+        // field and server are named.
+        let items = check_item(
+            ".rulesync/mcp.jsonc",
+            br#"{"mcpServers": {"c": {"crushOauthClientSecret": "plain"}}}"#,
+        );
+        assert_eq!(
+            items.iter().map(|item| &item.why).collect::<Vec<_>>(),
+            vec![&RefusedWhy::LiteralSecret {
+                server: "c".into(),
+                field: "crushOauthClientSecret".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn ades_own_source_takes_only_the_shared_server_map() {
+        assert_eq!(
+            refused_for(
+                ".rulesync/mcp.jsonc",
+                r#"{"mcpServers": {}, "codexcli": {"mcpServers": {"a": {"command": "x"}}}}"#
+            ),
+            vec![RefusedWhy::ToolScopedMcp]
+        );
+        assert_eq!(
+            refused_for(
+                "catalogue/mcp.jsonc",
+                r#"{"claudecode": {"mcpServers": {"a": {"command": "x"}}}}"#
+            ),
+            vec![RefusedWhy::ToolScopedMcp]
         );
     }
 

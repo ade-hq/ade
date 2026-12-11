@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::{
-    Owner, TargetId, TargetKind,
+    Owner, Roots, TargetId, TargetKind,
     fs::HomeFs,
     hashing::{Probe, Refusal, probe},
     manifest::{Manifest, ManifestEntry},
@@ -64,7 +64,7 @@ fn finding(entry: &ManifestEntry, drift: DriftKind) -> Finding {
 
 /// Compares the live targets the manifest lists as ADE's with their recorded hashes. Reads each
 /// only after the credential guard, and never follows a link.
-pub fn check(fs: &dyn HomeFs, manifest: &Manifest) -> Report {
+pub fn check(fs: &dyn HomeFs, roots: &Roots, manifest: &Manifest) -> Report {
     let mut findings = Vec::new();
     for entry in manifest
         .entries
@@ -73,12 +73,15 @@ pub fn check(fs: &dyn HomeFs, manifest: &Manifest) -> Report {
     {
         let live = probe(
             fs,
+            roots.for_scope(entry.scope),
             entry.kind,
             Path::new(&entry.path),
             entry.key_path.as_deref(),
         );
         match live {
-            Probe::Present { hash, .. } if hash == entry.hash => {}
+            // A whole file is also compared by its mode: a permissions-only change is a foreign
+            // write (1.9).
+            Probe::Present { hash, mode } if hash == entry.hash && mode == entry.mode => {}
             Probe::Present { hash, .. } => findings.push(Finding {
                 found: Some(hash),
                 ..finding(entry, DriftKind::Changed)

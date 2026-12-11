@@ -13,6 +13,7 @@ use ade_core::{
     homes::{
         Client, Feature, ProjectionError, Reason, Scope, StdFs,
         hashing::tree_digest,
+        hooks::{HookApproval, hook_hash},
         project::{Approvals, Engine, Generated, Handover, ProjectRequest},
         rows::{HomeClass, HomeSpec},
         rulesync::Runtime,
@@ -23,6 +24,9 @@ use ade_core::{
 use ade_platform::{Environment, Paths, Platform, PlatformConfig, fake::test_paths};
 use tempfile::TempDir;
 use uuid::Uuid;
+
+/// An account id as ADE makes it: a UUID.
+const ACCOUNT: &str = "0193f0e8-1111-7222-8333-444455556666";
 
 struct Tools {
     _dir: TempDir,
@@ -82,12 +86,6 @@ impl Tools {
             node: on_path("node"),
         }
     }
-
-    fn source_dir(&self) -> PathBuf {
-        let dir = self.paths.dirs().data.join("source");
-        self.paths.ensure_private_dir(&dir).unwrap();
-        dir
-    }
 }
 
 fn change() -> Change {
@@ -116,12 +114,40 @@ fn change() -> Change {
             ),
             (
                 ".rulesync/hooks.jsonc".into(),
-                br#"{ "version": 1, "hooks": { "sessionStart": [ { "type": "command", "command": "echo hi" } ] } }"#
+                br#"{ "version": 1, "hooks": { "sessionStart": [
+                    { "type": "command", "command": "echo hi" },
+                    { "type": "command", "command": "echo unreviewed" } ] } }"#
                     .to_vec(),
             ),
         ],
         remove: vec![],
         message: "First revision".into(),
+    }
+}
+
+/// The hook of the source's `hooks.jsonc` the owner reviewed, for every client.
+fn reviewed_hooks() -> Vec<HookApproval> {
+    let hook = serde_json::json!({"type": "command", "command": "echo hi"});
+    Client::ALL
+        .into_iter()
+        .map(|client| HookApproval {
+            client,
+            hook: hook_hash(&hook),
+        })
+        .collect()
+}
+
+/// What a target would write, as text, for assertions about content.
+fn payload_text(target: &ade_core::homes::project::Target) -> String {
+    use ade_core::homes::project::Payload;
+    match &target.payload {
+        Payload::File { bytes, .. } => String::from_utf8_lossy(bytes).into_owned(),
+        Payload::Key(value) => value.to_string(),
+        Payload::Dir(files) => files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.bytes).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -146,7 +172,7 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
     }
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let revision = repo.revise(&change()).unwrap();
     assert!(is_revision(&revision));
     assert_eq!(repo.head().unwrap(), revision);
@@ -159,7 +185,6 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
         fs: &fs,
         runtime: &runtime,
         source: &repo,
-        state_dir: &state,
     };
 
     // The fake OS user's home already holds client files: nothing in it may change.
@@ -179,7 +204,7 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
     let accounts = tools.paths.dirs().data.join("accounts");
 
     let created = |client: Client| {
-        let root = accounts.join(client.slug()).join("a1");
+        let root = accounts.join(client.slug()).join(ACCOUNT);
         fs::create_dir_all(&root).unwrap();
         HomeSpec {
             client,
@@ -191,16 +216,17 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
     let consent = Approvals {
         created_home_consent: true,
         handovers: vec![],
+        hooks: reviewed_hooks(),
     };
     let project = |client: Client, n: u64, home: &HomeSpec, approvals: &Approvals| {
         engine
             .project(&ProjectRequest {
-                account_id: "a1",
+                account_id: ACCOUNT,
                 n,
                 client,
                 features: &Feature::ALL,
                 revision: &revision,
-                owner_tree: None,
+                owner_trees: &[],
                 home,
                 approvals,
                 active: None,
@@ -248,6 +274,18 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
         assert_eq!(first.scratch_digest, second.scratch_digest, "{client:?}");
         assert_eq!(first.projection, second.projection, "{client:?}");
         assert_eq!(shown(&first, &spec.root), expected, "{client:?}");
+        // Of the two hooks of the source only the reviewed one reached generation (3.4).
+        let hooks = first
+            .projection
+            .targets
+            .iter()
+            .find(|target| target.feature == Feature::Hooks)
+            .map(payload_text)
+            .expect("a hooks target");
+        assert!(
+            hooks.contains("echo hi") && !hooks.contains("unreviewed"),
+            "{client:?}"
+        );
         // Created homes are never given a shared path: no skill went to `.agents`.
         assert!(
             first
@@ -268,7 +306,10 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
         root: home.join(Client::Antigravity.plain_home()),
         user_home: home.clone(),
     };
-    let none = Approvals::default();
+    let none = Approvals {
+        hooks: reviewed_hooks(),
+        ..Approvals::default()
+    };
     let preview = project(Client::Antigravity, 1, &plain, &none);
     assert!(preview.projection.targets.is_empty());
     let handovers: Vec<Handover> = preview
@@ -284,6 +325,7 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
     let chosen = Approvals {
         created_home_consent: false,
         handovers,
+        hooks: reviewed_hooks(),
     };
     let adopted = project(Client::Antigravity, 2, &plain, &chosen);
     assert_eq!(adopted.projection.targets.len(), 6);
@@ -295,7 +337,7 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
     // Nothing outside the scratch directory changed, and the scratch directories are gone.
     assert_eq!(tree_digest(&home).unwrap(), home_before);
     assert_eq!(
-        fs::read_dir(state.join("projection-scratch/a1"))
+        fs::read_dir(state.join("projection-scratch/0193f0e8-1111-7222-8333-444455556666"))
             .unwrap()
             .count(),
         0
@@ -309,7 +351,7 @@ fn a_revision_that_asks_for_an_unsupported_output_is_refused_and_nothing_is_comm
     }
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let first = repo.revise(&change()).unwrap();
 
     let refused = |path: &str, text: &str| {
@@ -373,7 +415,7 @@ fn revisions_check_out_with_ades_own_configuration_and_the_same_content_is_no_ne
     }
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let first = repo.revise(&change()).unwrap();
     assert_eq!(repo.revise(&change()).unwrap(), first);
 
@@ -415,7 +457,7 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
     }
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let revision = repo.revise(&change()).unwrap();
     let fake = tools.root.join("other-rulesync");
     fs::create_dir_all(fake.join("dist/cli")).unwrap();
@@ -433,7 +475,6 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
         fs: &fs_,
         runtime: &runtime,
         source: &repo,
-        state_dir: &state,
     };
     let home = HomeSpec {
         client: Client::Codex,
@@ -443,12 +484,12 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
     };
     let error = engine
         .project(&ProjectRequest {
-            account_id: "a1",
+            account_id: ACCOUNT,
             n: 1,
             client: Client::Codex,
             features: &Feature::ALL,
             revision: &revision,
-            owner_tree: None,
+            owner_trees: &[],
             home: &home,
             approvals: &Approvals::default(),
             active: None,
@@ -456,11 +497,25 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
         .unwrap_err();
     assert_eq!(error.reason, Reason::Rulesync);
     assert!(!state.join("projection-scratch").exists());
+
+    // A package that claims the pinned name, version and licence but holds other files is not
+    // the locked artifact either.
+    fs::write(
+        runtime.package_dir.join("package.json"),
+        r#"{"name":"rulesync","version":"46.0.0","license":"MIT"}"#,
+    )
+    .unwrap();
+    let error = runtime.verify(&fs_).unwrap_err();
+    assert_eq!(error.reason, Reason::Rulesync);
+    assert!(error.item.unwrap().contains("not the pinned ones"));
+    // The installed package of this checkout is the pinned one.
+    Runtime::new(tools.node.clone(), package_dir())
+        .verify(&fs_)
+        .unwrap();
 }
 
 /// A synthetic owner's tree: what the reference setup holds, with the items 1.6 leaves out.
-fn owner_tree(home: &Path, body: &str) -> PathBuf {
-    let tree = home.join(".config/rulesync/.rulesync");
+fn owner_tree(tree: &Path, body: &str) -> PathBuf {
     let put = |rel: &str, text: &str| {
         let path = tree.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -470,8 +525,13 @@ fn owner_tree(home: &Path, body: &str) -> PathBuf {
         "skills/demo/SKILL.md",
         &format!("---\nname: demo\ndescription: Owner demo\n---\n{body}\n"),
     );
-    put("skills/demo/.env", "TOKEN=owner-only\n");
     put("skills/demo/notes/keep.md", "kept\n");
+    // A skill that holds a credential file is omitted whole and listed by name.
+    put(
+        "skills/keys/SKILL.md",
+        "---\nname: keys\ndescription: Keys\n---\nkeys body\n",
+    );
+    put("skills/keys/.env", "TOKEN=owner-only\n");
     put(
         "skills/own/SKILL.md",
         "---\nname: own\ndescription: Own\n---\nown body\n",
@@ -488,23 +548,25 @@ fn owner_tree(home: &Path, body: &str) -> PathBuf {
         "mcp.jsonc",
         r#"{ "mcpServers": {
             "kept": { "command": "npx", "env": { "TOKEN": "${KEPT_TOKEN}" } },
-            "leaky": { "command": "npx", "env": { "TOKEN": "not-a-reference" } }
-        } }"#,
+            "leaky": { "command": "npx", "env": { "TOKEN": "not-a-reference" } },
+            "crushy": { "command": "npx", "crushOauthClientSecret": "plain" }
+          },
+          "codexcli": { "mcpServers": { "alpha": { "command": "owner-alpha" } } } }"#,
     );
     put("hooks.jsonc", r#"{ "hooks": {} }"#);
     put("antigravity/extra.txt", "not defined by Rulesync\n");
     put("gemini.jsonc", "{}");
-    tree
+    tree.to_owned()
 }
 
 #[test]
-fn the_owners_tree_is_the_second_input_root_and_joins_the_revision() {
+fn the_owners_trees_are_input_roots_in_order_and_join_the_revision() {
     if std::env::consts::OS != "linux" {
         return;
     }
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let mut first = change();
     // A catalogue server «По проектам» sits beside `.rulesync/`, outside every input root.
     first.put.push((
@@ -522,42 +584,63 @@ fn the_owners_tree_is_the_second_input_root_and_joins_the_revision() {
         fs: &fs,
         runtime: &runtime,
         source: &repo,
-        state_dir: &state,
     };
     let home = tools.paths.home().to_owned();
-    let tree = owner_tree(&home, "OWNER body");
-    let spec = {
-        let root = tools.paths.dirs().data.join("accounts/claude/a1");
+    let tree = owner_tree(&home.join(".config/rulesync/.rulesync"), "OWNER body");
+    let second = home.join("other/.rulesync");
+    fs::create_dir_all(second.join("skills/demo")).unwrap();
+    fs::write(
+        second.join("skills/demo/SKILL.md"),
+        "---\nname: demo\ndescription: Second\n---\nSECOND body\n",
+    )
+    .unwrap();
+    fs::create_dir_all(second.join("skills/second-only")).unwrap();
+    fs::write(
+        second.join("skills/second-only/SKILL.md"),
+        "---\nname: second-only\ndescription: S\n---\ns\n",
+    )
+    .unwrap();
+    fs::write(second.join("gemini.jsonc"), "{}").unwrap();
+    let spec_for = |client: Client| {
+        let root = tools
+            .paths
+            .dirs()
+            .data
+            .join("accounts")
+            .join(client.slug())
+            .join(ACCOUNT);
         fs::create_dir_all(&root).unwrap();
         HomeSpec {
-            client: Client::ClaudeCode,
+            client,
             class: HomeClass::Created,
             root,
             user_home: home.clone(),
         }
     };
+    let spec = spec_for(Client::ClaudeCode);
     let consent = Approvals {
         created_home_consent: true,
         handovers: vec![],
+        hooks: reviewed_hooks(),
     };
-    let project = |n: u64, owner: Option<&Path>| {
+    let project = |n: u64, client: Client, spec: &HomeSpec, owner: &[PathBuf]| {
         engine
             .project(&ProjectRequest {
-                account_id: "a1",
+                account_id: ACCOUNT,
                 n,
-                client: Client::ClaudeCode,
+                client,
                 features: &Feature::ALL,
                 revision: &revision,
-                owner_tree: owner,
-                home: &spec,
+                owner_trees: owner,
+                home: spec,
                 approvals: &consent,
                 active: None,
             })
             .unwrap()
     };
-    let without = project(1, None);
-    let with = project(2, Some(&tree));
-    let again = project(3, Some(&tree));
+    let without = project(1, Client::ClaudeCode, &spec, &[]);
+    let with = project(2, Client::ClaudeCode, &spec, std::slice::from_ref(&tree));
+    let again = project(3, Client::ClaudeCode, &spec, std::slice::from_ref(&tree));
 
     // An owner skill named like an ADE skill wins in the scratch output.
     let demo = |generated: &Generated| {
@@ -566,27 +649,50 @@ fn the_owners_tree_is_the_second_input_root_and_joins_the_revision() {
             .targets
             .iter()
             .find(|target| target.id.to_string().ends_with("/skills/demo"))
-            .map(|target| format!("{:?}", target.payload))
+            .map(payload_text)
             .unwrap()
     };
-    assert_ne!(demo(&without), demo(&with));
+    assert!(demo(&without).contains("Demo skill body"));
+    assert!(demo(&with).contains("OWNER body") && !demo(&with).contains("Demo skill body"));
     assert_eq!(demo(&with), demo(&again));
-    assert!(shown(&with, &spec.root).contains("/skills/own"));
-    assert!(shown(&with, &spec.root).contains("/rules/mine.md"));
-    assert!(shown(&with, &spec.root).contains("/.claude.json [mcpServers.kept]"));
+    let shown_with = shown(&with, &spec.root);
+    assert!(shown_with.contains("/skills/own"));
+    assert!(shown_with.contains("/rules/mine.md"));
+    assert!(shown_with.contains("/.claude.json [mcpServers.kept]"));
 
-    // What 1.6 leaves out is listed by name, and none of it reached the output.
+    // What 1.6 leaves out is listed by name, and none of it reached the output: a skill with a
+    // credential file, a rule asking for a channel, MCP servers with a literal in any credential
+    // field, and the folders and files Rulesync does not define.
     let listed: BTreeSet<String> = with.left_out.iter().map(|item| item.item.clone()).collect();
     assert_eq!(
         listed,
-        set(&["skills/demo/.env", "rules/loop.md", "mcp.jsonc"])
+        set(&[
+            "skills/keys",
+            "rules/loop.md",
+            "mcp.jsonc",
+            "antigravity",
+            "gemini.jsonc"
+        ])
     );
-    assert!(with.left_out.iter().any(|item| matches!(
-        &item.why,
-        RefusedWhy::LiteralSecret { server, .. } if server == "leaky"
-    )));
-    let shown_with = shown(&with, &spec.root);
-    assert!(!shown_with.iter().any(|target| target.contains("leaky")));
+    for server in ["leaky", "crushy"] {
+        assert!(with.left_out.iter().any(|item| matches!(
+            &item.why,
+            RefusedWhy::LiteralSecret { server: found, .. } if found == server
+        )));
+    }
+    assert!(!shown_with.contains("/skills/keys"));
+    assert!(
+        !shown_with
+            .iter()
+            .any(|target| target.contains("leaky") || target.contains("crushy"))
+    );
+    // The owner's `codexcli` entry named `alpha` hides ADE's `alpha` for the other clients too.
+    assert!(
+        !shown_with
+            .iter()
+            .any(|target| target.ends_with("[mcpServers.alpha]"))
+    );
+    assert!(shown(&without, &spec.root).contains("/.claude.json [mcpServers.alpha]"));
     // The catalogue server is in no home target, with or without the owner's tree.
     for generated in [&without, &with] {
         assert!(
@@ -595,32 +701,76 @@ fn the_owners_tree_is_the_second_input_root_and_joins_the_revision() {
                 .any(|target| target.contains("per-project"))
         );
     }
+    // Codex gets the owner's entry, and ADE's entry of that name is gone.
+    let codex_spec = spec_for(Client::Codex);
+    let codex = project(4, Client::Codex, &codex_spec, std::slice::from_ref(&tree));
+    let alpha = codex
+        .projection
+        .targets
+        .iter()
+        .find(|target| target.id.to_string().ends_with("[mcp_servers.alpha]"))
+        .map(payload_text)
+        .expect("the owner's alpha for Codex");
+    assert!(alpha.contains("owner-alpha"), "{alpha}");
 
     // The revision is the source commit plus the snapshot hash; the same tree gives the same
     // revision and the same scratch bytes; a change in the owner's tree changes the revision.
     assert_eq!(without.projection.revision, revision);
-    let hash = with.snapshot_hash.clone().unwrap();
+    let hash = with.snapshot_hashes[0].clone();
     assert_eq!(with.projection.revision, format!("{revision}+{hash}"));
     assert_eq!(with.projection.revision, again.projection.revision);
     assert_eq!(with.scratch_digest, again.scratch_digest);
-    owner_tree(&home, "OWNER body, edited");
-    let edited = project(4, Some(&tree));
-    assert_ne!(edited.snapshot_hash.unwrap(), hash);
+    owner_tree(&tree, "OWNER body, edited");
+    let edited = project(5, Client::ClaudeCode, &spec, std::slice::from_ref(&tree));
+    assert_ne!(edited.snapshot_hashes[0], hash);
     assert_ne!(edited.projection.revision, with.projection.revision);
+
+    // Several roots keep their order: the later one wins, every hash joins the revision, and the
+    // items of the later roots are listed under their root.
+    let both = project(
+        6,
+        Client::ClaudeCode,
+        &spec,
+        &[tree.clone(), second.clone()],
+    );
+    assert!(demo(&both).contains("SECOND body"));
+    assert!(shown(&both, &spec.root).contains("/skills/second-only"));
+    assert_eq!(both.snapshot_hashes.len(), 2);
+    assert_eq!(
+        both.projection.revision,
+        format!(
+            "{revision}+{}+{}",
+            both.snapshot_hashes[0], both.snapshot_hashes[1]
+        )
+    );
+    assert!(
+        both.left_out
+            .iter()
+            .any(|item| item.item == "root1/gemini.jsonc")
+    );
+    let reversed = project(7, Client::ClaudeCode, &spec, &[second, tree.clone()]);
+    assert!(demo(&reversed).contains("OWNER body, edited"));
+    assert_ne!(reversed.projection.revision, both.projection.revision);
 
     // Reads only: after one more run the owner's folder and the rest of the fake home are as
     // they were, and the snapshot went with its scratch directory.
     let home_before = tree_digest(&home).unwrap();
-    project(5, Some(&tree));
+    project(8, Client::ClaudeCode, &spec, std::slice::from_ref(&tree));
     assert_eq!(tree_digest(&home).unwrap(), home_before);
-    assert!(!state.join("projection-scratch/a1/5").exists());
+    assert!(
+        !state
+            .join("projection-scratch")
+            .join(ACCOUNT)
+            .join("8")
+            .exists()
+    );
 }
 
 #[test]
 fn the_catalogue_file_is_checked_like_mcp_and_kept_out_of_every_input_root() {
     let tools = Tools::new();
     let git = RunnerGit(&tools.runner);
-    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
     let refused = repo.revise(&Change {
         put: vec![(
             "catalogue/mcp.jsonc".into(),
@@ -651,4 +801,137 @@ fn the_catalogue_file_is_checked_like_mcp_and_kept_out_of_every_input_root() {
         }),
         Err(ReviseError::Refused(_))
     ));
+}
+
+#[test]
+fn only_an_account_id_as_ade_makes_it_names_a_scratch_folder() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    let revision = repo.revise(&change()).unwrap();
+    let fs_ = StdFs::new(Arc::clone(&tools.paths));
+    let runtime = Runtime::new(tools.node.clone(), package_dir());
+    let engine = Engine {
+        platform: &tools.platform,
+        fs: &fs_,
+        runtime: &runtime,
+        source: &repo,
+    };
+    let home = HomeSpec {
+        client: Client::Codex,
+        class: HomeClass::Created,
+        root: tools.root.join("home-x"),
+        user_home: tools.paths.home().to_owned(),
+    };
+    let outside = tools.root.join("outside");
+    let outside_text = outside.to_string_lossy().into_owned();
+    for id in [
+        "../outside",
+        outside_text.as_str(),
+        "a1",
+        "",
+        "0193F0E8-1111-7222-8333-444455556666",
+    ] {
+        let error = engine
+            .project(&ProjectRequest {
+                account_id: id,
+                n: 1,
+                client: Client::Codex,
+                features: &Feature::ALL,
+                revision: &revision,
+                owner_trees: &[],
+                home: &home,
+                approvals: &Approvals::default(),
+                active: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.reason, Reason::Io, "{id}");
+    }
+    // Nothing was made for any of them.
+    assert!(!outside.exists());
+    assert!(!tools.paths.dirs().state.join("projection-scratch").exists());
+}
+
+#[test]
+fn a_revision_starts_from_the_last_one_and_commits_exactly_its_change() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    let first = repo.revise(&change()).unwrap();
+
+    // Leftovers of an interrupted update: an unchecked file, and an edit of a tracked one.
+    let rules = repo.dir().join(".rulesync/rules");
+    fs::write(
+        rules.join("leftover.md"),
+        "---\nroot: false\nclaudecode:\n  channel: loop\n---\nx\n",
+    )
+    .unwrap();
+    fs::write(
+        rules.join("second.md"),
+        "edited behind the repository's back\n",
+    )
+    .unwrap();
+    let second = repo
+        .revise(&Change {
+            put: vec![(
+                ".rulesync/rules/third.md".into(),
+                b"---\nroot: false\ntargets: [\"*\"]\ndescription: t\nglobs: [\"**/*\"]\n---\nthird\n".to_vec(),
+            )],
+            remove: vec![],
+            message: "Third".into(),
+        })
+        .unwrap();
+    assert_ne!(second, first);
+    assert!(!rules.join("leftover.md").exists());
+    let kept = fs::read_to_string(rules.join("second.md")).unwrap();
+    assert!(kept.contains("Second rule body"), "{kept}");
+    // The commit holds the one new file and nothing else.
+    let git_dir = repo.dir().to_owned();
+    let output = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(&git_dir)
+        .args(["show", "--name-only", "--format=", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        ".rulesync/rules/third.md"
+    );
+
+    // A refused revision leaves the same state, and an empty change is no new revision.
+    assert!(matches!(
+        repo.revise(&Change {
+            put: vec![(
+                ".rulesync/rules/loop.md".into(),
+                b"---\nclaudecode:\n  channel: loop\n---\n".to_vec()
+            )],
+            remove: vec![],
+            message: "No".into(),
+        }),
+        Err(ReviseError::Refused(_))
+    ));
+    assert_eq!(repo.head().unwrap(), second);
+}
+
+#[test]
+fn an_interrupted_initialization_is_made_again() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    // A repository folder that was never completed: `.git` without a commit.
+    let dir = tools.paths.dirs().data.join("source");
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    fs::write(dir.join("rulesync.jsonc"), "{ stale }").unwrap();
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    assert!(is_revision(&repo.head().unwrap()));
+    assert_eq!(
+        fs::read_to_string(dir.join("rulesync.jsonc")).unwrap(),
+        CONFIG
+    );
+    // And a completed one is left alone.
+    let head = repo.head().unwrap();
+    let again = SourceRepo::open(&*tools.paths, &git).unwrap();
+    assert_eq!(again.head().unwrap(), head);
 }

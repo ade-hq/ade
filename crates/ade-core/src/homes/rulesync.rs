@@ -4,6 +4,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -13,6 +14,8 @@ use serde_json::Value;
 use super::{
     Client, Feature, ProjectionError, Reason,
     fs::HomeFs,
+    guard::Guard,
+    hashing::sha256_hex,
     plan::{self, Plan},
 };
 use crate::accounts::probe::capture_vendor_output;
@@ -21,12 +24,19 @@ pub const PINNED_VERSION: &str = "46.0.0";
 /// The npm registry integrity of the `rulesync@46.0.0` tarball, as `bun.lock` records it.
 pub const PINNED_INTEGRITY: &str = "sha512-lHcbg2ERQzAiLMou/fDLCuOyK0iY7sHT2/FK+Zzt5EfvDRnGjV/nmVExLTWKnkxNmWH1ukMEANdFgwKN0N8sXg==";
 pub const PINNED_LICENSE: &str = "MIT";
+/// The digest of the files of the `rulesync@46.0.0` package that the integrity above names: the
+/// SHA-256 of the sorted lines `path NUL SHA-256 of the file` of every file in the package folder.
+/// It is taken from the install of that exact tarball, so a folder that is not those bytes is
+/// never run. Changing the pin changes both values together.
+pub const PINNED_TREE_DIGEST: &str =
+    "d3933a49f17fdc256823420026b797e8b3545c918e0fd35dd4b86a35ab14af7a";
 /// The package's executable entry, relative to the package folder.
 pub const ENTRY: &str = "dist/cli/index.js";
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
+const PACKAGE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// A `bun.lock` that pins this package: the version and the registry integrity, together on the
 /// same entry. CI runs this against the repository's lock file.
@@ -42,11 +52,51 @@ pub struct Runtime {
     pub node: PathBuf,
     /// The folder of the installed `rulesync` package, `node_modules/rulesync`.
     pub package_dir: PathBuf,
+    /// Set once the package files were hashed and matched the pin.
+    verified: Arc<OnceLock<()>>,
+}
+
+/// The digest of every file below `dir`, read through the guard under `dir`: a link, a special
+/// file or an unreadable entry gives `None`.
+pub fn package_digest(fs: &dyn HomeFs, dir: &Path) -> Option<String> {
+    fn visit(
+        guard: &Guard<'_>,
+        fs: &dyn HomeFs,
+        dir: &Path,
+        prefix: &str,
+        lines: &mut Vec<String>,
+    ) -> Option<()> {
+        for entry in fs.read_dir(dir).ok()? {
+            let relative = format!("{prefix}{}", entry.text());
+            let path = dir.join(&entry.name);
+            let resolved = guard.admit(&path).ok()?;
+            match entry.kind {
+                super::fs::EntryKind::File => lines.push(format!(
+                    "{relative}\0{}\n",
+                    sha256_hex(&fs.read(&resolved, PACKAGE_FILE_LIMIT).ok()?)
+                )),
+                super::fs::EntryKind::Dir => {
+                    visit(guard, fs, &resolved, &format!("{relative}/"), lines)?
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+    let guard = Guard::new(fs, dir);
+    let mut lines = Vec::new();
+    visit(&guard, fs, dir, "", &mut lines)?;
+    lines.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    Some(sha256_hex(lines.concat().as_bytes()))
 }
 
 impl Runtime {
     pub fn new(node: PathBuf, package_dir: PathBuf) -> Self {
-        Runtime { node, package_dir }
+        Runtime {
+            node,
+            package_dir,
+            verified: Arc::default(),
+        }
     }
 
     /// The installed package is the pinned one: name, version and licence, and the entry exists.
@@ -68,9 +118,18 @@ impl Runtime {
             return Err(fail("the package licence is not the pinned one"));
         }
         match fs.metadata(&self.package_dir.join(ENTRY)) {
-            Ok(meta) if meta.kind == super::fs::EntryKind::File => Ok(()),
-            _ => Err(fail("the package has no entry")),
+            Ok(meta) if meta.kind == super::fs::EntryKind::File => {}
+            _ => return Err(fail("the package has no entry")),
         }
+        // The name and version are the package's own claim. Its files must be the bytes of the
+        // tarball the lock pins (checked once per runtime).
+        if self.verified.get().is_none() {
+            if package_digest(fs, &self.package_dir).as_deref() != Some(PINNED_TREE_DIGEST) {
+                return Err(fail("the package files are not the pinned ones"));
+            }
+            let _ = self.verified.set(());
+        }
+        Ok(())
     }
 }
 
@@ -80,8 +139,9 @@ pub struct GenerateRequest<'a> {
     pub features: &'a [Feature],
     /// A checkout of the source revision, the run's working directory.
     pub checkout: &'a Path,
-    /// The owner's snapshot folder (1.6), the second input root, when his tree was read.
-    pub owner_tree: Option<&'a Path>,
+    /// The input roots in order: ADE's own `.rulesync` first, then the owner's snapshots. A later
+    /// root wins (1.7 step 1).
+    pub input_roots: &'a [PathBuf],
     /// A fresh, empty private directory. It is `HOME` and `HOME_DIR` of the run.
     pub scratch: &'a Path,
 }
@@ -134,12 +194,9 @@ pub fn generate(
     runtime: &Runtime,
     request: &GenerateRequest<'_>,
 ) -> Result<Plan, ProjectionError> {
-    // Absolute and without `..`: Rulesync refuses a path that traverses.
-    let mut input_roots = vec![request.checkout.join(".rulesync")];
-    input_roots.extend(request.owner_tree.map(Path::to_owned));
     let mut args = vec![runtime.package_dir.join(ENTRY).into_os_string()];
     args.extend(
-        arguments(request.client, request.features, &input_roots)
+        arguments(request.client, request.features, request.input_roots)
             .into_iter()
             .map(Into::into),
     );
@@ -151,9 +208,17 @@ pub fn generate(
         tag: format!("homes.rulesync:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    let (_, output) = capture_vendor_output(platform, &spec, RUN_TIMEOUT, OUTPUT_LIMIT)
+    let (code, output) = capture_vendor_output(platform, &spec, RUN_TIMEOUT, OUTPUT_LIMIT)
         .ok_or_else(|| ProjectionError::new(Reason::Rulesync, "the run did not start"))?;
+    // The document first, so a failed run keeps its error code; then the exit status, because a
+    // run that timed out, was cut off or exited with a failure is not a finished run.
     let plan = plan::read_document(&output)?;
+    if code != Some(0) {
+        return Err(ProjectionError::new(
+            Reason::Rulesync,
+            "the run did not exit cleanly",
+        ));
+    }
     plan.check(request.features)?;
     Ok(plan)
 }

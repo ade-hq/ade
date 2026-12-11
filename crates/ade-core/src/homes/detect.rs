@@ -35,6 +35,9 @@ pub struct SourceHint {
     /// line `--global` can still turn on (1.3).
     pub global: Option<bool>,
     pub output_roots: Vec<PathBuf>,
+    /// The same roots by the target they apply to: `None` is every target (a list), `Some` is one
+    /// target of a map (1.3).
+    pub output_roots_by_target: Vec<(Option<Client>, PathBuf)>,
     pub input_roots: Vec<PathBuf>,
     pub delete: Option<bool>,
     pub preserve_unmanaged_rule_content: Option<bool>,
@@ -146,8 +149,15 @@ fn project_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sh
         (Client::QwenCode, Skills) => &[(".qwen/skills", Shape::SkillsDir)],
         (Client::QwenCode, Mcp) => &[(".qwen/settings.json", Shape::Key(&["mcpServers"]))],
         (Client::QwenCode, Hooks) => &[(".qwen/settings.json", Shape::Key(&["hooks"]))],
-        // Antigravity's project layout lies under `.agents/`, which is no client home.
-        (Client::Antigravity, _) => &[],
+        // Antigravity's project layout lies under `.agents/`; a row counts only where it lands
+        // in a known home or in the shared skills folder.
+        (Client::Antigravity, Rules) => &[
+            ("AGENTS.md", Shape::File),
+            (".agents/rules", Shape::RulesDir),
+        ],
+        (Client::Antigravity, Skills) => &[(".agents/skills", Shape::SkillsDir)],
+        (Client::Antigravity, Mcp) => &[(".agents/mcp_config.json", Shape::Key(&["mcpServers"]))],
+        (Client::Antigravity, Hooks) => &[(".agents/hooks.json", Shape::Key(&["rulesync"]))],
     }
 }
 
@@ -191,7 +201,8 @@ fn read_hint(fs: &dyn HomeFs, dir: &Path, base: &Path) -> Option<SourceHint> {
             fs.metadata(path)
                 .is_ok_and(|meta| meta.kind == EntryKind::File)
         })?;
-    Guard::new(fs).admit(&config).ok()?;
+    // Read under the source's own folder, from the path that was checked.
+    let config = Guard::new(fs, dir).admit(&config).ok()?;
     let document = jsonc::parse(&fs.read(&config, CONFIG_LIMIT).ok()?)?;
     let document = document.as_object()?;
     let targets = strings(document.get("targets"));
@@ -220,6 +231,23 @@ fn read_hint(fs: &dyn HomeFs, dir: &Path, base: &Path) -> Option<SourceHint> {
             .collect()
     };
     let flag = |key: &str| document.get(key).and_then(Value::as_bool);
+    // `outputRoots` is a list for every target, or a map from a target to its roots.
+    let output_roots_by_target: Vec<(Option<Client>, PathBuf)> = match document.get("outputRoots") {
+        Some(Value::Object(map)) => map
+            .iter()
+            .flat_map(|(target, roots)| {
+                let client = client_of_target(target);
+                strings(Some(roots))
+                    .into_iter()
+                    .filter(move |_| client.is_some())
+                    .map(move |root| (client, normalize(&base.join(root))))
+            })
+            .collect(),
+        other => strings(other)
+            .into_iter()
+            .map(|root| (None, normalize(&base.join(root))))
+            .collect(),
+    };
     let mut input_roots = paths("inputRoots");
     input_roots.extend(paths("inputRoot"));
     Some(SourceHint {
@@ -228,7 +256,11 @@ fn read_hint(fs: &dyn HomeFs, dir: &Path, base: &Path) -> Option<SourceHint> {
         features,
         global: flag("global"),
         // A relative root is resolved against the configuration file's folder (1.3, my inference).
-        output_roots: paths("outputRoots"),
+        output_roots: output_roots_by_target
+            .iter()
+            .map(|(_, root)| root.clone())
+            .collect(),
+        output_roots_by_target,
         input_roots,
         delete: flag("delete"),
         preserve_unmanaged_rule_content: flag("preserveUnmanagedRuleContent"),
@@ -326,7 +358,10 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
     let fs = input.fs;
     let mut hints = Evidence::new();
     for source in sources {
-        let global_mode = source.global == Some(true) || source.output_roots.is_empty();
+        // `outputRoots` does not apply in global scope. A file with `global: true` is global; one
+        // without the key may be run with `--global` on the command line, which the detector
+        // cannot see, so it is read both ways; `global: false` is project mode alone.
+        let global_mode = source.global != Some(false);
         for client in &source.targets {
             for feature in &source.features {
                 if global_mode {
@@ -350,9 +385,16 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                             );
                         }
                     }
+                }
+                if source.global == Some(true) {
                     continue;
                 }
-                for root in &source.output_roots {
+                let roots = source
+                    .output_roots_by_target
+                    .iter()
+                    .filter(|(target, _)| target.is_none_or(|target| target == *client))
+                    .map(|(_, root)| root);
+                for root in roots {
                     for (rel, shape) in project_rows(*client, *feature) {
                         for (id, kind) in existing(fs, &root.join(rel), *shape) {
                             let inside_home = input.homes.iter().any(|home| {
@@ -390,7 +432,11 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
             Client::QwenCode => home.root.join("QWEN.md"),
             Client::Antigravity => home.user_home.join(".gemini/GEMINI.md"),
         };
-        if fence_in(fs, &root_rules)
+        let base = match home.client {
+            Client::Antigravity => &home.user_home,
+            _ => &home.root,
+        };
+        if fence_in(fs, base, &root_rules)
             && let Ok(path) = fs.canonicalize(&root_rules)
         {
             note(
@@ -447,15 +493,17 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Whether the file holds the fence line. Only that line is looked for and nothing is kept.
-fn fence_in(fs: &dyn HomeFs, path: &Path) -> bool {
+fn fence_in(fs: &dyn HomeFs, root: &Path, path: &Path) -> bool {
     if !fs
         .metadata(path)
         .is_ok_and(|meta| meta.kind == EntryKind::File)
-        || Guard::new(fs).admit(path).is_err()
     {
         return false;
     }
-    fs.read(path, RULES_LIMIT).is_ok_and(|bytes| {
+    let Ok(resolved) = Guard::new(fs, root).admit(path) else {
+        return false;
+    };
+    fs.read(&resolved, RULES_LIMIT).is_ok_and(|bytes| {
         bytes
             .split(|&byte| byte == b'\n')
             .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == FENCE.as_bytes())
@@ -481,22 +529,17 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
         .collect();
     let hinted = hints(input, &sources);
 
-    // A manifest lists one key per server; the attribution is of the map, so a key below it counts.
-    let owned_by_ade = |id: &TargetId| {
+    // What a manifest says ADE owns, exactly: a target the manifest lists as a whole, or one key
+    // of a map the manifest lists key by key. The map itself is then the writer's, with ADE's keys
+    // below it attributed one by one.
+    let ade_entries = || {
         input
             .manifests
             .iter()
             .flat_map(|manifest| &manifest.entries)
-            .any(|entry| {
-                entry.owner == Owner::Ade
-                    && entry.path == id.path
-                    && match (&entry.key_path, &id.key_path) {
-                        (None, None) => true,
-                        (Some(entry), Some(id)) => entry.starts_with(id),
-                        _ => false,
-                    }
-            })
+            .filter(|entry| entry.owner == Owner::Ade)
     };
+    let owned_by_ade = |id: &TargetId| ade_entries().any(|entry| entry.id() == *id);
     let canonical_homes: Vec<(PathBuf, &HomeSpec)> = input
         .homes
         .iter()
@@ -530,9 +573,13 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                     let area = fs
                         .canonicalize(&placement.area)
                         .unwrap_or_else(|_| placement.area.clone());
-                    let owner = if owned_by_ade(&id) {
+                    // A link into another home is that home's, whatever a manifest says about
+                    // the target it reaches: a foreign profile is not ADE's (1.1).
+                    let owner = if linked_into.is_some() {
+                        Owner::External
+                    } else if owned_by_ade(&id) {
                         Owner::Ade
-                    } else if !evidence.is_empty() || linked_into.is_some() {
+                    } else if !evidence.is_empty() {
                         Owner::External
                     } else {
                         Owner::Unknown
@@ -541,6 +588,29 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                         evidence.push(format!("link into the home {}", root.display()));
                     } else if !canonical.starts_with(&area) {
                         evidence.push("link that leaves every known home".to_owned());
+                    }
+                    // Keys below this one that the manifest lists as ADE's: one server of a map.
+                    if linked_into.is_none() {
+                        for entry in ade_entries().filter(|entry| {
+                            entry.path == id.path
+                                && match (&entry.key_path, &id.key_path) {
+                                    (Some(entry), Some(id)) => {
+                                        entry.len() > id.len() && entry.starts_with(id)
+                                    }
+                                    _ => false,
+                                }
+                        }) {
+                            targets.insert(
+                                (entry.id(), TargetKind::Key),
+                                Attribution {
+                                    id: entry.id(),
+                                    kind: TargetKind::Key,
+                                    owner: Owner::Ade,
+                                    scope: placement.scope,
+                                    evidence: vec!["listed in ADE's manifest".to_owned()],
+                                },
+                            );
+                        }
                     }
                     targets.insert(
                         (id.clone(), kind),
