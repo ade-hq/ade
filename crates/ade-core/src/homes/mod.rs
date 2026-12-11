@@ -15,6 +15,7 @@ pub mod layer;
 pub mod manifest;
 pub mod plan;
 pub mod project;
+pub mod provision;
 pub mod rows;
 pub mod rulesync;
 pub mod secrets;

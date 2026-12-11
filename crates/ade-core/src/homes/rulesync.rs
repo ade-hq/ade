@@ -54,6 +54,9 @@ pub struct Runtime {
     pub package_dir: PathBuf,
     /// Set once the package files were hashed and matched the pin.
     verified: Arc<OnceLock<()>>,
+    /// The digest the package must have; the pin unless a test names another (see
+    /// `homes::provision`, whose tests build fake packages).
+    tree_digest: Option<String>,
 }
 
 /// The digest of every file below `dir`, read through the guard under `dir`: a link, a special
@@ -96,7 +99,15 @@ impl Runtime {
             node,
             package_dir,
             verified: Arc::default(),
+            tree_digest: None,
         }
+    }
+
+    /// The same runtime, checked against `digest` instead of [`PINNED_TREE_DIGEST`]. Only the
+    /// provisioner uses it, with the digest its own pins carry (the pin itself in production).
+    pub(super) fn with_tree_digest(mut self, digest: &str) -> Self {
+        self.tree_digest = (digest != PINNED_TREE_DIGEST).then(|| digest.to_owned());
+        self
     }
 
     /// The installed package is the pinned one: name, version and licence, and the entry exists.
@@ -124,7 +135,8 @@ impl Runtime {
         // The name and version are the package's own claim. Its files must be the bytes of the
         // tarball the lock pins (checked once per runtime).
         if self.verified.get().is_none() {
-            if package_digest(fs, &self.package_dir).as_deref() != Some(PINNED_TREE_DIGEST) {
+            let expected = self.tree_digest.as_deref().unwrap_or(PINNED_TREE_DIGEST);
+            if package_digest(fs, &self.package_dir).as_deref() != Some(expected) {
                 return Err(fail("the package files are not the pinned ones"));
             }
             let _ = self.verified.set(());
