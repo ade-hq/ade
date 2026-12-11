@@ -109,6 +109,10 @@ pub struct Generation {
     clear_pending: bool,
     last_input: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
+    /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
+    /// (adapters.md 6.5), in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quota_reset: Option<i64>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -149,6 +153,7 @@ impl Generation {
             clear_pending: false,
             last_input: None,
             last_status: None,
+            quota_reset: None,
         }
     }
 
@@ -212,6 +217,9 @@ impl Generation {
             && kind == Some("idle_prompt");
         if hook && (!idle || report.truncated) {
             self.binding.idle_confirmed_at = None;
+        }
+        if self.binding.client == AccountClient::Antigravity {
+            return self.antigravity_report(report, at);
         }
         if report.truncated {
             return false;
@@ -413,7 +421,7 @@ impl Generation {
         }
         if matches!(
             self.binding.client,
-            AccountClient::ClaudeCode | AccountClient::QwenCode
+            AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
         ) && self.confirmation.is_none()
         {
             let input_seen = self.last_input.is_some();

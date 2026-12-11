@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+pub(crate) mod antigravity;
 pub mod claude;
 pub(crate) mod codex;
 pub(crate) mod qwen;
@@ -53,7 +54,20 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
     }) else {
         return;
     };
-    if source == AdapterReportSource::ClaudeStatusline {
+    let mut extra = args.collect::<Vec<_>>();
+    // Claude Code's status line has a source of its own; Antigravity's is the event
+    // `statusline` of its hook source (adapters.md 3, 4.5).
+    let statusline = if source == AdapterReportSource::ClaudeStatusline {
+        Some(None)
+    } else if source == AdapterReportSource::AntigravityHook
+        && extra.len() == 1
+        && extra[0] == "statusline"
+    {
+        Some(Some("statusline".to_owned()))
+    } else {
+        None
+    };
+    if let Some(event) = statusline {
         let mut remaining = stdin().lock();
         let mut bytes = Vec::new();
         if (&mut remaining)
@@ -62,7 +76,7 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
             .is_ok()
         {
             if let Some((terminal_id, generation)) = hook_generation() {
-                send_report(terminal_id, generation, source, None, &bytes);
+                send_report(terminal_id, generation, source, event, &bytes);
             }
             if let Some(command) = std::env::var_os("ADE_CHAIN_STATUSLINE") {
                 chain_statusline(command, bytes.as_slice().chain(remaining));
@@ -70,7 +84,6 @@ pub fn hook_main(mut args: impl Iterator<Item = OsString>) {
         }
         return;
     }
-    let mut extra = args.collect::<Vec<_>>();
     if source == AdapterReportSource::CodexNotify {
         let Some(payload) = extra.pop() else { return };
         if let Some((program, args)) = extra.split_first() {

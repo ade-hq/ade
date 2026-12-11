@@ -559,6 +559,7 @@ impl Store {
                 for record in batch.records {
                     let (client, source) = match state.binding.client {
                         AccountClient::QwenCode => ("qwen_code", "session_file"),
+                        AccountClient::Antigravity => ("antigravity", "session_file"),
                         _ => ("claude_code", "transcript"),
                     };
                     let inserted = tx.execute(
@@ -626,6 +627,12 @@ impl Store {
         let parent = root.join("agents").join(terminal);
         let dir = parent.join(generation.to_string());
         let _ = std::fs::remove_file(dir.join("claude-settings.json"));
+        for file in crate::agents::antigravity::generated_files() {
+            let _ = std::fs::remove_file(dir.join(file));
+        }
+        for folder in crate::agents::antigravity::generated_dirs() {
+            let _ = std::fs::remove_dir(dir.join(folder));
+        }
         let _ = std::fs::remove_dir(dir);
         let _ = std::fs::remove_dir(parent);
     }

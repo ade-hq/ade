@@ -849,6 +849,7 @@ fn resume_home(
         AccountClient::QwenCode => {
             crate::agents::qwen::runtime_dir(env, cwd, owner_home, account_home)
         }
+        AccountClient::Antigravity => crate::agents::antigravity::agy_home(owner_home),
         _ => account_home.map_or_else(|| owner_home.join(".claude"), Path::to_path_buf),
     }
 }
@@ -863,7 +864,10 @@ pub(super) fn plan_role(
 ) -> Result<RoleLaunch> {
     if !matches!(
         role.client,
-        AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::QwenCode
+        AccountClient::ClaudeCode
+            | AccountClient::Codex
+            | AccountClient::QwenCode
+            | AccountClient::Antigravity
     ) || (project.origin == ProjectOrigin::Sandbox && role.client != AccountClient::ClaudeCode)
     {
         return Err(error(
@@ -948,6 +952,9 @@ pub(super) fn plan_role(
         }
         None if role.client == AccountClient::QwenCode => {
             crate::agents::qwen::launch(request, env, row.updated_at)
+        }
+        None if role.client == AccountClient::Antigravity => {
+            crate::agents::antigravity::launch(request, env, row.updated_at)
         }
         None => LaunchPlan::build(request, env, row.updated_at),
     }

@@ -132,6 +132,7 @@ pub(crate) fn launch(
         spec,
         generation,
         settings: None,
+        files: Vec::new(),
         recorded,
     })
 }

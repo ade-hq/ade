@@ -220,6 +220,7 @@ pub(crate) fn launch(
             reports_enabled,
         }),
         settings,
+        files: Vec::new(),
         recorded,
     })
 }

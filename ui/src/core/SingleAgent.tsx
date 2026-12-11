@@ -43,6 +43,7 @@ const supported: readonly Common_AccountClient[] = [
   "claude_code",
   "codex",
   "qwen_code",
+  "antigravity",
 ];
 
 export function SingleAgent(props: {

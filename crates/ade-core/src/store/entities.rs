@@ -48,7 +48,7 @@ impl Store {
         if let Some(session) = &mut role.session
             && matches!(
                 session.client,
-                AccountClient::ClaudeCode | AccountClient::QwenCode
+                AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
             )
             && session.resumable
             && let Some(id) = &session.id

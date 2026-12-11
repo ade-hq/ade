@@ -1,0 +1,587 @@
+//! Antigravity CLI launch, reports and usage (adapters.md 4.5, 5.2, 6.5, 7).
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use ade_platform::{Environment, LaunchSpec, quote_hook_argument};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::claude::{
+    Confirmation, Generation, LaunchPlan, LaunchRequest, LaunchedGeneration, SessionStartEvidence,
+    StartSource, UsageRecord, version_at_least,
+};
+use crate::{
+    supervisor::timestamp,
+    wire::{
+        JsonObject,
+        accounts::AccountKind,
+        agents::{
+            AccountClient, AdapterBinding, AdapterBoundBy, AdapterLimit, AdapterLimitKind,
+            AdapterLimitSource, AdapterNote, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterTokens, AdapterVerification, ReportArgs,
+        },
+    },
+};
+
+/// The version the recordings come from (adapters.md 4.5 "Version").
+pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 5, 28);
+/// The per-launch settings file, passed with `--settings`.
+pub(crate) const SETTINGS_FILE: &str = "agy-settings.json";
+/// The folder passed with `--add-dir`: a workspace that holds ADE's hooks plugin.
+pub(crate) const WORKSPACE_DIR: &str = "agy-workspace";
+const PLUGIN_DIR: &str = ".agents/plugins/ade";
+const EVENTS: &[&str] = &[
+    "SessionStart",
+    "PreInvocation",
+    "PostInvocation",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+];
+/// The events a matcher belongs to (adapters.md 4.5 "Reports").
+const TOOL_EVENTS: &[&str] = &["PreToolUse", "PostToolUse"];
+const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Where the CLI keeps its conversations: `.gemini/antigravity-cli` of the OS user's home.
+pub(crate) fn agy_home(owner_home: &Path) -> PathBuf {
+    owner_home.join(".gemini").join("antigravity-cli")
+}
+
+/// The files of a generation that ADE wrote, relative to its directory, for the clean-up.
+pub(crate) fn generated_files() -> [PathBuf; 3] {
+    [
+        PathBuf::from(SETTINGS_FILE),
+        Path::new(WORKSPACE_DIR)
+            .join(PLUGIN_DIR)
+            .join("plugin.json"),
+        Path::new(WORKSPACE_DIR).join(PLUGIN_DIR).join("hooks.json"),
+    ]
+}
+
+/// The folders under the generation's directory, deepest first.
+pub(crate) fn generated_dirs() -> [PathBuf; 4] {
+    let plugin = Path::new(WORKSPACE_DIR).join(PLUGIN_DIR);
+    [
+        plugin.clone(),
+        plugin
+            .parent()
+            .expect("a plugin folder has a parent")
+            .into(),
+        Path::new(WORKSPACE_DIR).join(".agents"),
+        PathBuf::from(WORKSPACE_DIR),
+    ]
+}
+
+pub(crate) fn launch(
+    request: LaunchRequest<'_>,
+    mut env: Environment,
+    at: i64,
+) -> io::Result<LaunchPlan> {
+    let LaunchRequest {
+        terminal_id,
+        role_id,
+        generation,
+        cwd,
+        owner_home,
+        account,
+        resume,
+        model,
+        effort,
+        prompt,
+        forwarder,
+        generation_dir,
+        ..
+    } = request;
+    let (mode, id) = match resume {
+        Some(session) => {
+            let id = session
+                .id
+                .as_ref()
+                .filter(|id| Uuid::parse_str(id).is_ok())
+                .filter(|_| {
+                    session.verification == AdapterVerification::Verified
+                        && session.client == AccountClient::Antigravity
+                })
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Antigravity resume requires a verified session",
+                    )
+                })?;
+            (AdapterSessionMode::Resume, Some(id.clone()))
+        }
+        None => (AdapterSessionMode::New, None),
+    };
+    let supported = account
+        .client_version
+        .as_deref()
+        .is_some_and(|version| version_at_least(version, MIN_VERSION));
+    if resume.is_some() && !supported {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Antigravity resume requires a supported version",
+        ));
+    }
+    env.set("ADE_TERMINAL_ID", terminal_id);
+    env.set("ADE_GENERATION", generation.to_string());
+    env.set("ADE_ROLE_ID", role_id);
+    env.remove(std::ffi::OsStr::new("ADE_CHAIN_STATUSLINE"));
+    let home = agy_home(owner_home);
+    let mut args: Vec<String> = Vec::new();
+    let mut notes = Vec::new();
+    let mut state = AdapterState::Unknown;
+    let mut settings = None;
+    let mut files = Vec::new();
+    if supported {
+        notes.extend([AdapterNote::HooksPending, AdapterNote::SessionPending]);
+        state = AdapterState::Starting;
+        let owner_line = load(&home.join("settings.json"))
+            .and_then(|owner| owner.get("statusLine").cloned())
+            .filter(|line| line.is_object() && line["enabled"] != false);
+        if let Some(command) = owner_line
+            .as_ref()
+            .and_then(|line| line["command"].as_str())
+        {
+            env.set("ADE_CHAIN_STATUSLINE", command);
+        }
+        let workspace = generation_dir.join(WORKSPACE_DIR);
+        let forwarder = utf8(forwarder)?;
+        settings = Some(settings_file(
+            forwarder,
+            owner_line.as_ref(),
+            account.kind == AccountKind::Subscription,
+        ));
+        files = plugin_files(forwarder);
+        args.extend([
+            "--settings".into(),
+            utf8(&generation_dir.join(SETTINGS_FILE))?.into(),
+            "--add-dir".into(),
+            utf8(&workspace)?.into(),
+        ]);
+    } else {
+        notes.push(AdapterNote::UnsupportedVersion);
+    }
+    if let Some(id) = &id {
+        args.extend(["--conversation".into(), id.clone()]);
+    }
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    let mut recorded_args = args.clone();
+    if let Some(prompt) = prompt {
+        if prompt.len() > 64 * 1024 || prompt.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Antigravity prompt",
+            ));
+        }
+        // One argument, so that a prompt that starts with a dash is not read as a flag.
+        args.push(format!("--prompt-interactive={prompt}"));
+        recorded_args.push("--prompt-interactive=<prompt>".into());
+    }
+    let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
+    let recorded = json!({
+        "client": AccountClient::Antigravity, "program": account.program, "args": recorded_args,
+        "env_names": names, "model": model, "effort": effort, "session_mode": mode,
+        "session_id": id, "account_id": account.account_id, "resolved_by": account.resolved_by,
+    });
+    let binding = AdapterBinding {
+        role_id: role_id.into(),
+        client: AccountClient::Antigravity,
+        session_mode: mode,
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        session: AdapterSession {
+            client: AccountClient::Antigravity,
+            id,
+            bound_by: None,
+            verification: AdapterVerification::Pending,
+            resumable: false,
+            bound_at: None,
+        },
+        state,
+        state_since: timestamp(at),
+        idle_confirmed_at: None,
+        limit: None,
+        last_error: None,
+        usage: None,
+        notes,
+        gate_stop: None,
+    };
+    let reports_enabled = settings.is_some();
+    Ok(LaunchPlan {
+        spec: LaunchSpec {
+            program: account.program.clone(),
+            args: args.into_iter().map(Into::into).collect(),
+            cwd: cwd.into(),
+            env,
+            tag: format!("{terminal_id}:{generation}"),
+            sandbox: None,
+        },
+        generation: Generation::launched(LaunchedGeneration {
+            binding,
+            generation,
+            home,
+            previous: resume.cloned(),
+            prompt_passed: prompt.is_some(),
+            reports_enabled,
+        }),
+        settings,
+        files,
+        recorded,
+    })
+}
+
+/// `--settings`: the status line, and on a subscription account an empty provider so that the
+/// owner's `modelProvider` cannot move the launch to a key (adapters.md 4.5 "Provider").
+fn settings_file(forwarder: &str, owner_line: Option<&Value>, subscription: bool) -> Value {
+    let command = quote_hook_argument(forwarder);
+    let mut line = json!({
+        "type": "command",
+        "command": format!("{command} --ade-hook antigravity_hook statusline"),
+    });
+    for field in ["padding", "stack_with_default"] {
+        if let Some(value) = owner_line.and_then(|line| line.get(field)) {
+            line[field] = value.clone();
+        }
+    }
+    let mut settings = json!({ "statusLine": line });
+    if subscription {
+        settings["modelProvider"] = json!("");
+    }
+    settings
+}
+
+/// The workspace plugin: a manifest and one hook group (adapters.md 4.5 "Reports").
+fn plugin_files(forwarder: &str) -> Vec<(PathBuf, Value)> {
+    let command = quote_hook_argument(forwarder);
+    let hooks = EVENTS
+        .iter()
+        .map(|event| {
+            let handler = json!({
+                "type": "command",
+                "command": format!("{command} --ade-hook antigravity_hook {event}"),
+                "timeout": 5,
+            });
+            let entry = if TOOL_EVENTS.contains(event) {
+                json!([{ "matcher": "", "hooks": [handler] }])
+            } else {
+                json!([handler])
+            };
+            ((*event).to_owned(), entry)
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let dir = Path::new(WORKSPACE_DIR).join(PLUGIN_DIR);
+    vec![
+        (
+            dir.join("plugin.json"),
+            json!({
+                "name": "ade",
+                "displayName": "ADE",
+                "version": "1.0.0",
+                "description": "Reports of this session to ADE",
+            }),
+        ),
+        (dir.join("hooks.json"), json!({ "ade": hooks })),
+    ]
+}
+
+impl LaunchPlan {
+    /// An Antigravity CLI launch (adapters.md 4.5).
+    pub fn build_antigravity(
+        request: LaunchRequest<'_>,
+        env: Environment,
+        at: i64,
+    ) -> io::Result<Self> {
+        launch(request, env, at)
+    }
+}
+
+fn load(path: &Path) -> Option<Value> {
+    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
+        .ok()
+        .filter(Value::is_object)
+}
+
+fn utf8(path: &Path) -> io::Result<&str> {
+    path.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Antigravity launch requires UTF-8 settings and hook paths",
+        )
+    })
+}
+
+/// `<dir>` of `<dir>/brain/<id>/.system_generated/logs/<file>.jsonl`, for a path that has the
+/// layout of a conversation's logs.
+pub(crate) fn reported_root(reported: &Path, id: &str) -> Option<PathBuf> {
+    let logs = reported
+        .parent()
+        .filter(|p| p.file_name() == Some("logs".as_ref()))?;
+    let generated = logs
+        .parent()
+        .filter(|p| p.file_name() == Some(".system_generated".as_ref()))?;
+    let conversation = generated
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|name| name == id))?;
+    let brain = conversation
+        .parent()
+        .filter(|p| p.file_name() == Some("brain".as_ref()))?;
+    brain.parent().map(Path::to_path_buf)
+}
+
+/// `<root>/brain/<id>/.system_generated/logs/transcript.jsonl`.
+pub(crate) fn transcript_path(root: &Path, id: &str) -> PathBuf {
+    root.join("brain")
+        .join(id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl")
+}
+
+static NULL: Value = Value::Null;
+
+/// A non-empty string value.
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
+}
+
+/// A top-level field of a report's payload, `null` when absent.
+fn field<'a>(body: &'a JsonObject, key: &str) -> &'a Value {
+    body.get(key).unwrap_or(&NULL)
+}
+
+impl Generation {
+    /// The state table of adapters.md 6.5 for an admitted report of the launched process,
+    /// with the binding rules of 5.2. Returns whether the report counts.
+    pub(super) fn antigravity_report(&mut self, report: &ReportArgs, at: i64) -> bool {
+        if report.truncated {
+            return false;
+        }
+        let body = &report.payload;
+        let event = report.event.as_deref();
+        let status = event == Some("statusline");
+        let id = text(if status {
+            field(body, "conversation_id")
+        } else {
+            field(body, "conversationId")
+        });
+        if !status
+            && let (Some(own), Some(root)) = (
+                text(field(body, "conversationId")),
+                text(field(body, "rootConversationId")),
+            )
+            && own != root
+        {
+            // A subagent's conversation: not the session ADE is bound to.
+            return false;
+        }
+        let path = (!status)
+            .then(|| text(field(body, "transcriptPath")).map(PathBuf::from))
+            .flatten();
+        if self.confirmation.is_none() {
+            if self.binding.session_mode == AdapterSessionMode::New {
+                if !status && event == Some("SessionStart") {
+                    let Some(seen) = id.filter(|id| Uuid::parse_str(id).is_ok()) else {
+                        return false;
+                    };
+                    self.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+                        generation: self.generation,
+                        source: StartSource::Startup,
+                        session_id: seen.into(),
+                        transcript_path: path,
+                    }));
+                    self.bind(seen, AdapterBoundBy::Launch, at);
+                    self.state(AdapterState::Running, at);
+                    return true;
+                }
+            } else if let Some(seen) = id {
+                let expected = self.binding.session.id.clone();
+                let evidence = SessionStartEvidence {
+                    generation: self.generation,
+                    source: StartSource::Resume,
+                    session_id: seen.into(),
+                    transcript_path: path,
+                };
+                if expected.as_deref() != Some(seen) {
+                    self.confirmation = Some(Confirmation::Mismatch(evidence));
+                    self.unverify(at);
+                    self.binding.notes.push(AdapterNote::ResumeUnconfirmed);
+                    return false;
+                }
+                self.confirmation = Some(Confirmation::Confirmed(evidence));
+                self.bind(seen, AdapterBoundBy::Launch, at);
+            }
+        } else {
+            if self.binding.session.verification != AdapterVerification::Verified {
+                return false;
+            }
+            if let Some(seen) = id
+                && Some(seen) != self.binding.session.id.as_deref()
+            {
+                self.unverify(at);
+                return false;
+            }
+            if let (Some(Confirmation::Confirmed(evidence)), Some(path)) =
+                (&mut self.confirmation, path)
+                && evidence.transcript_path.is_none()
+                && id == Some(evidence.session_id.as_str())
+            {
+                evidence.transcript_path = Some(path);
+            }
+            if !status && event == Some("SessionStart") {
+                return true;
+            }
+        }
+        if status {
+            self.antigravity_status(body, at);
+        } else {
+            self.antigravity_hook(event, body, at);
+        }
+        true
+    }
+
+    fn antigravity_status(&mut self, body: &JsonObject, now: i64) {
+        use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        let verified = self.binding.session.verification == AdapterVerification::Verified;
+        self.quota_reset = exhausted_until(field(body, "quota"));
+        if verified && let Some(effort) = field(body, "model")["effort"].as_str() {
+            self.binding.effort = Some(effort.into());
+        }
+        let pending = field(body, "tool_confirmation_pending").as_bool() == Some(true);
+        let at_limit = self.binding.state == AtLimit;
+        let state = match field(body, "agent_state").as_str() {
+            Some("working" | "reviewing") => {
+                self.binding.last_error = None;
+                self.binding.limit = None;
+                Running
+            }
+            Some("tool_use") if pending => WaitingApproval,
+            Some("tool_use") => Running,
+            Some("idle" | "error") if !at_limit => WaitingInput,
+            Some("authenticating") if verified && !at_limit => WaitingInput,
+            _ => return,
+        };
+        self.state(state, now);
+    }
+
+    fn antigravity_hook(&mut self, event: Option<&str>, body: &JsonObject, now: i64) {
+        use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        let state = match event {
+            Some("PreInvocation") => {
+                self.binding.last_error = None;
+                self.binding.limit = None;
+                Running
+            }
+            Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
+            Some("Stop") if field(body, "terminationReason").as_str() == Some("ERROR") => {
+                let error = field(body, "error").as_str().unwrap_or_default();
+                if error.contains("Error 429") || error.contains("RESOURCE_EXHAUSTED") {
+                    let resets_at = self.quota_reset.filter(|reset| *reset > now);
+                    self.binding.last_error = Some("rate_limit".into());
+                    self.binding.limit = Some(AdapterLimit {
+                        kind: if resets_at.is_some() {
+                            AdapterLimitKind::UsageLimit
+                        } else {
+                            AdapterLimitKind::RateLimit
+                        },
+                        resets_at: resets_at.map(timestamp),
+                        source: AdapterLimitSource::Forwarder,
+                    });
+                    AtLimit
+                } else {
+                    self.binding.last_error = Some(
+                        if error.contains("Error 401") || error.contains("UNAUTHENTICATED") {
+                            "authentication_failed"
+                        } else {
+                            "error"
+                        }
+                        .into(),
+                    );
+                    WaitingInput
+                }
+            }
+            Some("Stop") if field(body, "fullyIdle").as_bool() != Some(false) => WaitingInput,
+            _ => return,
+        };
+        self.state(state, now);
+    }
+}
+
+/// The latest reset of a quota bucket with nothing left: `remaining_fraction` or
+/// `remaining_amount` at 0, not `disabled`, with an RFC 3339 `reset_time`.
+fn exhausted_until(quota: &Value) -> Option<i64> {
+    quota
+        .as_object()?
+        .values()
+        .filter(|bucket| bucket["disabled"].as_bool() != Some(true))
+        .filter(|bucket| {
+            ["remaining_fraction", "remaining_amount"]
+                .iter()
+                .any(|key| bucket[*key].as_f64().is_some_and(|left| left <= 0.0))
+        })
+        .filter_map(|bucket| {
+            chrono::DateTime::parse_from_rfc3339(bucket["reset_time"].as_str()?)
+                .ok()
+                .map(|date| date.timestamp_millis())
+        })
+        .max()
+}
+
+/// One step of an Antigravity conversation file (adapters.md 7).
+pub(crate) fn decode(
+    line: &[u8],
+    launch_model: Option<&str>,
+    at: i64,
+) -> Result<Option<UsageRecord>, ()> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    if line.len() as u64 > MAX_RECORD_BYTES {
+        return Err(());
+    }
+    let row: Value = serde_json::from_slice(line).map_err(|_| ())?;
+    if !row.is_object() {
+        return Err(());
+    }
+    if row["type"] != "PLANNER_RESPONSE" {
+        return Ok(None);
+    }
+    let count = |key: &str| match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(()),
+    };
+    let (input, cached, output) = (
+        count("input_tokens")?,
+        count("cache_read_tokens")?,
+        count("output_tokens")?,
+    );
+    // A step with no counts is not a response that was billed.
+    if input.is_none() && cached.is_none() && output.is_none() {
+        return Ok(None);
+    }
+    let step = row["step_index"].as_u64().ok_or(())?;
+    let model = row["model"].as_str().or(launch_model).unwrap_or_default();
+    let millis = row["created_at"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map_or(at, |date| date.timestamp_millis());
+    Ok(Some(UsageRecord {
+        id: step.to_string(),
+        model: model.into(),
+        hour: millis.div_euclid(3_600_000) * 3_600_000,
+        tokens: AdapterTokens {
+            input_tokens: input.unwrap_or(0),
+            cache_read_tokens: cached.unwrap_or(0),
+            cache_write_tokens: 0,
+            output_tokens: output.unwrap_or(0),
+            reasoning_tokens: None,
+        },
+    }))
+}

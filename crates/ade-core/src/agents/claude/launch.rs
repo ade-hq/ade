@@ -62,7 +62,7 @@ impl LaunchAccount {
             AccountClient::ClaudeCode => "claude",
             AccountClient::Codex => "codex",
             AccountClient::QwenCode => "qwen",
-            _ => unreachable!("only implemented adapters resolve launch accounts"),
+            AccountClient::Antigravity => "agy",
         };
         let resolution = service
             .resolve_account_gated(args, gated)
@@ -90,7 +90,7 @@ impl LaunchAccount {
             .map_err(|_| client_not_installed(args.client))?;
         let client_version = matches!(
             args.client,
-            AccountClient::ClaudeCode | AccountClient::QwenCode
+            AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
         )
         .then(|| detect_version(platform, &program, cwd, env))
         .flatten();
@@ -111,6 +111,7 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
         match client {
             AccountClient::ClaudeCode => "Claude Code was not found",
             AccountClient::QwenCode => "Qwen Code was not found",
+            AccountClient::Antigravity => "Antigravity CLI was not found",
             _ => "Codex was not found",
         },
         false,
@@ -189,6 +190,9 @@ pub struct LaunchPlan {
     pub spec: LaunchSpec,
     pub generation: Generation,
     pub settings: Option<Value>,
+    /// More private files of the generation's directory (Antigravity CLI: the hooks plugin,
+    /// adapters.md 4.5), by path relative to it.
+    pub files: Vec<(PathBuf, Value)>,
     pub recorded: Value,
 }
 
@@ -403,8 +407,10 @@ impl LaunchPlan {
                 clear_pending: false,
                 last_input: None,
                 last_status: None,
+                quota_reset: None,
             },
             settings,
+            files: Vec::new(),
             recorded,
         })
     }
@@ -413,11 +419,22 @@ impl LaunchPlan {
     pub fn write_settings(&self, platform: &Platform, dir: &Path) -> io::Result<()> {
         let file = match self.generation.binding.client {
             AccountClient::QwenCode => crate::agents::qwen::SETTINGS_FILE,
+            AccountClient::Antigravity => crate::agents::antigravity::SETTINGS_FILE,
             _ => SETTINGS_FILE,
         };
+        for (path, content) in &self.files {
+            crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(path), content)
+                .map_err(|_| io::Error::other("could not write the private agent hooks file"))?;
+        }
         if let Some(settings) = &self.settings {
             crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(file), settings)
                 .map_err(|_| io::Error::other("could not write the private agent settings file"))?;
+        } else if self.generation.binding.client == AccountClient::Antigravity {
+            platform.trace.emit(
+                &self.spec.tag,
+                None,
+                Stage::Core("adapter.antigravity.unsupported_version"),
+            );
         } else if self.generation.binding.client == AccountClient::QwenCode {
             let reason = if self
                 .generation

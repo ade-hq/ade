@@ -226,7 +226,9 @@ impl Manager {
             if role_client.is_some()
                 && matches!(
                     report.source.client(),
-                    AccountClient::ClaudeCode | AccountClient::QwenCode
+                    AccountClient::ClaudeCode
+                        | AccountClient::QwenCode
+                        | AccountClient::Antigravity
                 )
                 && let Some(process) = &running
             {

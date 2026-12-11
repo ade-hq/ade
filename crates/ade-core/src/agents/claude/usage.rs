@@ -41,7 +41,12 @@ impl Generation {
     /// A Qwen session the CLI keeps elsewhere (a runtime directory ADE cannot see, adapters.md
     /// 4.4) is still read for usage, but is not marked resumable.
     pub fn resumes_from(&self, transcript: &Transcript) -> bool {
-        transcript.path.starts_with(self.home.join("projects"))
+        let folder = if self.binding.client == AccountClient::Antigravity {
+            "brain"
+        } else {
+            "projects"
+        };
+        transcript.path.starts_with(self.home.join(folder))
     }
 
     pub fn transcript(&self) -> io::Result<Option<Transcript>> {
@@ -52,6 +57,9 @@ impl Generation {
         let Some(id) = &session.id else {
             return Ok(None);
         };
+        if self.binding.client == AccountClient::Antigravity {
+            return self.antigravity_transcript(id);
+        }
         let reported = match (&session.bound_by, &self.confirmation) {
             (Some(AdapterBoundBy::Transition), _) => self.clear_transcript_path.as_deref(),
             (_, Some(Confirmation::Confirmed(evidence))) if evidence.session_id == *id => {
@@ -97,6 +105,34 @@ impl Generation {
         Ok(Some(Transcript {
             path: configured.join(relative),
             session_id: id.clone(),
+        }))
+    }
+}
+
+impl Generation {
+    /// Antigravity CLI keeps `<dir>/brain/<id>/.system_generated/logs/transcript.jsonl`.
+    /// `<dir>` is the CLI's folder in the OS user's home, or the one the hook-reported
+    /// `transcriptPath` has the layout of (adapters.md 5.1).
+    fn antigravity_transcript(&self, id: &str) -> io::Result<Option<Transcript>> {
+        let reported = match &self.confirmation {
+            Some(Confirmation::Confirmed(evidence)) if evidence.session_id == id => {
+                evidence.transcript_path.as_deref()
+            }
+            _ => None,
+        };
+        let root = match reported {
+            Some(path) if !path.is_absolute() => return Err(invalid_transcript_path()),
+            Some(path) => crate::agents::antigravity::reported_root(path, id)
+                .ok_or_else(invalid_transcript_path)?,
+            None => self.home.clone(),
+        };
+        let path = crate::agents::antigravity::transcript_path(&root, id);
+        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            return Ok(None);
+        }
+        Ok(Some(Transcript {
+            path,
+            session_id: id.into(),
         }))
     }
 }
@@ -198,6 +234,15 @@ impl Transcript {
         if Uuid::parse_str(id).is_err() {
             return Ok(None);
         }
+        if client == AccountClient::Antigravity {
+            let path = crate::agents::antigravity::transcript_path(home, id);
+            return Ok(fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.is_file())
+                .then(|| Self {
+                    path,
+                    session_id: id.into(),
+                }));
+        }
         let folder = (client == AccountClient::QwenCode).then_some("chats");
         let paths = match fs::read_dir(home.join("projects")) {
             Ok(paths) => paths,
@@ -250,6 +295,7 @@ impl Transcript {
     ) -> io::Result<Batch> {
         let decode: DecodeLine = match client {
             AccountClient::QwenCode => crate::agents::qwen::decode,
+            AccountClient::Antigravity => crate::agents::antigravity::decode,
             _ => decode,
         };
         self.batch_with(start, end, model, at, decode)
