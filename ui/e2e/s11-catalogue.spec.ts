@@ -14,16 +14,33 @@ async function open(page: Page, url: string) {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
 
-async function capture(page: Page, info: TestInfo, name: string) {
+async function capture(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  fullPage = true,
+) {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
   const width = page.viewportSize()?.width ?? 0;
   await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-s11-${name}.png`),
-    fullPage: true,
+    fullPage,
     animations: "disabled",
   });
+}
+
+/**
+ * At phone width the document scrolls under the sticky app header. A
+ * full-page capture after a scroll paints that header mid-page, so a phone
+ * shot of a scrolled view is a viewport shot, taken with the header on top.
+ */
+async function headerAtTop(page: Page) {
+  const top = await page
+    .locator("header.app-header")
+    .evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  expect(top).toBe(0);
 }
 
 function roster(page: Page) {
@@ -42,6 +59,7 @@ function sideways(page: Page): Promise<number> {
 for (const size of widths) {
   test.describe(`S11 mock at ${size.width}`, () => {
     test.use({ viewport: size });
+    const phone = size.width < 600;
 
     test("catalogue in «Настройки»", async ({ page }, info) => {
       await open(page, "/?section=settings&settings=catalogue");
@@ -86,7 +104,18 @@ for (const size of widths) {
         element.scrollIntoView({ block: "start" }),
       );
       expect(await sideways(page)).toBeLessThanOrEqual(0);
-      await capture(page, info, "project");
+      if (!phone) {
+        await capture(page, info, "project");
+        return;
+      }
+      // Memory and the first servers, then the rest of the block.
+      await headerAtTop(page);
+      await capture(page, info, "project-1", false);
+      await block.evaluate((element) =>
+        element.scrollIntoView({ block: "end" }),
+      );
+      await headerAtTop(page);
+      await capture(page, info, "project-2", false);
     });
 
     test("restart to apply on a role's view", async ({ page }, info) => {
@@ -110,7 +139,13 @@ for (const size of widths) {
           .getByRole("button", { name: "Перезапустить", exact: true }),
       ).toHaveAttribute("data-suggested", "");
       expect(await sideways(page)).toBeLessThanOrEqual(0);
-      await capture(page, info, "role-restart");
+      if (phone) {
+        await view.evaluate((element) =>
+          element.scrollIntoView({ block: "start" }),
+        );
+        await headerAtTop(page);
+      }
+      await capture(page, info, "role-restart", !phone);
 
       await view
         .getByRole("button", { name: "Все агенты", exact: true })
@@ -124,7 +159,13 @@ for (const size of widths) {
       await expect(
         second.getByText(/^Навыки обновлены в каталоге\. /),
       ).toBeVisible();
-      await capture(page, info, "role-account");
+      if (phone) {
+        await second.evaluate((element) =>
+          element.scrollIntoView({ block: "start" }),
+        );
+        await headerAtTop(page);
+      }
+      await capture(page, info, "role-account", !phone);
     });
   });
 }
