@@ -175,6 +175,15 @@ fn send_report(
             payload,
             truncated,
             payload_bytes: bytes.len() as u64,
+            // The Codex process that ran the hook: ADE's command `exec`s the forwarder, so the
+            // parent is the hook host (homes.md 3.3).
+            host: (source == AdapterReportSource::CodexHook)
+                .then(crate::homes::codex_process::hook_host)
+                .flatten()
+                .map(|stamp| crate::wire::agents::ReportHost {
+                    pid: stamp.pid,
+                    start: stamp.start,
+                }),
         },
     };
     if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

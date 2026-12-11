@@ -83,6 +83,7 @@ fn report(state: &mut Generation, event: &str, mut payload: Value, at: i64) -> b
             source,
             event: (event != "statusline").then(|| event.into()),
             payload_bytes: payload.to_string().len() as u64,
+            host: None,
             payload: payload.as_object().unwrap().clone(),
             truncated: false,
         },

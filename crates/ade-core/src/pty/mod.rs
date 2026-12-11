@@ -210,6 +210,24 @@ impl Manager {
                 }
                 Some(_) => {}
             }
+            // homes.md 3.3: a `codex_hook` report counts only from the exact native Codex
+            // process of the tab; a nested `codex` in its tool shell, or a wrapper shape, is
+            // dropped and changes nothing.
+            if report.source == AdapterReportSource::CodexHook
+                && running.as_ref().is_none_or(|process| {
+                    crate::homes::codex_process::admit_live(
+                        process.tree.identity().pid,
+                        report
+                            .host
+                            .map(|host| crate::homes::codex_process::ProcessStamp {
+                                pid: host.pid,
+                                start: host.start,
+                            }),
+                    ) != crate::homes::codex_process::Admission::Admitted
+                })
+            {
+                return ReportOutcome::Accepted;
+            }
             // Codex completion reports reach only the notification episode
             // below and the gates of accounts.md 4.4.
             if role_client.is_some()

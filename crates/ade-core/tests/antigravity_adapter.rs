@@ -148,6 +148,7 @@ fn report(event: &str, payload: &Value, truncated: bool) -> ReportArgs {
         source: AdapterReportSource::AntigravityHook,
         event: Some(event.into()),
         payload_bytes: payload.to_string().len() as u64,
+        host: None,
         payload: payload.as_object().unwrap().clone(),
         truncated,
     }

@@ -2178,7 +2178,7 @@
     },
     "AdapterReportSource": {
       "description": "Which forwarder sent a report (adapters.md 3).",
-      "enum": ["claude_hook", "claude_statusline", "codex_notify", "qwen_hook", "antigravity_hook"]
+      "enum": ["claude_hook", "claude_statusline", "codex_notify", "codex_hook", "qwen_hook", "antigravity_hook"]
     },
     "AdapterUsageKey": {
       "description": "The order and identity of a usage bucket (adapters.md 8). session_id and model are empty strings when unknown.",
@@ -2328,7 +2328,17 @@
         },
         "payload": { "description": "The agent CLI's JSON object as received, at most 256 KiB; {} when truncated.", "type": "object" },
         "truncated": { "type": "boolean" },
-        "payload_bytes": { "description": "Bytes the forwarder read; above 262144 when truncated.", "type": "integer", "minimum": 0 }
+        "payload_bytes": { "description": "Bytes the forwarder read; above 262144 when truncated.", "type": "integer", "minimum": 0 },
+        "host": {
+          "description": "codex_hook only: the forwarder's parent, the Codex process that ran the hook, by process id and start time (homes.md 3.3).",
+          "type": "object",
+          "required": ["pid", "start"],
+          "properties": {
+            "pid": { "type": "integer", "minimum": 1 },
+            "start": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },

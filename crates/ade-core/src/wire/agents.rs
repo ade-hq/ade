@@ -98,6 +98,7 @@ wire_enum!(AdapterReportSource {
     ClaudeHook,
     ClaudeStatusline,
     CodexNotify,
+    CodexHook,
     QwenHook,
     AntigravityHook
 });
@@ -111,7 +112,7 @@ impl AdapterReportSource {
     pub(crate) fn client(self) -> AccountClient {
         match self {
             Self::ClaudeHook | Self::ClaudeStatusline => AccountClient::ClaudeCode,
-            Self::CodexNotify => AccountClient::Codex,
+            Self::CodexNotify | Self::CodexHook => AccountClient::Codex,
             Self::QwenHook => AccountClient::QwenCode,
             Self::AntigravityHook => AccountClient::Antigravity,
         }
@@ -305,6 +306,17 @@ pub struct ReportArgs {
     pub payload: JsonObject,
     pub truncated: bool,
     pub payload_bytes: u64,
+    /// `codex_hook`: the forwarder's parent, the Codex process that ran the hook (homes.md 3.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ReportHost>,
+}
+
+/// A process by id and start time (`/proc/<pid>/stat` field 22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportHost {
+    pub pid: u32,
+    pub start: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1232,6 +1232,10 @@ export type Common_adapter_report_args = {
   payload: Record<string, unknown>;
   truncated: boolean;
   payload_bytes: number;
+  host?: {
+    pid: number;
+    start: number;
+  };
 };
 
 export type Common_Error = {
@@ -2035,6 +2039,7 @@ export type Common_AdapterReportSource =
   | "claude_hook"
   | "claude_statusline"
   | "codex_notify"
+  | "codex_hook"
   | "qwen_hook"
   | "antigravity_hook";
 

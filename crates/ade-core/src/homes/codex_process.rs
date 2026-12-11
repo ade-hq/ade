@@ -175,6 +175,27 @@ pub fn admit(recorded: Option<Recorded>, host: Option<ProcessStamp>) -> Admissio
     }
 }
 
+/// The admission of a report for the tab whose PTY root process is `root`, read from `/proc` when
+/// the report arrives: the program is R's script when R runs the npm launcher (`node` with
+/// `codex.js`), else R's executable.
+pub fn admit_live(root: u32, host: Option<ProcessStamp>) -> Admission {
+    let procs = ProcProcs;
+    let script = std::fs::read(format!("/proc/{root}/cmdline"))
+        .ok()
+        .and_then(|line| {
+            let argument = line.split(|byte| *byte == 0).nth(1)?.to_vec();
+            String::from_utf8(argument).ok()
+        })
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.ends_with("bin/codex.js"));
+    let Some(program) = script.or_else(|| procs.exe(root)) else {
+        return Admission::Pending;
+    };
+    let recorded =
+        observe(&procs, root, &shape(&program)).map_or(Recorded::LaunchShape, Recorded::Native);
+    admit(Some(recorded), host)
+}
+
 /// `/proc` on Linux.
 pub struct ProcProcs;
 
