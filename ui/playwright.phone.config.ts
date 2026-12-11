@@ -27,6 +27,7 @@ export default defineConfig({
     baseURL: config.origin,
     locale: "en-US",
     colorScheme: "dark",
+    trace: "retain-on-failure",
   },
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
