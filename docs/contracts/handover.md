@@ -294,7 +294,7 @@ Screens without a design are designed in code (AGENTS.md); this section fixes wh
 
 ### 5.1 The «Заменить агента» panel
 
-The role tab's menu has one item, «Заменить агента…», in place of today's «Параметры перезапуска» and the unavailable «Заменить агент». «Новый сеанс» stays as the fresh start without context, and «Перенести на другой аккаунт» stays as the move form for a session at a limit. The single-agent page (adapters.md 9) opens the same panel.
+The role tab's menu has one item, «Заменить агента…», in place of today's «Параметры перезапуска» and the unavailable «Заменить агент». «Новый сеанс» stays as the fresh start without context, and «Перенести на другой аккаунт» stays as the move form for a session at a limit. The single-agent page (adapters.md 9) opens the same panel. The team concept's agent page (`ui/src/team/AgentView.tsx`) has its own «Заменить агента» confirmation with a client and model choice, which changes only the concept's demo copy (`ui/src/team/session.ts`); when the team view is connected to the core, its replace action opens this panel instead. S3-H5 does not connect the concept.
 
 | Field | Content | Default |
 | --- | --- | --- |
