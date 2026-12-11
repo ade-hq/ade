@@ -1393,23 +1393,25 @@ fn the_imported_source_generates_a_home_that_a_fake_client_boots_with_the_manage
         root: account.clone(),
         user_home: user.clone(),
     };
-    let generated = engine
-        .project(&ProjectRequest {
-            account_id: ACCOUNT,
-            n: 1,
-            client: Client::ClaudeCode,
-            features: &[Feature::Rules, Feature::Skills],
-            revision: &revision,
-            owner_trees: &[],
-            home: &spec,
-            approvals: &Approvals {
-                created_home_consent: true,
-                handovers: vec![],
-                hooks: vec![],
-            },
-            active: None,
-        })
-        .unwrap();
+    let request = ProjectRequest {
+        account_id: ACCOUNT,
+        n: 1,
+        client: Client::ClaudeCode,
+        features: &[Feature::Rules, Feature::Skills],
+        revision: &revision,
+        owner_trees: &[],
+        home: &spec,
+        approvals: &Approvals {
+            created_home_consent: true,
+            handovers: vec![],
+            hooks: vec![],
+        },
+        active: None,
+    };
+    let generated = match engine.project(&request) {
+        Ok(generated) => generated,
+        Err(error) => panic!("{error:?}\n{}", rulesync_words(&repo, &revision, &world)),
+    };
 
     // The generated files become a client-shaped folder; a fake client then starts on it alone.
     let boot = world.paths.dirs().state.join("fake-client-home");
@@ -1463,4 +1465,33 @@ done"#;
         );
     }
     assert!(!plain.exists() && !profile.exists());
+}
+
+/// The words Rulesync prints for the same run, for a failure message (synthetic fixtures only).
+fn rulesync_words(repo: &SourceRepo<'_>, revision: &str, world: &World) -> String {
+    let state = world.paths.dirs().state.clone();
+    let checkout = state.join("diagnose-checkout");
+    let scratch = state.join("diagnose-home");
+    fs::create_dir_all(&scratch).unwrap();
+    repo.checkout(revision, &checkout).unwrap();
+    let args = ade_core::homes::rulesync::arguments(
+        Client::ClaudeCode,
+        &[Feature::Rules, Feature::Skills],
+        &[checkout.join(".rulesync")],
+    );
+    let output = Command::new(on_path("node"))
+        .arg(package_dir().join(ade_core::homes::rulesync::ENTRY))
+        .args(args)
+        .env_clear()
+        .env("HOME", &scratch)
+        .env("HOME_DIR", &scratch)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    text.chars().take(2000).collect()
 }
