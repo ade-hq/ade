@@ -8,9 +8,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Feature, HomeFs, Owner, ProjectionError, Reason, Roots, TargetId, TargetKind,
+    Feature, HomeFs, Owner, ProjectionError, Reason, Roots, TargetId,
     detect::Attribution,
-    hashing::{Probe, probe},
+    hashing::{Probe, probe_with_size},
     manifest::{self, HandedTarget, Manifest},
     project::{Approvals, Generated, Handover, OwnerRoot},
     rulesync::PINNED_VERSION,
@@ -116,23 +116,22 @@ pub fn review(
             let mut current_hash = None;
             let mut mode = None;
             let mut size = None;
-            if !linked
-                && !owned
-                && let Probe::Present {
-                    hash,
-                    mode: live_mode,
-                } = probe(
+            if !linked && !owned {
+                let (live, measured) = probe_with_size(
                     fs,
                     roots.for_scope(target.scope),
                     target.kind,
                     path,
                     target.id.key_path.as_deref(),
-                )
-            {
-                current_hash = Some(hash);
-                mode = live_mode;
-                if target.kind == TargetKind::File {
-                    size = std::fs::symlink_metadata(path).ok().map(|meta| meta.len());
+                );
+                if let Probe::Present {
+                    hash,
+                    mode: live_mode,
+                } = live
+                {
+                    current_hash = Some(hash);
+                    mode = live_mode;
+                    size = measured;
                 }
             }
             let blocked = current_hash.is_none() || generated_hash.is_none();

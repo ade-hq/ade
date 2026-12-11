@@ -11,7 +11,7 @@ use ade_platform::{Environment, FileId};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Home, Result, generator, get, invalid, platform_error, store_error};
+use super::{Home, Result, detection, generator, get, invalid, store_error};
 use crate::{
     homes::{
         Feature, HomeFs, ProjectionError, Roots, StdFs,
@@ -19,9 +19,10 @@ use crate::{
         handover::{self, Inputs, Review},
         layer::{
             LayerPaths,
-            build::{LayerBuilder, Selection},
+            build::{LayerBuilder, Selection, list_items},
+            check::{ChangedBy, CheckRequest, Checker, ItemState, ItemStatus},
             config::{Blocker, LayerSource},
-            state::{self, LineContext, LineState, StateStore, WriteOutcome},
+            state::{self, LayerState, LineContext, LineState, StateStore, WriteOutcome},
         },
         manifest::{Manifest, ManifestStore},
         project::{Approvals, Engine, OwnerRoot, ProjectRequest},
@@ -35,9 +36,9 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountGenerator, GeneratorGetArgs, GeneratorHandover,
-            GeneratorLayerAction, GeneratorLayerArgs, GeneratorLayerPlan, GeneratorLayerResult,
-            GeneratorOptions, GeneratorPreview, GeneratorPreviewArgs, GeneratorTarget, HomeOrigin,
-            Projection,
+            GeneratorLayerAction, GeneratorLayerArgs, GeneratorLayerItem, GeneratorLayerPlan,
+            GeneratorLayerResult, GeneratorOptions, GeneratorPreview, GeneratorPreviewArgs,
+            GeneratorTarget, HomeOrigin, Projection,
         },
         common::{Error, ErrorCode, Principal},
     },
@@ -146,7 +147,21 @@ impl Service {
             let dir = fs
                 .canonicalize(Path::new(source))
                 .map_err(|_| invalid("/args/source", "rulesync_source_not_found"))?;
-            if homes.iter().any(|home| dir.starts_with(&home.root)) {
+            let default_homes = detection::CLIENTS.into_iter().flat_map(|client| {
+                let override_home = client
+                    .home_variable()
+                    .and_then(|name| env.as_ref()?.get(OsStr::new(name)))
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+                [Some(client.default_home(user_home)), override_home]
+                    .into_iter()
+                    .flatten()
+            });
+            if homes.iter().any(|home| dir.starts_with(&home.root))
+                || default_homes
+                    .filter_map(|home| fs.canonicalize(&home).ok())
+                    .any(|home| dir.starts_with(home))
+            {
                 return Err(invalid("/args/source", "rulesync_source_inside_account"));
             }
             dirs.push(dir);
@@ -263,6 +278,14 @@ impl Service {
                 .ok_or_else(|| invalid("/args/source", "rulesync_source_required"))?,
         )?;
         let line_context = self.layer_context(&context, &source.dir);
+        if args.action == GeneratorLayerAction::Check {
+            if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
+                return Err(changed());
+            }
+            let runtime = self.generator_runtime()?;
+            return Ok(layer_result("checked", Vec::new())
+                .with_items(self.check_layer(&context, source, &record, &runtime)?));
+        }
         let _pass = self
             .lan
             .fence
@@ -272,13 +295,31 @@ impl Service {
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
                 return Err(changed());
             }
-            let disabled = state::disable(paths, &context.fs, &[]).map_err(projection_error)?;
-            return Ok(match disabled.local_file {
+            let known = crate::homes::provision::find_runtime(&self.platform)
+                .ok()
+                .and_then(|runtime| self.check_layer(&context, source, &record, &runtime).ok())
+                .unwrap_or_default();
+            let disabled = state::disable(paths, &context.fs, &known).map_err(projection_error)?;
+            let mut result = match disabled.local_file {
                 state::LocalFileOutcome::Changed(path) | state::LocalFileOutcome::Moved(path) => {
+                    let mut retained = state_store.read().map_err(projection_error)?;
+                    retained.revision = None;
+                    retained.layer_hash = None;
+                    state_store.write(&retained).map_err(projection_error)?;
                     layer_result("remove_line", vec![path_text(&path)])
                 }
                 _ => layer_result("off", Vec::new()),
-            });
+            };
+            result.items = disabled
+                .remnants
+                .into_iter()
+                .map(|item| GeneratorLayerItem {
+                    name: item.item.name,
+                    path: path_text(&item.path),
+                    state: if item.folded { "next_run" } else { "remnant" },
+                })
+                .collect();
+            return Ok(result);
         }
         let destination = args
             .destination
@@ -314,7 +355,7 @@ impl Service {
             .source
             .lock()
             .expect("source poisoned");
-        self.with_git_context(store, |git| {
+        let mut result = self.with_git_context(store, |git| -> Result<GeneratorLayerResult> {
             let git = RunnerGit(git.runner);
             let repo = SourceRepo::open(paths, &git).map_err(projection_error)?;
             let revision = repo.head().map_err(projection_error)?;
@@ -333,18 +374,56 @@ impl Service {
                 }),
             )
             .map_err(projection_error)?;
-            state_store.record_build(&built).map_err(projection_error)?;
-            Ok(match outcome {
+            let result = match outcome {
                 WriteOutcome::Written { path, .. } => {
                     layer_result("written", vec![path_text(&path)])
                 }
                 WriteOutcome::Shown(_) => layer_result("shown", Vec::new()),
                 WriteOutcome::OtherSourceActive(path) => {
-                    layer_result("other_source", vec![path_text(&path)])
+                    return Ok(layer_result("other_source", vec![path_text(&path)]));
                 }
                 WriteOutcome::Changed | WriteOutcome::NotChosen => return Err(changed()),
-            })
+            };
+            state_store.record_build(&built).map_err(projection_error)?;
+            Ok(result)
+        })?;
+        drop(_source);
+        if matches!(result.state, "written" | "shown")
+            && let Ok(runtime) = crate::homes::provision::find_runtime(&self.platform)
+            && let Ok(record) = state_store.read()
+            && let Ok(items) = self.check_layer(&context, source, &record, &runtime)
+        {
+            result = result.with_items(items);
+        }
+        Ok(result)
+    }
+
+    fn check_layer(
+        &self,
+        context: &Context,
+        source: &SourceHint,
+        record: &LayerState,
+        runtime: &Runtime,
+    ) -> Result<Vec<ItemStatus>> {
+        let revision = record.revision.as_deref().ok_or_else(changed)?;
+        let layer = LayerPaths::new(&*self.platform.paths).layer;
+        let source = LayerSource::read(&context.fs, &source.dir).map_err(projection_error)?;
+        let roots = owner_roots(&context.fs, &source, &layer)?;
+        Checker {
+            platform: &self.platform,
+            fs: &context.fs,
+            runtime,
+        }
+        .check(&CheckRequest {
+            layer: &layer,
+            revision,
+            items: &list_items(&context.fs, &layer),
+            source: &source,
+            owner_roots: &roots,
+            user_home: self.platform.paths.home(),
         })
+        .map(|checked| checked.statuses)
+        .map_err(projection_error)
     }
 
     pub(crate) fn generator_preview(
@@ -359,23 +438,7 @@ impl Service {
         let source = context.selected_source(&args.source)?;
         let layer_source = LayerSource::read(&context.fs, &source.dir).map_err(projection_error)?;
         let layer = LayerPaths::new(&*self.platform.paths).layer;
-        if layer_source.his_roots().invalid {
-            return Err(invalid("/args/source", "rulesync_source_roots_invalid"));
-        }
-        let owner_roots = layer_source
-            .owner_roots(&layer)
-            .into_iter()
-            .map(|tree| {
-                let canonical = context.fs.canonicalize(&tree).map_err(|_| changed())?;
-                if canonical != tree {
-                    return Err(invalid("/args/source", "rulesync_source_root_link"));
-                }
-                Ok(OwnerRoot {
-                    approved: canonical,
-                    tree,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let owner_roots = owner_roots(&context.fs, &layer_source, &layer)?;
         let features: Vec<_> = layer_source
             .features_for(context.spec.client)
             .into_iter()
@@ -542,6 +605,15 @@ impl Service {
             {
                 owned.push(manifest);
             }
+            if let Some((baseline, _)) = manifests
+                .read_adoption(&row.account.id)
+                .map_err(projection_error)?
+                && owned
+                    .last()
+                    .is_none_or(|active| active.account_id != baseline.account_id || active.n != 0)
+            {
+                owned.push(baseline);
+            }
         }
         Ok(owned)
     }
@@ -579,7 +651,51 @@ fn path_text(path: &Path) -> String {
 }
 
 fn layer_result(state: &'static str, paths: Vec<String>) -> GeneratorLayerResult {
-    GeneratorLayerResult { state, paths }
+    GeneratorLayerResult {
+        state,
+        paths,
+        items: Vec::new(),
+    }
+}
+
+impl GeneratorLayerResult {
+    fn with_items(mut self, items: Vec<ItemStatus>) -> Self {
+        self.items = items
+            .into_iter()
+            .map(|item| GeneratorLayerItem {
+                name: item.item.name,
+                path: path_text(&item.path),
+                state: match item.state {
+                    ItemState::Present => "present",
+                    ItemState::Changed(ChangedBy::Owner) => "owner",
+                    ItemState::Changed(_) => "changed",
+                    ItemState::Missing => "missing",
+                    ItemState::Unverified(_) => "unverified",
+                },
+            })
+            .collect();
+        self
+    }
+}
+
+fn owner_roots(fs: &dyn HomeFs, source: &LayerSource, layer: &Path) -> Result<Vec<OwnerRoot>> {
+    if source.his_roots().invalid {
+        return Err(invalid("/args/source", "rulesync_source_roots_invalid"));
+    }
+    source
+        .owner_roots(layer)
+        .into_iter()
+        .map(|tree| {
+            let canonical = fs.canonicalize(&tree).map_err(|_| changed())?;
+            if canonical != tree {
+                return Err(invalid("/args/source", "rulesync_source_root_link"));
+            }
+            Ok(OwnerRoot {
+                approved: canonical,
+                tree,
+            })
+        })
+        .collect()
 }
 
 fn blocker(blocker: &Blocker) -> &'static str {

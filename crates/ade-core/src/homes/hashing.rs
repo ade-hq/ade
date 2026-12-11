@@ -156,11 +156,25 @@ pub fn probe(
     path: &Path,
     key_path: Option<&[String]>,
 ) -> Probe {
-    match kind {
-        TargetKind::File => probe_file(fs, root, path),
-        TargetKind::Dir => probe_dir(fs, root, path),
-        TargetKind::Key => probe_key(fs, root, path, key_path.unwrap_or(&[])),
-    }
+    probe_with_size(fs, root, kind, path, key_path).0
+}
+
+/// The guarded probe and the number of bytes it hashed. A key uses canonical JSON.
+pub fn probe_with_size(
+    fs: &dyn HomeFs,
+    root: &Path,
+    kind: TargetKind,
+    path: &Path,
+    key_path: Option<&[String]>,
+) -> (Probe, Option<u64>) {
+    let mut size = 0;
+    let result = match kind {
+        TargetKind::File => measure_file(fs, root, path, &mut size),
+        TargetKind::Dir => measure_dir(fs, root, path, &mut size),
+        TargetKind::Key => measure_key(fs, root, path, key_path.unwrap_or(&[]), &mut size),
+    };
+    let size = matches!(result, Probe::Present { .. }).then_some(size);
+    (result, size)
 }
 
 /// Looks at the entry without opening it. `Ok` carries a regular file or directory.
@@ -182,6 +196,10 @@ fn stat(fs: &dyn HomeFs, path: &Path, want: EntryKind) -> Result<super::fs::Meta
 }
 
 pub fn probe_file(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
+    measure_file(fs, root, path, &mut 0)
+}
+
+fn measure_file(fs: &dyn HomeFs, root: &Path, path: &Path, size: &mut u64) -> Probe {
     let meta = match stat(fs, path, EntryKind::File) {
         Ok(meta) => meta,
         Err(probe) => return probe,
@@ -191,16 +209,23 @@ pub fn probe_file(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
         Err(rule) => return blocked(&display_name(path), rule),
     };
     match fs.read(&resolved, FILE_LIMIT) {
-        Ok(bytes) => Probe::Present {
-            hash: sha256_hex(&bytes),
-            mode: Some(meta.mode),
-        },
+        Ok(bytes) => {
+            *size = bytes.len() as u64;
+            Probe::Present {
+                hash: sha256_hex(&bytes),
+                mode: Some(meta.mode),
+            }
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Probe::Absent,
         Err(_) => blocked(&display_name(path), "cannot be read"),
     }
 }
 
 pub fn probe_dir(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
+    measure_dir(fs, root, path, &mut 0)
+}
+
+fn measure_dir(fs: &dyn HomeFs, root: &Path, path: &Path, size: &mut u64) -> Probe {
     if let Err(probe) = stat(fs, path, EntryKind::Dir) {
         return probe;
     }
@@ -221,6 +246,7 @@ pub fn probe_dir(fs: &dyn HomeFs, root: &Path, path: &Path) -> Probe {
         &mut files,
         &mut refused,
         &mut links,
+        size,
     );
     if refused.is_empty() && links.is_empty() {
         Probe::Present {
@@ -242,6 +268,7 @@ fn walk(
     files: &mut Vec<FileDigest>,
     refused: &mut Vec<Refusal>,
     links: &mut Vec<String>,
+    size: &mut u64,
 ) {
     let entries = match fs.read_dir(dir) {
         Ok(entries) => entries,
@@ -275,11 +302,14 @@ fn walk(
                 };
                 let mode = fs.metadata(&path).map(|meta| meta.mode).unwrap_or(0);
                 match fs.read(&resolved, FILE_LIMIT) {
-                    Ok(bytes) => files.push(FileDigest {
-                        path: relative,
-                        mode,
-                        sha256: sha256_hex(&bytes),
-                    }),
+                    Ok(bytes) => {
+                        *size += bytes.len() as u64;
+                        files.push(FileDigest {
+                            path: relative,
+                            mode,
+                            sha256: sha256_hex(&bytes),
+                        });
+                    }
                     Err(_) => refused.push(Refusal {
                         name: relative,
                         why: "cannot be read",
@@ -307,6 +337,7 @@ fn walk(
                         files,
                         refused,
                         links,
+                        size,
                     );
                 }
             }
@@ -334,6 +365,16 @@ pub fn value_at<'a>(document: &'a Value, key_path: &[String]) -> Option<&'a Valu
 }
 
 pub fn probe_key(fs: &dyn HomeFs, root: &Path, path: &Path, key_path: &[String]) -> Probe {
+    measure_key(fs, root, path, key_path, &mut 0)
+}
+
+fn measure_key(
+    fs: &dyn HomeFs,
+    root: &Path,
+    path: &Path,
+    key_path: &[String],
+    size: &mut u64,
+) -> Probe {
     if let Err(probe) = stat(fs, path, EntryKind::File) {
         return probe;
     }
@@ -350,10 +391,14 @@ pub fn probe_key(fs: &dyn HomeFs, root: &Path, path: &Path, key_path: &[String])
         return blocked(&display_name(path), "cannot be parsed");
     };
     match value_at(&document, key_path) {
-        Some(value) => Probe::Present {
-            hash: value_hash(value),
-            mode: None,
-        },
+        Some(value) => {
+            let canonical = canonical_json(value);
+            *size = canonical.len() as u64;
+            Probe::Present {
+                hash: sha256_hex(canonical.as_bytes()),
+                mode: None,
+            }
+        }
         None => Probe::Absent,
     }
 }

@@ -612,7 +612,11 @@ args!(GeneratorLayerArgs { account_id: Uuid7, action: GeneratorLayerAction } opt
     source: String, destination: String, content: String,
 });
 
-wire_enum!(GeneratorLayerAction { Add, Disable });
+wire_enum!(GeneratorLayerAction {
+    Add,
+    Check,
+    Disable
+});
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -642,6 +646,14 @@ pub struct GeneratorLayerPlan {
 pub struct GeneratorLayerResult {
     pub state: &'static str,
     pub paths: Vec<String>,
+    pub items: Vec<GeneratorLayerItem>,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorLayerItem {
+    pub name: String,
+    pub path: String,
+    pub state: &'static str,
 }
 
 #[derive(Serialize)]

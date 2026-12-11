@@ -3546,57 +3546,33 @@
     },
     "account_generator_layer_args": {
       "type": "object",
-      "required": [
-        "account_id",
-        "source",
-        "action"
-      ],
+      "required": ["account_id", "source", "action"],
       "properties": {
-        "account_id": {
-          "$ref": "#/$defs/Uuid7"
-        },
-        "source": {
-          "$ref": "#/$defs/DisplayPath"
-        },
-        "action": {
-          "enum": [
-            "add",
-            "disable"
-          ]
-        },
-        "destination": {
-          "$ref": "#/$defs/DisplayPath"
-        },
-        "content": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 65536
-        }
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "source": { "$ref": "#/$defs/DisplayPath" },
+        "action": { "enum": ["add", "check", "disable"] },
+        "destination": { "$ref": "#/$defs/DisplayPath" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 65536 }
       },
       "additionalProperties": false
     },
     "account_generator_layer_result": {
       "type": "object",
-      "required": [
-        "state",
-        "paths"
-      ],
+      "required": ["state", "paths", "items"],
       "properties": {
-        "state": {
-          "enum": [
-            "written",
-            "shown",
-            "other_source",
-            "remove_line",
-            "off"
-          ]
-        },
-        "paths": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/DisplayPath"
-          }
-        }
+        "state": { "enum": ["written", "shown", "other_source", "remove_line", "off", "checked"] },
+        "paths": { "type": "array", "items": { "$ref": "#/$defs/DisplayPath" } },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/GeneratorLayerItem" } }
+      },
+      "additionalProperties": false
+    },
+    "GeneratorLayerItem": {
+      "type": "object",
+      "required": ["name", "path", "state"],
+      "properties": {
+        "name": { "type": "string" },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "state": { "enum": ["present", "owner", "changed", "missing", "unverified", "next_run", "remnant"] }
       },
       "additionalProperties": false
     },

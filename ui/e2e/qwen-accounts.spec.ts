@@ -350,8 +350,8 @@ function coreBridge(setup: Setup) {
                 reply(
                   frame.id,
                   layerOn
-                    ? { state: "written", paths: [destination] }
-                    : { state: "off", paths: [] },
+                    ? { state: "written", paths: [destination], items: [] }
+                    : { state: "off", paths: [], items: [] },
                 );
                 break;
               case "account.generator.preview":

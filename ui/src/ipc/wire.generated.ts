@@ -1091,14 +1091,16 @@ export type Common_account_generator_preview_result = {
 export type Common_account_generator_layer_args = {
   account_id: Common_Uuid7;
   source: Common_DisplayPath;
-  action: "add" | "disable";
+  action: "add" | "check" | "disable";
   destination?: Common_DisplayPath;
   content?: string;
 };
 
 export type Common_account_generator_layer_result = {
-  state: "written" | "shown" | "other_source" | "remove_line" | "off";
+  state:
+    "written" | "shown" | "other_source" | "remove_line" | "off" | "checked";
   paths: Common_DisplayPath[];
+  items: Common_GeneratorLayerItem[];
 };
 
 export type Common_account_detect_args = {
@@ -2056,6 +2058,19 @@ export type Common_GeneratorTarget = {
   current_hash: string | null;
   generated_hash: string | null;
   blocked: boolean;
+};
+
+export type Common_GeneratorLayerItem = {
+  name: string;
+  path: Common_DisplayPath;
+  state:
+    | "present"
+    | "owner"
+    | "changed"
+    | "missing"
+    | "unverified"
+    | "next_run"
+    | "remnant";
 };
 
 export type Common_AccountClientInfo = {

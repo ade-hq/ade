@@ -544,6 +544,11 @@ impl Service {
             let live = store.accounts().map_err(store_error)?;
             if row.account.projection == Projection::External
                 || self
+                    .generator_manifests()
+                    .read_adoption(&row.account.id)
+                    .map_err(generator_choices::projection_error)?
+                    .is_some()
+                || self
                     .generator_hint(&live, row.account.client, &home)
                     .is_some()
             {

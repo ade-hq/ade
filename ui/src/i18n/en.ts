@@ -1751,6 +1751,17 @@ export const en = {
         remove_line:
           "Layer emptied. Remove its inputRoots entry from the file below.",
         off: "Layer turned off.",
+        checked: "Layer check complete.",
+      },
+      checkLayer: "Check client folders",
+      itemState: {
+        present: "Present",
+        owner: "Your item takes precedence",
+        changed: "Different content",
+        missing: "Waiting for your Rulesync to run",
+        unverified: "Could not verify",
+        next_run: "Removed on your next Rulesync run",
+        remnant: "May still be in the client folder",
       },
       remnants:
         "If you turn the layer off, files it already generated may stay until your Rulesync removes them or you delete them.",

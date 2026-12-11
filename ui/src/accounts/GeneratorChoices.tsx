@@ -79,6 +79,20 @@ export function GeneratorChoices(props: {
     });
   }
 
+  async function checkLayer() {
+    const dir = source();
+    if (!dir) return;
+    await action.run(async () => {
+      setLayerResult(
+        await props.actions.generatorLayer({
+          account_id: props.account.id,
+          source: dir,
+          action: "check",
+        }),
+      );
+    });
+  }
+
   async function readPreview() {
     const dir = source();
     if (!dir) return;
@@ -254,6 +268,18 @@ export function GeneratorChoices(props: {
                       {(result) => (
                         <>
                           <p role="status">{text.layerState[result().state]}</p>
+                          <For each={result().items}>
+                            {(item) => (
+                              <p>
+                                <span translate="no">{item.name}</span>
+                                {" · "}
+                                {text.itemState[item.state]}
+                                <span class="path" translate="no">
+                                  {item.path}
+                                </span>
+                              </p>
+                            )}
+                          </For>
                           <For each={result().paths}>
                             {(path) => (
                               <p class="path" translate="no">
@@ -276,6 +302,16 @@ export function GeneratorChoices(props: {
                           ? text.prepare
                           : text.layer}
                     </button>
+                    <Show when={found().layer_on}>
+                      <button
+                        type="button"
+                        class="quiet"
+                        disabled={action.running()}
+                        onClick={() => void checkLayer()}
+                      >
+                        {text.checkLayer}
+                      </button>
+                    </Show>
                   </div>
                 )}
               </Show>
