@@ -1179,7 +1179,8 @@ fn generator_handover_only_activates_selected_targets_after_review() {
         tools.paths.dirs().data.join("projection"),
         Arc::clone(&tools.paths),
     );
-    store.write_adoption(&baseline, &inputs).unwrap();
+    let baseline = store.write_adoption(baseline, &inputs).unwrap();
+    assert_eq!(baseline.n, 0);
     assert_eq!(
         store.read_adoption(ACCOUNT).unwrap(),
         Some((baseline.clone(), inputs.clone()))
@@ -1215,4 +1216,14 @@ fn generator_handover_only_activates_selected_targets_after_review() {
             .contains("Second rule body")
     );
     assert_eq!(tree_digest(&owner_config).unwrap(), source_before);
+    let mut projected = baseline.clone();
+    projected.n = 1;
+    store.write(&projected).unwrap();
+    assert_eq!(store.read_adoption(ACCOUNT).unwrap().unwrap().0.n, 0);
+    let adopted_again = store.write_adoption(baseline, &inputs).unwrap();
+    assert_eq!(adopted_again.n, 2);
+    assert_eq!(
+        store.read_adoption(ACCOUNT).unwrap(),
+        Some((adopted_again, inputs))
+    );
 }

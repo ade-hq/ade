@@ -231,7 +231,7 @@ pub fn approve(
 }
 
 /// S11-b implements this seam using its client-stopped projector and per-account lock.
-/// The account row must already be committed as `ade` and manifest 0 durable.
+/// The account row must already be committed as `ade` and its adoption manifest durable.
 pub trait FirstProjection {
     fn start(&self, baseline: &Manifest, inputs: &Inputs);
 }

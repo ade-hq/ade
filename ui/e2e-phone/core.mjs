@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setInterval, setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -179,7 +180,7 @@ async function fixtureHomeHashes(folder) {
 
 async function rulesyncHandover(home, root, { action, accountId }) {
   if (
-    !["seed", "read", "clean"].includes(action) ||
+    !["seed", "read", "block_row", "unblock_row", "clean"].includes(action) ||
     (accountId !== null &&
       !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(accountId))
   ) {
@@ -191,7 +192,27 @@ async function rulesyncHandover(home, root, { action, accountId }) {
   const targets = ["owner-handover.md", "owner-kept.md"];
   if ((await realpath(adopted)) !== adopted) return null;
   if (action === "seed") await mkdir(rules, { recursive: true, mode: 0o700 });
-  if (action !== "read" && (await realpath(rules)) !== rules) return null;
+  if ((await realpath(rules)) !== rules) return null;
+
+  if (["block_row", "unblock_row", "clean"].includes(action)) {
+    if (action === "block_row" && !accountId) return null;
+    const path = resolve(await realpath(root), "state/ade.sqlite3");
+    if ((await realpath(path)) !== path) return null;
+    const database = new DatabaseSync(path);
+    try {
+      database.exec(
+        action === "block_row"
+          ? `CREATE TRIGGER phone_fixture_reject_handover
+               BEFORE UPDATE OF projection ON accounts
+               WHEN OLD.id = '${accountId}' AND OLD.projection <> 'ade' AND NEW.projection = 'ade'
+               BEGIN SELECT RAISE(ABORT, 'fixture refused handover row'); END;`
+          : "DROP TRIGGER IF EXISTS phone_fixture_reject_handover",
+      );
+    } finally {
+      database.close();
+    }
+    if (action !== "clean") return {};
+  }
 
   if (action === "seed") {
     await mkdir(source, { mode: 0o700 });
@@ -226,22 +247,34 @@ async function rulesyncHandover(home, root, { action, accountId }) {
   }
 
   let manifest = null;
+  let number = null;
   if (accountId) {
-    const path = resolve(
+    const directory = resolve(
       await realpath(root),
       "data/projection",
       accountId,
-      "0.json",
     );
     try {
-      if ((await realpath(path)) !== path) return null;
-      const stored = JSON.parse(await readFile(path, "utf8"));
-      manifest = stored.entries.map(({ path, owner }) => ({ path, owner }));
+      if ((await realpath(directory)) !== directory) return null;
+      const numbers = (await readdir(directory))
+        .filter((name) => /^\d+\.json$/.test(name))
+        .map((name) => Number(name.slice(0, -5)))
+        .sort((a, b) => b - a);
+      for (const n of numbers) {
+        const path = resolve(directory, `${n}.json`);
+        if ((await realpath(path)) !== path) return null;
+        const stored = JSON.parse(await readFile(path, "utf8"));
+        if (stored.adoption) {
+          number = stored.n;
+          manifest = stored.entries.map(({ path, owner }) => ({ path, owner }));
+          break;
+        }
+      }
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
   }
-  return { source, hashes: await fixtureHomeHashes(adopted), manifest };
+  return { source, hashes: await fixtureHomeHashes(adopted), number, manifest };
 }
 
 export async function startRealCore(

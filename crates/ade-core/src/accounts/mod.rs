@@ -521,8 +521,7 @@ impl Service {
         use crate::homes::handover::{AwaitingActivation, FirstProjection};
         let mut store = store.lock().expect("store poisoned");
         let mut row = get(&store, &args.account_id)?;
-        let mut adoption = None;
-        if let Some(choice) = &args.handover {
+        let adoption = if let Some(choice) = &args.handover {
             if args.projection != Some(Projection::Ade)
                 || args.confirm_sole_writer != Some(true)
                 || row.account.home.origin != HomeOrigin::Adopted
@@ -530,24 +529,25 @@ impl Service {
             {
                 return Err(needs_confirm(json!({"account_id": args.account_id})));
             }
-            adoption = Some(self.approve_generator_handover(&store, &row, choice)?);
-        }
+            Some(self.approve_generator_handover(&store, &row, choice)?)
+        } else {
+            None
+        };
         if args.handover.is_none()
-            && args
-                .projection
-                .is_some_and(|projection| projection != Projection::External)
+            && args.projection.is_some_and(|projection| {
+                projection != Projection::External && projection != row.account.projection
+            })
             && row.account.home.origin == HomeOrigin::Adopted
             && row.account.projection != Projection::Ade
         {
             let home =
                 self.inspect_home(&row.account.home.path, row.account.client, "account.update")?;
             let live = store.accounts().map_err(store_error)?;
-            if row.account.projection == Projection::External
-                || self
-                    .generator_manifests()
-                    .read_adoption(&row.account.id)
-                    .map_err(generator_choices::projection_error)?
-                    .is_some()
+            if self
+                .generator_manifests()
+                .read_adoption(&row.account.id)
+                .map_err(generator_choices::projection_error)?
+                .is_some()
                 || self
                     .generator_hint(&live, row.account.client, &home)
                     .is_some()
@@ -607,11 +607,16 @@ impl Service {
                 .fence
                 .pass(principal)
                 .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-            if let Some((baseline, inputs)) = &adoption {
-                self.generator_manifests()
-                    .write_adoption(baseline, inputs)
-                    .map_err(generator_choices::projection_error)?;
-            }
+            // A row in ADE mode must always have its baseline. If the SQL write
+            // fails, the review stays usable and the next attempt appends a baseline.
+            let adoption = adoption
+                .map(|(baseline, inputs)| {
+                    self.generator_manifests()
+                        .write_adoption(baseline, &inputs)
+                        .map(|baseline| (baseline, inputs))
+                        .map_err(generator_choices::projection_error)
+                })
+                .transpose()?;
             store
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;

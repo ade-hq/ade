@@ -607,9 +607,9 @@ impl Service {
             if let Some((baseline, _)) = manifests
                 .read_adoption(&row.account.id)
                 .map_err(projection_error)?
-                && owned
-                    .last()
-                    .is_none_or(|active| active.account_id != baseline.account_id || active.n != 0)
+                && owned.last().is_none_or(|active| {
+                    active.account_id != baseline.account_id || active.n != baseline.n
+                })
             {
                 owned.push(baseline);
             }

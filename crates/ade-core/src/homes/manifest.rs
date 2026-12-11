@@ -93,7 +93,7 @@ impl ManifestEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub account_id: String,
-    /// Manifest 0 is the adopted manifest (1.5 step 6).
+    /// A first adoption starts at 0. Later adoptions share the projection sequence.
     pub n: u64,
     pub revision: String,
     /// The generator that produced the revision's output, `rulesync@46.0.0`.
@@ -186,16 +186,20 @@ impl ManifestStore {
 
     pub fn write_adoption(
         &self,
-        manifest: &Manifest,
+        mut manifest: Manifest,
         inputs: &super::handover::Inputs,
-    ) -> Result<(), ProjectionError> {
-        if manifest.n != 0 {
-            return Err(ProjectionError::new(Reason::NotApproved, "manifest 0"));
-        }
+    ) -> Result<Manifest, ProjectionError> {
+        manifest.n = match self.list(&manifest.account_id)?.last() {
+            None => 0,
+            Some(n) => n
+                .checked_add(1)
+                .ok_or_else(|| ProjectionError::new(Reason::Io, "manifest number"))?,
+        };
         let mut value = manifest.to_json();
         value["adoption"] = serde_json::to_value(inputs)
             .map_err(|_| ProjectionError::new(Reason::Io, "adoption inputs"))?;
-        self.write_value(manifest, value)
+        self.write_value(&manifest, value)?;
+        Ok(manifest)
     }
 
     fn write_value(&self, manifest: &Manifest, value: Value) -> Result<(), ProjectionError> {
@@ -229,19 +233,18 @@ impl ManifestStore {
         &self,
         account_id: &str,
     ) -> Result<Option<(Manifest, super::handover::Inputs)>, ProjectionError> {
-        if !self.list(account_id)?.contains(&0) {
-            return Ok(None);
+        for n in self.list(account_id)?.into_iter().rev() {
+            let value = self.read_value(account_id, n)?;
+            if let Some(inputs) = value.get("adoption") {
+                let manifest = Manifest::from_json(&value)
+                    .filter(|manifest| manifest.account_id == account_id && manifest.n == n)
+                    .ok_or_else(|| ProjectionError::new(Reason::Io, format!("{n}.json")))?;
+                let inputs = serde_json::from_value(inputs.clone())
+                    .map_err(|_| ProjectionError::new(Reason::Io, "adoption inputs"))?;
+                return Ok(Some((manifest, inputs)));
+            }
         }
-        let value = self.read_value(account_id, 0)?;
-        let Some(inputs) = value.get("adoption") else {
-            return Ok(None);
-        };
-        let manifest = Manifest::from_json(&value)
-            .filter(|manifest| manifest.account_id == account_id && manifest.n == 0)
-            .ok_or_else(|| ProjectionError::new(Reason::Io, "manifest 0"))?;
-        let inputs = serde_json::from_value(inputs.clone())
-            .map_err(|_| ProjectionError::new(Reason::Io, "adoption inputs"))?;
-        Ok(Some((manifest, inputs)))
+        Ok(None)
     }
 
     fn read_value(&self, account_id: &str, n: u64) -> Result<Value, ProjectionError> {
@@ -280,13 +283,19 @@ impl ManifestStore {
     }
 
     /// Keeps the last [`KEEP`] manifests and every number in `pinned` (the ones a rollback
-    /// names); returns the numbers removed. An adoption keeps its input roots in manifest 0.
+    /// names); returns the numbers removed. Keep the latest adoption's input roots as well.
     pub fn prune(&self, account_id: &str, pinned: &[u64]) -> Result<Vec<u64>, ProjectionError> {
         let numbers = self.list(account_id)?;
         let keep_from = numbers.len().saturating_sub(KEEP);
+        if keep_from == 0 {
+            return Ok(Vec::new());
+        }
+        let adoption = self
+            .read_adoption(account_id)?
+            .map(|(manifest, _)| manifest.n);
         let mut removed = Vec::new();
         for n in &numbers[..keep_from] {
-            if pinned.contains(n) || (*n == 0 && self.read_adoption(account_id)?.is_some()) {
+            if pinned.contains(n) || adoption == Some(*n) {
                 continue;
             }
             std::fs::remove_file(self.file(account_id, *n)?)

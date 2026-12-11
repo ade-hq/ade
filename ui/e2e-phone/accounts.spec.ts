@@ -218,7 +218,7 @@ test("lists each client with the folders found and the first Antigravity steps",
   await shots(page, screen, info, "accounts-found");
 });
 
-test("keeps a found Rulesync home external until the owner hands over selected files", async ({
+test("hands over selected Rulesync files and retries a second handover after a row write fails", async ({
   page,
   request,
 }, info) => {
@@ -228,7 +228,7 @@ test("keeps a found Rulesync home external until the owner hands over selected f
   const claude = client(screen, "Claude Code");
   const endpoint = "/_phone-e2e/accounts/rulesync-handover";
   const disk = async (
-    action: "seed" | "read" | "clean",
+    action: "seed" | "read" | "block_row" | "unblock_row" | "clean",
     accountId?: string,
   ) => {
     const params = new URLSearchParams({ action });
@@ -238,6 +238,7 @@ test("keeps a found Rulesync home external until the owner hands over selected f
     return (await response.json()) as {
       source: string;
       hashes: Record<string, string>;
+      number: number | null;
       manifest: { path: string; owner: string }[] | null;
     };
   };
@@ -277,21 +278,24 @@ test("keeps a found Rulesync home external until the owner hands over selected f
     if (!accountId) throw new Error("The registered account has no ID");
     expect(await disk("read", accountId)).toEqual(before);
 
-    await added
-      .getByRole("button", { name: "Кто обновляет эту папку?" })
-      .click();
     const choices = added.locator(".accounts-generator");
-    await expect(
-      choices.getByRole("radio", { name: "Оставить как есть" }),
-    ).toBeChecked();
-    await choices
-      .getByRole("textbox", { name: "Папка с настройками Rulesync" })
-      .fill(before.source);
-    await choices.getByRole("button", { name: "Найти источник" }).click();
-    await choices
-      .getByRole("radio", { name: "Передать выбранное ADE" })
-      .check();
-    await choices.getByRole("button", { name: "Посмотреть файлы" }).click();
+    async function reviewFiles() {
+      await added
+        .getByRole("button", { name: "Кто обновляет эту папку?" })
+        .click();
+      await expect(
+        choices.getByRole("radio", { name: "Оставить как есть" }),
+      ).toBeChecked();
+      await choices
+        .getByRole("textbox", { name: "Папка с настройками Rulesync" })
+        .fill(before.source);
+      await choices.getByRole("button", { name: "Найти источник" }).click();
+      await choices
+        .getByRole("radio", { name: "Передать выбранное ADE" })
+        .check();
+      await choices.getByRole("button", { name: "Посмотреть файлы" }).click();
+    }
+    await reviewFiles();
     const selected = choices.getByRole("checkbox", {
       name: /owner-handover\.md/,
     });
@@ -317,15 +321,87 @@ test("keeps a found Rulesync home external until the owner hands over selected f
     await handover.click();
     await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
     const after = await disk("read", accountId);
+    expect(after.number).toBe(0);
     expect(after.manifest).toEqual([
       { path: `${claudeHome}/rules/owner-handover.md`, owner: "ade" },
     ]);
-    expect(after.hashes["rules/owner-kept.md"]).toBe(
-      before.hashes["rules/owner-kept.md"],
-    );
+    expect(after.hashes).toEqual(before.hashes);
+
+    await accountMenu(added).click();
+    await added.getByRole("button", { name: "Изменить: Claude Code" }).click();
+    const edit = added.locator("form");
+    await edit.getByRole("radio", { name: /^Вы сами/ }).check();
+    await edit.getByRole("button", { name: "Сохранить", exact: true }).click();
+    const stopped = added.getByText("ведёте вы сами, adehq туда не пишет", {
+      exact: true,
+    });
+    await expect(stopped).toBeVisible();
+    expect(await disk("read", accountId)).toEqual(after);
+
+    await page.reload();
+    await openDetails(added);
+    await reviewFiles();
+    await expect(retained).toBeEnabled();
+    await retained.check();
+    await confirm.check();
+    await disk("block_row", accountId);
+    await handover.click();
+    await expect(choices.getByRole("alert")).toBeVisible();
+    await expect(stopped).toBeVisible();
+    const interrupted = await disk("read", accountId);
+    expect(interrupted.number).toBe(1);
+    expect(interrupted.manifest).toEqual([
+      { path: `${claudeHome}/rules/owner-kept.md`, owner: "ade" },
+    ]);
+    expect(interrupted.hashes).toEqual(before.hashes);
+
+    await disk("unblock_row");
+    await handover.click();
+    await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
+    expect(await disk("read", accountId)).toEqual({
+      ...interrupted,
+      number: 2,
+    });
   } finally {
     await disk("clean");
   }
+});
+
+test("offers projection choices when editing an external home without a generator hint", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  const codex = client(screen, "Codex");
+  await openFound(codex);
+  await codex
+    .getByRole("button", { name: `Добавить папку ${codexHome}`, exact: true })
+    .click();
+  const registration = codex.locator("form");
+  await registration.getByRole("radio", { name: /^Другая программа/ }).check();
+  await registration
+    .getByRole("button", { name: "Добавить", exact: true })
+    .click();
+
+  const added = account(codex, "Codex");
+  await openDetails(added);
+  await expect(
+    added.getByText("пишет другая программа", { exact: true }),
+  ).toBeVisible();
+  await accountMenu(added).click();
+  await added.getByRole("button", { name: "Изменить: Codex" }).click();
+  const edit = added.locator("form");
+  await expect(
+    edit.getByRole("radio", { name: /^Другая программа/ }),
+  ).toBeChecked();
+  await expect(
+    edit.getByRole("radio", { name: "adehq", exact: true }),
+  ).toBeEnabled();
+  await edit.getByRole("radio", { name: /^Вы сами/ }).check();
+  await edit.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(
+    added.getByText("ведёте вы сами, adehq туда не пишет", { exact: true }),
+  ).toBeVisible();
 });
 
 test("creates an account in a folder adehq makes for it", async ({

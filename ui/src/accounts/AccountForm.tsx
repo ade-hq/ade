@@ -141,8 +141,7 @@ export function AccountForm(props: {
     mode.kind !== "create" &&
     (mode.kind === "register"
       ? mode.generator !== null
-      : mode.account.projection !== "ade" &&
-        (mode.account.projection === "external" || mode.generator !== null));
+      : mode.account.projection !== "ade" && mode.generator !== null);
   const asksProjection =
     !generatorManagesHome &&
     (mode.kind === "register" ||
