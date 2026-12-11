@@ -1666,3 +1666,26 @@ Each handover also has a state folder, `<state>/handovers/<handover id>/`, a pri
 - 13.1: `agent.relaunch` with `session: "resume"` and an account other than the running generation's runs the move steps of accounts.md 5.4 with trigger `relaunch` (handover.md 1.3); `AccountMove.trigger` gains `relaunch` with card S3-H4.
 - 13.1 and adapters.md 8: `role.remove` of a role that has started also deletes its `first_prompt` in its transaction.
 - 15.4 and 15.5: `roles.first_prompt` is no longer cleared by the first start; it is kept as the role's brief, the source of a handover pack's task (handover.md 2.1, projects.md 9), and deleted when the role is removed. If the S5a card that adds the column has not landed when S3-H1 starts, it adds the column with this rule.
+
+## 17. S4 additions: feature `usage` (ADE-125)
+
+Task ADE-125, 2026-12-12. `docs/contracts/usage.md` gives the meaning of everything below, for the views «Лимиты», «Расход» and «Модели»; this section names what changes in this contract. The definitions go into `common.schema.json` with card S4-L1 (usage.md 7), with the family file `usage.schema.json`, its conformance examples and the Rust types.
+
+### 17.1 Feature and operations
+
+The feature name is `usage` (2.7). A core enables it only on a connection that also negotiated `accounts` and `agents`; without it the operations below stay `unknown_op` (2.6 step 2). Columns as in 4.1.
+
+| Operation | Family | Class | Target | Idempotency | Args / result `$defs` (common) |
+| --- | --- | --- | --- | --- | --- |
+| `usage.limits` | usage | read | project or none | none needed | `usage_limits_args` / `usage_limits_result` (usage.md 2, 5.3) |
+| `usage.spend` | usage | read | project or none | none needed | `usage_spend_args` / `usage_spend_result` (usage.md 3, 5.4) |
+| `usage.models` | usage | read | project or none | none needed | `usage_models_args` / `usage_models_result` (usage.md 4, 5.5) |
+
+The owner's paired devices negotiate `usage` as the desktop window does (3.3, 3.4).
+
+### 17.2 Events, errors, store
+
+- 7.1: the topic `usage` joins the table, with `usage.changed` (`usage_changed_data`: `project_id`, `hour`), published at most once per project per `usage_event_ms` after usage is committed (usage.md 5.6). The topic has no snapshot.
+- 2.9: no new error code; `not_found` carries `details.kind` `project`, `account` or `role`.
+- 6.1: `config.toml` gains `usage_event_ms` (10,000).
+- 6.3 and 13.4: no new table and no migration. The operations read the tables usage.md 5.3 to 5.5 name, and the rate table compiled into the core from `crates/ade-core/src/usage/rates.json` (usage.md 5.11).
