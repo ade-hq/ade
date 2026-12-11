@@ -20,6 +20,8 @@ use super::runner::CommandResult;
 use super::{Error, GitContext, SubscriptionData, error, internal, now, store_error, timestamp};
 
 pub(super) const UNLOCK_OPERATION: &str = "worktree.unlock";
+/// The Git substeps of a new project (`init`, `commit`) are Git steps too (core IPC 15.5).
+pub(crate) const CREATE_PROJECT_OPERATION: &str = "project.create";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct CreatePlan {
@@ -429,7 +431,10 @@ pub(super) fn plan_of(record: &OperationRecord) -> Result<Plan, Error> {
 }
 
 pub(super) fn is_git_operation(op: &str) -> bool {
-    matches!(op, "worktree.create" | "worktree.remove" | UNLOCK_OPERATION)
+    matches!(
+        op,
+        "worktree.create" | "worktree.remove" | UNLOCK_OPERATION | CREATE_PROJECT_OPERATION
+    )
 }
 
 fn object(value: &impl Serialize) -> Result<JsonObject, Error> {

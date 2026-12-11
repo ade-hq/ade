@@ -653,6 +653,8 @@ impl Manager {
             }
         }
         drop(turn);
+        // Test build only: the start is admitted and nothing has been spawned (projects.md 7.2).
+        crate::projects::create::fault::point("start_admitted");
         let spec = plan.spec.clone();
         // homes.md 1.8 and 1.9: the account's drift check before the launch, and its lock held
         // while the process starts, so no projection or trust write runs across the spawn.

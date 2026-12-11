@@ -129,6 +129,8 @@ pub(crate) struct Service {
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     projects_root_change: Mutex<()>,
     pub(crate) sandbox_operations: Mutex<()>,
+    /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
+    pub(crate) creation_lock: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
     pub(crate) ci: crate::ci::Cache,
     pub(crate) git: GitRunner,
@@ -157,18 +159,10 @@ impl Service {
         &self.git
     }
 
-    /// Whether the core offers feature `create_project` (projects.md 2). Only a test service does
-    /// until S5a-1b makes `project.create` work: the wire and the planner are in, and a window or
-    /// a phone browser must never show the wizard against a core that answers `unsupported`.
+    /// Whether the core offers feature `create_project` (projects.md 2): every real core does, as
+    /// `project.create` and its companions work (S5a-1b).
     pub(crate) fn offers_create_project(&self) -> bool {
-        #[cfg(feature = "test-loopback")]
-        {
-            self.hook_test_instance.get().is_some()
-        }
-        #[cfg(not(feature = "test-loopback"))]
-        {
-            false
-        }
+        true
     }
 
     pub(crate) fn new(
@@ -236,6 +230,7 @@ impl Service {
             active_requests: Arc::default(),
             projects_root_change: Mutex::new(()),
             sandbox_operations: Mutex::new(()),
+            creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
             ci: crate::ci::Cache::default(),
             git,
@@ -439,6 +434,9 @@ impl Service {
                 *slot = Some(store);
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
+                    drop(slot);
+                    // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
+                    crate::projects::create::resume_cancels(self);
                 } else {
                     slot.take();
                 }

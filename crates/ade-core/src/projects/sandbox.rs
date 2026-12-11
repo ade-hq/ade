@@ -352,6 +352,7 @@ fn register_seed(
             name: Some(TITLE.into()),
         },
         Some(id),
+        None,
     )?
     .project)
 }

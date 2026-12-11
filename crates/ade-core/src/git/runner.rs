@@ -59,14 +59,14 @@ impl GitRunner {
         }
     }
 
-    pub(super) fn unit_kind(&self) -> Result<UnitKind, Error> {
+    pub(crate) fn unit_kind(&self) -> Result<UnitKind, Error> {
         self.unit_kind
             .lock()
             .map(|kind| *kind)
             .map_err(|_| internal())
     }
 
-    pub(super) fn live_tree_ended(&self, tag: &str) -> Result<Option<bool>, Error> {
+    pub(crate) fn live_tree_ended(&self, tag: &str) -> Result<Option<bool>, Error> {
         let tree = self
             .pending
             .lock()
@@ -84,6 +84,18 @@ impl GitRunner {
         let tree = self.pending.lock().map_err(|_| internal())?.remove(tag);
         drop(tree);
         Ok(())
+    }
+
+    /// A mutating command of a creation: the owner's Git settings and inherited `GIT_*` variables
+    /// stay out, as for the sandbox's Git (projects.md 4).
+    pub(crate) fn mutate_isolated(
+        &self,
+        cwd: &Path,
+        args: &[OsString],
+        tag: String,
+        record: impl FnOnce(&dyn ProcessTree) -> Result<(), Error>,
+    ) -> CommandResult {
+        self.execute(cwd, args, tag, WRITE_TIMEOUT, Some(record), true)
     }
 
     pub(super) fn mutate(
@@ -295,7 +307,7 @@ impl GitOutput {
         }
     }
 
-    pub(super) fn checked(self) -> Result<Vec<u8>, Error> {
+    pub(crate) fn checked(self) -> Result<Vec<u8>, Error> {
         if self.exit_code() == Some(0) {
             Ok(self.stdout)
         } else {
@@ -311,7 +323,7 @@ impl GitOutput {
     }
 }
 
-pub(super) struct CommandResult {
+pub(crate) struct CommandResult {
     pub result: Result<GitOutput, Error>,
     pub possible: bool,
 }
@@ -349,6 +361,25 @@ pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result
             runner.read_timeout,
             None,
             false,
+        )
+        .result
+}
+
+/// A read of a repository ADE has just created, without the owner's Git configuration.
+pub(crate) fn read_isolated(
+    runner: &GitRunner,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<GitOutput, Error> {
+    let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+    runner
+        .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
+            cwd,
+            &args,
+            format!("git:read:{}", Uuid::now_v7()),
+            runner.read_timeout,
+            None,
+            true,
         )
         .result
 }

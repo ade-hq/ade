@@ -82,6 +82,7 @@ impl Call {
                 | Request::ProjectCreate(_)
                 | Request::ProjectCreateChooseAccount(_)
                 | Request::ProjectCreateCancel(_)
+                | Request::ProjectCreationDismiss(_)
                 | Request::SandboxCreate(_)
                 | Request::SandboxRemove(_)
                 | Request::AgentStart(_)
@@ -816,11 +817,27 @@ fn dispatch_module(
         Request::ProjectPlan(call) => service.with_git_context(store, |context| {
             git_response(crate::projects::create::plan(service, context, &call.args))
         }),
-        // The steps, the cancel and the dismissal come with S5a-1b (ADE-102 card).
-        Request::ProjectCreate(_)
-        | Request::ProjectCreateChooseAccount(_)
-        | Request::ProjectCreateCancel(_)
-        | Request::ProjectCreationDismiss(_) => Err(unsupported_create_step()),
+        Request::ProjectCreate(call) => crate::projects::create::create(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
+        Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
+        Request::ProjectCreateCancel(call) => crate::projects::create::begin_cancel(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &call.args,
+        ),
+        Request::ProjectCreationDismiss(call) => {
+            crate::projects::create::dismiss(service, store, &call.args)
+        }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
             service.with_git_context(store, |context| {
@@ -918,15 +935,6 @@ fn unsupported_handover() -> Error<ErrorCode> {
         "Handover is not available yet",
         false,
         json!({"what": "handover"}),
-    )
-}
-
-fn unsupported_create_step() -> Error<ErrorCode> {
-    error(
-        ErrorCode::Unsupported,
-        "This step of creating a project is not available yet",
-        false,
-        json!({"what": "create_project_steps"}),
     )
 }
 

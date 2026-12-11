@@ -51,6 +51,10 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     service.trace("projects.reconcile");
     reconcile_projects_and_git(service, store);
 
+    // The Git step of a creation is settled (its trees were read above), then the creation.
+    service.trace("creations.settle");
+    crate::projects::create::settle_at_startup(service, store);
+
     let mut store = store.lock().expect("store poisoned");
     service.trace("operations.settle");
     for operation in store.operations_for_recovery()? {
@@ -177,7 +181,10 @@ fn recover_operation_trees(
 fn is_git(operation: &OperationRecord) -> bool {
     matches!(
         operation.request.op.as_str(),
-        "worktree.create" | "worktree.remove" | WORKTREE_UNLOCK_OP
+        "worktree.create"
+            | "worktree.remove"
+            | WORKTREE_UNLOCK_OP
+            | crate::git::CREATE_PROJECT_OPERATION
     )
 }
 
@@ -255,6 +262,8 @@ fn settle_remaining_operation(
             // These receipts need the Git list and its settlement table.
             Ok(())
         }
+        // A creation's operations are settled together with their creation, below.
+        "project.create" | "project.create_choose_account" | "project.create_cancel" => Ok(()),
         "terminal.close" => settle_terminal_close(store, id, &operation.request.scope, &progress),
         "terminal.create" | "terminal.respawn" => {
             progress.phase = Some("spawning".into());

@@ -157,7 +157,7 @@ fn items(
 }
 
 /// The step the creation is at: the first one that is not done or skipped, else the last.
-fn current_step(record: &CreationRecord) -> CreationStepName {
+pub(crate) fn current_step(record: &CreationRecord) -> CreationStepName {
     steps(record)
         .into_iter()
         .find(|item| {

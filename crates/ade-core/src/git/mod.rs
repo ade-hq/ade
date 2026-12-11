@@ -27,6 +27,7 @@ use crate::wire::worktrees::Lock;
 
 pub use create::create_worktree;
 pub use holders::project_holders;
+pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
@@ -35,7 +36,7 @@ pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
 pub use remove::remove_worktree;
-pub(crate) use runner::sandbox_git;
+pub(crate) use runner::{CommandResult, read_isolated, sandbox_git};
 pub use runner::{GitOutput, GitRunner, refresh_git, run_git_read};
 
 /// One record from Git's NUL-delimited worktree list (§4.4.2).

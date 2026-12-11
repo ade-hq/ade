@@ -1,7 +1,7 @@
 //! The creations of new local projects, their journal and the role columns that belong to them
 //! (core IPC §15.4, projects.md 7 and 9).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,9 @@ pub enum Substep {
 
 /// The journal of a creation. Substep names are `root`, `dir`, `init`, `commit`, `register`,
 /// `role:<key>` and `start:<key>`. `children` holds the child operation id recorded before a child
-/// call (`register`, `start:<key>`). The later cards add the undo items.
+/// call (`register`, `start:<key>`, and `undo:<item>` for the removals a cancel makes). `roles` holds
+/// the ids of the roles this creation wrote, by key, and `undone` the undo items already done
+/// (`role:<key>` and `project`), so a cancel never redoes one (projects.md 7.4).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     #[serde(default)]
@@ -39,6 +41,12 @@ pub struct Journal {
     /// Substep name to the child's `op_id` (projects.md 7.1).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub children: BTreeMap<String, String>,
+    /// The roles this creation wrote: key to role id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, String>,
+    /// The undo items of a cancel that are done.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub undone: BTreeSet<String>,
 }
 
 impl Journal {

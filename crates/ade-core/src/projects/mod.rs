@@ -90,7 +90,20 @@ pub fn register(
     request: &OperationRequest,
     args: RegisterArgs,
 ) -> Result<RegisterResult, Error> {
-    register_as(context, paths, request, args, None)
+    register_as(context, paths, request, args, None, None)
+}
+
+/// The registration step of a creation: the same checks and the same transaction as
+/// `project.register`, with the project's mode and the creation's journal written in it
+/// (projects.md 5, 7.1).
+pub(crate) fn register_for_creation(
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    request: &OperationRequest,
+    args: RegisterArgs,
+    binding: &create::CreationBinding,
+) -> Result<RegisterResult, Error> {
+    register_as(context, paths, request, args, None, Some(binding))
 }
 
 fn register_as(
@@ -99,6 +112,7 @@ fn register_as(
     request: &OperationRequest,
     args: RegisterArgs,
     sandbox_id: Option<&str>,
+    creation: Option<&create::CreationBinding>,
 ) -> Result<RegisterResult, Error> {
     {
         let store = lock(context.store)?;
@@ -162,13 +176,22 @@ fn register_as(
             project: wire_project,
             outcome,
         };
-        commit(
-            &mut store,
-            request,
-            &project.id,
-            result,
-            &[Change::PutProject(&project)],
-        )?
+        // The creation's row is read again here, under the store lock that commits the
+        // registration, so a cancel that committed first is seen (projects.md 7.4).
+        let registered = creation
+            .map(|binding| binding.registered(&store, &project.id, project.updated_at))
+            .transpose()?;
+        let mut changes = vec![Change::PutProject(&project)];
+        if let Some(binding) = creation {
+            changes.push(Change::SetAgentMode {
+                project: &project.id,
+                mode: binding.mode,
+            });
+        }
+        if let Some(record) = &registered {
+            changes.push(Change::PutCreation(record));
+        }
+        commit(&mut store, request, &project.id, result, &changes)?
     };
     if let Some(operation) = committed.updated {
         if let Ok(result) = &committed.result
