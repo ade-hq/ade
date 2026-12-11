@@ -32,6 +32,7 @@ pub(crate) fn settle_at_startup(service: &Service, store: &Mutex<Store>) {
         if operation.finished.is_some() {
             // A finished create whose Git step carried survivors: the flag may clear now.
             if operation.progress.survivors == Survivors::Possible
+                && !super::fault::fails("startup_clear")
                 && let Some(target) = &operation.request.target
             {
                 clear_survivors(service, store, &target.id);
@@ -172,14 +173,23 @@ pub(crate) fn clear_survivors(service: &Service, store: &Mutex<Store>, creation_
         return;
     };
     let op_id = operation.request.op_id;
-    let mut cleared = record;
+    // Test build only: a cancel can commit between the check above and the transaction below.
+    super::fault::point("fence_clear");
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    // The row is read again under the lock that commits the clear: only a creation that is still
+    // failed, still of this operation and still flagged is changed, and it is changed from its
+    // current state, never from the earlier snapshot (a cancel that committed since wins).
+    let Some(mut cleared) = guard.creation(&record.id).ok().flatten().filter(|current| {
+        current.state == CreationState::Failed && current.op_id == record.op_id && flagged(current)
+    }) else {
+        return;
+    };
     if let Some(failure) = &mut cleared.failure {
         failure.error.details.remove("survivors");
     }
     cleared.updated_at = now();
-    let Ok(mut guard) = store.lock() else {
-        return;
-    };
     let _ = guard.clear_operation_survivors(op_id, &[Change::PutCreation(&cleared)]);
     drop(guard);
     publish_updated(service, &cleared);

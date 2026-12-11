@@ -375,6 +375,20 @@ impl<'a, 'c> Run<'a, 'c> {
                     .creation(&record.id)
                     .map_err(store_error)?
                     .ok_or_else(|| internal("The creation is missing"))?;
+                // A project removed since the plan fails the creation for good: the failure the
+                // removal recorded is never overwritten (core IPC 15.5).
+                let removed = match &fresh.project_id {
+                    Some(project) => guard
+                        .project(project)
+                        .map_err(store_error)?
+                        .is_none_or(|row| row.removed_at.is_some()),
+                    None => false,
+                };
+                if removed && let Some(failure) = &fresh.failure {
+                    let mut refusal = failure.error.clone();
+                    refusal.admitted = false;
+                    return Err(refusal);
+                }
                 Input::continuing(fresh, None, BTreeSet::new())?;
             }
             let admitted = Receipt {
@@ -1010,13 +1024,26 @@ impl<'a, 'c> Run<'a, 'c> {
             else {
                 return Ok(false);
             };
+            // A later generation (the owner's Restart) is taken over only when its launch settled
+            // as successful: one still pending, or one that failed, keeps the error.
             let later = guard
                 .generations(Some(&generation.terminal_id))
                 .map_err(store_error)
                 .map_err(broken)?
                 .iter()
                 .any(|other| {
-                    other.n > generation.n && other.end_reason != Some(EndReason::SpawnFailed)
+                    other.n > generation.n
+                        && other.end_reason != Some(EndReason::SpawnFailed)
+                        && other.op_id.is_some_and(|op| {
+                            matches!(
+                                guard
+                                    .operation_row(op)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|row| row.finished),
+                                Some((_, Completion::Succeeded(_)))
+                            )
+                        })
                 });
             let receipt = Uuid::parse_str(child)
                 .ok()
@@ -1089,6 +1116,19 @@ impl<'a, 'c> Run<'a, 'c> {
                     });
                 }
                 _ => return Err(broken(internal("The creation is no longer running"))),
+            }
+            // The project is read in the same transaction: a removed project is not finished.
+            let live = guard
+                .project(&project_id)
+                .map_err(store_error)
+                .map_err(broken)?
+                .is_some_and(|row| row.removed_at.is_none());
+            if !live {
+                return Err(broken(error(
+                    "conflict",
+                    "The project was removed before its creation finished",
+                    json!({"creation_id": self.record.id, "removed": true}),
+                )));
             }
             self.progress.phase = Some("done".into());
             guard

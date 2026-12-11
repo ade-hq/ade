@@ -247,6 +247,13 @@ impl Core {
         self.restart(fault);
     }
 
+    /// The core is killed and stays down, so that its store can be edited.
+    fn kill(&mut self) {
+        let mut child = self.child.take().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     /// The core has stopped by itself (a fault point); wait for it and start it again.
     fn wait_for_crash_and_restart(&mut self, fault: Option<&str>) {
         let mut child = self.child.take().unwrap();
@@ -1625,4 +1632,225 @@ fn removing_a_project_fails_its_unfinished_creation_with_removed_set() {
         creation["failure"]["error"]["details"]["removed"], true,
         "{creation}"
     );
+}
+
+#[test]
+fn a_cancel_that_commits_while_the_fence_is_being_cleared_wins() {
+    let pause = tempfile::tempdir().unwrap();
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("git_intent=crash")) else {
+        return;
+    };
+    let args = single_later("fence-cancel");
+    let (_, hash) = core.plan(&args);
+    let broken = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(broken.is_err(), "{broken:?}");
+    core.wait_for_crash_and_restart(Some("startup_clear=fail"));
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    // The Git step's launch names a boot that is not this one, so its processes are proven gone;
+    // the creation and its operation carry the flag, as a crash that could not prove it leaves them.
+    core.kill();
+    {
+        let database = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+        let plan = json!({
+            "kind": "project_create", "sequence": 1,
+            "launch": {"tag": "git:seeded:1", "cwd": "/", "boot": "another-boot"}
+        });
+        database
+            .execute(
+                "UPDATE operations SET survivors = 'possible', plan = ?2 WHERE op_id = ?1",
+                rusqlite::params![id, plan.to_string()],
+            )
+            .unwrap();
+        database
+            .execute(
+                "UPDATE project_creations SET failure = json_set(failure, '$.error.details.survivors', 'possible') WHERE id = ?1",
+                [&id],
+            )
+            .unwrap();
+    }
+    core.restart(Some(&format!(
+        "startup_clear=fail,fence_clear=pause:{}",
+        pause.path().display()
+    )));
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut continuer = core.another();
+    let continued = id.clone();
+    let carry_on = thread::spawn(move || {
+        continuer.call(
+            "project.create",
+            json!({"continue": continued, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the continue to clear the fence", |_| {
+        pause.path().join("fence_clear.reached").exists()
+    });
+    let mut canceller = core.another();
+    let cancelled_id = id.clone();
+    let cancel = thread::spawn(move || {
+        canceller.call(
+            "project.create_cancel",
+            json!({"creation_id": cancelled_id}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the creation to be cancelling", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelling")
+    });
+    fs::write(pause.path().join("fence_clear.go"), b"").unwrap();
+    let carried = carry_on.join().unwrap();
+    assert_eq!(carried["ok"], false, "{carried}");
+    let cancel = cancel.join().unwrap();
+    assert_eq!(
+        cancel["result"]["creation"]["state"], "cancelled",
+        "{cancel}"
+    );
+    assert_eq!(core.creation(&id).unwrap()["state"], "cancelled");
+    assert!(core.projects().is_empty());
+}
+
+#[test]
+fn a_restart_in_flight_that_fails_never_turns_the_creation_done() {
+    let pause = tempfile::tempdir().unwrap();
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("spawn=fail")) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("restart-flight", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "spawn_failed", "{response}");
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let pm = core
+        .roles(&project)
+        .into_iter()
+        .find(|role| role["key"] == "pm")
+        .unwrap();
+    let role_id = pm["id"].as_str().unwrap().to_owned();
+    // The owner's Restart is admitted (its generation is written) and has not spawned yet.
+    core.crash_and_restart(Some(&format!(
+        "spawn=fail,start_admitted=pause:{}",
+        pause.path().display()
+    )));
+    let mut owner = core.another();
+    let relaunch = thread::spawn(move || {
+        owner.call(
+            "agent.relaunch",
+            json!({"role_id": role_id, "expect_generation": 1, "session": "new"}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the restart to be admitted", |_| {
+        pause.path().join("start_admitted.reached").exists()
+    });
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let during = core.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(error_code(&during), "spawn_failed", "{during}");
+    assert_eq!(core.creation(&id).unwrap()["state"], "failed");
+    fs::write(pause.path().join("start_admitted.go"), b"").unwrap();
+    let relaunched = relaunch.join().unwrap();
+    assert_eq!(relaunched["ok"], false, "{relaunched}");
+    // The restart failed too: the creation still shows the error and the Restart path.
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let after = core.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(error_code(&after), "spawn_failed", "{after}");
+    let creation = core.creation(&id).unwrap();
+    assert_eq!(creation["state"], "failed", "{creation}");
+    assert_eq!(
+        creation["failure"]["next"],
+        json!(["restart"]),
+        "{creation}"
+    );
+    assert_eq!(core.launches(), 0);
+}
+
+#[test]
+fn a_removal_between_the_plan_and_the_retry_or_before_the_end_is_never_overwritten() {
+    // A queued retry: the project is removed while the continue waits to be admitted.
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("spawn=fail,before_admit=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("queued-retry", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "spawn_failed", "{response}");
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut retrier = core.another();
+    let retried = id.clone();
+    let retry = thread::spawn(move || {
+        retrier.call(
+            "project.create",
+            json!({"continue": retried, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the retry to wait for its admission", |_| {
+        pause.path().join("before_admit.reached").exists()
+    });
+    let removed = core.mutate("project.remove", json!({"project_id": project}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    fs::write(pause.path().join("before_admit.go"), b"").unwrap();
+    let retry = retry.join().unwrap();
+    assert_eq!(retry["ok"], false, "{retry}");
+    let creation = core.creation(&id).unwrap();
+    assert_eq!(creation["state"], "failed", "{creation}");
+    assert_eq!(
+        creation["failure"]["error"]["details"]["removed"], true,
+        "{creation}"
+    );
+    assert!(core.projects().is_empty());
+}
+
+#[test]
+fn a_removal_before_the_final_write_leaves_the_creation_failed() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_final=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let args = single_later("removed-late");
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the last point of the create", |_| {
+        pause.path().join("before_final.reached").exists()
+    });
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let removed = core.mutate("project.remove", json!({"project_id": project}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    fs::write(pause.path().join("before_final.go"), b"").unwrap();
+    let created = create.join().unwrap();
+    assert_eq!(created["ok"], false, "{created}");
+    let creations = core.creations();
+    assert_eq!(creations.len(), 1, "{creations:?}");
+    assert_eq!(creations[0]["state"], "failed", "{creations:?}");
+    assert_eq!(
+        creations[0]["failure"]["error"]["details"]["removed"], true,
+        "{creations:?}"
+    );
+    assert!(core.projects().is_empty());
 }
