@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { AccountsSettings } from "../accounts/AccountsSettings";
+import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
@@ -28,6 +29,7 @@ import {
   FolderIcon,
   GearIcon,
   BellIcon,
+  LayersIcon,
   ShieldIcon,
   UsersIcon,
 } from "./icons";
@@ -38,6 +40,7 @@ const text = strings.shell;
 const sectionIds = [
   "general",
   "accounts",
+  "catalogue",
   "notifications",
   "access",
   "folder",
@@ -48,6 +51,7 @@ export type SettingsSection = (typeof sectionIds)[number];
 const icons: Record<SettingsSection, () => JSX.Element> = {
   general: GearIcon,
   accounts: UsersIcon,
+  catalogue: LayersIcon,
   notifications: BellIcon,
   access: ShieldIcon,
   folder: FolderIcon,
@@ -175,8 +179,13 @@ export function SettingsPage(props: {
   const developer = () =>
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
+  // S11-f: «Навыки и MCP» runs on demo data until the catalogue's wire
+  // (S11-j, S11-b) lands; a window on the core does not offer it yet.
   const sections = () =>
-    sectionIds.filter((id) => id !== "developer" || developer());
+    sectionIds.filter(
+      (id) =>
+        (id !== "developer" || developer()) && (id !== "catalogue" || !core),
+    );
   const shown = (): SettingsSection => {
     const current = picked();
     return current && sections().includes(current) ? current : "general";
@@ -202,6 +211,8 @@ export function SettingsPage(props: {
         );
       case "accounts":
         return core ? <AccountsSettings /> : <NeedsCore section={section} />;
+      case "catalogue":
+        return <CatalogueSettings />;
       case "notifications":
         return core ? (
           <NotificationSettings />

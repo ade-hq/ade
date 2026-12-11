@@ -1,0 +1,257 @@
+/* «Навыки и MCP» (S11-f): layout for the catalogue, the first-run screen, the
+   layer and memory dialogs and the project block. Colours, type, rows, the
+   segmented switch, choices and dialogs come from the shell's tokens and the
+   shared settings, choice and dialog styles. */
+
+.catalogue-intro,
+.catalogue-lead {
+  font-size: var(--text-sm);
+}
+
+.catalogue-group {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-group h4,
+.catalogue-step-title {
+  margin: 0;
+  padding-block-start: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+/* A switch stays beside its name on the narrowest phone. */
+.catalogue-group .settings-switch {
+  flex-wrap: nowrap;
+}
+
+.catalogue-note {
+  padding-block: var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.catalogue-path,
+.catalogue-home-name,
+.catalogue-file code,
+.catalogue-remnants code {
+  overflow-wrap: anywhere;
+}
+
+.catalogue-layer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.catalogue-layer .muted {
+  font-size: var(--text-sm);
+}
+
+/* A server: its name and switch on one line, where it goes under them; on a
+   wide window all three side by side. */
+.settings-row.catalogue-server {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "text switch"
+    "place place";
+}
+
+.catalogue-server .settings-row-text {
+  grid-area: text;
+}
+
+.catalogue-server .dropdown {
+  grid-area: place;
+  inline-size: min(100%, 12rem);
+}
+
+.catalogue-server input[role="switch"] {
+  grid-area: switch;
+}
+
+@media (min-width: 60rem) {
+  .settings-row.catalogue-server {
+    grid-template-columns: minmax(0, 1fr) 11rem auto;
+    grid-template-areas: "text place switch";
+  }
+
+  .catalogue-server .dropdown {
+    inline-size: auto;
+  }
+}
+
+/* An account folder: its name, then revision, layer and state side by side
+   on a wide window and one under another on a phone. */
+.catalogue-home {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-3);
+  min-inline-size: 0;
+}
+
+.catalogue-home-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.catalogue-home-facts > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 var(--space-2);
+  min-inline-size: 0;
+}
+
+.catalogue-home-facts dt {
+  color: var(--text-muted);
+}
+
+.catalogue-home-facts dd {
+  margin: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.catalogue-home-facts [data-tone="wait"] dd {
+  color: var(--warn);
+}
+
+.catalogue-home-facts [data-tone="alert"] dd {
+  color: var(--danger);
+}
+
+/* First run */
+
+.catalogue-first-run {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.catalogue-choices .choice {
+  align-items: flex-start;
+}
+
+.catalogue-choices .choice input {
+  margin-block-start: 0.2rem;
+}
+
+.catalogue-choices .choice-text .muted,
+.catalogue-question .choice-text .muted {
+  font-size: var(--text-sm);
+}
+
+.catalogue-question {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.catalogue-question h4 {
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.catalogue-progress {
+  font-size: var(--text-xs);
+}
+
+.catalogue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.catalogue-done {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+
+/* Dialogs */
+
+.catalogue-dialog {
+  inline-size: min(36rem, calc(100vw - 2rem));
+}
+
+.catalogue-dialog-body p {
+  font-size: var(--text-sm);
+}
+
+.catalogue-dialog-body pre {
+  margin: 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.catalogue-file,
+.catalogue-remnants {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+}
+
+.catalogue-file button {
+  justify-self: start;
+}
+
+.catalogue-conditions {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.catalogue-conditions ul,
+.catalogue-remnants ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalogue-conditions li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.catalogue-conditions li > span {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-conditions .status-glyph {
+  flex-shrink: 0;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+}
+
+.catalogue-conditions .status-glyph[data-status="passed"] {
+  color: var(--ok);
+}
+
+.catalogue-conditions .status-glyph[data-status="failed"] {
+  color: var(--danger);
+}
+
+/* The project's block on its «Настройки» tab */
+
+.catalogue-project .settings-row-text > span:first-child {
+  overflow-wrap: anywhere;
+}

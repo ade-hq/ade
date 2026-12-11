@@ -1232,6 +1232,7 @@ export const en = {
       sections: {
         general: "General",
         accounts: "Accounts",
+        catalogue: "Skills and MCP",
         notifications: "Notifications",
         access: "Access",
         folder: "Projects folder",
@@ -1240,6 +1241,7 @@ export const en = {
       sectionText: {
         general: "Language and screen reader",
         accounts: "Agent clients and their accounts",
+        catalogue: "Skills, rules, MCP and memory",
         notifications: "Where agents' questions arrive",
         access: "A browser on your network and your phone",
         folder: "Where projects and their worktrees live",
@@ -2209,6 +2211,234 @@ export const en = {
       `${client}: no account. “${label}” is skipped, ${reason}`,
     tabLater: (client: string, label: string) =>
       `${client}: no account. A new tab gets “${label}”`,
+  },
+  catalogue: {
+    title: "Skills and MCP",
+    intro:
+      "One set of skills, rules and MCP servers for the agents of every project. Your Rulesync and Basic Memory stay in charge; adehq adds its own.",
+    demo: "Demo data: choices last until a reload and write nothing.",
+    found: {
+      title: "Found on this computer",
+      rulesync: (version: string | null) =>
+        version ? `Rulesync ${version}` : "Rulesync, version unknown",
+      rulesyncText: (source: string, homes: string) =>
+        `Source ${source}, writes ${homes}.`,
+      noRulesync: "No Rulesync found",
+      noRulesyncText:
+        "adehq writes its skills and rules only into the account folders it created.",
+      memory: (version: string | null) =>
+        version ? `Basic Memory ${version}` : "Basic Memory, version unknown",
+      memoryText: (dir: string, projects: number) =>
+        `Settings in ${dir}, projects: ${String(projects)}.`,
+      unverified:
+        "Only version 1.1.0 is verified, so memory runs on the bundled copy. adehq neither updates nor changes yours.",
+      noMemory: "No Basic Memory found",
+      noMemoryText: "Memory runs on adehq's bundled copy.",
+      ownServer: (name: string, homes: string) =>
+        `Your ${name} server in ${homes}`,
+      ownServerText:
+        "Stays as it is: adehq neither turns it off nor changes it. Agents see both it and adehq's memory.",
+    },
+    setup: {
+      title: "First setup",
+      intro:
+        "Your Rulesync and Basic Memory stay in charge. adehq installs nothing until you answer.",
+      layerTitle: "adehq's skills and rules",
+      layer: {
+        layer: {
+          title: "As a layer in your Rulesync",
+          text: "Your Rulesync writes adehq's skills into your folders at its next run. Your skill of the same name wins.",
+        },
+        keep: {
+          title: "Leave my Rulesync alone",
+          text: "adehq's skills go only into the account folders adehq created.",
+        },
+      },
+      memoryTitle: "Project memory",
+      memory: {
+        owner: {
+          title: "In your Basic Memory",
+          text: "One memory project per adehq project. Before the first one, adehq shows the command and the folder.",
+        },
+        bundled: {
+          title: "In adehq's bundled copy",
+          text: "Its own Basic Memory 1.1.0; your settings and notes stay unchanged.",
+        },
+      },
+      closed: "Not available for this version.",
+      next: "Next",
+      progress: (current: number, total: number) =>
+        `Question ${String(current)} of ${String(total)}`,
+      questions: {
+        work: {
+          title: "What do you work on?",
+          hint: "Tick what fits. adehq turns on the skills and servers for it.",
+          options: {
+            dev: "Development",
+            design: "Design",
+            games: "Games",
+          },
+        },
+        memory: {
+          title: "Turn memory on in new projects?",
+          hint: "Shared by every agent of a project in any client. Each project can decide later.",
+          options: { on: "Turn on" },
+        },
+      } as Record<
+        string,
+        { title: string; hint: string; options: Record<string, string> }
+      >,
+      adds: (names: string) => `Adds: ${names}`,
+      memoryAdds: "memory in new projects",
+      add: "Add",
+      skip: "Skip",
+      back: "Back",
+      done: "Done",
+      finished:
+        "Done. The catalogue is below; you can change anything at any time.",
+      again: "Run the first setup again",
+    },
+    sets: {
+      title: "Skills and rules",
+      skills: (count: number) => `Skills: ${String(count)}`,
+      rules: (count: number) => `Rules: ${String(count)}`,
+      own: (skills: number, rules: number) =>
+        `Yours from Rulesync: ${String(skills)} skills, ${String(rules)} rules. Your file decides them.`,
+    },
+    servers: {
+      title: "Memory and MCP servers",
+      memory: "Memory in new projects",
+      memoryHint: "Each project can decide for itself.",
+      place: (name: string) => `Where ${name} goes`,
+      places: { projects: "Per project", everywhere: "Everywhere" },
+      projectsOn: "In every project except those that turned it off.",
+      projectsOff: "Off; a project can turn it on.",
+      everywhereOn: "In every project, no project choice.",
+      everywhereOff: "Off.",
+      codexOauth:
+        "Codex gets it only «Everywhere»: it needs Codex's own sign-in.",
+      ownWins: (home: string) =>
+        `${home} has your server of this name; yours runs there.`,
+      own: (count: number) =>
+        `Yours from Rulesync: ${String(count)}. Your file decides them.`,
+    },
+    homes: {
+      title: "Account folders",
+      revision: "Version",
+      layer: "Layer",
+      state: "State",
+      noRevision: "not written yet",
+      noLayer: "none, no layer here",
+      current: (revision: string) => `${revision}, current`,
+      older: (revision: string, current: string) =>
+        `${revision}, ${current} is newer`,
+      layerNotNeeded: "not needed, adehq writes this folder",
+      layerOff: "off",
+      layerAll: (total: number) => `all ${String(total)} in place`,
+      layerPresent: (present: number, total: number) =>
+        `${String(present)} of ${String(total)} in place`,
+      layerMissing: (count: number) =>
+        `waiting for your Rulesync to run: ${String(count)}`,
+      layerChanged: (count: number) => `changed: ${String(count)}`,
+      layerUnverified: (count: number) => `cannot check: ${String(count)}`,
+      external: "your Rulesync writes it",
+      ok: "written",
+      never: "never written",
+      waiting: (running: number) =>
+        `waiting for the client to close (agents: ${String(running)})`,
+      paused: (path: string) => `paused: ${path} changed outside adehq`,
+      pausedNoPath: "paused: the folder changed outside adehq",
+      failed: "not written",
+    },
+    layer: {
+      title: "adehq's layer in your Rulesync",
+      open: "Layer",
+      state: {
+        off: "Layer off",
+        shown: "Line shown, waiting for you to add it",
+        written: "Layer on, file created",
+      },
+      text: "Your Rulesync stays the only writer of your folders. adehq puts its skills and rules into a folder of its own and lists it first among the sources, so yours of the same name wins.",
+      file: "New file",
+      fileManual: "The line for a new file",
+      conditions: "adehq creates the file itself only when",
+      condition: {
+        no_local: "no rulesync.local.jsonc exists yet",
+        own_roots:
+          "a file sets the sources as absolute paths and the folder has one base file",
+        no_global: "neither file has a global key",
+        version: "the Rulesync version is known and at least 43.18.1",
+      },
+      blocker: {
+        no_root_key:
+          "No file sets inputRoots or inputRoot: the source depends on the folder a run starts in.",
+        invalid_roots: "The sources are not a list of paths.",
+        relative_entry: (entry: string) => `The path ${entry} is relative.`,
+        second_base_file: (file: string) =>
+          `Another base file sits beside it: ${file}.`,
+        existing_local_file:
+          "A rulesync.local.jsonc already exists; adehq never opens it for writing.",
+        global_key: (local: boolean) =>
+          `${local ? "rulesync.local.jsonc" : "rulesync.jsonc"} has a global key. Move it to the command line first: rulesync generate --global.`,
+        version_below: (version: string) =>
+          `Version ${version} is older than 43.18.1.`,
+        version_unknown: "The Rulesync version could not be found.",
+        layer_named: "Your sources already name the layer folder.",
+      },
+      manual: "adehq will not create the file. Add the line yourself.",
+      assumes: (base: string, folder: string) =>
+        `The line is right only if your Rulesync runs use ${base} and start in ${folder}.`,
+      removed:
+        "A skill or rule turned off leaves the layer, not your folders: a copy stays until a run of your Rulesync with delete, or until you remove it. A rule in Codex's AGENTS.md goes at the next run.",
+      remnants: "Copies adehq knows of:",
+      folded: "goes at the next run",
+      write: "Create the file",
+      shown: "I will add it",
+      copy: "Copy the line",
+      copied: "Line copied.",
+      copyFailed: "Could not copy: select the line by hand.",
+      disable: "Turn the layer off",
+      disableText:
+        "adehq empties the layer folder and deletes the file it created, if you did not change it. Otherwise it shows the line to remove.",
+      cancel: "Cancel",
+      close: "Close",
+    },
+    project: {
+      title: "Skills and MCP",
+      memory: "Project memory",
+      memoryNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
+        `Now ${on ? "on" : "off"}${inherit ? ", as in the catalogue" : `; ${catalogue ? "on" : "off"} in the catalogue`}.`,
+      serverNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
+        `Now ${on ? "on" : "off"}${inherit ? ", as in the catalogue" : `; ${catalogue ? "on" : "off"} in the catalogue`}.`,
+      ownServers: (names: string) => `Your ${names} stays as it is.`,
+      where: "Where it is kept",
+      owner: (name: string) => `In your Basic Memory, project ${name}`,
+      whereUnset: "Not chosen yet: pick it in the catalogue",
+      ownerPending: "In your Basic Memory, after your consent",
+      bundled: "In adehq's bundled copy",
+      scope: "Who sees the memory",
+      scopeOwn: "This project only",
+      scopeShared: (name: string, projects: string) => `${name}: ${projects}`,
+      choices: { inherit: "As in catalogue", on: "On", off: "Off" },
+      choiceLabel: (name: string) => `${name} in this project`,
+      fromYours: (home: string) => `from your folder ${home}; yours runs`,
+      everywhere: (names: string) => `Everywhere, no project choice: ${names}`,
+      skills: "Skills and rules",
+      skillsText: (sets: number) =>
+        `Shared by the account folder, sets on: ${String(sets)}. Skills for this project alone live in the project itself.`,
+      openCatalogue: "Open the catalogue",
+      apply: "Running agents get the change after a restart.",
+    },
+    consent: {
+      title: "Memory in your Basic Memory",
+      text: "adehq runs your program once, without a terminal and with updates off:",
+      folder: "Notes go into",
+      projectRoot: "Your project_root sets this folder.",
+      writes:
+        "Basic Memory creates the folder, adds the project to its config.json and database, and writes its log. adehq never opens your notes and runs no other command.",
+      confirm: "Turn memory on",
+      cancel: "Cancel",
+    },
   },
   phonePairing: {
     title: "Pair this device",

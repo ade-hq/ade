@@ -1230,6 +1230,7 @@ export const ru = {
       sections: {
         general: "Общие",
         accounts: "Аккаунты",
+        catalogue: "Навыки и MCP",
         notifications: "Уведомления",
         access: "Доступ",
         folder: "Папка проектов",
@@ -1238,6 +1239,7 @@ export const ru = {
       sectionText: {
         general: "Язык и экранный диктор",
         accounts: "Клиенты агентов и их аккаунты",
+        catalogue: "Навыки, правила, MCP и память",
         notifications: "Куда приходят вопросы агентов",
         access: "Браузер в домашней сети и телефон",
         folder: "Где лежат проекты и их worktree",
@@ -2202,6 +2204,231 @@ export const ru = {
       `${client}: без аккаунта. «${label}» пропускается, ${reason}`,
     tabLater: (client: string, label: string) =>
       `${client}: без аккаунта. Новая вкладка получит «${label}»`,
+  },
+  catalogue: {
+    title: "Навыки и MCP",
+    intro:
+      "Один набор навыков, правил и MCP-серверов для агентов всех проектов. Ваши Rulesync и Basic Memory остаются главными, adehq добавляет своё.",
+    demo: "Демо-данные: выбор живёт до перезагрузки и ничего не записывает.",
+    found: {
+      title: "Найдено на компьютере",
+      rulesync: (version: string | null) =>
+        version ? `Rulesync ${version}` : "Rulesync, версия неизвестна",
+      rulesyncText: (source: string, homes: string) =>
+        `Источник ${source}, пишет ${homes}.`,
+      noRulesync: "Rulesync не найден",
+      noRulesyncText:
+        "Навыки и правила adehq пишет только в папки аккаунтов, которые создал сам.",
+      memory: (version: string | null) =>
+        version ? `Basic Memory ${version}` : "Basic Memory, версия неизвестна",
+      memoryText: (dir: string, projects: number) =>
+        `Настройки ${dir}, проектов: ${String(projects)}.`,
+      unverified:
+        "Проверена только версия 1.1.0, поэтому память будет во встроенной копии. Вашу adehq не обновляет и не меняет.",
+      noMemory: "Basic Memory не найден",
+      noMemoryText: "Память будет во встроенной копии adehq.",
+      ownServer: (name: string, homes: string) =>
+        `Ваш сервер ${name} в ${homes}`,
+      ownServerText:
+        "Остаётся как есть: adehq его не выключает и не меняет. Агенты увидят и его, и память adehq.",
+    },
+    setup: {
+      title: "Первая настройка",
+      intro:
+        "Ваши Rulesync и Basic Memory остаются главными. adehq ничего не ставит, пока вы не ответите.",
+      layerTitle: "Навыки и правила adehq",
+      layer: {
+        layer: {
+          title: "Слоем в ваш Rulesync",
+          text: "Ваш Rulesync сам запишет навыки adehq в ваши папки при следующем запуске. Ваш навык с тем же именем побеждает.",
+        },
+        keep: {
+          title: "Не трогать мой Rulesync",
+          text: "Навыки adehq будут только в папках аккаунтов, которые adehq создал сам.",
+        },
+      },
+      memoryTitle: "Память проектов",
+      memory: {
+        owner: {
+          title: "В вашем Basic Memory",
+          text: "Отдельный проект памяти на каждый проект adehq. Перед первым включением adehq покажет команду и папку.",
+        },
+        bundled: {
+          title: "Во встроенной копии adehq",
+          text: "Своя копия Basic Memory 1.1.0, ваши настройки и заметки не меняются.",
+        },
+      },
+      closed: "Недоступно для этой версии.",
+      next: "Дальше",
+      progress: (current: number, total: number) =>
+        `Вопрос ${String(current)} из ${String(total)}`,
+      questions: {
+        work: {
+          title: "Чем вы занимаетесь?",
+          hint: "Отметьте подходящее. adehq включит навыки и серверы для этого.",
+          options: {
+            dev: "Разработка",
+            design: "Дизайн",
+            games: "Игры",
+          },
+        },
+        memory: {
+          title: "Включать память в новых проектах?",
+          hint: "Общая для всех агентов проекта в любом клиенте. Каждый проект потом решает сам.",
+          options: { on: "Включать" },
+        },
+      } as Record<
+        string,
+        { title: string; hint: string; options: Record<string, string> }
+      >,
+      adds: (names: string) => `Добавит: ${names}`,
+      memoryAdds: "память в новых проектах",
+      add: "Добавить",
+      skip: "Пропустить",
+      back: "Назад",
+      done: "Готово",
+      finished: "Готово. Каталог ниже, всё можно поменять в любой момент.",
+      again: "Пройти первую настройку ещё раз",
+    },
+    sets: {
+      title: "Навыки и правила",
+      skills: (count: number) => `Навыков: ${String(count)}`,
+      rules: (count: number) => `Правил: ${String(count)}`,
+      own: (skills: number, rules: number) =>
+        `Ваших из Rulesync: навыков ${String(skills)}, правил ${String(rules)}. Их решает ваш файл.`,
+    },
+    servers: {
+      title: "Память и MCP-серверы",
+      memory: "Память в новых проектах",
+      memoryHint: "Каждый проект может решить по-своему.",
+      place: (name: string) => `Где ${name}`,
+      places: { projects: "По проектам", everywhere: "Везде" },
+      projectsOn: "Во всех проектах, кроме выключивших.",
+      projectsOff: "Выключен, проект может включить у себя.",
+      everywhereOn: "Во всех проектах, без выбора в проекте.",
+      everywhereOff: "Выключен.",
+      codexOauth: "В Codex только «Везде»: ему нужен собственный вход.",
+      ownWins: (home: string) =>
+        `В ${home} есть ваш с таким именем, там работает ваш.`,
+      own: (count: number) =>
+        `Ваших из Rulesync: ${String(count)}. Их решает ваш файл.`,
+    },
+    homes: {
+      title: "Папки аккаунтов",
+      revision: "Версия",
+      layer: "Слой",
+      state: "Состояние",
+      noRevision: "ещё не записана",
+      noLayer: "нет, слоя здесь нет",
+      current: (revision: string) => `${revision}, текущая`,
+      older: (revision: string, current: string) =>
+        `${revision}, есть новее ${current}`,
+      layerNotNeeded: "не нужен, папку пишет adehq",
+      layerOff: "выключен",
+      layerAll: (total: number) => `на месте все ${String(total)}`,
+      layerPresent: (present: number, total: number) =>
+        `на месте ${String(present)} из ${String(total)}`,
+      layerMissing: (count: number) =>
+        `ждут запуска вашего Rulesync: ${String(count)}`,
+      layerChanged: (count: number) => `изменены: ${String(count)}`,
+      layerUnverified: (count: number) => `не проверить: ${String(count)}`,
+      external: "ведёт ваш Rulesync",
+      ok: "записана",
+      never: "ещё не записывалась",
+      waiting: (running: number) =>
+        `ждёт, пока закроется клиент (агентов: ${String(running)})`,
+      paused: (path: string) => `пауза: ${path} изменён вне adehq`,
+      pausedNoPath: "пауза: папку изменили вне adehq",
+      failed: "не записалась",
+    },
+    layer: {
+      title: "Слой adehq в вашем Rulesync",
+      open: "Слой",
+      state: {
+        off: "Слой выключен",
+        shown: "Строка показана, ждёт, что вы её добавите",
+        written: "Слой подключён, файл создан",
+      },
+      text: "Ваш Rulesync остаётся единственным, кто пишет ваши папки. adehq кладёт свои навыки и правила в отдельную папку и ставит её первой в список источников, поэтому ваше с тем же именем побеждает.",
+      file: "Новый файл",
+      fileManual: "Строка для нового файла",
+      conditions: "adehq создаёт файл сам, только когда",
+      condition: {
+        no_local: "файла rulesync.local.jsonc ещё нет",
+        own_roots:
+          "источники заданы в файле абсолютными путями, а базовый файл в папке один",
+        no_global: "ни в одном файле нет ключа global",
+        version: "версия Rulesync известна и не ниже 43.18.1",
+      },
+      blocker: {
+        no_root_key:
+          "В файле нет inputRoots и inputRoot: источник зависит от папки запуска.",
+        invalid_roots: "Источники записаны не списком путей.",
+        relative_entry: (entry: string) => `Путь ${entry} относительный.`,
+        second_base_file: (file: string) =>
+          `Рядом есть ещё один базовый файл: ${file}.`,
+        existing_local_file:
+          "Файл rulesync.local.jsonc уже есть, adehq не открывает его на запись.",
+        global_key: (local: boolean) =>
+          `В ${local ? "rulesync.local.jsonc" : "rulesync.jsonc"} есть ключ global. Сначала перенесите его в командную строку: rulesync generate --global.`,
+        version_below: (version: string) => `Версия ${version} старше 43.18.1.`,
+        version_unknown: "Версию Rulesync узнать не удалось.",
+        layer_named: "Ваши источники уже называют папку слоя.",
+      },
+      manual: "adehq не будет создавать файл. Добавьте строку сами.",
+      assumes: (base: string, folder: string) =>
+        `Строка верна, только если ваши запуски Rulesync используют ${base} и начинаются в ${folder}.`,
+      removed:
+        "Выключенный навык или правило уходит из слоя, но не из ваших папок: копия остаётся до запуска вашего Rulesync с delete или пока вы её не удалите. Правило в AGENTS.md Codex уйдёт при следующем запуске.",
+      remnants: "Копии, о которых знает adehq:",
+      folded: "уйдёт при следующем запуске",
+      write: "Создать файл",
+      shown: "Я добавлю сам",
+      copy: "Скопировать строку",
+      copied: "Строка скопирована.",
+      copyFailed: "Не удалось скопировать: выделите строку вручную.",
+      disable: "Отключить слой",
+      disableText:
+        "adehq очистит папку слоя и удалит созданный им файл, если вы его не меняли. Иначе покажет строку, которую нужно убрать.",
+      cancel: "Отмена",
+      close: "Закрыть",
+    },
+    project: {
+      title: "Навыки и MCP",
+      memory: "Память проекта",
+      memoryNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
+        `Сейчас ${on ? "включена" : "выключена"}${inherit ? ", как в каталоге" : `, в каталоге ${catalogue ? "включена" : "выключена"}`}.`,
+      serverNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
+        `Сейчас ${on ? "включён" : "выключен"}${inherit ? ", как в каталоге" : `, в каталоге ${catalogue ? "включён" : "выключен"}`}.`,
+      ownServers: (names: string) => `Ваш ${names} остаётся как есть.`,
+      where: "Где хранится",
+      owner: (name: string) => `В вашем Basic Memory, проект ${name}`,
+      whereUnset: "Не выбрано: выберите в каталоге",
+      ownerPending: "В вашем Basic Memory, после вашего согласия",
+      bundled: "Во встроенной копии adehq",
+      scope: "Кто видит память",
+      scopeOwn: "Только этот проект",
+      scopeShared: (name: string, projects: string) => `${name}: ${projects}`,
+      choices: { inherit: "Как в каталоге", on: "Вкл", off: "Выкл" },
+      choiceLabel: (name: string) => `${name} в этом проекте`,
+      fromYours: (home: string) => `из вашей папки ${home}, работает ваш`,
+      everywhere: (names: string) => `Везде, без выбора в проекте: ${names}`,
+      skills: "Навыки и правила",
+      skillsText: (sets: number) =>
+        `Общие для папки аккаунта, включено наборов: ${String(sets)}. Навыки только этого проекта лежат в нём самом.`,
+      openCatalogue: "Открыть каталог",
+      apply: "Работающие агенты получат изменения после перезапуска.",
+    },
+    consent: {
+      title: "Память в вашем Basic Memory",
+      text: "adehq один раз запустит вашу программу, без терминала и с выключенным обновлением:",
+      folder: "Заметки будут в папке",
+      projectRoot: "Папку задаёт ваш project_root.",
+      writes:
+        "Basic Memory создаст папку, добавит проект в свой config.json и базу и запишет журнал. Ваши заметки adehq не открывает, другие команды не запускает.",
+      confirm: "Включить память",
+      cancel: "Отмена",
+    },
   },
   phonePairing: {
     title: "Подключить устройство",

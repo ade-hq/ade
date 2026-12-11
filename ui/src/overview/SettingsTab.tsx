@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
+import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -87,6 +88,13 @@ export function SettingsTab(props: {
           </p>
         </div>
       </fieldset>
+      {/* S11-f: on demo data until the catalogue's wire lands. */}
+      <Show when={!props.core}>
+        <ProjectCatalogue
+          projectKey={props.project.key}
+          projectId={props.project.id}
+        />
+      </Show>
       <Show
         when={props.open && !props.project.sandbox && props.core?.accounts()}
       >
