@@ -9,7 +9,7 @@ use super::{
     agents::{AdapterRole, DialogueUpdated},
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
-    projects::Project,
+    projects::{Project, ProjectCreation},
     telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
     worktrees::Worktree,
@@ -47,6 +47,12 @@ pub enum SubscriptionData {
     ProjectUpdated { project: Project },
     #[serde(rename = "project.removed")]
     ProjectRemoved { project_id: Uuid7 },
+    #[serde(rename = "project.creation.added")]
+    ProjectCreationAdded { creation: ProjectCreation },
+    #[serde(rename = "project.creation.updated")]
+    ProjectCreationUpdated { creation: ProjectCreation },
+    #[serde(rename = "project.creation.removed")]
+    ProjectCreationRemoved { creation_id: Uuid7 },
     #[serde(rename = "project.ci.updated")]
     ProjectCiUpdated { project_id: Uuid7, ci: ProjectCi },
     #[serde(rename = "worktree.added")]

@@ -305,6 +305,27 @@ pub(super) fn apply_changes(
                     params![role, at],
                 )?;
             }
+            Change::PutCreation(record) => super::creations::put(connection, record)?,
+            Change::PutWaitingRole {
+                role,
+                standing,
+                first_prompt,
+                at,
+            } => {
+                super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
+            }
+            Change::RemoveWaitingRole { role, at } => {
+                super::creations::remove_waiting_role(connection, role, *at)?
+            }
+            Change::ClearFirstPrompt(role) => {
+                connection.execute("UPDATE roles SET first_prompt = NULL WHERE id = ?1", [role])?;
+            }
+            Change::SetAgentMode { project, mode } => {
+                connection.execute(
+                    "UPDATE projects SET agent_mode = ?2 WHERE id = ?1",
+                    params![project, enum_text(mode)?],
+                )?;
+            }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
@@ -332,6 +353,8 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
         removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),
+        standing: optional_json(row, "standing")?,
+        first_prompt_set: row.get::<_, Option<String>>("first_prompt")?.map(|_| true),
     })
 }
 

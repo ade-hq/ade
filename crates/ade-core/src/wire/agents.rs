@@ -188,6 +188,12 @@ pub struct AdapterRole {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub removed_at: Option<Timestamp>,
+    /// Feature `create_project`: why a standing role waits (projects.md 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<super::projects::CreateStanding>,
+    /// Feature `create_project`: a first prompt is stored for the first start. Never the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt_set: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

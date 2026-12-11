@@ -66,7 +66,7 @@ fn verify_current_schema(db: &Connection) {
     let version: u32 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     for table in [
         "roles",
         "role_accounts",
@@ -75,6 +75,7 @@ fn verify_current_schema(db: &Connection) {
         "usage_buckets",
         "usage_records",
         "adapter_cursors",
+        "project_creations",
     ] {
         let sql = format!("SELECT count(*) FROM {table}");
         let count: i64 = db.query_row(&sql, [], |row| row.get(0)).unwrap();
@@ -88,6 +89,10 @@ fn verify_current_schema(db: &Connection) {
     assert!(db.prepare("SELECT role_id FROM terminals").is_ok());
     assert!(db.prepare("SELECT launch FROM generations").is_ok());
     assert!(db.prepare("SELECT agent_mode FROM projects").is_ok());
+    assert!(
+        db.prepare("SELECT first_prompt, standing FROM roles")
+            .is_ok()
+    );
 }
 
 #[test]
@@ -119,7 +124,7 @@ fn fresh_and_v2_stores_install_the_agents_schema() {
                 .unwrap()
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
-            assert_eq!(steps, [(2, 3), (3, 4), (4, 5), (5, 6)]);
+            assert_eq!(steps, [(2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]);
         } else {
             assert!(store.status().unwrap().last_backup.is_none());
         }

@@ -20,8 +20,7 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    agents: bool,
-    accounts: bool,
+    (agents, accounts, create_project): (bool, bool, bool),
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
     let mut result = SubscriptionSnapshot {
@@ -41,7 +40,13 @@ pub(crate) fn snapshot(
             store
                 .projects(false)?
                 .into_iter()
-                .map(|row| project(service, store, row))
+                .map(|row| {
+                    let mut project = project(service, store, row)?;
+                    if !create_project {
+                        project.creation = None;
+                    }
+                    Ok::<_, StoreError>(project)
+                })
                 .collect::<Result<_, _>>()?,
         );
     }
@@ -126,6 +131,7 @@ pub(crate) fn project(
         .iter()
         .filter(|terminal| terminal.state == State::Running)
         .count() as u64;
+    let (agent_mode, creation) = crate::projects::mode_and_creation(store, &row.id)?;
     Ok(Project {
         id: row.id,
         key: row.key,
@@ -135,7 +141,8 @@ pub(crate) fn project(
         common_dir: row.common_dir.as_str().into(),
         default_branch: row.default_branch,
         state: row.state,
-        agent_mode: row.origin.agent_mode(),
+        agent_mode,
+        creation,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

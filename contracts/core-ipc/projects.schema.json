@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ade.invalid/core-ipc/v1/projects.schema.json",
   "title": "ADE core IPC v1: projects family",
-  "description": "project.list, project.register, project.remove, project.ci (section 4.3).",
+  "description": "project.list, project.register, project.remove, project.ci (section 4.3), project.create_sandbox and project.remove_sandbox, and the create_project feature: project.plan, project.create, project.create_choose_account, project.create_cancel, project.creation_dismiss (core-ipc 15, projects.md).",
   "$defs": {
     "ci_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
@@ -72,7 +72,12 @@
           "required": ["root", "projects"],
           "properties": {
             "root": { "$ref": "common.schema.json#/$defs/AbsPath" },
-            "projects": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Project" } }
+            "projects": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/Project" } },
+            "creations": {
+              "description": "create_project feature (projects.md 2.6): every creation that is running, cancelling, failed or cancelled and not dismissed.",
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/ProjectCreation" }
+            }
           }
         }
       }
@@ -173,6 +178,148 @@
           "type": "object",
           "required": ["project_id"],
           "properties": { "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
+        }
+      }
+    },
+    "plan_args": {
+      "description": "A new plan from the wizard's answers, or the plan of a continue, with an optional new account for one role (projects.md 2.1, 7.3).",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["args"],
+          "properties": { "args": { "$ref": "common.schema.json#/$defs/ProjectCreateArgs" } },
+          "additionalProperties": false
+        },
+        { "$ref": "common.schema.json#/$defs/ProjectCreationContinue" }
+      ]
+    },
+    "plan_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "project.plan" }, "args": { "$ref": "#/$defs/plan_args" }, "op_id": false },
+      "unevaluatedProperties": false
+    },
+    "plan_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["plan", "plan_hash"],
+          "properties": {
+            "plan": { "$ref": "common.schema.json#/$defs/ProjectCreatePlan" },
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+          }
+        }
+      }
+    },
+    "create_args": {
+      "description": "A new creation with the hash of the plan the owner approved, or the continue of a failed one (projects.md 2.2).",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["args", "plan_hash"],
+          "properties": {
+            "args": { "$ref": "common.schema.json#/$defs/ProjectCreateArgs" },
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["continue", "plan_hash"],
+          "properties": {
+            "continue": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "creation_result": {
+      "type": "object",
+      "required": ["creation", "project"],
+      "properties": {
+        "creation": { "$ref": "common.schema.json#/$defs/ProjectCreation" },
+        "project": { "$ref": "common.schema.json#/$defs/Project" }
+      }
+    },
+    "create_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": { "op": { "const": "project.create" }, "args": { "$ref": "#/$defs/create_args" } },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "create_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/creation_result" } }
+    },
+    "create_choose_account_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.create_choose_account" },
+        "args": {
+          "type": "object",
+          "required": ["creation_id", "key", "account_id", "plan_hash"],
+          "properties": {
+            "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "key": { "$ref": "common.schema.json#/$defs/Slug" },
+            "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "plan_hash": { "$ref": "common.schema.json#/$defs/Sha256Hex" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "create_choose_account_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "$ref": "#/$defs/creation_result" } }
+    },
+    "create_cancel_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.create_cancel" },
+        "args": {
+          "type": "object",
+          "required": ["creation_id"],
+          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false,
+      "required": ["op_id"]
+    },
+    "create_cancel_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["creation"],
+          "properties": { "creation": { "$ref": "common.schema.json#/$defs/ProjectCreation" } }
+        }
+      }
+    },
+    "creation_dismiss_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "project.creation_dismiss" },
+        "args": {
+          "type": "object",
+          "required": ["creation_id"],
+          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "creation_dismiss_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["creation_id"],
+          "properties": { "creation_id": { "$ref": "common.schema.json#/$defs/Uuid7" } }
         }
       }
     }

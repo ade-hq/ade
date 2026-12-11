@@ -300,7 +300,7 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 }
 
 /// The grants `welcome` announces; `granted` enforces the same lists.
-fn grants(principal: &Principal, agents: bool, accounts: bool) -> Vec<Grant> {
+fn grants(principal: &Principal, agents: bool, accounts: bool, create_project: bool) -> Vec<Grant> {
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
         PrincipalKind::Phone => PHONE_OPS,
@@ -317,27 +317,53 @@ fn grants(principal: &Principal, agents: bool, accounts: bool) -> Vec<Grant> {
     } else {
         &[]
     };
+    // The principals are those of `project.register` (projects.md 2).
+    let create_ops = if create_project && principal.kind == PrincipalKind::Phone {
+        crate::wire::projects::CREATE_OPS
+    } else {
+        &[]
+    };
     vec![Grant {
         ops: ops
             .iter()
             .chain(account_ops)
             .chain(agent_ops)
+            .chain(create_ops)
             .map(|op| (*op).to_owned())
             .collect(),
         scope: Scope::All,
     }]
 }
 
+#[cfg(test)]
 pub(crate) fn welcome(
     service: &Service,
     principal: &Principal,
     agents_requested: bool,
     accounts_requested: bool,
 ) -> Welcome {
+    welcome_with(
+        service,
+        principal,
+        agents_requested,
+        accounts_requested,
+        false,
+    )
+}
+
+pub(crate) fn welcome_with(
+    service: &Service,
+    principal: &Principal,
+    agents_requested: bool,
+    accounts_requested: bool,
+    create_project_requested: bool,
+) -> Welcome {
     // The owner's paired phone and browsers run agents as the window does (adapters.md 9).
     let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
     let agents = agents_requested && owner;
     let accounts = accounts_requested && owner;
+    // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).
+    let create_project = create_project_requested && agents && accounts;
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -346,10 +372,11 @@ pub(crate) fn welcome(
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
+            .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
-        grants: grants(principal, agents, accounts),
+        grants: grants(principal, agents, accounts, create_project),
         session: None,
     }
 }
@@ -362,6 +389,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
             PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
+                || crate::wire::projects::CREATE_OPS.contains(&op)
         }
         PrincipalKind::Pairing => pairing_ops(principal).contains(&op),
         _ => false,
@@ -491,34 +519,47 @@ pub(crate) async fn connection(
     };
     // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
     let local = matches!(auth, Authentication::Peer);
-    let (principal, agents, accounts, sandbox, size_owner) = match hello.and_then(|hello| {
-        let agents = hello
-            .features
-            .iter()
-            .any(|feature| feature == crate::wire::agents::FEATURE);
-        let accounts = hello
-            .features
-            .iter()
-            .any(|feature| feature == crate::wire::accounts::FEATURE);
-        let sandbox = local
-            && agents
-            && hello.features.iter().any(|feature| feature == "sandbox")
-            && crate::projects::sandbox::available(service.platform.paths.as_ref());
-        let size_owner = hello
-            .features
-            .iter()
-            .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
-        auth.principal(&service, &hello)
-            .map(|principal| (principal, agents, accounts, sandbox, size_owner))
-    }) {
-        Ok(negotiated) => negotiated,
-        Err(fault) => {
-            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
-            return;
-        }
-    };
+    let (principal, agents, accounts, create_project, sandbox, size_owner) =
+        match hello.and_then(|hello| {
+            let agents = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::agents::FEATURE);
+            let accounts = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::accounts::FEATURE);
+            let create_project = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::projects::CREATE_FEATURE);
+            let sandbox = local
+                && agents
+                && hello.features.iter().any(|feature| feature == "sandbox")
+                && crate::projects::sandbox::available(service.platform.paths.as_ref());
+            let size_owner = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::terminals::SIZE_OWNER_FEATURE);
+            auth.principal(&service, &hello).map(|principal| {
+                (
+                    principal,
+                    agents,
+                    accounts,
+                    create_project,
+                    sandbox,
+                    size_owner,
+                )
+            })
+        }) {
+            Ok(negotiated) => negotiated,
+            Err(fault) => {
+                let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+                return;
+            }
+        };
 
-    let mut welcome = welcome(&service, &principal, agents, accounts);
+    let mut welcome = welcome_with(&service, &principal, agents, accounts, create_project);
     if sandbox {
         welcome.features.push("sandbox".into());
     }
@@ -538,7 +579,14 @@ pub(crate) async fn connection(
         .features
         .iter()
         .any(|feature| feature == crate::wire::agents::FEATURE);
+    let create_project = welcome
+        .features
+        .iter()
+        .any(|feature| feature == crate::wire::projects::CREATE_FEATURE);
     let (id, wake) = service.hub.attach_with_features(agents, accounts);
+    if create_project {
+        service.hub.enable_create_project(id);
+    }
     if size_owner {
         service.hub.enable_size_owner(id);
     }
@@ -668,13 +716,14 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call = match service.decode_call(message, agents, accounts, sandbox) {
-                    Ok(call) => call,
-                    Err(fault) => {
-                        service.hub.close(id, fault);
-                        continue;
-                    }
-                };
+                let call =
+                    match service.decode_call(message, agents, accounts, create_project, sandbox) {
+                        Ok(call) => call,
+                        Err(fault) => {
+                            service.hub.close(id, fault);
+                            continue;
+                        }
+                    };
                 match service.hub.begin_request(id, call.id) {
                     RequestSlot::Tracked if call.may_wait_on_platform() => {
                         // Independent repository turns share the connection's in-flight limit.

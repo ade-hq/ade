@@ -82,6 +82,7 @@ export type Wire = {
       result: {
         root: Common_AbsPath;
         projects: Common_Project[];
+        creations?: Common_ProjectCreation[];
       };
       idempotent: false;
     };
@@ -118,6 +119,47 @@ export type Wire = {
         project_id: Common_Uuid7;
       };
       idempotent: true;
+    };
+    "project.plan": {
+      args: Projects_plan_args;
+      result: {
+        plan: Common_ProjectCreatePlan;
+        plan_hash: Common_Sha256Hex;
+      };
+      idempotent: false;
+    };
+    "project.create": {
+      args: Projects_create_args;
+      result: Projects_creation_result;
+      idempotent: true;
+    };
+    "project.create_choose_account": {
+      args: {
+        creation_id: Common_Uuid7;
+        key: Common_Slug;
+        account_id: Common_Uuid7;
+        plan_hash: Common_Sha256Hex;
+      };
+      result: Projects_creation_result;
+      idempotent: true;
+    };
+    "project.create_cancel": {
+      args: {
+        creation_id: Common_Uuid7;
+      };
+      result: {
+        creation: Common_ProjectCreation;
+      };
+      idempotent: true;
+    };
+    "project.creation_dismiss": {
+      args: {
+        creation_id: Common_Uuid7;
+      };
+      result: {
+        creation_id: Common_Uuid7;
+      };
+      idempotent: false;
     };
     "worktree.list": {
       args: {
@@ -603,6 +645,25 @@ export type Common_Project = {
   };
   added_at: Common_Timestamp;
   agent_mode?: Common_AdapterAgentMode;
+  creation?: Common_ProjectCreationRef;
+};
+
+export type Common_ProjectCreation = {
+  id: Common_Uuid7;
+  op_id: Common_Uuid7;
+  name: string;
+  key: Common_Slug;
+  kind: "new" | "folder";
+  path: Common_DisplayPath;
+  agent_mode: Common_AdapterAgentMode;
+  plan_hash: Common_Sha256Hex;
+  state: Common_ProjectCreationState;
+  steps: Common_ProjectCreationStep[];
+  project_id: Common_Uuid7 | null;
+  failure: Common_ProjectCreationFailure | null;
+  left: Common_DisplayPath[];
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
 };
 
 export type Projects_register_args = {
@@ -610,6 +671,49 @@ export type Projects_register_args = {
   key?: Common_Slug;
   name?: string;
 };
+
+export type Projects_plan_args =
+  | {
+      args: Common_ProjectCreateArgs;
+    }
+  | Common_ProjectCreationContinue;
+
+export type Common_ProjectCreatePlan = {
+  creation_id?: Common_Uuid7;
+  root: Common_ProjectCreatePlanPath;
+  target: Common_ProjectCreatePlanPath;
+  root_missing: boolean;
+  kind: "new" | "folder";
+  found: "none" | "empty_dir" | "own_leftover" | "repository";
+  branch: Common_BranchName | null;
+  identity?: Common_ProjectCreateIdentity;
+  repository?: Common_ProjectCreateRepository;
+  key: Common_ProjectCreateKey;
+  name: string;
+  agent_mode: Common_AdapterAgentMode;
+  roles: Common_ProjectCreatePlanRole[];
+  writes: Common_ProjectCreateWrite[];
+  problems: Common_ProjectCreateProblem[];
+};
+
+export type Common_Sha256Hex = string;
+
+export type Projects_create_args =
+  | {
+      args: Common_ProjectCreateArgs;
+      plan_hash: Common_Sha256Hex;
+    }
+  | {
+      continue: Common_Uuid7;
+      plan_hash: Common_Sha256Hex;
+    };
+
+export type Projects_creation_result = {
+  creation: Common_ProjectCreation;
+  project: Common_Project;
+};
+
+export type Common_Slug = string;
 
 export type Common_Worktree = {
   id: Common_Uuid7;
@@ -650,8 +754,6 @@ export type Worktrees_create_args = {
     expect_commit?: Common_CommitId;
   };
 };
-
-export type Common_Slug = string;
 
 export type Worktrees_remove_args = {
   worktree_id: Common_Uuid7;
@@ -1232,6 +1334,8 @@ export type Events_subscription_event =
   | Events_machine_load_updated
   | Events_project_upserted
   | Events_project_removed
+  | Events_project_creation_upserted
+  | Events_project_creation_removed
   | Events_project_ci_updated
   | Events_worktree_upserted
   | Events_worktree_removed
@@ -1377,6 +1481,90 @@ export type Common_ProjectOrigin =
 
 export type Common_AdapterAgentMode = "single" | "team";
 
+export type Common_ProjectCreationRef = {
+  id: Common_Uuid7;
+  state: Common_ProjectCreationState;
+  step: Common_ProjectCreationStepName;
+};
+
+export type Common_ProjectCreationState =
+  "running" | "failed" | "cancelling" | "cancelled" | "done";
+
+export type Common_ProjectCreationStep = {
+  step: Common_ProjectCreationStepName;
+  state: "pending" | "running" | "done" | "skipped" | "failed";
+  items?: Common_ProjectCreationItem[];
+};
+
+export type Common_ProjectCreationFailure = {
+  step: Common_ProjectCreationStepName;
+  error: Common_Error;
+  next: Common_ProjectCreationNext[];
+};
+
+export type Common_ProjectCreateArgs = {
+  name: string;
+  key: Common_ProjectCreateKey;
+  code: Common_ProjectCreateCode;
+  agent_mode: Common_AdapterAgentMode;
+  roles: Common_ProjectCreateRole[];
+};
+
+export type Common_ProjectCreationContinue = {
+  continue: Common_Uuid7;
+  choose?: {
+    key: Common_Slug;
+    account_id: Common_Uuid7;
+  };
+};
+
+export type Common_ProjectCreatePlanPath = {
+  display: Common_DisplayPath;
+  canonical: Common_AbsPath;
+};
+
+export type Common_ProjectCreateIdentity = {
+  name: string;
+  email: string;
+};
+
+export type Common_ProjectCreateRepository = {
+  top_level: Common_AbsPath;
+  top_level_file_id: string;
+  common_dir: Common_AbsPath;
+  common_dir_file_id: string;
+  head: Common_CommitId | null;
+};
+
+export type Common_ProjectCreateKey = string;
+
+export type Common_ProjectCreatePlanRole = {
+  key: Common_ProjectCreateKey;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id: Common_Uuid7 | null;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt_sha256?: Common_Sha256Hex;
+};
+
+export type Common_ProjectCreateWrite = {
+  step: "folder" | "repository" | "register" | "roles" | "start";
+  what: "root" | "dir" | "git_init" | "commit" | "register" | "role" | "start";
+  state: "pending" | "done";
+  path?: Common_DisplayPath;
+  key?: Common_Slug;
+  message?: string;
+};
+
+export type Common_ProjectCreateProblem = {
+  code: string;
+  pointer?: string;
+  details: Record<string, unknown>;
+};
+
 export type Common_CommitId = string;
 
 export type Common_Holder =
@@ -1504,6 +1692,8 @@ export type Common_AdapterRole = {
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
   removed_at: Common_Timestamp | null;
+  standing?: Common_ProjectCreateStanding;
+  first_prompt_set?: boolean;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
@@ -1821,6 +2011,13 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
@@ -1908,6 +2105,16 @@ export type Events_project_removed = Envelope_sub_event_base & {
   data?: {
     project_id: Common_Uuid7;
   };
+};
+
+export type Events_project_creation_upserted = Envelope_sub_event_base & {
+  name?: "project.creation.added" | "project.creation.updated";
+  data?: Common_project_creation_data;
+};
+
+export type Events_project_creation_removed = Envelope_sub_event_base & {
+  name?: "project.creation.removed";
+  data?: Common_project_creation_removed_data;
 };
 
 export type Events_project_ci_updated = Envelope_sub_event_base & {
@@ -2057,6 +2264,51 @@ export type Common_AccountLimitGate = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
+};
+
+export type Common_ProjectCreationStepName =
+  "folder" | "repository" | "register" | "roles" | "start";
+
+export type Common_ProjectCreationItem = {
+  key: Common_Slug;
+  state: "pending" | "done" | "kept" | "started" | "started_lost" | "failed";
+  error?: Common_Error;
+};
+
+export type Common_ProjectCreationNext =
+  | "retry"
+  | "choose_another_name"
+  | "open_as_folder"
+  | "open_project"
+  | "choose_account"
+  | "sign_in"
+  | "install_client"
+  | "restart";
+
+export type Common_ProjectCreateCode =
+  | {
+      kind: "new";
+    }
+  | {
+      kind: "folder";
+      path: Common_PathArg;
+    };
+
+export type Common_ProjectCreateRole = {
+  key: Common_ProjectCreateKey;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
+};
+
+export type Common_ProjectCreateStanding = {
+  area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
+  reason: "account" | "channel" | "schedule" | "queue" | "approval";
 };
 
 export type Common_ExitStatus =
@@ -2227,6 +2479,14 @@ export type Envelope_sub_event_base = {
   data: Record<string, unknown>;
 };
 
+export type Common_project_creation_data = {
+  creation: Common_ProjectCreation;
+};
+
+export type Common_project_creation_removed_data = {
+  creation_id: Common_Uuid7;
+};
+
 export type Common_dialogue_updated_data = {
   terminal_id: Common_Uuid7;
   generation: number;
@@ -2349,7 +2609,11 @@ export type Common_OpName =
   | "device.pair";
 
 export type Common_ErrorV1 = Common_Error & {
-  code?: Common_ErrorCode | Common_AccountErrorCode | Common_AdapterErrorCode;
+  code?:
+    | Common_ErrorCode
+    | Common_AccountErrorCode
+    | Common_AdapterErrorCode
+    | Common_CreationErrorCode;
 } & unknown &
   unknown &
   Common_DetailsByCode;
@@ -2374,3 +2638,13 @@ export type Common_AccountErrorCode =
   | "metered_target"
   | "move_not_supported"
   | "projection_needs_confirm";
+
+export type Common_CreationErrorCode =
+  | "plan_changed"
+  | "folder_not_empty"
+  | "folder_taken"
+  | "registered_before"
+  | "creation_in_progress"
+  | "creation_cancelled"
+  | "creation_finished"
+  | "creation_running";

@@ -133,7 +133,11 @@ pub(super) fn default_branch(runner: &GitRunner, cwd: &Path) -> Result<Option<St
         .and_then(|target| target.strip_prefix("refs/heads/").map(str::to_owned)))
 }
 
-fn symbolic_ref(runner: &GitRunner, cwd: &Path, name: &str) -> Result<Option<String>, Error> {
+pub(super) fn symbolic_ref(
+    runner: &GitRunner,
+    cwd: &Path,
+    name: &str,
+) -> Result<Option<String>, Error> {
     let output = read(runner, cwd, &["symbolic-ref", "--quiet", name])?;
     match exit_code(&output.status) {
         0 => stdout(&output).map(|value| Some(value.to_owned())),
@@ -142,19 +146,19 @@ fn symbolic_ref(runner: &GitRunner, cwd: &Path, name: &str) -> Result<Option<Str
     }
 }
 
-fn read(runner: &GitRunner, cwd: &Path, arguments: &[&str]) -> Result<GitOutput, Error> {
+pub(super) fn read(runner: &GitRunner, cwd: &Path, arguments: &[&str]) -> Result<GitOutput, Error> {
     let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
     git::run_git_read(runner, cwd, &arguments)
 }
 
-fn checked_stdout(output: &GitOutput) -> Result<&str, Error> {
+pub(super) fn checked_stdout(output: &GitOutput) -> Result<&str, Error> {
     if exit_code(&output.status) != 0 {
         return Err(git_failed(output));
     }
     stdout(output)
 }
 
-fn stdout(output: &GitOutput) -> Result<&str, Error> {
+pub(super) fn stdout(output: &GitOutput) -> Result<&str, Error> {
     let text = std::str::from_utf8(&output.stdout).map_err(|_| {
         error(
             "path_unsupported",
@@ -165,7 +169,7 @@ fn stdout(output: &GitOutput) -> Result<&str, Error> {
     Ok(text.strip_suffix('\n').unwrap_or(text))
 }
 
-fn exit_code(status: &ExitStatus) -> i64 {
+pub(super) fn exit_code(status: &ExitStatus) -> i64 {
     match *status {
         ExitStatus::UnixCode { code } => i64::from(code),
         ExitStatus::WindowsCode { code } => i64::from(code),
@@ -174,7 +178,7 @@ fn exit_code(status: &ExitStatus) -> i64 {
     }
 }
 
-fn git_failed(output: &GitOutput) -> Error {
+pub(super) fn git_failed(output: &GitOutput) -> Error {
     error(
         "git_failed",
         "Git could not inspect the repository",
@@ -182,7 +186,7 @@ fn git_failed(output: &GitOutput) -> Error {
     )
 }
 
-fn not_a_repository(reason: &str) -> Error {
+pub(super) fn not_a_repository(reason: &str) -> Error {
     error(
         "not_a_repository",
         "Choose a non-bare Git repository",
@@ -190,7 +194,7 @@ fn not_a_repository(reason: &str) -> Error {
     )
 }
 
-fn not_main_worktree(toplevel: &CanonicalPath) -> Error {
+pub(super) fn not_main_worktree(toplevel: &CanonicalPath) -> Error {
     error(
         "not_main_worktree",
         "Choose the repository's main worktree",
@@ -198,7 +202,7 @@ fn not_main_worktree(toplevel: &CanonicalPath) -> Error {
     )
 }
 
-fn path_not_found(path: &Path) -> Error {
+pub(super) fn path_not_found(path: &Path) -> Error {
     error(
         "path_not_found",
         "The project directory does not exist",
@@ -206,7 +210,7 @@ fn path_not_found(path: &Path) -> Error {
     )
 }
 
-fn path_error(cause: PlatformError, path: &Path) -> Error {
+pub(super) fn path_error(cause: PlatformError, path: &Path) -> Error {
     match cause {
         PlatformError::UnsupportedPath { reason } => {
             if let Some(reason) = reason.wire_reason() {

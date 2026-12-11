@@ -90,6 +90,7 @@ pub struct RequestDecoder {
 enum Feature {
     Agents,
     Accounts,
+    CreateProject,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +143,7 @@ impl RequestDecoder {
             .iter()
             .map(|&(op, reference)| {
                 let feature = match reference.split_once('.') {
+                    _ if super::projects::CREATE_OPS.contains(&op) => Some(Feature::CreateProject),
                     Some(("agents", _)) => Some(Feature::Agents),
                     Some(("accounts", _)) => Some(Feature::Accounts),
                     _ => None,
@@ -175,6 +177,17 @@ impl RequestDecoder {
         agents: bool,
         accounts: bool,
     ) -> Result<Request, DecodeError> {
+        self.decode_with_all(message, agents, accounts, false)
+    }
+
+    /// Decode with every optional feature the connection negotiated.
+    pub fn decode_with_all(
+        &self,
+        message: Value,
+        agents: bool,
+        accounts: bool,
+        create_project: bool,
+    ) -> Result<Request, DecodeError> {
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
         }
@@ -183,6 +196,7 @@ impl RequestDecoder {
         let Some(&(schema, _)) = self.requests.get(op).filter(|(_, feature)| match feature {
             Some(Feature::Agents) => agents,
             Some(Feature::Accounts) => accounts,
+            Some(Feature::CreateProject) => create_project,
             None => true,
         }) else {
             return Err(DecodeError::UnknownOp {

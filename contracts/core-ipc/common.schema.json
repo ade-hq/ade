@@ -99,113 +99,277 @@
       "description": "The details each v1 code carries (section 2.9); used by ErrorV1 and bye.",
       "allOf": [
         {
-          "if": { "properties": { "code": { "const": "bad_frame" } } },
+          "if": {
+            "properties": { "code": { "const": "bad_frame" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["reason"],
-                "properties": { "reason": { "enum": ["syntax", "utf8", "type", "client_binary", "duplicate_id", "before_welcome"] } }
+                "properties": {
+                  "reason": {
+                    "enum": ["syntax", "utf8", "type", "client_binary", "duplicate_id", "before_welcome"]
+                  }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "frame_too_large" } } },
-          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "unsupported_version" } } },
+          "if": {
+            "properties": { "code": { "const": "frame_too_large" } }
+          },
           "then": {
             "properties": {
-              "details": { "required": ["supported"], "properties": { "supported": { "type": "array", "items": { "type": "integer" } } } }
+              "details": {
+                "required": ["limit"],
+                "properties": { "limit": { "type": "integer", "minimum": 0 } }
+              }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "unknown_op" } } },
-          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+          "if": {
+            "properties": { "code": { "const": "unsupported_version" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["supported"],
+                "properties": {
+                  "supported": {
+                    "type": "array",
+                    "items": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "invalid_argument" } } },
+          "if": {
+            "properties": { "code": { "const": "unknown_op" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["op"],
+                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "invalid_argument" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["pointer"],
-                "properties": { "pointer": { "type": "string" }, "reason": { "type": "string", "minLength": 1, "maxLength": 64 } }
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "pointer": { "type": "string" },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 64 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "too_many_requests" } } },
-          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "not_ready" } } },
+          "if": {
+            "properties": { "code": { "const": "too_many_requests" } }
+          },
           "then": {
             "properties": {
-              "details": { "required": ["retry_after_ms"], "properties": { "retry_after_ms": { "type": "integer", "minimum": 0 } } }
+              "details": {
+                "required": ["limit"],
+                "properties": { "limit": { "type": "integer", "minimum": 0 } }
+              }
             }
           }
         },
-        { "if": { "properties": { "code": { "const": "shutting_down" } } }, "then": { "properties": { "details": { "properties": {} } } } },
         {
-          "if": { "properties": { "code": { "const": "store_unavailable" } } },
+          "if": {
+            "properties": { "code": { "const": "not_ready" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["retry_after_ms"],
+                "properties": { "retry_after_ms": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "shutting_down" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "store_unavailable" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["state"],
-                "properties": { "state": { "enum": ["store_too_new", "migration_failed", "foreign", "unavailable"] } }
+                "properties": {
+                  "state": {
+                    "enum": ["store_too_new", "migration_failed", "foreign", "unavailable"]
+                  }
+                }
               }
             }
           }
         },
-        { "if": { "properties": { "code": { "const": "slow_consumer" } } }, "then": { "properties": { "details": { "properties": {} } } } },
         {
-          "if": { "properties": { "code": { "const": "response_too_large" } } },
-          "then": { "properties": { "details": { "required": ["limit"], "properties": { "limit": { "type": "integer", "minimum": 0 } } } } }
+          "if": {
+            "properties": { "code": { "const": "slow_consumer" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "unauthenticated" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "response_too_large" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["limit"],
+                "properties": { "limit": { "type": "integer", "minimum": 0 } }
+              }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "permission_denied" } } },
-          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+          "if": {
+            "properties": { "code": { "const": "unauthenticated" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "capability_revoked" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "permission_denied" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["op"],
+                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "approval_required" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "capability_revoked" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "approval_invalid" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "approval_required" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "session_expired" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "approval_invalid" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "op_id_conflict" } } },
-          "then": { "properties": { "details": { "required": ["op"], "properties": { "op": { "type": "string", "maxLength": 1000 } } } } }
+          "if": {
+            "properties": { "code": { "const": "session_expired" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
-        { "if": { "properties": { "code": { "const": "op_in_progress" } } }, "then": { "properties": { "details": { "properties": {} } } } },
-        { "if": { "properties": { "code": { "const": "op_id_expired" } } }, "then": { "properties": { "details": { "properties": {} } } } },
         {
-          "if": { "properties": { "code": { "const": "interrupted" } } },
+          "if": {
+            "properties": { "code": { "const": "op_id_conflict" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["op"],
+                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "op_in_progress" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "op_id_expired" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "interrupted" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["phase"],
                 "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
-                  "found": { "enum": ["foreign", "gone"] },
+                  "found": {
+                    "enum": ["foreign", "gone"]
+                  },
                   "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
                   "survivors": { "const": "possible" }
                 }
@@ -214,46 +378,80 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "not_found" } } },
+          "if": {
+            "properties": { "code": { "const": "not_found" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["kind", "id"],
-                "properties": { "kind": { "type": "string", "maxLength": 1000 }, "id": { "type": "string", "maxLength": 1000 } }
+                "properties": {
+                  "kind": { "type": "string", "maxLength": 1000 },
+                  "id": { "type": "string", "maxLength": 1000 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "already_exists" } } },
+          "if": {
+            "properties": { "code": { "const": "already_exists" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["kind", "id"],
-                "properties": { "kind": { "type": "string", "maxLength": 1000 }, "id": { "type": "string", "maxLength": 1000 } }
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "kind": { "type": "string", "maxLength": 1000 },
+                  "id": { "type": "string", "maxLength": 1000 },
+                  "project_id": { "$ref": "#/$defs/Uuid7" }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "conflict" } } },
+          "if": {
+            "properties": { "code": { "const": "conflict" } }
+          },
           "then": {
-            "properties": { "details": { "required": ["state"], "properties": { "state": { "type": "string", "maxLength": 1000 }, "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } } } } }
+            "properties": {
+              "details": {
+                "required": ["state"],
+                "properties": {
+                  "state": { "type": "string", "maxLength": 1000 },
+                  "terminal_ids": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Uuid7" }
+                  }
+                }
+              }
+            }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "timeout" } } },
+          "if": {
+            "properties": { "code": { "const": "timeout" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["what", "after_ms"],
                 "properties": {
-                  "what": { "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm"] },
+                  "what": {
+                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm"]
+                  },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
-                  "found": { "enum": ["foreign", "gone"] },
+                  "found": {
+                    "enum": ["foreign", "gone"]
+                  },
                   "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
                   "survivors": { "const": "possible" }
                 }
@@ -262,173 +460,431 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "unavailable" } } },
+          "if": {
+            "properties": { "code": { "const": "unavailable" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["dependency"],
                 "properties": {
-                  "dependency": { "description": "remote_endpoint: the remote endpoint of section 4.8 cannot start; failure says why.", "enum": ["git", "shell", "remote_endpoint"] },
-                  "failure": { "enum": ["key_unavailable", "os_error"] }
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "dependency": {
+                    "description": "remote_endpoint: the remote endpoint of section 4.8 cannot start; failure says why.",
+                    "enum": ["git", "shell", "remote_endpoint"]
+                  },
+                  "failure": {
+                    "enum": ["key_unavailable", "os_error"]
+                  }
                 }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "unsupported" } } },
+          "if": {
+            "properties": { "code": { "const": "unsupported" } }
+          },
           "then": {
-            "properties": { "details": { "required": ["what"], "properties": { "what": { "type": "string", "maxLength": 1000 } } } }
+            "properties": {
+              "details": {
+                "required": ["what"],
+                "properties": { "what": { "type": "string", "maxLength": 1000 } }
+              }
+            }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "os_error" } } },
+          "if": {
+            "properties": { "code": { "const": "os_error" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["platform_code", "op"],
-                "properties": { "platform_code": { "type": "string", "maxLength": 1000 }, "op": { "type": "string", "maxLength": 1000 } }
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "platform_code": { "type": "string", "maxLength": 1000 },
+                  "op": { "type": "string", "maxLength": 1000 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "internal" } } },
-          "then": {
-            "properties": { "details": { "required": ["incident"], "properties": { "incident": { "type": "string", "maxLength": 1000 } } } }
-          }
-        },
-        { "if": { "properties": { "code": { "const": "cursor_expired" } } }, "then": { "properties": { "details": { "properties": {} } } } },
-        {
-          "if": { "properties": { "code": { "enum": ["path_not_found", "projects_root_not_writable"] } } },
-          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "projects_root_inside_project" } } },
-          "then": { "properties": { "details": { "required": ["project_path"], "properties": { "project_path": { "$ref": "#/$defs/AbsPath" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "path_outside_root" } } },
-          "then": { "properties": { "details": { "required": ["root"], "properties": { "root": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "path_unsupported" } } },
+          "if": {
+            "properties": { "code": { "const": "internal" } }
+          },
           "then": {
             "properties": {
-              "details": { "required": ["reason"], "properties": { "reason": { "enum": ["non_utf8", "unc", "device", "dot_component"] } } }
+              "details": {
+                "required": ["incident"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "incident": { "type": "string", "maxLength": 1000 }
+                }
+              }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "path_too_long" } } },
+          "if": {
+            "properties": { "code": { "const": "cursor_expired" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": ["path_not_found", "projects_root_not_writable"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "path": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "projects_root_inside_project" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["project_path"],
+                "properties": { "project_path": { "$ref": "#/$defs/AbsPath" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "path_outside_root" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["root"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "root": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "path_unsupported" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "enum": ["non_utf8", "unc", "device", "dot_component"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "path_too_long" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["len", "max"],
-                "properties": { "len": { "type": "integer", "minimum": 0 }, "max": { "type": "integer", "minimum": 0 } }
+                "properties": {
+                  "len": { "type": "integer", "minimum": 0 },
+                  "max": { "type": "integer", "minimum": 0 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "not_a_repository" } } },
-          "then": { "properties": { "details": { "required": ["reason"], "properties": { "reason": { "enum": ["no_git", "bare"] } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "not_main_worktree" } } },
-          "then": { "properties": { "details": { "required": ["toplevel"], "properties": { "toplevel": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "project_key_taken" } } },
+          "if": {
+            "properties": { "code": { "const": "not_a_repository" } }
+          },
           "then": {
-            "properties": { "details": { "required": ["project_id"], "properties": { "project_id": { "$ref": "#/$defs/Uuid7" } } } }
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "reason": {
+                    "enum": ["no_git", "bare"]
+                  }
+                }
+              }
+            }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "project_has_live_terminals" } } },
+          "if": {
+            "properties": { "code": { "const": "not_main_worktree" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["toplevel"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "toplevel": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "project_key_taken" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["project_id"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "project_id": { "$ref": "#/$defs/Uuid7" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "project_has_live_terminals" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["terminal_ids"],
-                "properties": { "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } } }
+                "properties": {
+                  "terminal_ids": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Uuid7" }
+                  }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "repository_identity_mismatch" } } },
-          "then": { "properties": { "details": { "required": ["expected", "actual"], "properties": { "expected": {}, "actual": {} } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "worktree_identity_mismatch" } } },
-          "then": { "properties": { "details": { "required": ["expected", "actual"], "properties": { "expected": {}, "actual": {} } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "base_not_found" } } },
-          "then": { "properties": { "details": { "required": ["ref"], "properties": { "ref": { "type": "string", "maxLength": 1000 } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "base_moved" } } },
-          "then": { "properties": { "details": { "required": ["actual"], "properties": { "actual": { "$ref": "#/$defs/CommitId" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "branch_exists" } } },
+          "if": {
+            "properties": { "code": { "const": "repository_identity_mismatch" } }
+          },
           "then": {
-            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
+            "properties": {
+              "details": {
+                "required": ["expected", "actual"],
+                "properties": {
+                  "expected": {},
+                  "actual": {}
+                }
+              }
+            }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "branch_not_found" } } },
+          "if": {
+            "properties": { "code": { "const": "worktree_identity_mismatch" } }
+          },
           "then": {
-            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
+            "properties": {
+              "details": {
+                "required": ["expected", "actual"],
+                "properties": {
+                  "expected": {},
+                  "actual": {}
+                }
+              }
+            }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "branch_checked_out" } } },
+          "if": {
+            "properties": { "code": { "const": "base_not_found" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["ref"],
+                "properties": { "ref": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "base_moved" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["actual"],
+                "properties": { "actual": { "$ref": "#/$defs/CommitId" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "branch_exists" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["branch"],
+                "properties": { "branch": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "branch_not_found" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["branch"],
+                "properties": { "branch": { "type": "string", "maxLength": 1000 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "branch_checked_out" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["branch", "worktree_path"],
-                "properties": { "branch": { "type": "string", "maxLength": 1000 }, "worktree_path": { "type": "string" } }
+                "properties": {
+                  "branch": { "type": "string", "maxLength": 1000 },
+                  "worktree_path": { "type": "string" }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "invalid_branch_name" } } },
-          "then": {
-            "properties": { "details": { "required": ["branch"], "properties": { "branch": { "type": "string", "maxLength": 1000 } } } }
-          }
-        },
-        {
-          "if": { "properties": { "code": { "const": "worktree_path_taken" } } },
-          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "worktree_is_main" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "worktree_locked" } } },
+          "if": {
+            "properties": { "code": { "const": "invalid_branch_name" } }
+          },
           "then": {
             "properties": {
-              "details": { "required": ["reason"], "properties": { "reason": { "type": ["string", "null"], "maxLength": 1000 } } }
+              "details": {
+                "required": ["branch"],
+                "properties": { "branch": { "type": "string", "maxLength": 1000 } }
+              }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "worktree_dirty" } } },
+          "if": {
+            "properties": { "code": { "const": "worktree_path_taken" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path"],
+                "properties": { "path": { "type": "string" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "worktree_is_main" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "worktree_locked" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "type": ["string", "null"],
+                    "maxLength": 1000
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "worktree_dirty" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["modified", "untracked"],
-                "properties": { "modified": { "type": "integer", "minimum": 0 }, "untracked": { "type": "integer", "minimum": 0 } }
+                "properties": {
+                  "modified": { "type": "integer", "minimum": 0 },
+                  "untracked": { "type": "integer", "minimum": 0 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "worktree_has_ignored" } } },
+          "if": {
+            "properties": { "code": { "const": "worktree_has_ignored" } }
+          },
           "then": {
             "properties": {
               "details": {
@@ -455,32 +911,49 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "worktree_has_holders" } } },
+          "if": {
+            "properties": { "code": { "const": "worktree_has_holders" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["holders"],
-                "properties": { "holders": { "type": "array", "items": { "$ref": "#/$defs/Holder" } } }
-              }
-            }
-          }
-        },
-        {
-          "if": { "properties": { "code": { "const": "worktree_has_survivors" } } },
-          "then": {
-            "properties": {
-              "details": {
-                "required": ["terminal_ids", "op_ids"],
                 "properties": {
-                  "terminal_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } },
-                  "op_ids": { "type": "array", "items": { "$ref": "#/$defs/Uuid7" } }
+                  "holders": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Holder" }
+                  }
                 }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "branch_not_merged_or_pushed" } } },
+          "if": {
+            "properties": { "code": { "const": "worktree_has_survivors" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["terminal_ids", "op_ids"],
+                "properties": {
+                  "terminal_ids": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Uuid7" }
+                  },
+                  "op_ids": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/Uuid7" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "branch_not_merged_or_pushed" } }
+          },
           "then": {
             "properties": {
               "details": {
@@ -493,7 +966,10 @@
                     "items": {
                       "type": "object",
                       "required": ["ref", "commit"],
-                      "properties": { "ref": { "type": "string", "minLength": 1 }, "commit": { "$ref": "#/$defs/CommitId" } }
+                      "properties": {
+                        "ref": { "type": "string", "minLength": 1 },
+                        "commit": { "$ref": "#/$defs/CommitId" }
+                      }
                     }
                   }
                 }
@@ -502,7 +978,9 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "branch_not_merged" } } },
+          "if": {
+            "properties": { "code": { "const": "branch_not_merged" } }
+          },
           "then": {
             "properties": {
               "details": {
@@ -510,29 +988,46 @@
                 "properties": {
                   "branch": { "type": "string", "maxLength": 1000 },
                   "head": { "$ref": "#/$defs/CommitId" },
-                  "default_branch": { "type": ["string", "null"], "maxLength": 255 }
+                  "default_branch": {
+                    "type": ["string", "null"],
+                    "maxLength": 255
+                  }
                 }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "external_needs_confirm" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
+          "if": {
+            "properties": { "code": { "const": "external_needs_confirm" } }
+          },
+          "then": {
+            "properties": {
+              "details": { "properties": {} }
+            }
+          }
         },
         {
-          "if": { "properties": { "code": { "const": "git_failed" } } },
+          "if": {
+            "properties": { "code": { "const": "git_failed" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["exit_code", "stderr_tail"],
                 "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "exit_code": { "type": "integer" },
                   "stderr_tail": { "type": "string", "minLength": 0, "maxLength": 2048 },
                   "phase": { "type": "string", "maxLength": 64 },
                   "leftover_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
                   "leftover_path": { "type": "string", "maxLength": 32767 },
-                  "found": { "enum": ["foreign", "gone"] },
+                  "found": {
+                    "enum": ["foreign", "gone"]
+                  },
                   "finding": { "type": "string", "minLength": 1, "maxLength": 64 },
                   "survivors": { "const": "possible" }
                 }
@@ -541,63 +1036,135 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "terminal_not_running" } } },
+          "if": {
+            "properties": { "code": { "const": "terminal_not_running" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["state"],
-                "properties": { "state": { "type": "string", "maxLength": 1000 }, "written": { "type": "integer", "minimum": 0 } }
+                "properties": {
+                  "state": { "type": "string", "maxLength": 1000 },
+                  "written": { "type": "integer", "minimum": 0 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "terminal_running" } } },
-          "then": { "properties": { "details": { "properties": {} } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "generation_mismatch" } } },
-          "then": {
-            "properties": { "details": { "required": ["current"], "properties": { "current": { "type": "integer", "minimum": 1 } } } }
-          }
-        },
-        {
-          "if": { "properties": { "code": { "const": "stream_not_found" } } },
-          "then": { "properties": { "details": { "required": ["stream"], "properties": { "stream": { "$ref": "#/$defs/U32" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "stream_view_only" } } },
-          "then": { "properties": { "details": { "required": ["stream"], "properties": { "stream": { "$ref": "#/$defs/U32" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "cwd_invalid" } } },
-          "then": { "properties": { "details": { "required": ["path"], "properties": { "path": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "shell_not_found" } } },
-          "then": { "properties": { "details": { "required": ["program"], "properties": { "program": { "type": "string" } } } } }
-        },
-        {
-          "if": { "properties": { "code": { "const": "spawn_failed" } } },
+          "if": {
+            "properties": { "code": { "const": "terminal_running" } }
+          },
           "then": {
             "properties": {
-              "details": { "required": ["platform_code"], "properties": { "platform_code": { "type": "string", "maxLength": 1000 } } }
+              "details": { "properties": {} }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "input_busy" } } },
+          "if": {
+            "properties": { "code": { "const": "generation_mismatch" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["current"],
+                "properties": { "current": { "type": "integer", "minimum": 1 } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "stream_not_found" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["stream"],
+                "properties": { "stream": { "$ref": "#/$defs/U32" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "stream_view_only" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["stream"],
+                "properties": { "stream": { "$ref": "#/$defs/U32" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "cwd_invalid" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path"],
+                "properties": { "path": { "type": "string" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "shell_not_found" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["program"],
+                "properties": { "program": { "type": "string" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "spawn_failed" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["platform_code"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "platform_code": { "type": "string", "maxLength": 1000 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "input_busy" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["queued_bytes", "limit"],
-                "properties": { "queued_bytes": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 0 } }
+                "properties": {
+                  "queued_bytes": { "type": "integer", "minimum": 0 },
+                  "limit": { "type": "integer", "minimum": 0 }
+                }
               }
             }
           }
         },
         {
-          "if": { "properties": { "code": { "const": "pty_io" } } },
+          "if": {
+            "properties": { "code": { "const": "pty_io" } }
+          },
           "then": {
             "properties": {
               "details": {
@@ -612,57 +1179,453 @@
           }
         },
         {
-          "if": { "properties": { "code": { "const": "pairing_code_invalid" } } },
+          "if": {
+            "properties": { "code": { "const": "pairing_code_invalid" } }
+          },
           "then": {
             "properties": {
               "details": {
                 "required": ["reason"],
                 "properties": {
-                  "reason": { "enum": ["wrong", "expired", "none"] },
+                  "reason": {
+                    "enum": ["wrong", "expired", "none"]
+                  },
                   "attempts_left": { "type": "integer", "minimum": 0 }
                 }
               }
             }
           }
         },
-        {"if":{"properties":{"code":{"const":"no_account"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
-        {"if":{"properties":{"code":{"const":"account_unusable"}}},"then":{"properties":{"details":{"required":["account_id","reason"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"reason":{"enum":["home_missing","signed_out","expired","client_not_installed","runtime_unavailable","ceiling_reached","ceiling_unknown","share_reached","share_unknown"]},"limit_percent":{"type":"integer","minimum":0,"maximum":100},"percent":{"type":"integer","minimum":0,"maximum":100},"window":{"type":"string","maxLength":64},"resets_at":{"$ref":"#/$defs/Timestamp"}}}}}},
-        {"if":{"properties":{"code":{"const":"home_not_a_directory"}}},"then":{"properties":{"details":{"required":["path"],"properties":{"path":{"$ref":"#/$defs/DisplayPath"}}}}}},
-        {"if":{"properties":{"code":{"const":"home_taken"}}},"then":{"properties":{"details":{"required":["account_id"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"}}}}}},
-        {"if":{"properties":{"code":{"const":"client_not_installed"}}},"then":{"properties":{"details":{"required":["client"],"properties":{"client":{"$ref":"#/$defs/AccountClient"}}}}}},
-        {"if":{"properties":{"code":{"const":"single_account_client"}}},"then":{"properties":{"details":{"required":["account_id"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"}}}}}},
-        {"if":{"properties":{"code":{"const":"move_in_progress"}}},"then":{"properties":{"details":{"required":["move_id"],"properties":{"move_id":{"$ref":"#/$defs/Uuid7"}}}}}},
-        {"if":{"properties":{"code":{"const":"no_move_target"}}},"then":{"properties":{"details":{"required":["skipped"],"properties":{"skipped":{"$ref":"#/$defs/AccountMoveSkip"}}}}}},
-        {"if":{"properties":{"code":{"const":"metered_target"}}},"then":{"properties":{"details":{"required":["account_id","missing"],"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"missing":{"type":"array","minItems":1,"uniqueItems":true,"items":{"enum":["enforced_cap","confirm_spend"]}}}}}}},
-        {"if":{"properties":{"code":{"const":"move_not_supported"}}},"then":{"properties":{"details":{"required":["reason"],"properties":{"reason":{"enum":["single_account","client_not_yet","continuation_pending","no_session_id","no_resume","history_conflict","plain_home","not_idle","not_at_limit"]}}}}}},
-        {"if":{"properties":{"code":{"const":"projection_needs_confirm"}}},"then":{"properties":{"details":{"properties":{"account_id":{"$ref":"#/$defs/Uuid7"},"path":{"$ref":"#/$defs/DisplayPath"}},"anyOf":[{"required":["account_id"]},{"required":["path"]}]}}}},
-        {"if":{"properties":{"code":{"const":"not_resumable"}}},"then":{"properties":{"details":{"required":["reason"],"properties":{"reason":{"enum":["pending","unverified","missing","lease_held"]}}}}}}
+        {
+          "if": {
+            "properties": { "code": { "const": "no_account" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["client"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "client": { "$ref": "#/$defs/AccountClient" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "account_unusable" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["account_id", "reason"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "reason": {
+                    "enum": [
+                      "home_missing",
+                      "signed_out",
+                      "expired",
+                      "client_not_installed",
+                      "runtime_unavailable",
+                      "ceiling_reached",
+                      "ceiling_unknown",
+                      "share_reached",
+                      "share_unknown"
+                    ]
+                  },
+                  "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+                  "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+                  "window": { "type": "string", "maxLength": 64 },
+                  "resets_at": { "$ref": "#/$defs/Timestamp" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "home_not_a_directory" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path"],
+                "properties": { "path": { "$ref": "#/$defs/DisplayPath" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "home_taken" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["account_id"],
+                "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "client_not_installed" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["client"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+                  "client": { "$ref": "#/$defs/AccountClient" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "single_account_client" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["account_id"],
+                "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "move_in_progress" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["move_id"],
+                "properties": { "move_id": { "$ref": "#/$defs/Uuid7" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "no_move_target" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["skipped"],
+                "properties": { "skipped": { "$ref": "#/$defs/AccountMoveSkip" } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "metered_target" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["account_id", "missing"],
+                "properties": {
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "missing": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": ["enforced_cap", "confirm_spend"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "move_not_supported" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "enum": [
+                      "single_account",
+                      "client_not_yet",
+                      "continuation_pending",
+                      "no_session_id",
+                      "no_resume",
+                      "history_conflict",
+                      "plain_home",
+                      "not_idle",
+                      "not_at_limit"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "projection_needs_confirm" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "properties": {
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "path": { "$ref": "#/$defs/DisplayPath" }
+                },
+                "anyOf": [
+                  {
+                    "required": ["account_id"]
+                  },
+                  {
+                    "required": ["path"]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "not_resumable" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "enum": ["pending", "unverified", "missing", "lease_held"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "plan_changed" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["plan", "plan_hash"],
+                "properties": {
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "folder_not_empty" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path"],
+                "properties": {
+                  "path": { "$ref": "#/$defs/DisplayPath" },
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "folder_taken" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["path", "kind"],
+                "properties": {
+                  "path": { "$ref": "#/$defs/DisplayPath" },
+                  "kind": {
+                    "enum": ["file", "link"]
+                  },
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "registered_before" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["project_id", "outcome"],
+                "properties": {
+                  "project_id": { "$ref": "#/$defs/Uuid7" },
+                  "outcome": {
+                    "enum": ["restore", "relocate"]
+                  },
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "creation_in_progress" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["creation_id"],
+                "properties": {
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "survivors": { "const": "possible" },
+                  "plan": { "$ref": "#/$defs/ProjectCreatePlan" },
+                  "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "code": { "const": "creation_cancelled" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["creation_id", "step"],
+                "properties": {
+                  "creation_id": { "$ref": "#/$defs/Uuid7" },
+                  "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": ["creation_finished", "creation_running"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["creation_id"],
+                "properties": { "creation_id": { "$ref": "#/$defs/Uuid7" } }
+              }
+            }
+          }
+        }
       ]
     },
     "ErrorV1": {
       "description": "Error as a protocol-1 core sends it: closed code list, required details per code, admitted fixed where the code decides it (section 2.9).",
       "allOf": [
         { "$ref": "#/$defs/Error" },
-        { "properties": { "code": { "oneOf": [{ "$ref": "#/$defs/ErrorCode" }, { "$ref": "#/$defs/AccountErrorCode" }, { "$ref": "#/$defs/AdapterErrorCode" }] } } },
+        {
+          "properties": {
+            "code": {
+              "oneOf": [
+                { "$ref": "#/$defs/ErrorCode" },
+                { "$ref": "#/$defs/AccountErrorCode" },
+                { "$ref": "#/$defs/AdapterErrorCode" },
+                { "$ref": "#/$defs/CreationErrorCode" }
+              ]
+            }
+          }
+        },
         {
           "if": {
             "properties": {
               "code": {
                 "enum": [
-                  "bad_frame", "frame_too_large", "unsupported_version", "unknown_op", "invalid_argument", "too_many_requests", "not_ready",
-                  "shutting_down", "store_unavailable", "slow_consumer", "response_too_large", "unauthenticated", "permission_denied",
-                  "capability_revoked", "approval_required", "approval_invalid", "session_expired", "op_id_conflict", "op_in_progress",
-                  "op_id_expired", "cursor_expired", "input_busy", "branch_not_merged", "pairing_code_invalid",
-                  "projects_root_not_writable", "projects_root_inside_project"
+                  "bad_frame",
+                  "frame_too_large",
+                  "unsupported_version",
+                  "unknown_op",
+                  "invalid_argument",
+                  "too_many_requests",
+                  "not_ready",
+                  "shutting_down",
+                  "store_unavailable",
+                  "slow_consumer",
+                  "response_too_large",
+                  "unauthenticated",
+                  "permission_denied",
+                  "capability_revoked",
+                  "approval_required",
+                  "approval_invalid",
+                  "session_expired",
+                  "op_id_conflict",
+                  "op_in_progress",
+                  "op_id_expired",
+                  "cursor_expired",
+                  "input_busy",
+                  "branch_not_merged",
+                  "pairing_code_invalid",
+                  "projects_root_not_writable",
+                  "projects_root_inside_project"
                 ]
               }
             }
           },
-          "then": { "properties": { "admitted": { "const": false } } }
+          "then": {
+            "properties": { "admitted": { "const": false } }
+          }
         },
         {
-          "if": { "properties": { "code": { "enum": ["interrupted", "spawn_failed", "worktree_has_ignored"] } } },
-          "then": { "properties": { "admitted": { "const": true } } }
+          "if": {
+            "properties": {
+              "code": {
+                "enum": ["interrupted", "spawn_failed", "worktree_has_ignored", "creation_cancelled"]
+              }
+            }
+          },
+          "then": {
+            "properties": { "admitted": { "const": true } }
+          }
         },
         { "$ref": "#/$defs/DetailsByCode" }
       ]
@@ -781,7 +1744,18 @@
     },
     "Project": {
       "type": "object",
-      "required": ["id", "key", "name", "path", "canonical_path", "common_dir", "default_branch", "state", "summary", "added_at"],
+      "required": [
+        "id",
+        "key",
+        "name",
+        "path",
+        "canonical_path",
+        "common_dir",
+        "default_branch",
+        "state",
+        "summary",
+        "added_at"
+      ],
       "properties": {
         "id": { "$ref": "#/$defs/Uuid7" },
         "key": { "$ref": "#/$defs/Slug" },
@@ -789,8 +1763,15 @@
         "path": { "$ref": "#/$defs/DisplayPath" },
         "canonical_path": { "$ref": "#/$defs/AbsPath" },
         "common_dir": { "$ref": "#/$defs/AbsPath" },
-        "default_branch": { "oneOf": [{ "$ref": "#/$defs/BranchName" }, { "type": "null" }] },
-        "state": { "enum": ["ok", "missing", "not_a_repository", "identity_changed"] },
+        "default_branch": {
+          "oneOf": [
+            { "$ref": "#/$defs/BranchName" },
+            { "type": "null" }
+          ]
+        },
+        "state": {
+          "enum": ["ok", "missing", "not_a_repository", "identity_changed"]
+        },
         "origin": { "$ref": "#/$defs/ProjectOrigin" },
         "sandbox": { "const": true },
         "summary": {
@@ -808,13 +1789,21 @@
                 "possible_survivors": { "type": "integer", "minimum": 0 }
               }
             },
-            "terminals": { "type": "object", "required": ["running"], "properties": { "running": { "type": "integer", "minimum": 0 } } }
+            "terminals": {
+              "type": "object",
+              "required": ["running"],
+              "properties": { "running": { "type": "integer", "minimum": 0 } }
+            }
           }
         },
         "added_at": { "$ref": "#/$defs/Timestamp" },
         "agent_mode": {
           "description": "S2 agents feature (adapters.md 9): single or team. Absent without the feature.",
           "$ref": "#/$defs/AdapterAgentMode"
+        },
+        "creation": {
+          "description": "create_project feature (projects.md 2.6): present while the project's creation is not done.",
+          "$ref": "#/$defs/ProjectCreationRef"
         }
       }
     },
@@ -1075,8 +2064,21 @@
       "description": "A named seat in a project that one agent CLI fills at a time (adapters.md 1.1). Its saved account per client is accounts.md's role_accounts (3.4); account.resolve with role_id shows it.",
       "type": "object",
       "required": [
-        "id", "project_id", "key", "title", "client", "model", "effort", "worktree_id", "terminal_id", "session", "history", "state", "created_at",
-        "updated_at", "removed_at"
+        "id",
+        "project_id",
+        "key",
+        "title",
+        "client",
+        "model",
+        "effort",
+        "worktree_id",
+        "terminal_id",
+        "session",
+        "history",
+        "state",
+        "created_at",
+        "updated_at",
+        "removed_at"
       ],
       "properties": {
         "id": { "$ref": "#/$defs/Uuid7" },
@@ -1084,17 +2086,70 @@
         "key": { "$ref": "#/$defs/Slug" },
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "client": { "$ref": "#/$defs/AccountClient" },
-        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
-        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
-        "worktree_id": { "description": "null: the project's main worktree.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
-        "terminal_id": { "description": "The role tab; null before the first start.", "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
-        "session": { "oneOf": [{ "$ref": "#/$defs/AdapterSession" }, { "type": "null" }] },
-        "history": { "description": "Earlier vendor sessions, newest first, for display; resuming one is card S2-11 (adapters.md I5).", "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/AdapterSession" } },
-        "state": { "oneOf": [{ "$ref": "#/$defs/AdapterState" }, { "const": "never_started" }] },
-        "usage": { "description": "The current generation's recorded token totals. Absent before the first reading.", "$ref": "#/$defs/AdapterTokens" },
+        "model": {
+          "oneOf": [
+            { "$ref": "#/$defs/AdapterModel" },
+            { "type": "null" }
+          ]
+        },
+        "effort": {
+          "oneOf": [
+            { "$ref": "#/$defs/AdapterEffort" },
+            { "type": "null" }
+          ]
+        },
+        "worktree_id": {
+          "description": "null: the project's main worktree.",
+          "oneOf": [
+            { "$ref": "#/$defs/Uuid7" },
+            { "type": "null" }
+          ]
+        },
+        "terminal_id": {
+          "description": "The role tab; null before the first start.",
+          "oneOf": [
+            { "$ref": "#/$defs/Uuid7" },
+            { "type": "null" }
+          ]
+        },
+        "session": {
+          "oneOf": [
+            { "$ref": "#/$defs/AdapterSession" },
+            { "type": "null" }
+          ]
+        },
+        "history": {
+          "description": "Earlier vendor sessions, newest first, for display; resuming one is card S2-11 (adapters.md I5).",
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/AdapterSession" }
+        },
+        "state": {
+          "oneOf": [
+            { "$ref": "#/$defs/AdapterState" },
+            { "const": "never_started" }
+          ]
+        },
+        "usage": {
+          "description": "The current generation's recorded token totals. Absent before the first reading.",
+          "$ref": "#/$defs/AdapterTokens"
+        },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" },
-        "removed_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+        "removed_at": {
+          "oneOf": [
+            { "$ref": "#/$defs/Timestamp" },
+            { "type": "null" }
+          ]
+        },
+        "standing": {
+          "description": "create_project feature (projects.md 5): the area and the reason a standing role waits for.",
+          "$ref": "#/$defs/ProjectCreateStanding"
+        },
+        "first_prompt_set": {
+          "description": "create_project feature: a first prompt is stored for the role's first start. The text is never sent.",
+          "type": "boolean"
+        }
       }
     },
     "AdapterCwd": {
@@ -2132,6 +3187,397 @@
       "type": "object",
       "required": ["install"],
       "properties": { "install": { "$ref": "#/$defs/AccountInstall" } }
+    },
+    "Sha256Hex": { "description": "SHA-256 as 64 lowercase hex digits.", "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "CreationErrorCode": {
+      "description": "Error codes the create_project feature adds (projects.md 2.2, core-ipc 15.3). A core sends them only on a connection that negotiated the feature.",
+      "enum": [
+        "plan_changed",
+        "folder_not_empty",
+        "folder_taken",
+        "registered_before",
+        "creation_in_progress",
+        "creation_cancelled",
+        "creation_finished",
+        "creation_running"
+      ]
+    },
+    "ProjectCreateKey": {
+      "description": "A key as the wizard typed it. project.plan checks it with the slug rule of section 4.1 and reports a failure as a problem, so the owner sees every problem at once (projects.md 1).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "ProjectCreateCode": {
+      "description": "Where the code comes from: a new repository in the projects root, or an existing folder registered in place (projects.md 3). A clone value comes with card S5a-3.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "const": "new" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": { "const": "folder" },
+            "path": { "$ref": "#/$defs/PathArg" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ProjectCreateStanding": {
+      "type": "object",
+      "required": ["area", "reason"],
+      "properties": {
+        "area": {
+          "enum": ["design", "marketing", "content", "outreach", "devops", "other"]
+        },
+        "reason": {
+          "enum": ["account", "channel", "schedule", "queue", "approval"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectCreateRole": {
+      "type": "object",
+      "required": ["key", "title", "client", "start"],
+      "properties": {
+        "key": { "$ref": "#/$defs/ProjectCreateKey" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "start": {
+          "enum": ["now", "later"]
+        },
+        "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
+        "prompt": { "$ref": "#/$defs/AdapterPrompt" }
+      },
+      "additionalProperties": false
+    },
+    "ProjectCreateArgs": {
+      "description": "The wizard's answers (projects.md 2.1). single has exactly one role, key agent; team has a role with key pm.",
+      "type": "object",
+      "required": ["name", "key", "code", "agent_mode", "roles"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "key": { "$ref": "#/$defs/ProjectCreateKey" },
+        "code": { "$ref": "#/$defs/ProjectCreateCode" },
+        "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/ProjectCreateRole" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectCreationContinue": {
+      "description": "Plans or continues a failed creation by its id, optionally with a new account for one role whose start did not happen (projects.md 7.3).",
+      "type": "object",
+      "required": ["continue"],
+      "properties": {
+        "continue": { "$ref": "#/$defs/Uuid7" },
+        "choose": {
+          "type": "object",
+          "required": ["key", "account_id"],
+          "properties": {
+            "key": { "$ref": "#/$defs/Slug" },
+            "account_id": { "$ref": "#/$defs/Uuid7" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectCreatePlanPath": {
+      "type": "object",
+      "required": ["display", "canonical"],
+      "properties": {
+        "display": { "$ref": "#/$defs/DisplayPath" },
+        "canonical": { "$ref": "#/$defs/AbsPath" }
+      }
+    },
+    "ProjectCreatePlanRole": {
+      "description": "A role as given, with the prompt replaced by its hash. account_id is the approved account for a role that starts now, the given one or null for a role that waits.",
+      "type": "object",
+      "required": ["key", "title", "client", "account_id", "start"],
+      "properties": {
+        "key": { "$ref": "#/$defs/ProjectCreateKey" },
+        "title": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "account_id": {
+          "oneOf": [
+            { "$ref": "#/$defs/Uuid7" },
+            { "type": "null" }
+          ]
+        },
+        "start": {
+          "enum": ["now", "later"]
+        },
+        "standing": { "$ref": "#/$defs/ProjectCreateStanding" },
+        "prompt_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      }
+    },
+    "ProjectCreateWrite": {
+      "description": "One write ADE makes, in order. ADE writes nothing outside this list (projects.md 4). state is done for a write a continue finds finished.",
+      "type": "object",
+      "required": ["step", "what", "state"],
+      "properties": {
+        "step": {
+          "enum": ["folder", "repository", "register", "roles", "start"]
+        },
+        "what": {
+          "enum": ["root", "dir", "git_init", "commit", "register", "role", "start"]
+        },
+        "state": {
+          "enum": ["pending", "done"]
+        },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "key": { "$ref": "#/$defs/Slug" },
+        "message": { "description": "The first commit's message, trailer included.", "type": "string", "maxLength": 1000 }
+      }
+    },
+    "ProjectCreateProblem": {
+      "description": "A refusal of projects.md 2.2 check 3 that the plan reports instead of failing; details are those of the code's error.",
+      "type": "object",
+      "required": ["code", "details"],
+      "properties": {
+        "code": { "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*$" },
+        "pointer": { "type": "string" },
+        "details": { "type": "object" }
+      }
+    },
+    "ProjectCreateIdentity": {
+      "description": "The author and committer of the first commit of a new repository (projects.md 3).",
+      "type": "object",
+      "required": ["name", "email"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "email": { "type": "string", "minLength": 1, "maxLength": 255 }
+      }
+    },
+    "ProjectCreateRepository": {
+      "description": "What the register step checks again for an existing folder (projects.md 2.1, 7.1).",
+      "type": "object",
+      "required": ["top_level", "top_level_file_id", "common_dir", "common_dir_file_id", "head"],
+      "properties": {
+        "top_level": { "$ref": "#/$defs/AbsPath" },
+        "top_level_file_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "common_dir": { "$ref": "#/$defs/AbsPath" },
+        "common_dir_file_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "head": {
+          "description": "null before the first commit.",
+          "oneOf": [
+            { "$ref": "#/$defs/CommitId" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ProjectCreatePlan": {
+      "description": "What project.create would do now (projects.md 2.1). The hash covers everything but problems.",
+      "type": "object",
+      "required": [
+        "root",
+        "target",
+        "root_missing",
+        "kind",
+        "found",
+        "branch",
+        "key",
+        "name",
+        "agent_mode",
+        "roles",
+        "writes",
+        "problems"
+      ],
+      "properties": {
+        "creation_id": { "description": "Present for a plan of a continue.", "$ref": "#/$defs/Uuid7" },
+        "root": { "$ref": "#/$defs/ProjectCreatePlanPath" },
+        "target": { "$ref": "#/$defs/ProjectCreatePlanPath" },
+        "root_missing": { "type": "boolean" },
+        "kind": {
+          "enum": ["new", "folder"]
+        },
+        "found": {
+          "enum": ["none", "empty_dir", "own_leftover", "repository"]
+        },
+        "branch": {
+          "description": "main for a new repository; the checked-out branch of a folder, null when detached.",
+          "oneOf": [
+            { "$ref": "#/$defs/BranchName" },
+            { "type": "null" }
+          ]
+        },
+        "identity": { "$ref": "#/$defs/ProjectCreateIdentity" },
+        "repository": { "$ref": "#/$defs/ProjectCreateRepository" },
+        "key": { "$ref": "#/$defs/ProjectCreateKey" },
+        "name": { "type": "string", "minLength": 0, "maxLength": 255 },
+        "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/ProjectCreatePlanRole" }
+        },
+        "writes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/ProjectCreateWrite" }
+        },
+        "problems": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/ProjectCreateProblem" }
+        }
+      }
+    },
+    "ProjectCreationStepName": {
+      "enum": ["folder", "repository", "register", "roles", "start"]
+    },
+    "ProjectCreationState": {
+      "enum": ["running", "failed", "cancelling", "cancelled", "done"]
+    },
+    "ProjectCreationNext": {
+      "enum": [
+        "retry",
+        "choose_another_name",
+        "open_as_folder",
+        "open_project",
+        "choose_account",
+        "sign_in",
+        "install_client",
+        "restart"
+      ]
+    },
+    "ProjectCreationItem": {
+      "type": "object",
+      "required": ["key", "state"],
+      "properties": {
+        "key": { "$ref": "#/$defs/Slug" },
+        "state": {
+          "enum": ["pending", "done", "kept", "started", "started_lost", "failed"]
+        },
+        "error": { "$ref": "#/$defs/Error" }
+      }
+    },
+    "ProjectCreationStep": {
+      "type": "object",
+      "required": ["step", "state"],
+      "properties": {
+        "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+        "state": {
+          "enum": ["pending", "running", "done", "skipped", "failed"]
+        },
+        "items": {
+          "description": "One per role for roles and start.",
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/ProjectCreationItem" }
+        }
+      }
+    },
+    "ProjectCreationFailure": {
+      "type": "object",
+      "required": ["step", "error", "next"],
+      "properties": {
+        "step": { "$ref": "#/$defs/ProjectCreationStepName" },
+        "error": { "$ref": "#/$defs/Error" },
+        "next": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/ProjectCreationNext" }
+        }
+      }
+    },
+    "ProjectCreation": {
+      "description": "One attempt to make a project, from the first project.create until it is done, cancelled or dismissed (projects.md 8). id is the op_id of the first project.create.",
+      "type": "object",
+      "required": [
+        "id",
+        "op_id",
+        "name",
+        "key",
+        "kind",
+        "path",
+        "agent_mode",
+        "plan_hash",
+        "state",
+        "steps",
+        "project_id",
+        "failure",
+        "left",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "op_id": { "description": "The latest create, choose or cancel.", "$ref": "#/$defs/Uuid7" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "key": { "$ref": "#/$defs/Slug" },
+        "kind": {
+          "enum": ["new", "folder"]
+        },
+        "path": { "$ref": "#/$defs/DisplayPath" },
+        "agent_mode": { "$ref": "#/$defs/AdapterAgentMode" },
+        "plan_hash": { "$ref": "#/$defs/Sha256Hex" },
+        "state": { "$ref": "#/$defs/ProjectCreationState" },
+        "steps": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/ProjectCreationStep" }
+        },
+        "project_id": {
+          "oneOf": [
+            { "$ref": "#/$defs/Uuid7" },
+            { "type": "null" }
+          ]
+        },
+        "failure": {
+          "oneOf": [
+            { "$ref": "#/$defs/ProjectCreationFailure" },
+            { "type": "null" }
+          ]
+        },
+        "left": {
+          "description": "What a cancel left on disk; empty otherwise.",
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/DisplayPath" }
+        },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "updated_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "ProjectCreationRef": {
+      "description": "Project.creation: the creation of a registered project while it is not done.",
+      "type": "object",
+      "required": ["id", "state", "step"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "state": { "$ref": "#/$defs/ProjectCreationState" },
+        "step": { "$ref": "#/$defs/ProjectCreationStepName" }
+      }
+    },
+    "project_creation_data": {
+      "type": "object",
+      "required": ["creation"],
+      "properties": { "creation": { "$ref": "#/$defs/ProjectCreation" } }
+    },
+    "project_creation_removed_data": {
+      "type": "object",
+      "required": ["creation_id"],
+      "properties": { "creation_id": { "$ref": "#/$defs/Uuid7" } }
     }
   }
 }

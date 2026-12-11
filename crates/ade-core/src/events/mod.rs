@@ -49,6 +49,7 @@ struct Entry {
 struct Subscription {
     agents: bool,
     accounts: bool,
+    create_project: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -71,6 +72,15 @@ impl Subscription {
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
                 ))
             && (self.agents || !matches!(&entry.data, SubscriptionData::TerminalDialogueUpdated(_)))
+            && (self.create_project
+                || (!matches!(
+                    &entry.data,
+                    SubscriptionData::ProjectCreationAdded { .. }
+                        | SubscriptionData::ProjectCreationUpdated { .. }
+                        | SubscriptionData::ProjectCreationRemoved { .. }
+                ) && !matches!(&entry.data,
+                    SubscriptionData::OperationUpdated { operation } if crate::wire::projects::CREATE_OPS.contains(&operation.op.as_str())
+                )))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -79,6 +89,8 @@ impl Subscription {
 struct Outbox {
     agents: bool,
     accounts: bool,
+    /// The connection negotiated feature `create_project` (projects.md 2).
+    create_project: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
@@ -185,6 +197,13 @@ impl Hub {
     pub(crate) fn enable_size_owner(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.size_owner = true;
+        }
+    }
+
+    /// Marks the connection as one that negotiated `create_project`.
+    pub(crate) fn enable_create_project(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.create_project = true;
         }
     }
 
@@ -365,9 +384,12 @@ impl Hub {
             }
             CoreUpdated(_) => (Topic::Core, None),
             MachineLoadUpdated(_) => (Topic::Machine, None),
-            ProjectAdded { .. } | ProjectUpdated { .. } | ProjectRemoved { .. } => {
-                (Topic::Projects, None)
-            }
+            ProjectAdded { .. }
+            | ProjectUpdated { .. }
+            | ProjectRemoved { .. }
+            | ProjectCreationAdded { .. }
+            | ProjectCreationUpdated { .. }
+            | ProjectCreationRemoved { .. } => (Topic::Projects, None),
             ProjectCiUpdated { project_id, .. } => (Topic::Projects, Some(project_id.clone())),
             WorktreeAdded { worktree } | WorktreeUpdated { worktree } => {
                 (Topic::Worktrees, Some(worktree.project_id.clone()))
@@ -477,6 +499,7 @@ impl Hub {
         let filter = Subscription {
             agents: outbox.agents,
             accounts: outbox.accounts,
+            create_project: outbox.create_project,
             topics: args.topics,
             project: args.project_id,
             written: start,
@@ -557,9 +580,27 @@ impl Outbox {
             event: &'a SubscriptionData,
         }
         let Subscription {
-            agents, accounts, ..
+            agents,
+            accounts,
+            create_project,
+            ..
         } = *subscription;
         let visible = match &entry.data {
+            // Without feature `create_project` a project shows no creation (core-ipc 15.4).
+            SubscriptionData::ProjectAdded { project }
+                if !create_project && project.creation.is_some() =>
+            {
+                let mut project = project.clone();
+                project.creation = None;
+                Some(SubscriptionData::ProjectAdded { project })
+            }
+            SubscriptionData::ProjectUpdated { project }
+                if !create_project && project.creation.is_some() =>
+            {
+                let mut project = project.clone();
+                project.creation = None;
+                Some(SubscriptionData::ProjectUpdated { project })
+            }
             SubscriptionData::TerminalAdded { terminal } if !agents || !accounts => {
                 let mut terminal = terminal.clone();
                 terminal.filter_features(agents, accounts);

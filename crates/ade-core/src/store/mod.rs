@@ -15,6 +15,7 @@ mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
+mod creations;
 mod database;
 mod entities;
 mod moves;
@@ -24,6 +25,7 @@ mod usage;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
+pub use creations::{CreationRecord, Journal, Substep};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
 
@@ -347,6 +349,28 @@ pub enum Change<'a> {
     RemoveRole {
         role: &'a str,
         at: Millis,
+    },
+    /// A creation row with its journal (projects.md 9).
+    PutCreation(&'a creations::CreationRecord),
+    /// A role a creation writes before its first start, with its standing fields and first prompt.
+    PutWaitingRole {
+        role: &'a crate::wire::agents::AdapterRole,
+        standing: Option<&'a crate::wire::projects::CreateStanding>,
+        first_prompt: Option<&'a str>,
+        at: Millis,
+    },
+    /// The removal of a role that never started: `removed_at`, its account rows and its first prompt
+    /// in one transaction (projects.md 7.5).
+    RemoveWaitingRole {
+        role: &'a str,
+        at: Millis,
+    },
+    /// The first prompt is cleared by the admission of the role's first start (core-ipc 13.4).
+    ClearFirstPrompt(&'a str),
+    /// A project's mode, written with its registration (projects.md 5).
+    SetAgentMode {
+        project: &'a str,
+        mode: crate::wire::agents::AdapterAgentMode,
     },
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),

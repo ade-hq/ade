@@ -1,6 +1,7 @@
 //! The projects registry (core IPC §4.3). The dispatcher validates and
 //! authorizes the requests and their receipts before calling these handlers.
 
+pub(crate) mod create;
 mod receipt;
 mod repository;
 pub(crate) mod sandbox;
@@ -28,6 +29,7 @@ use crate::wire::requests::EmptyArgs;
 use crate::wire::terminals;
 use crate::wire::worktrees::{Holder, Location, State};
 
+pub(crate) use self::create::mode_and_creation;
 use self::receipt::{commit, replay};
 use self::repository::{Repository, default_branch};
 
@@ -49,7 +51,36 @@ pub fn list(context: &GitContext<'_>, _args: EmptyArgs) -> Result<ListResult, Er
     Ok(ListResult {
         root: context.projects_root.as_str().to_owned(),
         projects,
+        creations: None,
     })
+}
+
+/// `project.list` on a connection without feature `create_project`: no creation is shown.
+pub fn list_without_creations(
+    context: &GitContext<'_>,
+    args: EmptyArgs,
+) -> Result<ListResult, Error> {
+    let mut result = list(context, args)?;
+    for project in &mut result.projects {
+        project.creation = None;
+    }
+    Ok(result)
+}
+
+/// `project.list` on a connection with feature `create_project`: the creations that are not done
+/// or dismissed (projects.md 2.6).
+pub fn list_with_creations(context: &GitContext<'_>, args: EmptyArgs) -> Result<ListResult, Error> {
+    let mut result = list(context, args)?;
+    let store = context.store.lock().map_err(|_| poisoned_store())?;
+    result.creations = Some(
+        store
+            .open_creations()
+            .map_err(store_error)?
+            .iter()
+            .map(create::creation_view)
+            .collect(),
+    );
+    Ok(result)
 }
 
 /// Handle `project.register` with the dispatcher's authorized operation identity.
@@ -482,6 +513,7 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         .iter()
         .filter(|row| row.state == terminals::State::Running)
         .count() as u64;
+    let (agent_mode, creation) = mode_and_creation(store, &row.id).map_err(store_error)?;
     let project = Project {
         id: row.id,
         key: row.key,
@@ -491,7 +523,8 @@ fn snapshot(store: &Store, row: ProjectRecord) -> Result<(Project, Vec<WorktreeR
         common_dir: row.common_dir.as_str().to_owned(),
         default_branch: row.default_branch,
         state: row.state,
-        agent_mode: row.origin.agent_mode(),
+        agent_mode,
+        creation,
         sandbox: row.origin.sandbox(),
         origin: Some(row.origin.public()),
         summary: ProjectSummary {

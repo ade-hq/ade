@@ -353,7 +353,7 @@ fn set_state(
 }
 
 fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), Error> {
-    let (trees, running) = {
+    let (trees, running, agent_mode, creation) = {
         let mut store = context.store()?;
         if !store
             .project(&row.id)
@@ -377,7 +377,9 @@ fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), 
             .iter()
             .filter(|terminal| terminal.state == terminals::State::Running)
             .count() as u64;
-        (trees, running)
+        let (agent_mode, creation) =
+            crate::projects::mode_and_creation(&store, &row.id).map_err(store_error)?;
+        (trees, running, agent_mode, creation)
     };
     let possible_survivors = collect_holders(context, &trees)?
         .values()
@@ -398,7 +400,8 @@ fn put_project(context: &GitContext<'_>, row: &mut ProjectRecord) -> Result<(), 
             default_branch: row.default_branch.clone(),
             state: row.state,
             origin: Some(row.origin.public()),
-            agent_mode: row.origin.agent_mode(),
+            agent_mode,
+            creation,
             sandbox: row.origin.sandbox(),
             summary: ProjectSummary {
                 worktrees: WorktreeCounts {

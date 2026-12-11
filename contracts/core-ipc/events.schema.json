@@ -103,6 +103,20 @@
         }
       }
     },
+    "project_creation_upserted": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "enum": ["project.creation.added", "project.creation.updated"] },
+        "data": { "$ref": "common.schema.json#/$defs/project_creation_data" }
+      }
+    },
+    "project_creation_removed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "project.creation.removed" },
+        "data": { "$ref": "common.schema.json#/$defs/project_creation_removed_data" }
+      }
+    },
     "worktree_upserted": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -289,6 +303,8 @@
         { "$ref": "#/$defs/machine_load_updated" },
         { "$ref": "#/$defs/project_upserted" },
         { "$ref": "#/$defs/project_removed" },
+        { "$ref": "#/$defs/project_creation_upserted" },
+        { "$ref": "#/$defs/project_creation_removed" },
         { "$ref": "#/$defs/project_ci_updated" },
         { "$ref": "#/$defs/worktree_upserted" },
         { "$ref": "#/$defs/worktree_removed" },

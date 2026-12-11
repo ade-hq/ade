@@ -1,0 +1,1060 @@
+//! `project.plan` (projects.md 2.1, 4 and 7.2): the plan of a new local project and its hash.
+//!
+//! The planner reads the disk, Git, the store and the account registry and changes none of them.
+//! Every check that `project.create` runs before admission is made here and a failed one becomes
+//! an entry of `plan.problems`; only a request that cannot be planned at all is an error.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use ade_platform::{CanonicalPath, NameProblem, Paths};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::git::{GitContext, run_git_read};
+use crate::store::{CreationRecord, hash_arguments};
+use crate::supervisor::{Service, now};
+use crate::wire::JsonObject;
+use crate::wire::accounts::ResolveArgs;
+use crate::wire::agents::{AccountClient, AdapterAgentMode};
+use crate::wire::common::{Error, ErrorCode};
+use crate::wire::projects::{
+    CreateArgs, CreateCode, CreatePlan, CreateRole, CreateStart, CreationKind, CreationState,
+    CreationStepName, PlanArgs, PlanFound, PlanIdentity, PlanPath, PlanProblem, PlanRepository,
+    PlanResult, PlanRole, PlanWrite, PlanWriteKind, PlanWriteState, RegisterArgs, RegisterOutcome,
+};
+
+use super::super::repository::{
+    Repository, checked_stdout, exit_code, path_error, read, stdout, symbolic_ref,
+};
+use super::super::{error, lock, registration, store_error};
+use super::{FALLBACK_EMAIL, FALLBACK_NAME, INITIAL_COMMIT, TRAILER};
+
+/// The commit message of a plan that has no creation id yet (projects.md 3).
+const PLACEHOLDER: &str = "<creation id>";
+
+/// The plan and its hash for a `project.plan` request.
+pub(crate) fn plan(
+    service: &Service,
+    context: &GitContext<'_>,
+    args: &PlanArgs,
+) -> Result<PlanResult, Error> {
+    let input = Input::from_request(context, args)?;
+    let plan = build(service, context, &input)?;
+    let plan_hash = plan_hash(&plan)?;
+    Ok(PlanResult { plan, plan_hash })
+}
+
+/// What the plan is made of: the answers, and the creation when the request continues one.
+pub(crate) struct Input {
+    pub args: CreateArgs,
+    pub record: Option<CreationRecord>,
+}
+
+impl Input {
+    pub(crate) fn from_request(context: &GitContext<'_>, args: &PlanArgs) -> Result<Self, Error> {
+        match args {
+            PlanArgs::New { args } => Ok(Self {
+                args: args.clone(),
+                record: None,
+            }),
+            PlanArgs::Continue {
+                creation_id,
+                choose,
+            } => {
+                let record = {
+                    let store = lock(context.store)?;
+                    store
+                        .creation(creation_id)
+                        .map_err(store_error)?
+                        .filter(|record| record.dismissed_at.is_none())
+                        .ok_or_else(|| {
+                            error(
+                                "not_found",
+                                "Creation not found",
+                                json!({"kind": "creation", "id": creation_id}),
+                            )
+                        })?
+                };
+                Self::continuing(
+                    record,
+                    choose
+                        .as_ref()
+                        .map(|c| (c.key.as_str(), c.account_id.as_str())),
+                )
+            }
+        }
+    }
+
+    /// The arguments of a failed creation with the approved accounts of its stored plan, and the
+    /// account the owner chose for one role when `choose` is given (projects.md 5, 7.3).
+    pub(crate) fn continuing(
+        record: CreationRecord,
+        choose: Option<(&str, &str)>,
+    ) -> Result<Self, Error> {
+        let id = &record.id;
+        match record.state {
+            CreationState::Done => {
+                return Err(error(
+                    "creation_finished",
+                    "The creation is finished",
+                    json!({"creation_id": id}),
+                ));
+            }
+            CreationState::Running | CreationState::Cancelling => {
+                return Err(error(
+                    "creation_running",
+                    "The creation is still running",
+                    json!({"creation_id": id}),
+                ));
+            }
+            CreationState::Cancelled => {
+                return Err(error(
+                    "creation_cancelled",
+                    "The creation was cancelled",
+                    json!({"creation_id": id}),
+                ));
+            }
+            CreationState::Failed => {}
+        }
+        let mut args = record.args.clone().ok_or_else(|| {
+            error(
+                "internal",
+                "The creation has no stored arguments",
+                json!({"incident": id}),
+            )
+        })?;
+        for role in &mut args.roles {
+            if role.start == CreateStart::Now
+                && let Some(planned) = record.plan.roles.iter().find(|p| p.key == role.key)
+            {
+                role.account_id = planned.account_id.clone();
+            }
+        }
+        if let Some((key, account_id)) = choose {
+            let at_start = record
+                .failure
+                .as_ref()
+                .is_some_and(|failure| failure.step == CreationStepName::Start);
+            if !at_start {
+                return Err(invalid("/choose", "not_at_start"));
+            }
+            let role = args
+                .roles
+                .iter_mut()
+                .find(|role| {
+                    role.key == key
+                        && role.start == CreateStart::Now
+                        && !record.steps.entered(&format!("start:{key}"))
+                })
+                .ok_or_else(|| invalid("/choose/key", "no_such_start"))?;
+            role.account_id = Some(account_id.to_owned());
+        }
+        Ok(Self {
+            args,
+            record: Some(record),
+        })
+    }
+}
+
+fn invalid(pointer: &str, reason: &str) -> Error {
+    error(
+        "invalid_argument",
+        "Invalid project argument",
+        json!({"pointer": pointer, "reason": reason}),
+    )
+}
+
+/// The hash of projects.md 2.1: SHA-256 in hex of the RFC 8785 form of the plan without `problems`.
+pub(crate) fn plan_hash(plan: &CreatePlan) -> Result<String, Error> {
+    let Value::Object(mut value) = serde_json::to_value(plan).map_err(|_| internal())? else {
+        return Err(internal());
+    };
+    value.remove("problems");
+    let digest = hash_arguments(&value).map_err(|_| internal())?;
+    Ok(hex(&digest))
+}
+
+fn internal() -> Error {
+    error(
+        "internal",
+        "The project plan could not be built",
+        json!({"incident": uuid::Uuid::now_v7().to_string()}),
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A problem from an error that a check returned. A request the core cannot plan at all stays an
+/// error (projects.md 2.1).
+fn push(
+    problems: &mut Vec<PlanProblem>,
+    failure: Error,
+    pointer: Option<&str>,
+) -> Result<(), Error> {
+    if matches!(
+        failure.code.as_str(),
+        "path_unsupported" | "path_too_long" | "internal"
+    ) {
+        return Err(failure);
+    }
+    let pointer = pointer.map(str::to_owned).or_else(|| {
+        failure
+            .details
+            .get("pointer")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    problems.push(PlanProblem {
+        code: failure.code,
+        pointer,
+        details: failure.details,
+    });
+    Ok(())
+}
+
+fn problem(code: &str, pointer: Option<&str>, details: Value) -> PlanProblem {
+    PlanProblem {
+        code: code.to_owned(),
+        pointer: pointer.map(str::to_owned),
+        details: match details {
+            Value::Object(details) => details,
+            _ => JsonObject::new(),
+        },
+    }
+}
+
+fn name_reason(problem: NameProblem) -> &'static str {
+    match problem {
+        NameProblem::Empty => "empty",
+        NameProblem::TooLong { .. } => "too_long",
+        NameProblem::BadChar(_) => "bad_char",
+        NameProblem::EdgeHyphen => "edge_hyphen",
+        NameProblem::ReservedName => "reserved_name",
+    }
+}
+
+pub(crate) fn build(
+    service: &Service,
+    context: &GitContext<'_>,
+    input: &Input,
+) -> Result<CreatePlan, Error> {
+    let paths = service.platform.paths.as_ref();
+    let args = &input.args;
+    let record = input.record.as_ref();
+    let journal = record.map(|record| &record.steps);
+    let mut problems = Vec::new();
+
+    // Check 1: the arguments.
+    let name = args.name.trim().to_owned();
+    let key_ok = match paths.check_slug(&args.key) {
+        Ok(()) => true,
+        Err(reason) => {
+            problems.push(problem(
+                "invalid_argument",
+                Some("/key"),
+                json!({"pointer": "/key", "reason": name_reason(reason)}),
+            ));
+            false
+        }
+    };
+    if name.is_empty() || name.chars().count() > 255 {
+        problems.push(problem(
+            "invalid_argument",
+            Some("/name"),
+            json!({"pointer": "/name", "reason": "length"}),
+        ));
+    }
+    check_roles(paths, args, &mut problems);
+
+    // Check 3: the registry and the other creations.
+    let (taken, rivals) = {
+        let store = lock(context.store)?;
+        let taken = store
+            .projects(false)
+            .map_err(store_error)?
+            .into_iter()
+            .find(|project| project.key == args.key)
+            .map(|project| project.id);
+        let rivals = store.creations_holding_target().map_err(store_error)?;
+        (taken, rivals)
+    };
+    if let Some(id) = &taken {
+        problems.push(problem(
+            "project_key_taken",
+            Some("/key"),
+            json!({"project_id": id}),
+        ));
+    }
+    let own_id = record.map(|record| record.id.as_str());
+
+    // The root and the target.
+    let root = context.projects_root;
+    let root_missing = !root.as_path().try_exists().unwrap_or(true);
+    if root_missing {
+        let parent = root.as_path().parent();
+        if parent.is_none_or(|parent| !parent.is_dir()) {
+            problems.push(problem(
+                "path_not_found",
+                None,
+                json!({"path": parent.unwrap_or(root.as_path())}),
+            ));
+        }
+    } else if !root.as_path().is_dir() {
+        problems.push(problem(
+            "path_not_found",
+            None,
+            json!({"path": root.as_str()}),
+        ));
+    }
+    let root_path = PlanPath {
+        display: root.as_str().to_owned(),
+        canonical: root.as_str().to_owned(),
+    };
+
+    let mut evidence = Target {
+        path: root_path.clone(),
+        found: PlanFound::None,
+        repository: None,
+        leftover: None,
+    };
+    let kind = match &args.code {
+        CreateCode::New => CreationKind::New,
+        CreateCode::Folder { .. } => CreationKind::Folder,
+    };
+    match &args.code {
+        CreateCode::New if key_ok => {
+            evidence = plan_new_target(service, context, paths, input, root, &mut problems)?;
+        }
+        CreateCode::New => {}
+        CreateCode::Folder { path } => {
+            evidence = plan_folder_target(service, context, paths, input, path, &mut problems)?;
+        }
+    }
+    if let Some(rival) = rivals.iter().find(|rival| {
+        Some(rival.id.as_str()) != own_id
+            && (rival.key == args.key || rival.canonical_path == evidence.path.canonical)
+    }) {
+        problems.push(problem(
+            "creation_in_progress",
+            None,
+            json!({"creation_id": rival.id}),
+        ));
+    }
+
+    // Identity of the first commit.
+    let identity = if kind == CreationKind::New {
+        match record.and_then(|record| record.plan.identity.clone()) {
+            Some(identity) => Some(identity),
+            None => Some(identity_of(context, paths, &mut problems)?),
+        }
+    } else {
+        None
+    };
+
+    // Roles with their accounts.
+    let roles = plan_roles(service, args, record, &mut problems)?;
+
+    let writes = writes(
+        args,
+        kind,
+        root_missing,
+        &root_path,
+        &evidence,
+        record,
+        journal
+            .map(|journal| journal.commit.is_some())
+            .unwrap_or(false),
+    );
+    let message = commit_message(record);
+    let writes = writes
+        .into_iter()
+        .map(|mut write| {
+            if write.what == PlanWriteKind::Commit {
+                write.message = Some(message.clone());
+            }
+            write
+        })
+        .collect();
+    let branch = (kind == CreationKind::New).then(|| "main".to_owned());
+    let branch = match (&evidence.repository, kind) {
+        (Some(_), CreationKind::Folder) => evidence_branch(&evidence),
+        _ => branch,
+    };
+    Ok(CreatePlan {
+        creation_id: record.map(|record| record.id.clone()),
+        root: root_path,
+        target: evidence.path,
+        root_missing,
+        kind,
+        found: evidence.found,
+        branch,
+        identity,
+        repository: evidence.repository.map(|(repository, _)| repository),
+        key: args.key.clone(),
+        name,
+        agent_mode: args.agent_mode,
+        roles,
+        writes,
+        problems,
+    })
+}
+
+fn commit_message(record: Option<&CreationRecord>) -> String {
+    format!(
+        "{INITIAL_COMMIT}\n\n{TRAILER}: {}",
+        record.map_or(PLACEHOLDER, |record| record.id.as_str())
+    )
+}
+
+/// The checked-out branch recorded with a folder's repository evidence.
+fn evidence_branch(target: &Target) -> Option<String> {
+    target
+        .repository
+        .as_ref()
+        .and_then(|(_, branch)| branch.clone())
+}
+
+struct Target {
+    path: PlanPath,
+    found: PlanFound,
+    /// The evidence of a `folder`, and its checked-out branch.
+    repository: Option<(PlanRepository, Option<String>)>,
+    /// What a continue found of its own earlier steps at a `new` target.
+    leftover: Option<Leftover>,
+}
+
+/// The steps of the repository step that the target already shows (projects.md 7.2).
+#[derive(Clone, Copy)]
+struct Leftover {
+    init: bool,
+    commit: bool,
+}
+
+fn check_roles(paths: &dyn Paths, args: &CreateArgs, problems: &mut Vec<PlanProblem>) {
+    let roles = &args.roles;
+    if roles.is_empty() || roles.len() > 16 {
+        problems.push(problem(
+            "invalid_argument",
+            Some("/roles"),
+            json!({"pointer": "/roles", "reason": "count"}),
+        ));
+    }
+    for (index, role) in roles.iter().enumerate() {
+        let at = |field: &str| format!("/roles/{index}/{field}");
+        if let Err(reason) = paths.check_slug(&role.key) {
+            let pointer = at("key");
+            problems.push(problem(
+                "invalid_argument",
+                Some(&pointer),
+                json!({"pointer": pointer, "reason": name_reason(reason)}),
+            ));
+        } else if roles[..index].iter().any(|other| other.key == role.key) {
+            let pointer = at("key");
+            problems.push(problem(
+                "invalid_argument",
+                Some(&pointer),
+                json!({"pointer": pointer, "reason": "duplicate"}),
+            ));
+        }
+        let title = role.title.trim().chars().count();
+        if title == 0 || title > 80 {
+            let pointer = at("title");
+            problems.push(problem(
+                "invalid_argument",
+                Some(&pointer),
+                json!({"pointer": pointer, "reason": "length"}),
+            ));
+        }
+    }
+    match args.agent_mode {
+        AdapterAgentMode::Single => {
+            if roles.len() != 1 || roles[0].key != "agent" {
+                problems.push(problem(
+                    "invalid_argument",
+                    Some("/roles"),
+                    json!({"pointer": "/roles", "reason": "single_needs_agent"}),
+                ));
+            }
+        }
+        AdapterAgentMode::Team => {
+            if !roles.iter().any(|role| role.key == "pm") {
+                problems.push(problem(
+                    "invalid_argument",
+                    Some("/roles"),
+                    json!({"pointer": "/roles", "reason": "team_needs_pm"}),
+                ));
+            }
+        }
+    }
+}
+
+fn entries(path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+fn display_of(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn plan_new_target(
+    service: &Service,
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    input: &Input,
+    root: &CanonicalPath,
+    problems: &mut Vec<PlanProblem>,
+) -> Result<Target, Error> {
+    let args = &input.args;
+    let record = input.record.as_ref();
+    let display = root.as_path().join(&args.key);
+    let canonical = paths
+        .canonicalize(&display)
+        .map_err(|cause| path_error(cause, &display))?;
+    let path = PlanPath {
+        display: display_of(&display),
+        canonical: canonical.as_str().to_owned(),
+    };
+    let mut target = Target {
+        path,
+        found: PlanFound::None,
+        repository: None,
+        leftover: None,
+    };
+    if !paths.is_within(root, &canonical) {
+        problems.push(problem(
+            "path_outside_root",
+            None,
+            json!({"root": root.as_str()}),
+        ));
+        return Ok(target);
+    }
+    // The worktrees of an earlier project with the same key never mix in.
+    let worktrees = root.as_path().join(".worktrees").join(&args.key);
+    match fs::symlink_metadata(&worktrees) {
+        Ok(meta) if !meta.is_dir() || entries(&worktrees).map_or(true, |list| !list.is_empty()) => {
+            problems.push(problem(
+                "folder_not_empty",
+                None,
+                json!({"path": display_of(&worktrees)}),
+            ));
+        }
+        _ => {}
+    }
+    let meta = match fs::symlink_metadata(&display) {
+        Ok(meta) => meta,
+        Err(cause) if cause.kind() == ErrorKind::NotFound => return Ok(target),
+        Err(_) => {
+            problems.push(problem(
+                "os_error",
+                None,
+                json!({"op": "project.plan", "platform_code": "io"}),
+            ));
+            return Ok(target);
+        }
+    };
+    if !meta.is_dir() {
+        let kind = if meta.is_symlink() { "link" } else { "file" };
+        problems.push(problem(
+            "folder_taken",
+            None,
+            json!({"path": display_of(&display), "kind": kind}),
+        ));
+        return Ok(target);
+    }
+    let list = entries(&display).map_err(|_| internal())?;
+    if list.is_empty() {
+        target.found = PlanFound::EmptyDir;
+        return Ok(target);
+    }
+    if let Some(record) = record
+        && let Some(leftover) = own_leftover(context, record, &display, &list)?
+    {
+        target.found = PlanFound::OwnLeftover;
+        target.leftover = Some(leftover);
+        return Ok(target);
+    }
+    // Another repository's registration decides which refusal this is.
+    match Repository::discover(context, paths, &display_of(&display)) {
+        Ok(repository) => {
+            let outcome = registered(
+                service,
+                context,
+                paths,
+                &repository,
+                &display_of(&display),
+                args,
+            );
+            match outcome {
+                Ok(Some(problem)) => problems.push(problem),
+                Ok(None) => folder_not_empty(problems, &display),
+                Err(failure) => push(problems, failure, None)?,
+            }
+        }
+        Err(_) => folder_not_empty(problems, &display),
+    }
+    Ok(target)
+}
+
+fn folder_not_empty(problems: &mut Vec<PlanProblem>, path: &Path) {
+    problems.push(problem(
+        "folder_not_empty",
+        None,
+        json!({"path": display_of(path)}),
+    ));
+}
+
+/// The registration check of `project.register` for a repository: `Some` is the refusal that the
+/// plan reports (`already_exists`, `registered_before`), `None` is a repository nobody registered.
+fn registered(
+    _service: &Service,
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    repository: &Repository,
+    display: &str,
+    args: &CreateArgs,
+) -> Result<Option<PlanProblem>, Error> {
+    let store = lock(context.store)?;
+    let register = RegisterArgs {
+        path: display.to_owned(),
+        key: Some(args.key.clone()),
+        name: Some(args.name.trim().to_owned()),
+    };
+    match registration(&store, paths, repository, &register, now()) {
+        Ok((project, RegisterOutcome::Restored)) => {
+            Ok(Some(registered_before(&project.id, "restore")))
+        }
+        Ok((project, RegisterOutcome::Relocated)) => {
+            Ok(Some(registered_before(&project.id, "relocate")))
+        }
+        Ok((_, RegisterOutcome::Registered)) => Ok(None),
+        Err(failure) if failure.code == "already_exists" => {
+            let id = failure.details.get("id").cloned().unwrap_or(Value::Null);
+            Ok(Some(problem(
+                "already_exists",
+                None,
+                json!({"kind": "project", "id": id, "project_id": id}),
+            )))
+        }
+        // A taken key is reported once, by the key check.
+        Err(failure) if failure.code == "project_key_taken" => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+fn registered_before(project_id: &str, outcome: &str) -> PlanProblem {
+    problem(
+        "registered_before",
+        None,
+        json!({"project_id": project_id, "outcome": outcome}),
+    )
+}
+
+/// The rule of projects.md 7.2: a target is this creation's own when it holds only what the
+/// creation's entered steps could have produced.
+fn own_leftover(
+    context: &GitContext<'_>,
+    record: &CreationRecord,
+    target: &Path,
+    list: &[OsString],
+) -> Result<Option<Leftover>, Error> {
+    let journal = &record.steps;
+    let git_dir = target.join(".git");
+    // A repository the commit step recorded, still holding its commit (the owner may have added more).
+    if journal.done("commit")
+        && let Some(commit) = &journal.commit
+    {
+        let output = read(
+            context.runner,
+            target,
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        )?;
+        return Ok((exit_code(&output.status) == 0).then_some(Leftover {
+            init: true,
+            commit: true,
+        }));
+    }
+    if !(journal.entered("init") || journal.entered("commit")) {
+        return Ok(None);
+    }
+    if list.len() != 1 || list[0] != ".git" || !git_dir.is_dir() {
+        return Ok(None);
+    }
+    // `init` was entered and `.git` is whole or broken. A broken one is ADE's own: nothing else
+    // could have written an otherwise empty target.
+    let absolute = read(context.runner, target, &["rev-parse", "--absolute-git-dir"]);
+    let whole = match absolute {
+        Ok(output) if exit_code(&output.status) == 0 => {
+            let reported = stdout(&output)?;
+            fs::canonicalize(reported).ok() == fs::canonicalize(&git_dir).ok()
+        }
+        _ => false,
+    };
+    if !whole {
+        return Ok(Some(Leftover {
+            init: false,
+            commit: false,
+        }));
+    }
+    let status = read(
+        context.runner,
+        target,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored",
+        ],
+    )?;
+    if exit_code(&status.status) != 0 || !status.stdout.is_empty() {
+        return Ok(None);
+    }
+    // An unborn `main` has no commit yet; otherwise it holds exactly this creation's commit.
+    let count = read(
+        context.runner,
+        target,
+        &["rev-list", "--count", "refs/heads/main"],
+    )?;
+    if exit_code(&count.status) != 0 {
+        return Ok(Some(Leftover {
+            init: true,
+            commit: false,
+        }));
+    }
+    if stdout(&count)? != "1" {
+        return Ok(None);
+    }
+    let message = read(
+        context.runner,
+        target,
+        &["log", "-1", "--format=%B", "refs/heads/main"],
+    )?;
+    let message = checked_stdout(&message)?;
+    let wanted = format!("{TRAILER}: {}", record.id);
+    Ok(message
+        .lines()
+        .any(|line| line == wanted)
+        .then_some(Leftover {
+            init: true,
+            commit: true,
+        }))
+}
+
+fn plan_folder_target(
+    service: &Service,
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    input: &Input,
+    path: &str,
+    problems: &mut Vec<PlanProblem>,
+) -> Result<Target, Error> {
+    let args = &input.args;
+    let record = input.record.as_ref();
+    let given = Path::new(path);
+    let canonical = match paths.canonicalize(given) {
+        Ok(canonical) => canonical,
+        Err(cause) => {
+            let failure = path_error(cause, given);
+            let invalid_path = failure.code == "invalid_argument";
+            push(problems, failure, invalid_path.then_some("/code/path"))?;
+            return Ok(Target {
+                path: PlanPath {
+                    display: path.to_owned(),
+                    canonical: path.to_owned(),
+                },
+                found: PlanFound::None,
+                repository: None,
+                leftover: None,
+            });
+        }
+    };
+    let mut target = Target {
+        path: PlanPath {
+            display: path.to_owned(),
+            canonical: canonical.as_str().to_owned(),
+        },
+        found: PlanFound::None,
+        repository: None,
+        leftover: None,
+    };
+    // After the registration step the stored evidence stands; the register step checked it.
+    if let Some(record) = record
+        && record.steps.done("register")
+    {
+        target.found = PlanFound::Repository;
+        target.repository = record.plan.repository.clone().map(|repository| {
+            let branch = record.plan.branch.clone();
+            (repository, branch)
+        });
+        return Ok(target);
+    }
+    let repository = match Repository::discover(context, paths, path) {
+        Ok(repository) => repository,
+        Err(failure) => {
+            let invalid_path = failure.code == "invalid_argument";
+            push(problems, failure, invalid_path.then_some("/code/path"))?;
+            return Ok(target);
+        }
+    };
+    target.found = PlanFound::Repository;
+    match registered(service, context, paths, &repository, path, args) {
+        Ok(Some(found)) => problems.push(found),
+        Ok(None) => {}
+        Err(failure) => push(problems, failure, None)?,
+    }
+    let cwd = repository.canonical_path.as_path();
+    let branch = symbolic_ref(context.runner, cwd, "HEAD")
+        .map(|name| name.map(|name| name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned()));
+    let head = read(
+        context.runner,
+        cwd,
+        &["rev-parse", "--verify", "--quiet", "HEAD"],
+    );
+    match (branch, head) {
+        (Ok(branch), Ok(head)) => {
+            let head = (exit_code(&head.status) == 0)
+                .then(|| stdout(&head).map(str::to_owned))
+                .transpose();
+            match head {
+                Ok(head) => {
+                    target.repository = Some((
+                        PlanRepository {
+                            top_level: repository.canonical_path.as_str().to_owned(),
+                            top_level_file_id: repository.file_id.as_str().to_owned(),
+                            common_dir: repository.common_dir.as_str().to_owned(),
+                            common_dir_file_id: repository.common_dir_file_id.as_str().to_owned(),
+                            head,
+                        },
+                        branch,
+                    ));
+                }
+                Err(failure) => push(problems, failure, None)?,
+            }
+        }
+        (Err(failure), _) | (_, Err(failure)) => push(problems, failure, None)?,
+    }
+    Ok(target)
+}
+
+/// The author and committer of the first commit: the owner's global Git identity when both are
+/// set, else one fixed pair (projects.md 3).
+fn identity_of(
+    context: &GitContext<'_>,
+    paths: &dyn Paths,
+    problems: &mut Vec<PlanProblem>,
+) -> Result<PlanIdentity, Error> {
+    let value = |key: &str| -> Result<Option<String>, Error> {
+        let arguments: Vec<OsString> = ["config", "--global", "--get", key]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let output = run_git_read(context.runner, paths.home(), &arguments)?;
+        if exit_code(&output.status) != 0 {
+            return Ok(None);
+        }
+        Ok(Some(stdout(&output)?.trim().to_owned()).filter(|value| !value.is_empty()))
+    };
+    let read_both = || -> Result<Option<(String, String)>, Error> {
+        Ok(value("user.name")?.zip(value("user.email")?))
+    };
+    match read_both() {
+        Ok(Some((name, email))) => Ok(PlanIdentity { name, email }),
+        Ok(None) => Ok(fallback()),
+        Err(failure) if failure.code == "unavailable" => {
+            problems.push(problem("unavailable", None, json!({"dependency": "git"})));
+            Ok(fallback())
+        }
+        Err(_) => Ok(fallback()),
+    }
+}
+
+fn fallback() -> PlanIdentity {
+    PlanIdentity {
+        name: FALLBACK_NAME.to_owned(),
+        email: FALLBACK_EMAIL.to_owned(),
+    }
+}
+
+fn plan_roles(
+    service: &Service,
+    args: &CreateArgs,
+    record: Option<&CreationRecord>,
+    problems: &mut Vec<PlanProblem>,
+) -> Result<Vec<PlanRole>, Error> {
+    let mut roles = Vec::with_capacity(args.roles.len());
+    for (index, role) in args.roles.iter().enumerate() {
+        let started = record.is_some_and(|record| {
+            let substep = format!("start:{}", role.key);
+            record.steps.entered(&substep)
+        });
+        let account_id = if role.start == CreateStart::Now && !started {
+            resolve(service, role, index, problems)
+        } else {
+            role.account_id.clone()
+        };
+        roles.push(PlanRole {
+            key: role.key.clone(),
+            title: role.title.clone(),
+            client: role.client,
+            model: role.model.clone(),
+            effort: role.effort.clone(),
+            account_id,
+            start: role.start,
+            standing: role.standing,
+            prompt_sha256: role
+                .prompt
+                .as_ref()
+                .map(|prompt| hex(&Sha256::digest(prompt.as_bytes()))),
+        });
+    }
+    Ok(roles)
+}
+
+/// The account a start will use: the given one, else the one `account.resolve` names now. A
+/// refusal the start itself would make is a problem (projects.md 2.2 check 3).
+fn resolve(
+    service: &Service,
+    role: &CreateRole,
+    index: usize,
+    problems: &mut Vec<PlanProblem>,
+) -> Option<String> {
+    let resolved = service.resolve_account_gated(
+        &ResolveArgs {
+            client: role.client,
+            account_id: role.account_id.clone(),
+            role_id: None,
+            project_id: None,
+        },
+        true,
+    );
+    match resolved {
+        Ok(resolved) => Some(resolved.binding.account_id),
+        Err(failure) => {
+            let (code, details) = if failure.code == ErrorCode::AccountUnusable
+                && failure.details.get("reason").and_then(Value::as_str)
+                    == Some("client_not_installed")
+            {
+                (ErrorCode::ClientNotInstalled, client_details(role.client))
+            } else {
+                (failure.code, failure.details)
+            };
+            problems.push(PlanProblem {
+                code: serde_json::to_value(code)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "internal".to_owned()),
+                pointer: Some(format!("/roles/{index}/account_id")),
+                details,
+            });
+            role.account_id.clone()
+        }
+    }
+}
+
+fn client_details(client: AccountClient) -> JsonObject {
+    match json!({"client": client}) {
+        Value::Object(details) => details,
+        _ => JsonObject::new(),
+    }
+}
+
+fn writes(
+    args: &CreateArgs,
+    kind: CreationKind,
+    root_missing: bool,
+    root: &PlanPath,
+    target: &Target,
+    record: Option<&CreationRecord>,
+    commit_recorded: bool,
+) -> Vec<PlanWrite> {
+    let journal = record.map(|record| &record.steps);
+    let done = |substep: &str| journal.is_some_and(|journal| journal.done(substep));
+    let state = |done: bool| {
+        if done {
+            PlanWriteState::Done
+        } else {
+            PlanWriteState::Pending
+        }
+    };
+    let mut writes = Vec::new();
+    let mut push = |step, what, state, path: Option<&str>, key: Option<&str>| {
+        writes.push(PlanWrite {
+            step,
+            what,
+            state,
+            path: path.map(str::to_owned),
+            key: key.map(str::to_owned),
+            message: None,
+        });
+    };
+    if kind == CreationKind::New {
+        let leftover = target.leftover;
+        if root_missing {
+            push(
+                CreationStepName::Folder,
+                PlanWriteKind::Root,
+                state(done("root")),
+                Some(&root.display),
+                None,
+            );
+        }
+        push(
+            CreationStepName::Folder,
+            PlanWriteKind::Dir,
+            state(done("dir") || leftover.is_some()),
+            Some(&target.path.display),
+            None,
+        );
+        push(
+            CreationStepName::Repository,
+            PlanWriteKind::GitInit,
+            state(done("init") || leftover.is_some_and(|found| found.init)),
+            Some(&target.path.display),
+            None,
+        );
+        push(
+            CreationStepName::Repository,
+            PlanWriteKind::Commit,
+            state(done("commit") || commit_recorded || leftover.is_some_and(|found| found.commit)),
+            None,
+            None,
+        );
+    }
+    push(
+        CreationStepName::Register,
+        PlanWriteKind::Register,
+        state(done("register")),
+        Some(&target.path.display),
+        None,
+    );
+    for role in &args.roles {
+        push(
+            CreationStepName::Roles,
+            PlanWriteKind::Role,
+            state(done(&format!("role:{}", role.key))),
+            None,
+            Some(&role.key),
+        );
+    }
+    for role in args
+        .roles
+        .iter()
+        .filter(|role| role.start == CreateStart::Now)
+    {
+        push(
+            CreationStepName::Start,
+            PlanWriteKind::Start,
+            state(done(&format!("start:{}", role.key))),
+            None,
+            Some(&role.key),
+        );
+    }
+    writes
+}

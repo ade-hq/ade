@@ -78,6 +78,11 @@ requests! {
     ProjectList(Call<EmptyArgs>) => "project.list", "projects", "list_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
+    ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";
+    ProjectCreate(IdempotentCall<projects::CreateRequestArgs>) => "project.create", "projects", "create_request";
+    ProjectCreateChooseAccount(IdempotentCall<projects::ChooseAccountArgs>) => "project.create_choose_account", "projects", "create_choose_account_request";
+    ProjectCreateCancel(IdempotentCall<projects::CreationArgs>) => "project.create_cancel", "projects", "create_cancel_request";
+    ProjectCreationDismiss(Call<projects::CreationArgs>) => "project.creation_dismiss", "projects", "creation_dismiss_request";
     SandboxCreate(IdempotentCall<EmptyArgs>) => "project.create_sandbox", "projects", "sandbox_create_request";
     SandboxRemove(IdempotentCall<projects::SandboxRemoveArgs>) => "project.remove_sandbox", "projects", "sandbox_remove_request";
     WorktreeList(Call<worktrees::ListArgs>) => "worktree.list", "worktrees", "list_request";

@@ -38,6 +38,7 @@ pub(super) struct Call {
     args: JsonObject,
     accounts: bool,
     agents: bool,
+    create_project: bool,
     decoded: Result<Request, DecodeError>,
 }
 
@@ -74,6 +75,10 @@ impl Call {
                 | Request::WorktreeRemove(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
+                | Request::ProjectPlan(_)
+                | Request::ProjectCreate(_)
+                | Request::ProjectCreateChooseAccount(_)
+                | Request::ProjectCreateCancel(_)
                 | Request::SandboxCreate(_)
                 | Request::SandboxRemove(_)
                 | Request::AgentStart(_)
@@ -109,6 +114,7 @@ impl Service {
         message: Value,
         agents: bool,
         accounts: bool,
+        create_project: bool,
         sandbox: bool,
     ) -> Result<Call, Fault> {
         let received_at = Instant::now();
@@ -134,7 +140,7 @@ impl Service {
         let decoded = self
             .decoder
             .requests
-            .decode_with_features(message, agents, accounts)
+            .decode_with_all(message, agents, accounts, create_project)
             .and_then(|request| {
                 if !sandbox
                     && matches!(
@@ -170,6 +176,7 @@ impl Service {
             args,
             accounts,
             agents,
+            create_project,
             decoded,
         })
     }
@@ -286,6 +293,7 @@ impl Service {
             ));
         }
         let agents = call.agents;
+        let create_project = call.create_project;
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -372,8 +380,13 @@ impl Service {
                 }
                 let mut snapshot = if call.args.snapshot == Some(true) {
                     Some(
-                        snapshot(self, &call.args, store.as_deref(), agents, accounts)
-                            .map_err(|_| internal())?,
+                        snapshot(
+                            self,
+                            &call.args,
+                            store.as_deref(),
+                            (agents, accounts, create_project),
+                        )
+                        .map_err(|_| internal())?,
                     )
                 } else {
                     None
@@ -426,7 +439,13 @@ impl Service {
                     .lock()
                     .expect("store poisoned");
                 object(OperationGetResult {
-                    operation: receipts::get_visible(&*store, op_id, agents, accounts)?,
+                    operation: receipts::get_visible(
+                        &*store,
+                        op_id,
+                        agents,
+                        accounts,
+                        create_project,
+                    )?,
                 })
             }
             Request::TerminalAttach(call) => {
@@ -749,8 +768,20 @@ fn dispatch_module(
             })
         }
         Request::ProjectList(call) => service.with_git_context(store, |context| {
-            git_response(crate::projects::list(context, call.args))
+            git_response(if features.create_project {
+                crate::projects::list_with_creations(context, call.args)
+            } else {
+                crate::projects::list_without_creations(context, call.args)
+            })
         }),
+        Request::ProjectPlan(call) => service.with_git_context(store, |context| {
+            git_response(crate::projects::create::plan(service, context, &call.args))
+        }),
+        // The steps, the cancel and the dismissal come with S5a-1b (ADE-102 card).
+        Request::ProjectCreate(_)
+        | Request::ProjectCreateChooseAccount(_)
+        | Request::ProjectCreateCancel(_)
+        | Request::ProjectCreationDismiss(_) => Err(unsupported_create_step()),
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
             service.with_git_context(store, |context| {
@@ -838,6 +869,15 @@ fn dispatch_module(
             .map(object),
         _ => Err(internal()),
     }
+}
+
+fn unsupported_create_step() -> Error<ErrorCode> {
+    error(
+        ErrorCode::Unsupported,
+        "This step of creating a project is not available yet",
+        false,
+        json!({"what": "create_project_steps"}),
+    )
 }
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {

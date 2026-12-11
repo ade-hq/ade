@@ -14,7 +14,7 @@ use crate::wire::common::{StoreInfo, StoreState};
 use super::{Store, StoreError, restoration};
 
 pub(super) const APPLICATION_ID: i64 = 1_094_993_201;
-pub(super) const SCHEMA_VERSION: u64 = 6;
+pub(super) const SCHEMA_VERSION: u64 = 7;
 const SCHEMA_V1: &str = include_str!("schema.sql");
 pub(super) const DATABASE: &str = "ade.sqlite3";
 pub(super) const DATABASE_FILES: [&str; 3] = [DATABASE, "ade.sqlite3-wal", "ade.sqlite3-shm"];
@@ -265,6 +265,7 @@ fn initialize(paths: &dyn Paths, path: &Path) -> Result<Connection, StoreError> 
     install_v4(&transaction)?;
     install_v5(&transaction)?;
     install_v6(&transaction)?;
+    install_v7(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
     transaction.commit()?;
     Ok(connection)
@@ -345,6 +346,7 @@ fn migrate_transaction(
         3 => install_v4(&transaction)?,
         4 => install_v5(&transaction)?,
         5 => install_v6(&transaction)?,
+        6 => install_v7(&transaction)?,
         _ => {
             return Err(StoreError::InvalidData(
                 "no migration for the stored version",
@@ -433,6 +435,11 @@ fn install_v5(connection: &Connection) -> Result<(), StoreError> {
 
 fn install_v6(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(include_str!("schema-v6.sql"))?;
+    Ok(())
+}
+
+fn install_v7(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute_batch(include_str!("schema-v7.sql"))?;
     Ok(())
 }
 
@@ -628,6 +635,9 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE accounts DROP COLUMN limit_ceiling_percent;
              ALTER TABLE project_account_settings DROP COLUMN limit_share_percent;
+             DROP TABLE project_creations;
+             ALTER TABLE roles DROP COLUMN first_prompt;
+             ALTER TABLE roles DROP COLUMN standing;
              PRAGMA user_version = 5;",
             )
             .unwrap();

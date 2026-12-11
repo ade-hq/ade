@@ -110,7 +110,15 @@ wire_enum!(ErrorCode {
     NotResumable,
     SessionBusy,
     RoleTab,
-    NotIdle
+    NotIdle,
+    PlanChanged,
+    FolderNotEmpty,
+    FolderTaken,
+    RegisteredBefore,
+    CreationInProgress,
+    CreationCancelled,
+    CreationFinished,
+    CreationRunning
 });
 
 /// Clients can decode an error code from a future feature. Use `ErrorCode` as

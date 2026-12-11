@@ -10,8 +10,9 @@ use crate::{
     wire::{
         accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
         agents::{
-            AccountClient, AdapterCwd, AdapterRole, AdapterRoleState, AdapterSession,
-            AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs, StopArgs,
+            AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
+            AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs,
+            StopArgs,
         },
         common::CoreState,
         projects::ProjectOrigin,
@@ -61,13 +62,18 @@ impl Manager {
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
-        let (mut role, row, location, registered_role, project) = {
+        let (mut role, row, location, registered_role, project, stored_prompt) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
             let project = role_project_record(&store, &args.project_id)?;
-            if project.origin != ProjectOrigin::Sandbox && args.role.key != "agent" {
+            // The stored mode decides (core-ipc 15.4): a team project takes any role key.
+            let mode = store
+                .agent_mode(&args.project_id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("project", &args.project_id))?;
+            if mode == AdapterAgentMode::Single && args.role.key != "agent" {
                 return Err(error(
                     ErrorCode::SingleAgentProject,
                     "A single-agent project uses the agent role",
@@ -114,6 +120,14 @@ impl Manager {
             let location = role_location(service, &store, &args.project_id, &cwd)?;
             let at = now();
             let registered_role = existing.is_some();
+            // A role a creation wrote starts with its stored first prompt unless the request
+            // brings its own (core-ipc 13.4); the admission clears it.
+            let stored_prompt = match &existing {
+                Some(role) if role.first_prompt_set == Some(true) && args.prompt.is_none() => {
+                    store.first_prompt(&role.id).map_err(store_failure)?
+                }
+                _ => None,
+            };
             let role = existing.unwrap_or_else(|| AdapterRole {
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
@@ -131,6 +145,8 @@ impl Manager {
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
                 removed_at: None,
+                standing: None,
+                first_prompt_set: None,
             });
             let row = match previous {
                 Some(row) => row,
@@ -142,7 +158,7 @@ impl Manager {
                     at,
                 )?,
             };
-            (role, row, location, registered_role, project)
+            (role, row, location, registered_role, project, stored_prompt)
         };
         select_client(
             &mut role,
@@ -159,7 +175,7 @@ impl Manager {
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
                 registered_role,
-                prompt: args.prompt.as_deref(),
+                prompt: args.prompt.as_deref().or(stored_prompt.as_deref()),
                 resume: None,
                 gated: true,
             },
@@ -307,6 +323,11 @@ impl Manager {
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let _turn = repository_turn(service, store, &project)?;
+        if stop.is_none()
+            && let Some(result) = remove_waiting_role(service, store, receipt, id)?
+        {
+            return Ok(result);
+        }
         let session = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -550,6 +571,9 @@ impl Manager {
                 Change::PutGeneration(&generation),
                 Change::PutClaudeLaunch(&prepared),
             ];
+            if row.generation == 1 {
+                changes.push(Change::ClearFirstPrompt(&role.id));
+            }
             if let Some(account) = &account
                 && saves_account
                 && account.resolved_by == ResolvedBy::Explicit
@@ -1137,6 +1161,57 @@ pub(super) fn not_resumable(reason: &str) -> Failure {
         false,
         json!({"reason": reason}),
     )
+}
+
+/// `role.remove` of a role that never started has no tab and no process: one store transaction
+/// removes it with its account rows and its first prompt (projects.md 7.5). `None` when the role
+/// has a tab, which the caller removes as before.
+fn remove_waiting_role(
+    service: &Service,
+    store: &SharedStore,
+    receipt: &Receipt,
+    id: &str,
+) -> Result<Option<JsonObject>> {
+    let mut store = store.lock().expect("store poisoned");
+    if let Some(result) = receipt.check(&*store)? {
+        return Ok(Some(result));
+    }
+    let role = live_role(&store, id)?;
+    if role.terminal_id.is_some() {
+        return Ok(None);
+    }
+    let mut request = receipt.request.clone();
+    request.target = Some(OperationTarget {
+        kind: "role".into(),
+        id: role.id.clone(),
+    });
+    request.scope = OperationScope {
+        project_id: Some(role.project_id.clone()),
+        ..OperationScope::default()
+    };
+    let receipt = Receipt { request };
+    let progress = progress("removing");
+    if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
+        return Ok(Some(result));
+    }
+    let at = now();
+    let result = object(json!({"role_id": id}));
+    settle(
+        &mut store,
+        &receipt,
+        &progress,
+        &Completion::Succeeded(result.clone()),
+        &[Change::RemoveWaitingRole { role: id, at }],
+    )?;
+    service.hub.publish(
+        SubscriptionData::RoleRemoved {
+            role_id: id.into(),
+            project_id: role.project_id.clone(),
+        },
+        Some(role.project_id),
+    );
+    publish_receipt(service, &store, &receipt)?;
+    Ok(Some(result))
 }
 
 fn role_receipt(

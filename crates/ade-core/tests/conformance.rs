@@ -23,6 +23,18 @@ const ENVELOPE: &str = "envelope.schema.json";
 const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
 const ACCOUNTS: &str = "accounts.schema.json#/$defs/";
 const AGENTS: &str = "agents.schema.json#/$defs/";
+/// The five requests of feature `create_project` (projects.md 2).
+const CREATE_PROJECT: [&str; 5] = [
+    "projects.schema.json#/$defs/plan_request",
+    "projects.schema.json#/$defs/create_request",
+    "projects.schema.json#/$defs/create_choose_account_request",
+    "projects.schema.json#/$defs/create_cancel_request",
+    "projects.schema.json#/$defs/creation_dismiss_request",
+];
+
+fn creates(reference: &str) -> bool {
+    CREATE_PROJECT.contains(&reference)
+}
 
 #[derive(Deserialize)]
 struct Cases {
@@ -262,6 +274,19 @@ fn response(example: &Example) -> Value {
         "projects.schema.json#/$defs/register_response" => {
             round_trip::<projects::RegisterResponse>(example)
         }
+        "projects.schema.json#/$defs/plan_response" => {
+            round_trip::<projects::PlanResponse>(example)
+        }
+        "projects.schema.json#/$defs/create_response"
+        | "projects.schema.json#/$defs/create_choose_account_response" => {
+            round_trip::<projects::CreateResponse>(example)
+        }
+        "projects.schema.json#/$defs/create_cancel_response" => {
+            round_trip::<projects::CancelResponse>(example)
+        }
+        "projects.schema.json#/$defs/creation_dismiss_response" => {
+            round_trip::<projects::DismissResponse>(example)
+        }
         "projects.schema.json#/$defs/sandbox_create_response" => {
             round_trip::<projects::SandboxCreateResponse>(example)
         }
@@ -340,10 +365,11 @@ fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
     match example.message["t"].as_str().unwrap() {
         "req" if example.reference.ends_with("_request") => {
             let request = decoder
-                .decode_with_features(
+                .decode_with_all(
                     example.message.clone(),
                     example.reference.starts_with(AGENTS),
                     example.reference.starts_with(ACCOUNTS),
+                    creates(&example.reference),
                 )
                 .unwrap_or_else(|error| {
                     panic!("{} failed strict Rust dispatch: {error:?}", example.name)
@@ -438,10 +464,11 @@ fn check_optional_args(
         }
 
         let request = decoder
-            .decode_with_features(
+            .decode_with_all(
                 shortened.clone(),
                 example.reference.starts_with(AGENTS),
                 example.reference.starts_with(ACCOUNTS),
+                creates(&example.reference),
             )
             .unwrap_or_else(|error| {
                 panic!(
@@ -506,10 +533,11 @@ fn core_ipc_conformance() {
                 if example.reference.ends_with("_request") {
                     assert!(
                         decoder
-                            .decode_with_features(
+                            .decode_with_all(
                                 example.message.clone(),
                                 example.reference.starts_with(AGENTS),
                                 example.reference.starts_with(ACCOUNTS),
+                                creates(&example.reference),
                             )
                             .is_err(),
                         "Rust accepted {}",
