@@ -1662,6 +1662,8 @@ fn terminal_environment(service: &Service) -> Result<Environment> {
         "ADE_PROJECT_ID",
         "ADE_WORKTREE_ID",
         "ADE_ROLE_ID",
+        // Only `account.sign_in` marks a tab; an inherited name must not (accounts.md 1.8).
+        SIGN_IN_MARK,
     ] {
         env.remove(OsStr::new(name));
     }

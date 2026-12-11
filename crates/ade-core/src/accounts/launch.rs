@@ -229,7 +229,10 @@ impl Service {
             let store = store.lock().expect("store poisoned");
             select(&store, args).and_then(|(id, _)| get(&store, &id))
         };
+        // A row of another client is the resolution's to refuse (`client_mismatch`), and a probe
+        // of it would run that vendor's check and publish its change for a refused request.
         if let Ok(row) = row
+            && row.account.client == args.client
             && self.refresh_before_launch(row, None).is_err()
         {
             self.trace("account.sign_in_check_failed");

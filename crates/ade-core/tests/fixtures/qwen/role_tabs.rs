@@ -166,3 +166,47 @@ fn a_role_start_inside_the_freshness_period_does_not_read_the_folder() {
     ok(start_qwen_role(&mut fixture, &account));
     assert_eq!(state_of(&mut fixture, &account)["state"], "unknown");
 }
+
+#[test]
+fn an_inherited_sign_in_mark_reaches_no_role() {
+    // The fixture's login shell carries `ADE_ACCOUNT_SIGN_IN` (see `FixtureShells`).
+    let (mut fixture, home) = qwen_fixture();
+    let account = register(&mut fixture, &home);
+    let role = ok(start_qwen_role(&mut fixture, &account));
+    let names: String = fixture
+        .db()
+        .query_row(
+            "SELECT env_names FROM terminals WHERE id = ?1",
+            [role["terminal"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!names.contains("ADE_ACCOUNT_SIGN_IN"), "{names}");
+    let login = ok(fixture.write("account.sign_in", json!({"account_id":account["id"]})));
+    assert_ne!(login["terminal_id"], role["terminal"]["id"]);
+}
+
+#[test]
+fn a_qwen_start_with_another_clients_account_probes_nothing() {
+    let (mut fixture, home) = qwen_fixture();
+    register(&mut fixture, &home);
+    let claude = fixture.account();
+    let claude = json!({"id": claude});
+    age_the_check(&fixture, &claude);
+    let refused = start_qwen_role(&mut fixture, &claude);
+    assert_eq!(
+        refused["error"]["details"]["reason"], "client_mismatch",
+        "{refused}"
+    );
+    // The stored check of the Claude account is as it was: no status call, no write.
+    let checked: String = fixture
+        .db()
+        .query_row(
+            "SELECT json_extract(sign_in, '$.checked_at') FROM accounts WHERE id = ?1",
+            [claude["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(checked, "2020-01-01T00:00:00Z");
+    // A changed sign-in is written before it is published, so no `account.updated` followed.
+}
