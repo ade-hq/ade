@@ -145,6 +145,11 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
         publish_operation(service, &guard, operation.request.op_id);
         drop(guard);
         publish_updated(service, &record);
+        // Nothing of the Git step outlives a core that stopped: the flag clears now when the
+        // recorded processes are proven ended, so the owner's continue is not held for a restart.
+        if operation.progress.survivors == Survivors::Possible {
+            clear_survivors(service, store, &record.id);
+        }
     }
 }
 

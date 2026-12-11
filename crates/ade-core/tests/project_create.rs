@@ -862,14 +862,36 @@ fn an_owners_git_settings_never_reach_the_first_commit() {
     assert!(!objects.exists(), "GIT_OBJECT_DIRECTORY was followed");
 }
 
+/// A core that stops at the end of the registration until the test lets it go, which is the
+/// moment between the approval and the start when an account can sign out.
+fn start_pausing_after_register() -> Option<(Core, TempDir)> {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("after_register=pause:{}", pause.path().display());
+    Core::start_with(&Setup::default(), Some(&fault)).map(|core| (core, pause))
+}
+
 /// A creation that stopped at its start because the account signed out, with its roles written.
-fn failed_at_start(core: &mut Core, key: &str) -> (String, String, Value) {
+fn failed_at_start(core: &mut Core, pause: &Path, key: &str) -> (String, String, Value) {
     let account = core.account("Main");
     let args = team(key, Some(&account));
     let (_, hash) = core.plan(&args);
-    // The account signs out between the plan and the start: the stored state still says signed in.
+    let mut creator = core.another();
+    let sent = args.clone();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": sent, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration to end", |_| {
+        pause.join("after_register.reached").exists()
+    });
+    // The account signs out after the approval; the core learns it at the next check.
     core.sign_out(&account);
-    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    let _ = core.call("account.check_sign_in", json!({"account_id": account}));
+    fs::write(pause.join("after_register.go"), b"").unwrap();
+    let response = create.join().unwrap();
     assert_eq!(error_code(&response), "account_unusable", "{response}");
     assert_eq!(response["error"]["admitted"], true);
     let creation = failed_creation(core);
@@ -882,10 +904,10 @@ fn failed_at_start(core: &mut Core, key: &str) -> (String, String, Value) {
 
 #[test]
 fn another_account_starts_the_pm_under_a_new_approval_and_replaces_the_account_row() {
-    let Some(mut core) = Core::start() else {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
         return;
     };
-    let (id, first, _) = failed_at_start(&mut core, "choose");
+    let (id, first, _) = failed_at_start(&mut core, pause.path(), "choose");
     let second = core.account("Second");
     let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
     let pm = core
@@ -921,10 +943,10 @@ fn another_account_starts_the_pm_under_a_new_approval_and_replaces_the_account_r
 
 #[test]
 fn a_crash_after_the_choice_is_admitted_starts_the_pm_on_the_chosen_account_without_asking() {
-    let Some(mut core) = Core::start() else {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
         return;
     };
-    let (id, _, _) = failed_at_start(&mut core, "choice-crash");
+    let (id, _, _) = failed_at_start(&mut core, pause.path(), "choice-crash");
     let second = core.account("Second");
     let response = core.call(
         "project.plan",
@@ -958,10 +980,10 @@ fn a_crash_after_the_choice_is_admitted_starts_the_pm_on_the_chosen_account_with
 
 #[test]
 fn cancel_removes_the_roles_and_the_registration_and_keeps_the_folder() {
-    let Some(mut core) = Core::start() else {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
         return;
     };
-    let (id, _, _) = failed_at_start(&mut core, "cancelled");
+    let (id, _, _) = failed_at_start(&mut core, pause.path(), "cancelled");
     let project = core.projects()[0].clone();
     let project_id = project["id"].as_str().unwrap().to_owned();
     let target = core.projects.join("cancelled");
@@ -1124,7 +1146,8 @@ fn a_restarted_cancel_does_not_remove_the_pm_again() {
         core.creation(&id)
             .is_some_and(|creation| creation["state"] == "cancelled")
     });
-    assert_eq!(core.operations("role.remove"), 1);
+    // The lead went first and the PM after the restart: two removals, none of them twice.
+    assert_eq!(core.operations("role.remove"), 2);
     assert!(core.projects().is_empty());
 }
 
@@ -1226,10 +1249,10 @@ fn a_folder_is_registered_in_place_and_left_byte_identical() {
 
 #[test]
 fn a_creation_that_is_not_done_blocks_its_key_until_it_is_dismissed() {
-    let Some(mut core) = Core::start() else {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
         return;
     };
-    let (id, _, _) = failed_at_start(&mut core, "blocked");
+    let (id, _, _) = failed_at_start(&mut core, pause.path(), "blocked");
     let other = json!({
         "name": "Other", "key": "other", "code": {"kind": "folder", "path": core.projects.join("blocked")},
         "agent_mode": "single", "roles": [role("agent", "later", None)]
