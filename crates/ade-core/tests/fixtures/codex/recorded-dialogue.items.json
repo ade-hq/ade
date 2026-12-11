@@ -1,0 +1,113 @@
+{
+ "size": 8282,
+ "items": [
+  {
+   "offset": 1512,
+   "n": 0,
+   "kind": "message",
+   "role": "user",
+   "text": "TOOL_OK run a command",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.020Z"
+  },
+  {
+   "offset": 1924,
+   "n": 0,
+   "kind": "message",
+   "role": "assistant",
+   "text": "Running the command now.",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.041Z"
+  },
+  {
+   "offset": 2153,
+   "n": 0,
+   "kind": "tool_call",
+   "call_id": "call_resp_z5j71x10",
+   "name": "exec_command",
+   "summary": "echo hello from the tool",
+   "at": "2026-12-11T01:50:45.041Z"
+  },
+  {
+   "offset": 2606,
+   "n": 0,
+   "kind": "tool_result",
+   "call_id": "call_resp_z5j71x10",
+   "text": "hello from the tool",
+   "truncated": false,
+   "is_error": false,
+   "at": "2026-12-11T01:50:45.059Z"
+  },
+  {
+   "offset": 3120,
+   "n": 0,
+   "kind": "message",
+   "role": "assistant",
+   "text": "The command printed its line.",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.072Z"
+  },
+  {
+   "offset": 4435,
+   "n": 0,
+   "kind": "message",
+   "role": "user",
+   "text": "TOOL_FAIL run a failing command",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.474Z"
+  },
+  {
+   "offset": 4857,
+   "n": 0,
+   "kind": "message",
+   "role": "assistant",
+   "text": "Running the command now.",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.490Z"
+  },
+  {
+   "offset": 5086,
+   "n": 0,
+   "kind": "tool_call",
+   "call_id": "call_resp_qg4fqovh",
+   "name": "exec_command",
+   "summary": "ls /nonexistent-dir-for-the-recording",
+   "at": "2026-12-11T01:50:45.491Z"
+  },
+  {
+   "offset": 5552,
+   "n": 0,
+   "kind": "tool_result",
+   "call_id": "call_resp_qg4fqovh",
+   "text": "ls: cannot access '/nonexistent-dir-for-the-recording': No such file or directory",
+   "truncated": false,
+   "is_error": true,
+   "at": "2026-12-11T01:50:45.511Z"
+  },
+  {
+   "offset": 6129,
+   "n": 0,
+   "kind": "message",
+   "role": "assistant",
+   "text": "The command failed: the folder does not exist.",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.524Z"
+  },
+  {
+   "offset": 7478,
+   "n": 0,
+   "kind": "message",
+   "role": "user",
+   "text": "API_ERROR ask something",
+   "truncated": false,
+   "at": "2026-12-11T01:50:45.880Z"
+  },
+  {
+   "offset": 7796,
+   "n": 0,
+   "kind": "error",
+   "text": "The recorded request was refused by the fake server",
+   "at": "2026-12-11T01:50:45.896Z"
+  }
+ ]
+}

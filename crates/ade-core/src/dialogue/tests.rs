@@ -1,8 +1,11 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use super::{ReadError, Source, claude::Claude, codex::Codex, page, read};
+use super::{ReadError, Source, Watch, claude::Claude, codex::Codex, page, read};
 use crate::{
-    claude::Generation,
+    claude::{Confirmation, Generation, SessionStartEvidence, StartSource},
     wire::agents::{
         AccountClient, AdapterBinding, AdapterBoundBy, AdapterSession, AdapterSessionMode,
         AdapterState, AdapterVerification, DialogueItem, DialogueReadArgs, DialogueRole,
@@ -12,6 +15,17 @@ use crate::{
 
 const CLAUDE: &str = include_str!("../../tests/fixtures/claude/dialogue.jsonl");
 const CODEX: &str = include_str!("../../tests/fixtures/codex/dialogue.jsonl");
+// Recorded from the installed CLIs (Claude Code 2.1.345, Codex 0.177.0) against a
+// local fake model server: a turn with a tool call, one with a failed call, and one
+// the API refused. See the README beside each file.
+const CLAUDE_RECORDED: &str = include_str!("../../tests/fixtures/claude/recorded-dialogue.jsonl");
+const CODEX_RECORDED: &str = include_str!("../../tests/fixtures/codex/recorded-dialogue.jsonl");
+// What the readers make of the recordings, as the wire carries it. The browser spec
+// serves the same files, so the screen and the core are held to one answer.
+const CLAUDE_RECORDED_ITEMS: &str =
+    include_str!("../../tests/fixtures/claude/recorded-dialogue.items.json");
+const CODEX_RECORDED_ITEMS: &str =
+    include_str!("../../tests/fixtures/codex/recorded-dialogue.items.json");
 
 fn decode_all(source: &dyn Source, text: &str) -> Vec<DialogueItem> {
     let mut offset = 0;
@@ -413,6 +427,260 @@ fn a_verified_codex_session_is_found_by_its_id_in_the_rollout_folders() {
     );
     let result = read(&other, &args("t")).ok().expect("an answer");
     assert_eq!(result.reason, Some(DialogueUnavailable::FileMissing));
+}
+
+fn kinds(items: &[DialogueItem]) -> Vec<&'static str> {
+    items
+        .iter()
+        .map(|item| match item {
+            DialogueItem::Message {
+                role: DialogueRole::User,
+                ..
+            } => "user",
+            DialogueItem::Message { .. } => "assistant",
+            DialogueItem::ToolCall { .. } => "call",
+            DialogueItem::ToolResult { is_error: true, .. } => "failed",
+            DialogueItem::ToolResult { .. } => "result",
+            DialogueItem::Error { .. } => "error",
+        })
+        .collect()
+}
+
+const RECORDED_KINDS: [&str; 12] = [
+    "user",
+    "assistant",
+    "call",
+    "result",
+    "assistant",
+    "user",
+    "assistant",
+    "call",
+    "failed",
+    "assistant",
+    "user",
+    "error",
+];
+
+/// The reader's items for a recording are the golden file's, to the byte offsets.
+fn assert_golden(source: &dyn Source, recorded: &str, golden: &str) {
+    let golden: serde_json::Value = serde_json::from_str(golden).expect("golden items");
+    assert_eq!(golden["size"], recorded.len());
+    let items = serde_json::to_value(decode_all(source, recorded)).expect("items as JSON");
+    assert_eq!(items, golden["items"]);
+}
+
+#[test]
+fn a_recorded_claude_session_shows_a_turn_a_call_a_failed_call_and_an_api_error() {
+    assert_golden(&Claude, CLAUDE_RECORDED, CLAUDE_RECORDED_ITEMS);
+    let items = decode_all(&Claude, CLAUDE_RECORDED);
+    assert_eq!(kinds(&items), RECORDED_KINDS);
+    assert_eq!(text_of(&items[0]), "TOOL_OK run a command");
+    assert_eq!(text_of(&items[2]), "echo hello from the tool");
+    assert_eq!(text_of(&items[3]), "hello from the tool");
+    assert_eq!(text_of(&items[7]), "ls /nonexistent-dir-for-the-recording");
+    assert!(text_of(&items[8]).starts_with("Exit code 2\nls: cannot access"));
+    assert_eq!(
+        text_of(&items[11]),
+        "API Error: 400 The recorded request was refused by the fake server"
+    );
+}
+
+#[test]
+fn a_recorded_codex_session_shows_a_turn_a_call_a_failed_call_and_an_api_error() {
+    assert_golden(&Codex, CODEX_RECORDED, CODEX_RECORDED_ITEMS);
+    let items = decode_all(&Codex, CODEX_RECORDED);
+    assert_eq!(kinds(&items), RECORDED_KINDS);
+    assert_eq!(text_of(&items[0]), "TOOL_OK run a command");
+    assert_eq!(text_of(&items[2]), "echo hello from the tool");
+    assert_eq!(text_of(&items[3]), "hello from the tool");
+    assert_eq!(text_of(&items[7]), "ls /nonexistent-dir-for-the-recording");
+    // The exit code in the result's header marks the failure; the header is cut.
+    assert_eq!(
+        text_of(&items[8]),
+        "ls: cannot access '/nonexistent-dir-for-the-recording': No such file or directory"
+    );
+    // The provider's JSON body gives its message.
+    assert_eq!(
+        text_of(&items[11]),
+        "The recorded request was refused by the fake server"
+    );
+}
+
+fn write_lines(path: &Path, lines: &[String]) {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    fs::write(path, text).expect("write the file");
+}
+
+fn user_line(text: &str) -> String {
+    format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}")
+}
+
+#[test]
+fn a_record_above_8_mib_is_skipped_in_both_directions_and_the_page_goes_on() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("huge.jsonl");
+    // A valid record of about 20 MiB, longer than the reader's chunks, between
+    // valid turns and at the head of the file.
+    let huge = user_line(&"z".repeat(20 * 1024 * 1024));
+    write_lines(
+        &path,
+        &[
+            huge.clone(),
+            user_line("first"),
+            user_line("second"),
+            huge,
+            user_line("third"),
+            user_line("fourth"),
+        ],
+    );
+    let backward = page::before(&path, &Claude, None, 50)
+        .ok()
+        .expect("a page that spans the large records");
+    let texts: Vec<&str> = backward.items.iter().map(text_of).collect();
+    assert_eq!(texts, ["first", "second", "third", "fourth"]);
+    assert_eq!(backward.start, 0);
+
+    // Paging toward the start from the middle of the file crosses the first large
+    // record too.
+    let middle = backward.items[2].offset();
+    let earlier = page::before(&path, &Claude, Some(middle), 50)
+        .ok()
+        .expect("an older page");
+    let texts: Vec<&str> = earlier.items.iter().map(text_of).collect();
+    assert_eq!(texts, ["first", "second"]);
+    assert_eq!(earlier.start, 0);
+
+    let forward = page::after(&path, &Claude, 0, 50)
+        .ok()
+        .expect("a followed page");
+    let texts: Vec<&str> = forward.items.iter().map(text_of).collect();
+    assert_eq!(texts, ["first", "second", "third", "fourth"]);
+}
+
+#[test]
+fn lines_that_yield_nothing_end_a_backward_read_without_items() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("noise.jsonl");
+    let mut lines = vec![user_line("only")];
+    lines.extend((0..50_000).map(|_| "{\"type\":\"queue-operation\"}".to_owned()));
+    write_lines(&path, &lines);
+    let page = page::before(&path, &Claude, None, 50).ok().expect("page");
+    let texts: Vec<&str> = page.items.iter().map(text_of).collect();
+    assert_eq!(texts, ["only"]);
+    assert_eq!(page.start, 0);
+}
+
+fn rollout(home: &Path, id: &str, text: &str) -> PathBuf {
+    let day = home.join("sessions/2026/12/11");
+    fs::create_dir_all(&day).expect("folders");
+    let path = day.join(format!("rollout-2026-12-11T08-50-44-{id}.jsonl"));
+    fs::write(&path, text).expect("rollout");
+    path
+}
+
+#[test]
+fn a_verified_codex_generation_gets_growth_from_its_source() {
+    let folder = tempfile::tempdir().expect("folder");
+    let id = "01a262cb-acf6-7810-8b9e-b2ac4677035b";
+    let path = rollout(folder.path(), id, CODEX_RECORDED);
+    let state = generation(
+        AccountClient::Codex,
+        AdapterVerification::Verified,
+        Some(id),
+        folder.path(),
+    );
+    let mut watch = Watch::default();
+    let size = fs::metadata(&path).expect("metadata").len();
+    assert_eq!(watch.grown(&state, 0), Some(size));
+    assert_eq!(watch.grown(&state, 250), None);
+
+    let mut text = fs::read_to_string(&path).expect("read");
+    text.push_str("{\"timestamp\":\"2026-12-11T01:51:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"reason\":\"interrupted\"}}\n");
+    fs::write(&path, &text).expect("append");
+    assert_eq!(watch.grown(&state, 500), Some(text.len() as u64));
+    assert_eq!(watch.grown(&state, 750), None);
+}
+
+#[test]
+fn the_watch_waits_for_a_verified_binding_and_for_a_missing_file() {
+    let folder = tempfile::tempdir().expect("folder");
+    let id = "01a262cb-acf6-7810-8b9e-b2ac4677035b";
+    let mut watch = Watch::default();
+    let pending = generation(
+        AccountClient::Codex,
+        AdapterVerification::Pending,
+        None,
+        folder.path(),
+    );
+    assert_eq!(watch.grown(&pending, 0), None);
+    let verified = generation(
+        AccountClient::Codex,
+        AdapterVerification::Verified,
+        Some(id),
+        folder.path(),
+    );
+    // The file is not there yet: no event, and the search is not repeated before
+    // the pause is over.
+    assert_eq!(watch.grown(&verified, 0), None);
+    let path = rollout(folder.path(), id, CODEX_RECORDED);
+    let size = fs::metadata(&path).expect("metadata").len();
+    assert_eq!(watch.grown(&verified, 1_000), None);
+    assert_eq!(watch.grown(&verified, 6_000), Some(size));
+    // A binding that stops being verified forgets the file.
+    assert_eq!(watch.grown(&pending, 6_250), None);
+    assert_eq!(watch.grown(&verified, 6_500), Some(size));
+}
+
+fn claude_session(home: &Path, id: &str) -> (Generation, PathBuf) {
+    let projects = home.join("projects/p");
+    fs::create_dir_all(&projects).expect("folders");
+    let path = projects.join(format!("{id}.jsonl"));
+    if !path.exists() {
+        fs::write(&path, user_line("first") + "\n").expect("transcript");
+    }
+    let mut state = generation(
+        AccountClient::ClaudeCode,
+        AdapterVerification::Verified,
+        Some(id),
+        home,
+    );
+    state.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+        generation: 1,
+        source: StartSource::Startup,
+        session_id: id.to_owned(),
+        transcript_path: Some(path.clone()),
+    }));
+    (state, path)
+}
+
+#[test]
+fn growth_follows_the_bound_claude_session_and_not_an_older_file_that_sorts_first() {
+    let folder = tempfile::tempdir().expect("folder");
+    let home = folder.path().canonicalize().expect("home");
+    let old = "10000000-0000-4000-8000-000000000001";
+    let new = "20000000-0000-4000-8000-000000000002";
+    let (_, old_path) = claude_session(&home, old);
+    let (mut state, new_path) = claude_session(&home, new);
+    // What `/clear` leaves behind: the old session's observed length stays in the
+    // generation and sorts before the new one's file.
+    state.usage_ends.insert(old_path, 7);
+    let mut watch = Watch::default();
+    let size = fs::metadata(&new_path).expect("metadata").len();
+    assert_eq!(watch.grown(&state, 0), Some(size));
+    let mut text = fs::read_to_string(&new_path).expect("read");
+    text.push_str(&(user_line("second") + "\n"));
+    fs::write(&new_path, &text).expect("append");
+    assert_eq!(watch.grown(&state, 250), Some(text.len() as u64));
+    assert_eq!(watch.grown(&state, 500), None);
+
+    // The session changes: the watch moves to the new file at once.
+    let (other, other_path) = claude_session(&home, old);
+    let size = fs::metadata(&other_path).expect("metadata").len();
+    assert_eq!(watch.grown(&other, 750), Some(size));
 }
 
 /// ADE-83 measurement, run by hand: `cargo test -p ade-core dialogue::tests::measure

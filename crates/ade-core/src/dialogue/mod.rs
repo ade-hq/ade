@@ -1,8 +1,8 @@
 //! The dialogue view's reader (adapters.md 13): the role's conversation from the
 //! agent CLI's own record of the verified session, read on demand from a byte
-//! offset. The core's adapter tick already observes the file's length for usage and
-//! publishes `terminal.dialogue_updated` when it grows (`grown`); nothing here
-//! tails a file. A client plugs in by implementing `Source`.
+//! offset. The core's adapter tick keeps a `Watch` of the located file's length and
+//! publishes `terminal.dialogue_updated` when it grows; nothing here tails a file.
+//! A client plugs in by implementing `Source`.
 
 mod claude;
 mod codex;
@@ -136,20 +136,66 @@ pub(crate) fn read(
     })
 }
 
-/// The length of the generation's main session file as the adapter tick last
-/// observed it for usage (7), when it differs from `before`'s: the size
-/// `terminal.dialogue_updated` carries. It reads no file: the tick already did.
-pub(crate) fn grown(before: &Generation, after: &Generation) -> Option<u64> {
-    let size = observed(after)?;
-    (observed(before) != Some(size)).then_some(size)
+/// How long a generation whose file was not found waits before the search runs
+/// again (a Codex search walks a folder tree).
+const RETRY_MS: i64 = 5_000;
+
+/// What the adapter tick keeps of one generation's dialogue file: which session it
+/// located the file for, and the length it last saw. The tick asks the client's
+/// `Source` for the file once per session and then only reads its length, so the
+/// growth of any verified generation is seen the same way and nothing tails a file.
+#[derive(Default)]
+pub(crate) struct Watch {
+    session: Option<String>,
+    path: Option<PathBuf>,
+    size: Option<u64>,
+    retry_at: i64,
 }
 
-fn observed(generation: &Generation) -> Option<u64> {
-    generation
-        .usage_ends
-        .iter()
-        .find(|(path, _)| crate::claude::Transcript::session_path(path).as_deref() == Some(path))
-        .map(|(_, end)| *end)
+impl Watch {
+    /// The file's length when it differs from the one last seen: the size
+    /// `terminal.dialogue_updated` carries. A binding that is not verified, or the
+    /// session changing (`/clear`, a new session), forgets the file.
+    pub(crate) fn grown(&mut self, generation: &Generation, now: i64) -> Option<u64> {
+        let session = &generation.binding.session;
+        let id = match (&session.verification, &session.id) {
+            (AdapterVerification::Verified, Some(id)) => id,
+            _ => {
+                *self = Self::default();
+                return None;
+            }
+        };
+        if self.session.as_ref() != Some(id) {
+            *self = Self {
+                session: Some(id.clone()),
+                ..Self::default()
+            };
+        }
+        let path = match &self.path {
+            Some(path) => path.clone(),
+            None if now < self.retry_at => return None,
+            None => match locate(generation).1 {
+                Ok(path) => self.path.insert(path).clone(),
+                Err(_) => {
+                    self.retry_at = now + RETRY_MS;
+                    return None;
+                }
+            },
+        };
+        match std::fs::metadata(&path) {
+            Ok(metadata) => {
+                let size = metadata.len();
+                (self.size.replace(size) != Some(size)).then_some(size)
+            }
+            Err(_) => {
+                // The file is gone or moved: search again after the pause.
+                self.path = None;
+                self.size = None;
+                self.retry_at = now + RETRY_MS;
+                None
+            }
+        }
+    }
 }
 
 // What the readers share.

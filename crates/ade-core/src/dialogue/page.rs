@@ -12,9 +12,9 @@ use super::{ReadError, Source};
 use crate::wire::agents::DialogueItem;
 
 const CHUNK: u64 = 256 * 1024;
-/// A line longer than this is skipped by a forward read and is an unreadable file to
-/// a backward one.
-const MAX_LINE: u64 = 32 * 1024 * 1024;
+/// A record longer than this is skipped, read forward or backward (adapters.md
+/// 13.1); the page goes on with the records around it.
+const MAX_LINE: u64 = 8 * 1024 * 1024;
 /// A page stops after the line that takes its text past this many bytes.
 const PAGE_TEXT: usize = 1024 * 1024;
 
@@ -53,9 +53,6 @@ fn complete_end(file: &mut File, size: u64) -> io::Result<u64> {
         file.read_exact(&mut buffer[..len])?;
         if let Some(index) = buffer[..len].iter().rposition(|byte| *byte == b'\n') {
             return Ok(lo + index as u64 + 1);
-        }
-        if size - lo > MAX_LINE {
-            return Err(invalid());
         }
         hi = lo;
     }
@@ -177,9 +174,11 @@ pub(super) fn before(
             };
             head.truncate(index);
             from = start;
-            count += decoded.len();
-            text += weight(&decoded);
-            collected.push(decoded);
+            if !decoded.is_empty() {
+                count += decoded.len();
+                text += weight(&decoded);
+                collected.push(decoded);
+            }
             if count >= limit || text >= PAGE_TEXT || from == 0 {
                 break 'lines;
             }
@@ -188,7 +187,27 @@ pub(super) fn before(
             break;
         }
         if head.len() as u64 > MAX_LINE {
-            return Err(invalid().into());
+            // The line being read is longer than a record may be: drop what was
+            // read of it and read on, back to the newline that ends the line
+            // before it, keeping none of the bytes in between.
+            head.clear();
+            let mut start = None;
+            while lo > 0 && start.is_none() {
+                let next = lo.saturating_sub(CHUNK);
+                let len = usize::try_from(lo - next).map_err(|_| invalid())?;
+                file.seek(SeekFrom::Start(next))?;
+                file.read_exact(&mut buffer[..len])?;
+                lo = next;
+                if let Some(index) = buffer[..len].iter().rposition(|byte| *byte == b'\n') {
+                    head.extend_from_slice(&buffer[..=index]);
+                    start = Some(lo + index as u64 + 1);
+                }
+            }
+            from = start.unwrap_or(0);
+            if from == 0 {
+                break;
+            }
+            continue;
         }
         let next = lo.saturating_sub(CHUNK);
         let len = usize::try_from(lo - next).map_err(|_| invalid())?;

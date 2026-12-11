@@ -94,6 +94,8 @@ struct Running {
     resize_unsettled: AtomicBool,
     agent: Option<crate::notifications::Agent>,
     adapter_dirty: AtomicBool,
+    /// The length of the dialogue file as the adapter tick last saw it.
+    dialogue: Mutex<crate::dialogue::Watch>,
     /// Codex: the tab's last input when the latest turn completion came,
     /// `None` before any (accounts.md 4.4).
     turn_end: Mutex<Option<Option<i64>>>,

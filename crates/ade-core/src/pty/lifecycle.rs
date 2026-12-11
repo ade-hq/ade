@@ -585,6 +585,7 @@ impl Manager {
             resize_unsettled: false.into(),
             agent,
             adapter_dirty: false.into(),
+            dialogue: Mutex::default(),
             turn_end: Mutex::new(None),
             sign_in_account,
         });
@@ -1198,7 +1199,12 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
-    if let Some(size) = crate::dialogue::grown(&before, &adapter) {
+    let grown = process
+        .dialogue
+        .lock()
+        .expect("PTY dialogue poisoned")
+        .grown(&adapter, now());
+    if let Some(size) = grown {
         let row = terminal(&store, &session.id)?;
         service.hub.publish(
             SubscriptionData::TerminalDialogueUpdated(DialogueUpdated {

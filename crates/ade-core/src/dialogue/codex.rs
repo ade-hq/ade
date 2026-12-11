@@ -91,17 +91,17 @@ impl Source for Codex {
                 output(payload, &mut items)
             }
             (Some("event_msg"), Some("error" | "stream_error")) => {
-                items.error(payload["message"].as_str().unwrap_or("error"));
+                items.error(&error_text(payload["message"].as_str().unwrap_or("error")));
             }
             (Some("event_msg"), Some("task_complete")) => {
                 let error = &payload["error"];
                 if !error.is_null() {
-                    items.error(
+                    items.error(&error_text(
                         error["message"]
                             .as_str()
                             .or_else(|| error.as_str())
                             .unwrap_or("error"),
-                    );
+                    ));
                 }
             }
             (Some("event_msg"), Some("turn_aborted")) => {
@@ -163,7 +163,34 @@ fn output(payload: &Value, items: &mut Items) {
             .is_some_and(|code| code != 0);
         text = inner.to_owned();
     }
+    // Codex 0.177 writes a command's result as text: a header with the exit code
+    // (`Process exited with code N`), then `Output:` and the output.
+    if let Some((code, body)) = exec_result(&text) {
+        failed |= code != 0;
+        text = body;
+    }
     items.tool_result(call, &text, failed);
+}
+
+/// The exit code and the output of a command result in Codex's text form.
+fn exec_result(text: &str) -> Option<(i64, String)> {
+    let (header, body) = text.split_once("Output:\n")?;
+    let code = header
+        .lines()
+        .find_map(|line| line.strip_prefix("Process exited with code "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((code, body.trim_end().to_owned()))
+}
+
+/// An error's message: a provider's JSON body (`{"error":{"message"}}`) gives its
+/// message, any other text stands as it is.
+fn error_text(message: &str) -> String {
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| message.to_owned())
 }
 
 /// The main argument of a function call's JSON arguments.

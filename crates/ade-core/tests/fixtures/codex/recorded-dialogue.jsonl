@@ -1,0 +1,42 @@
+{"timestamp":"2026-12-11T01:50:45.000Z","type":"session_meta","payload":{"id":"01a262cb-acf6-7810-8b9e-b2ac4677035b","timestamp":"2026-12-11T01:50:44.987Z","cwd":"/work/recording","originator":"codex_exec","cli_version":"0.177.0","source":"exec","model_provider":"mock"}}
+{"timestamp":"2026-12-11T01:50:45.000Z","type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4","turn_trigger":"exec","parent_turn_id":null,"initiating_agent_path":null,"root_turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4"},"turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4","root_turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4","started_at":1796953844,"model_context_window":258400,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-11T01:50:45.015Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions instructions>\nThe recording ran without a sandbox.\n</permissions instructions>"}]}}
+{"timestamp":"2026-12-11T01:50:45.015Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /work/recording\n\n<INSTRUCTIONS>\nA recording folder.\n</INSTRUCTIONS>"}]}}
+{"timestamp":"2026-12-11T01:50:45.016Z","type":"world_state","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.017Z","type":"turn_context","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.017Z","type":"event_msg","payload":{"type":"thread_settings_applied"}}
+{"timestamp":"2026-12-11T01:50:45.020Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-ad1c-74d0-bd8b-327f758a0dc1","role":"user","content":[{"type":"input_text","text":"TOOL_OK run a command"}]}}
+{"timestamp":"2026-12-11T01:50:45.021Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.040Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.041Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-ad2f-73d0-ba43-64386b9d8cd5","role":"assistant","content":[{"type":"output_text","text":"Running the command now."}]}}
+{"timestamp":"2026-12-11T01:50:45.041Z","type":"response_item","payload":{"type":"function_call","id":"fc_01a262cb-ad2f-73d0-ba43-6440bdec97ff","name":"exec_command","arguments":"{\"cmd\":\"echo hello from the tool\",\"yield_time_ms\":1000}","call_id":"call_resp_z5j71x10"}}
+{"timestamp":"2026-12-11T01:50:45.042Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.056Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.059Z","type":"response_item","payload":{"type":"function_call_output","id":"fco_01a262cb-ad43-7f51-b129-bbdabe710747","call_id":"call_resp_z5j71x10","output":"Chunk ID: ac58a4\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 5\nOutput:\nhello from the tool\n"}}
+{"timestamp":"2026-12-11T01:50:45.059Z","type":"event_msg","payload":{"type":"token_count"}}
+{"timestamp":"2026-12-11T01:50:45.070Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.072Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-ad4e-7eb0-abff-0af0d55fb7a8","role":"assistant","content":[{"type":"output_text","text":"The command printed its line."}]}}
+{"timestamp":"2026-12-11T01:50:45.072Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.073Z","type":"event_msg","payload":{"type":"token_count"}}
+{"timestamp":"2026-12-11T01:50:45.076Z","type":"event_msg","payload":{"type":"task_complete","root_turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4","turn_id":"01a262cb-ad02-7572-b602-66e5088ecbe4","last_agent_message":"The command printed its line.","started_at":1796953844,"completed_at":1796953845,"duration_ms":81,"time_to_first_token_ms":44}}
+{"timestamp":"2026-12-11T01:50:45.456Z","type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3","turn_trigger":"exec","parent_turn_id":null,"initiating_agent_path":null,"root_turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3"},"turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3","root_turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3","started_at":1796953845,"model_context_window":258400,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-11T01:50:45.469Z","type":"turn_context","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.474Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-aee2-7ee3-9b9b-3816bd46cb6c","role":"user","content":[{"type":"input_text","text":"TOOL_FAIL run a failing command"}]}}
+{"timestamp":"2026-12-11T01:50:45.474Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.489Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.490Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-aef1-76d1-8694-4a4731f9ce7b","role":"assistant","content":[{"type":"output_text","text":"Running the command now."}]}}
+{"timestamp":"2026-12-11T01:50:45.491Z","type":"response_item","payload":{"type":"function_call","id":"fc_01a262cb-aef1-76d1-8694-4a5eb1057a88","name":"exec_command","arguments":"{\"cmd\":\"ls /nonexistent-dir-for-the-recording\",\"yield_time_ms\":1000}","call_id":"call_resp_qg4fqovh"}}
+{"timestamp":"2026-12-11T01:50:45.492Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.508Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.511Z","type":"response_item","payload":{"type":"function_call_output","id":"fco_01a262cb-af07-7e33-a415-ff247e93fce8","call_id":"call_resp_qg4fqovh","output":"Chunk ID: 5a8468\nWall time: 0.0000 seconds\nProcess exited with code 2\nOriginal token count: 21\nOutput:\nls: cannot access '/nonexistent-dir-for-the-recording': No such file or directory\n"}}
+{"timestamp":"2026-12-11T01:50:45.512Z","type":"event_msg","payload":{"type":"token_count"}}
+{"timestamp":"2026-12-11T01:50:45.523Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.524Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-af13-7490-b91a-884330c68350","role":"assistant","content":[{"type":"output_text","text":"The command failed: the folder does not exist."}]}}
+{"timestamp":"2026-12-11T01:50:45.525Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.526Z","type":"event_msg","payload":{"type":"token_count"}}
+{"timestamp":"2026-12-11T01:50:45.528Z","type":"event_msg","payload":{"type":"task_complete","root_turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3","turn_id":"01a262cb-aece-7690-a20a-28dba9c418e3","last_agent_message":"The command failed: the folder does not exist.","started_at":1796953845,"completed_at":1796953845,"duration_ms":72,"time_to_first_token_ms":33}}
+{"timestamp":"2026-12-11T01:50:45.866Z","type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_id":"01a262cb-b069-7930-9481-f21dd7760e28","turn_trigger":"exec","parent_turn_id":null,"initiating_agent_path":null,"root_turn_id":"01a262cb-b069-7930-9481-f21dd7760e28"},"turn_id":"01a262cb-b069-7930-9481-f21dd7760e28","root_turn_id":"01a262cb-b069-7930-9481-f21dd7760e28","started_at":1796953845,"model_context_window":258400,"collaboration_mode_kind":"default"}}
+{"timestamp":"2026-12-11T01:50:45.877Z","type":"turn_context","payload":{}}
+{"timestamp":"2026-12-11T01:50:45.880Z","type":"response_item","payload":{"type":"message","id":"msg_01a262cb-b078-7d62-a058-eee2ab5c56d4","role":"user","content":[{"type":"input_text","text":"API_ERROR ask something"}]}}
+{"timestamp":"2026-12-11T01:50:45.881Z","type":"event_msg","payload":{"type":"item_completed"}}
+{"timestamp":"2026-12-11T01:50:45.896Z","type":"event_msg","payload":{"type":"task_complete","root_turn_id":"01a262cb-b069-7930-9481-f21dd7760e28","turn_id":"01a262cb-b069-7930-9481-f21dd7760e28","last_agent_message":null,"error":{"message":"{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The recorded request was refused by the fake server\",\"code\":\"invalid_request\"}}","codex_error_info":"other"},"started_at":1796953845,"completed_at":1796953845,"duration_ms":30}}
