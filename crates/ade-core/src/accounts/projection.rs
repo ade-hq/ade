@@ -172,6 +172,8 @@ impl Service {
                 .read()
                 .unwrap_or_else(PoisonError::into_inner),
         );
+        let core = std::env::current_exe()
+            .map_err(|_| ProjectionError::new(crate::homes::Reason::Io, "core"))?;
         let git = RunnerGit(&self.git);
         // Only a generation reads the projects; the drift check runs under the store's lock.
         let memory = matches!(
@@ -187,10 +189,12 @@ impl Service {
             // ADE's generations set the home's variable, so the process table counts them.
             live_generations: &|| 0,
             lock: &lock,
-            // The catalogue record arrives with S11-j.
+            // TODO(ADE-111): read the catalogue at the committed revision through S11-j's
+            // function once it merges; until then no catalogue server is projected.
             catalogue: &Fixed(Vec::new()),
             memory,
             seam: &NoSeam,
+            core: &core,
         };
         let before = service::run(&ctx, home, Action::Get).ok();
         let outcome = service::run(&ctx, home, action);

@@ -3,7 +3,7 @@
 //! drift check and journal recovery need no Rulesync; a generation does.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -50,6 +50,35 @@ impl RulesyncFinder for Found {
     }
 }
 
+/// The launchers ADE's Codex entries name besides `ade-memory`: `hooks.json` runs `ade-hook`
+/// (3.2), a catalogue key `ade-mcp` (2.5).
+pub const LAUNCHERS: [&str; 2] = ["ade-hook", "ade-mcp"];
+
+/// Makes every launcher a projected Codex entry names, as links under `<data>/bin` to the core
+/// binary, so the entries work when Codex starts outside ADE. A launcher that already leads to a
+/// program is left as it is (the installer may point it at a newer core); `ade-memory` follows
+/// the core as at a role launch (S11-d).
+pub fn install_launchers(data: &Path, core: &Path) -> Result<(), ProjectionError> {
+    let failed = |name: &str| ProjectionError::new(Reason::Io, format!("bin/{name}"));
+    let bin = data.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|_| failed(""))?;
+    for name in LAUNCHERS {
+        let link = bin.join(name);
+        if link.exists() {
+            continue;
+        }
+        match std::fs::remove_file(&link) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(failed(name)),
+        }
+        ade_platform::link_executable(core, &link).map_err(|_| failed(name))?;
+    }
+    ade_memory::launcher::install_launcher(data, core)
+        .map(|_| ())
+        .map_err(|_| failed(ade_memory::entry::SERVER_NAME))
+}
+
 /// The account whose home ADE projects into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountHome {
@@ -74,6 +103,8 @@ pub struct Context<'a> {
     /// A project on the account has its memory on (S11-d).
     pub memory: bool,
     pub seam: &'a dyn Seam,
+    /// The core binary the launchers lead to.
+    pub core: &'a Path,
 }
 
 pub enum Action<'r> {
@@ -216,6 +247,9 @@ pub fn run(
         importer: &importer,
         seam: ctx.seam,
     };
+    if account.client == Client::Codex && !matches!(action, Action::Get | Action::Drift) {
+        install_launchers(&data, ctx.core)?;
+    }
     match action {
         Action::Get => projector.get().map(Outcome::State),
         Action::Check => projector.check().map(Outcome::State),
@@ -226,5 +260,29 @@ pub fn run(
         }
         Action::Rollback(n) => projector.rollback(n).map(Outcome::State),
         Action::Resolve(pause, choice) => projector.resolve(pause, choice).map(Outcome::Resolved),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_projection_installs_every_launcher_its_entries_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let core = dir.path().join("ade-core");
+        std::fs::write(&core, b"core").unwrap();
+        install_launchers(&data, &core).unwrap();
+        let memory = ade_memory::launcher::launcher_file_name();
+        for name in LAUNCHERS.iter().copied().chain([memory.as_str()]) {
+            assert_eq!(
+                std::fs::read(data.join("bin").join(name)).unwrap(),
+                b"core",
+                "{name}"
+            );
+        }
+        // Again: nothing to do, nothing fails.
+        install_launchers(&data, &core).unwrap();
     }
 }
