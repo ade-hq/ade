@@ -144,6 +144,7 @@ export class CoreClient {
         "sandbox",
         "size-owner",
         "create_project",
+        "usage",
       ],
       ...(auth ? { auth } : {}),
     };

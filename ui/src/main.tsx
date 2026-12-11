@@ -3,7 +3,9 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { App } from "./App";
 import { createCoreOverviewSource } from "./data/core-overview";
 import { createCoreSource, type CoreSource } from "./data/core-source";
+import { createCoreUsageSource } from "./data/core-usage";
 import { createDemoSource } from "./data/demo-source";
+import { createDemoUsageSource } from "./data/demo-usage";
 import {
   checkDevice,
   connectDevice,
@@ -24,6 +26,7 @@ import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
 import { applyTheme } from "./shell/themes";
+import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
 applyTheme();
@@ -59,8 +62,8 @@ function coreSourceFor(): CoreSource | null {
 }
 
 const coreSource = coreSourceFor();
-const source =
-  coreSource ?? createDemoSource(choice === "core" ? "demo" : choice);
+const dataset = choice === "core" ? "demo" : choice;
+const source = coreSource ?? createDemoSource(dataset);
 
 const root = document.getElementById("app");
 if (!root) throw new Error("Missing application root");
@@ -72,12 +75,16 @@ function showApp() {
       coreSource ? (
         <ProjectsSourceContext value={coreSource}>
           <OverviewSourceContext value={createCoreOverviewSource(coreSource)}>
-            <App demo={choice} showDemoSwitch />
+            <UsageSourceContext value={createCoreUsageSource(coreSource)}>
+              <App demo={choice} showDemoSwitch />
+            </UsageSourceContext>
           </OverviewSourceContext>
         </ProjectsSourceContext>
       ) : (
         <ProjectsSourceContext value={source}>
-          <App demo={choice} showDemoSwitch />
+          <UsageSourceContext value={createDemoUsageSource(dataset)}>
+            <App demo={choice} showDemoSwitch />
+          </UsageSourceContext>
         </ProjectsSourceContext>
       ),
     app,

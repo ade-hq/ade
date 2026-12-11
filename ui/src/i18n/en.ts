@@ -13,7 +13,10 @@ import type {
   TaskStatus,
   TaskStep,
 } from "../team/team-source";
+import type { Common_AccountLimitSource } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
+import type { Dimension, Period, ResourcePart } from "../usage/address";
+import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
 
@@ -30,12 +33,19 @@ const {
   gibibytes,
   dollars,
   percentOf,
+  money,
+  portion,
+  calendarDay,
+  isToday,
   clock,
   moment,
   ago,
   when,
   counted,
 } = createFormatters(locale, "just now");
+
+/** "at 14:00" today, "Dec 12, 14:00" on another day. */
+const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -56,6 +66,10 @@ export const en = {
   skipToPage: "Skip to the project",
   skipToList: "Skip to the project list",
   number: (value: number) => numbers.format(value),
+  percentOf,
+  money,
+  portion,
+  calendarDay,
 
   demo: {
     real: "My projects",
@@ -1384,15 +1398,10 @@ export const en = {
       settings: "Settings",
     },
     sectionText: {
-      projects: "",
       agents:
         "Agents of every project: what each is doing, their clients and accounts, and team members.",
       overview:
         "Plans, questions, reviews, and permissions waiting for you across all projects.",
-      limits:
-        "Usage limits and reset times for each account's 5-hour, weekly, and monthly windows.",
-      resources:
-        "Token usage by project and account, a model rating, and the load on this computer.",
       settings: "Change the language for this device.",
     },
     settings: {
@@ -1640,8 +1649,6 @@ export const en = {
       none: "No accounts",
       noneText: "Usage limits will appear once the project has agents.",
       reset: (time: string) => `resets ${time}`,
-      spent: "limit reached",
-      noMonth: "No clients report monthly limits yet.",
     },
     deploy: {
       title: "Deploy",
@@ -1702,21 +1709,9 @@ export const en = {
     },
     models: {
       title: "Models",
-      qualifier: "(ranking)",
-      noDataText: "Rankings will appear once agents complete tasks.",
-      closed: (count: number) =>
-        counted(count, {
-          one: "task",
-          few: "tasks",
-          many: "tasks",
-          other: "tasks",
-        }),
     },
     spend: {
       title: "Usage",
-      periods: { week: "(week)", month: "(month)" },
-      qualifier: "(period)",
-      noDataText: "Usage will appear once agents start work.",
       tokens: (count: number) =>
         count < 1000
           ? counted(count, {
@@ -1762,6 +1757,263 @@ export const en = {
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
       remove: "Remove from list",
+    },
+  },
+  usage: {
+    loading: "Loading…",
+    retry: "Try again",
+    problems: {
+      unsupported:
+        "The running adehq core does not provide limits and usage. Update or restart it.",
+      offline: "No connection to the adehq core.",
+      too_large: "Too much data for one response",
+      not_found: "adehq has no such project.",
+      failed: "Could not get this data from the adehq core.",
+    } satisfies Record<UsageProblem, string>,
+    narrow: "choose a project or a shorter period",
+    partsLabel: "What to show",
+    parts: {
+      spend: "Usage",
+      models: "Models",
+      load: "System load",
+    } satisfies Record<ResourcePart, string>,
+    periodLabel: "Period",
+    periods: {
+      "24h": "24h",
+      "7d": "7d",
+      "30d": "30d",
+    } satisfies Record<Period, string>,
+    byLabel: "Break down by",
+    by: {
+      project: "Projects",
+      account: "Accounts",
+      model: "Models",
+      role: "Roles",
+    } satisfies Record<Dimension, string>,
+    scope: "Project",
+    allProjects: "All projects",
+    list: (parts: readonly string[]) => parts.join(", "),
+    moment: (time: string) => moment(time),
+    limits: {
+      updated: (time: string) => `updated ${moment(time)}`,
+      listLabel: "Account limits",
+      columns: {
+        account: "Account",
+        other: "Other windows",
+        read: "Last read",
+        projects: "Projects",
+      },
+      none: "No accounts",
+      noneText: "Limits will appear once adehq has an agent account.",
+      noneInProject: "The project has no accounts.",
+      more: (count: number) =>
+        `${counted(count, {
+          one: "more account",
+          few: "more accounts",
+          many: "more accounts",
+          other: "more accounts",
+        })}`,
+      moreInProject: (count: number) =>
+        `${counted(count, {
+          one: "more project account",
+          few: "more project accounts",
+          many: "more project accounts",
+          other: "more project accounts",
+        })}`,
+      others: (count: number) => `Other accounts · ${numbers.format(count)}`,
+      othersTitle: "Other accounts",
+      stale: "outdated",
+      reading: "reading…",
+      read: "Refresh",
+      readLabel: (account: string) => `Refresh limits: ${account}`,
+      readFailed: "Could not read this account's limits.",
+      source: (name: string) => `Source: ${name}`,
+      sources: {
+        claude_statusline: "Claude Code status line",
+        claude_usage_command: "Claude Code /usage command",
+        codex_app_server: "Codex app-server",
+        agy_usage: "agy usage",
+        qwen_quota_error: "Qwen Code quota error",
+      } satisfies Record<Common_AccountLimitSource, string>,
+      /** The sources after "through". */
+      through: {
+        claude_statusline: "the Claude Code status line",
+        claude_usage_command: "the Claude Code /usage command",
+        codex_app_server: "the Codex app-server",
+        agy_usage: "agy usage",
+        qwen_quota_error: "the Qwen Code quota error",
+      } satisfies Record<Common_AccountLimitSource, string>,
+      readAt: (time: string) => `Read ${at(time)}`,
+      empty: (time: string, source: string) =>
+        `Checked ${at(time)} through ${source}: no usable windows`,
+      emptyDetail:
+        "adehq does not keep why: the read failed, the reply was out of bounds, or it had no windows",
+      why: {
+        signed_out: "Not signed in: limits will appear after sign-in",
+        quota_only: "Qwen Code reports a limit only once the quota is used up",
+        probe_blocked:
+          "Without a running session, adehq does not read limits of this Claude Code version",
+        probe_not_eligible:
+          "Without a running session, adehq cannot read this account's limits",
+        no_reading: "No limit data",
+      },
+      agyChecked: (time: string) =>
+        `Checked ${at(time)} through agy usage: no windows`,
+      agyDetail:
+        "the client is missing or outdated, the account folder is not suitable, the run failed, or the report is incomplete; adehq does not tell these apart",
+      noReadingDetail: "adehq does not keep why the read gave no data",
+      incomplete: "Not all windows were read",
+      completenessUnknown: "Unknown whether all windows were read",
+      classes: { five_hour: "5h", week: "Week" },
+      names: { quota: "Quota", spend_limit: "Spend limit" },
+      resets: (time: string) => `resets ${moment(time)}`,
+      notLater: (time: string) => `by ${moment(time)}`,
+      wasReset: (time: string) => `window reset ${at(time)}, no new data`,
+      ended: (time: string) => `window ended by ${moment(time)}, no new data`,
+      reached: "used up",
+      quotaReached: "Quota used up",
+      resetUnknown: "reset time unknown",
+      noPercent: "no percentage",
+      noWindow: "no such window",
+      note: "The limit counts everything the account spent, including outside adehq.",
+      moreProjects: (count: number) => `${numbers.format(count)} more`,
+      relations: {
+        allowed: "on the project's list",
+        bound: "running now",
+        saved: "saved for a role",
+        used: "usage in 30d",
+      },
+      ceiling: (limit: string, state: string) =>
+        `adehq ceiling ${limit}: ${state}`,
+      ceilingZero: `adehq ceiling ${percentOf(0)}: roles do not start on this account`,
+      share: (limit: string | null, state: string) =>
+        limit === null
+          ? `Project share: ${state}`
+          : `Project share ${limit}: ${state}`,
+      shareZero: `Project share ${percentOf(0)}: the project's roles do not start on this account`,
+      now: (value: string) => `now ${value}`,
+      noLimit: (value: string) => `${value}, no limit set`,
+      windowReached: "window used up",
+      windowReachedShare: (value: string) =>
+        `window used up, ${value} by the project`,
+      quotaReachedCeiling: "quota used up, reset time unknown",
+      noCurrentWindow: "windows have reset, no new data",
+      unknown: "no data",
+      qwenShare: "share not counted: the Qwen Code quota has no window start",
+      until: (time: string) => `until ${moment(time)}`,
+    },
+    spend: {
+      listLabel: "Token usage",
+      amount: (count: number) =>
+        count < 1000 ? numbers.format(count) : compact.format(count),
+      noCache: "without cache reads",
+      cacheNote:
+        "Without cache reads: they reread context that was already sent.",
+      kinds: {
+        input: "Input",
+        cache_write: "Cache writes",
+        cache_read: "Cache reads",
+        output: "Output",
+      },
+      columns: {
+        name: "Name",
+        tokens: "Tokens",
+        price: "≈ at API prices",
+        sessions: "Sessions",
+      },
+      sessions: (count: number) =>
+        counted(count, {
+          one: "session",
+          few: "sessions",
+          many: "sessions",
+          other: "sessions",
+        }),
+      sessionsWith: (count: number) =>
+        `Sessions with usage: ${numbers.format(count)}`,
+      priced: (amount: string) => `≈ ${amount} at API prices`,
+      pricedFrom: (amount: string) => `from ${amount} at API prices`,
+      partial: (amount: string, share: string) =>
+        `at least ${amount} at API prices, ${share} of tokens without a price`,
+      unpriced: "no price",
+      unpricedDetail:
+        "Only models with one public price from their maker have a price",
+      rate: (site: string, date: string) => `API prices: ${site}, from ${date}`,
+      charges: "Charges: the provider does not let adehq read them",
+      removed: "removed",
+      noAccount: (client: string) => `${client}: no account`,
+      noModel: (client: string) => `${client}: unknown model`,
+      unallocated: (tokens: string) => `Unassigned · ${tokens}`,
+      rest: (count: number) => `Others · ${numbers.format(count)}`,
+      restNarrow: "Shorten the period or choose a project",
+      breakdown: {
+        project: "By project",
+        account: "By account",
+        model: "By model",
+        role: "By role",
+      } satisfies Record<Dimension, string>,
+      missing: (count: number) =>
+        `Not recorded: ${counted(count, {
+          one: "launch",
+          few: "launches",
+          many: "launches",
+          other: "launches",
+        })}`,
+      notBuilt: (client: string, count: number) =>
+        `${client}: adehq does not record usage yet (${counted(count, {
+          one: "launch",
+          few: "launches",
+          many: "launches",
+          other: "launches",
+        })})`,
+      withoutUsage: (client: string, missing: number, launches: number) =>
+        `${client}: ${numbers.format(missing)} of ${counted(launches, {
+          one: "launch",
+          few: "launches",
+          many: "launches",
+          other: "launches",
+        })} without recorded usage`,
+      causes:
+        "idle, an unverified session binding, an unreadable file, or replies without a token breakdown; adehq does not tell these apart",
+      modelIgnored: "launches regardless of model",
+      footnote:
+        "Only sessions of adehq roles are counted. The API price is not a bill: the subscription is paid separately.",
+      empty: "No usage",
+      emptyText: "adehq recorded no tokens in this period.",
+    },
+    models: {
+      listLabel: "Models by number of sessions",
+      noRating:
+        "No rating yet: adehq does not track tasks and does not know which ones a model completed.",
+      columns: {
+        model: "Model",
+        client: "Client",
+        hours: "Hours with usage",
+        roles: "Roles",
+        projects: "Projects",
+      },
+      more: (count: number) =>
+        `${counted(count, {
+          one: "more model",
+          few: "more models",
+          many: "more models",
+          other: "more models",
+        })}`,
+      moreKinds: (count: number) => `${numbers.format(count)} more`,
+      hours: (count: number) => `Hours with usage: ${numbers.format(count)}`,
+      hoursNote:
+        "hours with at least one recorded request; this is not working time",
+      roles: (count: number) => `Roles: ${numbers.format(count)}`,
+      projects: (count: number) => `Projects: ${numbers.format(count)}`,
+      kinds: "By role",
+      unknown: "Unknown model",
+      empty: "No models",
+    },
+    card: {
+      spend: (period: string, tokens: string, price: string) =>
+        `${period}: ${tokens} · ${price}`,
+      allLimits: "All limits",
+      allSpend: "All usage",
+      allModels: "All models",
     },
   },
   notifications: {

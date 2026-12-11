@@ -13,7 +13,10 @@ import type {
   TaskStatus,
   TaskStep,
 } from "../team/team-source";
+import type { Common_AccountLimitSource } from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
+import type { Dimension, Period, ResourcePart } from "../usage/address";
+import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
 
@@ -30,6 +33,10 @@ const {
   gibibytes,
   dollars,
   percentOf,
+  money,
+  portion,
+  calendarDay,
+  isToday,
   pluralRules,
   clock,
   moment,
@@ -37,6 +44,9 @@ const {
   when,
   counted,
 } = createFormatters(locale, "только что");
+
+/** «в 14:00» today, «12 дек., 14:00» on another day. */
+const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
 
 /** The phases the core records for worktree operations (core-ipc.md 4.4.4, 4.4.5). */
 const phaseNames: Partial<Record<string, string>> = {
@@ -57,6 +67,10 @@ export const ru = {
   skipToPage: "К странице проекта",
   skipToList: "К списку проектов",
   number: (value: number) => numbers.format(value),
+  percentOf,
+  money,
+  portion,
+  calendarDay,
 
   demo: {
     real: "Мои проекты",
@@ -1382,15 +1396,10 @@ export const ru = {
       settings: "Настройки",
     },
     sectionText: {
-      projects: "",
       agents:
         "Агенты всех проектов: кто чем занят, их клиенты и аккаунты, участники команд.",
       overview:
         "Всё, что ждёт вашего решения, по всем проектам одним списком: планы, вопросы, ревью, разрешения.",
-      limits:
-        "Лимиты каждого аккаунта: окна 5 часов, недели и месяца, время сброса.",
-      resources:
-        "Расход токенов по проектам и аккаунтам, рейтинг моделей и нагрузка на компьютер.",
       settings: "Язык интерфейса на этом устройстве.",
     },
     settings: {
@@ -1639,8 +1648,6 @@ export const ru = {
       none: "Аккаунтов нет",
       noneText: "Лимиты появятся, когда у проекта будут агенты.",
       reset: (time: string) => `сброс ${time}`,
-      spent: "исчерпан",
-      noMonth: "Месячное окно пока ни один клиент не сообщает.",
     },
     deploy: {
       title: "Деплой",
@@ -1701,21 +1708,9 @@ export const ru = {
     },
     models: {
       title: "Модели",
-      qualifier: "(рейтинг)",
-      noDataText: "Рейтинг появится, когда агенты начнут закрывать задачи.",
-      closed: (count: number) =>
-        counted(count, {
-          one: "задача",
-          few: "задачи",
-          many: "задач",
-          other: "задачи",
-        }),
     },
     spend: {
       title: "Расход",
-      periods: { week: "(неделя)", month: "(месяц)" },
-      qualifier: "(период)",
-      noDataText: "Появится, когда агенты начнут работу.",
       tokens: (count: number) =>
         count < 1000
           ? counted(count, {
@@ -1760,6 +1755,264 @@ export const ru = {
         "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
       layoutReset: "Расположение блоков обзора сброшено.",
       remove: "Убрать из списка",
+    },
+  },
+  usage: {
+    loading: "Загружаем…",
+    retry: "Повторить",
+    problems: {
+      unsupported:
+        "Запущенное ядро adehq не отдаёт лимиты и расход. Обновите или перезапустите его.",
+      offline: "Нет связи с ядром adehq.",
+      too_large: "Слишком много данных для одного ответа",
+      not_found: "Такого проекта в adehq нет.",
+      failed: "Не удалось получить эти данные от ядра adehq.",
+    } satisfies Record<UsageProblem, string>,
+    narrow: "выберите проект или период короче",
+    partsLabel: "Что показать",
+    parts: {
+      spend: "Расход",
+      models: "Модели",
+      load: "Нагрузка",
+    } satisfies Record<ResourcePart, string>,
+    periodLabel: "Период",
+    periods: {
+      "24h": "24 ч",
+      "7d": "7 д",
+      "30d": "30 д",
+    } satisfies Record<Period, string>,
+    byLabel: "Разбивка",
+    by: {
+      project: "Проекты",
+      account: "Аккаунты",
+      model: "Модели",
+      role: "Роли",
+    } satisfies Record<Dimension, string>,
+    scope: "Проект",
+    allProjects: "Все проекты",
+    list: (parts: readonly string[]) => parts.join(", "),
+    moment: (time: string) => moment(time),
+    limits: {
+      updated: (time: string) => `обновлено ${moment(time)}`,
+      listLabel: "Лимиты аккаунтов",
+      columns: {
+        account: "Аккаунт",
+        other: "Другие окна",
+        read: "Прочитано",
+        projects: "Проекты",
+      },
+      none: "Аккаунтов нет",
+      noneText: "Лимиты появятся, когда в adehq будет аккаунт агента.",
+      noneInProject: "У проекта нет аккаунтов.",
+      more: (count: number) =>
+        `Ещё ${counted(count, {
+          one: "аккаунт",
+          few: "аккаунта",
+          many: "аккаунтов",
+          other: "аккаунта",
+        })}`,
+      moreInProject: (count: number) =>
+        `Ещё ${counted(count, {
+          one: "аккаунт",
+          few: "аккаунта",
+          many: "аккаунтов",
+          other: "аккаунта",
+        })} проекта`,
+      others: (count: number) => `Другие аккаунты · ${numbers.format(count)}`,
+      othersTitle: "Другие аккаунты",
+      stale: "устарело",
+      reading: "читаю…",
+      read: "Обновить",
+      readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      readFailed: "Не удалось прочитать лимиты этого аккаунта.",
+      source: (name: string) => `Источник: ${name}`,
+      sources: {
+        claude_statusline: "строка состояния Claude Code",
+        claude_usage_command: "команда /usage Claude Code",
+        codex_app_server: "app-server Codex",
+        agy_usage: "agy usage",
+        qwen_quota_error: "ошибка квоты Qwen Code",
+      } satisfies Record<Common_AccountLimitSource, string>,
+      /** The sources in the accusative, after «через». */
+      through: {
+        claude_statusline: "строку состояния Claude Code",
+        claude_usage_command: "команду /usage Claude Code",
+        codex_app_server: "app-server Codex",
+        agy_usage: "agy usage",
+        qwen_quota_error: "ошибку квоты Qwen Code",
+      } satisfies Record<Common_AccountLimitSource, string>,
+      readAt: (time: string) => `Прочитано ${moment(time)}`,
+      empty: (time: string, source: string) =>
+        `Проверка ${moment(time)} через ${source}: пригодных окон нет`,
+      emptyDetail:
+        "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
+      why: {
+        signed_out: "Аккаунт не вошёл: лимиты появятся после входа",
+        quota_only: "Qwen Code сообщает лимит, только когда квота исчерпана",
+        probe_blocked:
+          "Без запущенной сессии adehq не читает лимиты этой версии Claude Code",
+        probe_not_eligible:
+          "Без запущенной сессии adehq не может прочитать лимиты этого аккаунта",
+        no_reading: "Нет данных о лимитах",
+      },
+      agyChecked: (time: string) =>
+        `Проверка ${moment(time)} через agy usage: окон нет`,
+      agyDetail:
+        "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
+      noReadingDetail: "adehq не хранит, почему чтение не дало данных",
+      incomplete: "Прочитаны не все окна",
+      completenessUnknown: "Неизвестно, все ли окна прочитаны",
+      classes: { five_hour: "5 ч", week: "Неделя" },
+      names: { quota: "Квота", spend_limit: "Лимит расходов" },
+      resets: (time: string) => `сброс ${moment(time)}`,
+      notLater: (time: string) => `не позже ${moment(time)}`,
+      wasReset: (time: string) => `окно сброшено ${at(time)}, новых данных нет`,
+      ended: (time: string) =>
+        `окно закончилось не позже ${moment(time)}, новых данных нет`,
+      reached: "исчерпан",
+      quotaReached: "Квота исчерпана",
+      resetUnknown: "время сброса неизвестно",
+      noPercent: "нет процента",
+      noWindow: "такого окна нет",
+      note: "Лимит считает всё, что потратил аккаунт, в том числе вне adehq.",
+      moreProjects: (count: number) => `Ещё ${numbers.format(count)}`,
+      relations: {
+        allowed: "в списке проекта",
+        bound: "работает сейчас",
+        saved: "сохранён у роли",
+        used: "расход за 30 д",
+      },
+      ceiling: (limit: string, state: string) =>
+        `Потолок adehq ${limit}: ${state}`,
+      ceilingZero: `Потолок adehq ${percentOf(0)}: роли на этом аккаунте не запускаются`,
+      share: (limit: string | null, state: string) =>
+        limit === null
+          ? `Доля проекта: ${state}`
+          : `Доля проекта ${limit}: ${state}`,
+      shareZero: `Доля проекта ${percentOf(0)}: роли проекта на этом аккаунте не запускаются`,
+      now: (value: string) => `сейчас ${value}`,
+      noLimit: (value: string) => `${value}, предел не задан`,
+      windowReached: "окно исчерпано",
+      windowReachedShare: (value: string) =>
+        `окно исчерпано, на проект пришлось ${value}`,
+      quotaReachedCeiling: "квота исчерпана, время сброса неизвестно",
+      noCurrentWindow: "окна сброшены, новых данных нет",
+      unknown: "нет данных",
+      qwenShare: "доля не считается: у квоты Qwen Code нет начала окна",
+      until: (time: string) => `до ${moment(time)}`,
+    },
+    spend: {
+      listLabel: "Расход токенов",
+      amount: (count: number) =>
+        count < 1000 ? numbers.format(count) : compact.format(count),
+      noCache: "без чтения кэша",
+      cacheNote:
+        "Без чтения кэша: это повторное чтение уже отправленного контекста.",
+      kinds: {
+        input: "Вход",
+        cache_write: "Запись в кэш",
+        cache_read: "Чтение кэша",
+        output: "Выход",
+      },
+      columns: {
+        name: "Имя",
+        tokens: "Токены",
+        price: "≈ по ценам API",
+        sessions: "Сессии",
+      },
+      sessions: (count: number) =>
+        counted(count, {
+          one: "сессия",
+          few: "сессии",
+          many: "сессий",
+          other: "сессии",
+        }),
+      sessionsWith: (count: number) =>
+        `Сессий с расходом: ${numbers.format(count)}`,
+      priced: (amount: string) => `≈ ${amount} по ценам API`,
+      pricedFrom: (amount: string) => `от ${amount} по ценам API`,
+      partial: (amount: string, share: string) =>
+        `не меньше ${amount} по ценам API, без цены ${share} токенов`,
+      unpriced: "нет цены",
+      unpricedDetail:
+        "Цена есть только у моделей с одной публичной ценой у создателя модели",
+      rate: (site: string, date: string) => `цены API: ${site}, с ${date}`,
+      charges: "Списания: провайдер не даёт adehq их читать",
+      removed: "удалён",
+      noAccount: (client: string) => `${client}: без аккаунта`,
+      noModel: (client: string) => `${client}: модель неизвестна`,
+      unallocated: (tokens: string) => `Без привязки · ${tokens}`,
+      rest: (count: number) => `Остальные · ${numbers.format(count)}`,
+      restNarrow: "Сузьте период или выберите проект",
+      breakdown: {
+        project: "По проектам",
+        account: "По аккаунтам",
+        model: "По моделям",
+        role: "По ролям",
+      } satisfies Record<Dimension, string>,
+      missing: (count: number) =>
+        `Не записано: ${counted(count, {
+          one: "запуск",
+          few: "запуска",
+          many: "запусков",
+          other: "запуска",
+        })}`,
+      notBuilt: (client: string, count: number) =>
+        `${client}: adehq пока не записывает расход (${counted(count, {
+          one: "запуск",
+          few: "запуска",
+          many: "запусков",
+          other: "запуска",
+        })})`,
+      withoutUsage: (client: string, missing: number, launches: number) =>
+        `${client}: ${numbers.format(missing)} из ${counted(launches, {
+          one: "запуска",
+          few: "запусков",
+          many: "запусков",
+          other: "запуска",
+        })} без записанного расхода`,
+      causes:
+        "простой, непроверенная привязка сессии, нечитаемый файл или ответы без разбивки токенов; adehq не различает эти случаи",
+      modelIgnored: "запуски без учёта модели",
+      footnote:
+        "Считаются только сессии ролей adehq. Цена по API не счёт: подписка оплачивается отдельно.",
+      empty: "Расхода нет",
+      emptyText: "За этот период adehq не записал ни одного токена.",
+    },
+    models: {
+      listLabel: "Модели по числу сессий",
+      noRating:
+        "Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель.",
+      columns: {
+        model: "Модель",
+        client: "Клиент",
+        hours: "Часы с расходом",
+        roles: "Роли",
+        projects: "Проекты",
+      },
+      more: (count: number) =>
+        `Ещё ${counted(count, {
+          one: "модель",
+          few: "модели",
+          many: "моделей",
+          other: "модели",
+        })}`,
+      moreKinds: (count: number) => `Ещё ${numbers.format(count)}`,
+      hours: (count: number) => `Часов с расходом: ${numbers.format(count)}`,
+      hoursNote:
+        "часы, в которые записан хоть один запрос; это не время работы",
+      roles: (count: number) => `Ролей: ${numbers.format(count)}`,
+      projects: (count: number) => `Проектов: ${numbers.format(count)}`,
+      kinds: "По ролям",
+      unknown: "Модель неизвестна",
+      empty: "Моделей нет",
+    },
+    card: {
+      spend: (period: string, tokens: string, price: string) =>
+        `${period}: ${tokens} · ${price}`,
+      allLimits: "Все лимиты",
+      allSpend: "Весь расход",
+      allModels: "Все модели",
     },
   },
   notifications: {

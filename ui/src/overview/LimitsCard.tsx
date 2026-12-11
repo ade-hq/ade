@@ -1,42 +1,68 @@
-// «Лимиты проекта»: use of each account the project's agents run on, in the
-// window the switch picks. Three rows at most; a longer list ends in «ещё N».
-import { For, Show, createSignal } from "solid-js";
+// «Лимиты проекта»: the accounts the project draws on, in the window the
+// switch picks (docs/contracts/usage.md 6.2). Three rows at most; a longer
+// list ends in «ещё N», and the arrow opens «Лимиты» for the project.
+import { For, Show, createSignal, useContext } from "solid-js";
+import { ArrowRight } from "../shell/icons";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import type { LimitAccount } from "./overview-source";
+import { usageHref } from "../usage/address";
+import { classWindow, readingText, windowView } from "../usage/texts";
+import {
+  UsageSourceContext,
+  type LimitsAccount,
+  type LimitsWatch,
+} from "../usage/usage-source";
 import { Bar, Card, NoData, usageTone } from "./parts";
 
 const text = strings.overview.limits;
+const usage = strings.usage;
 
-export type LimitWindow = "fiveHour" | "week" | "month";
-const windows: readonly LimitWindow[] = ["fiveHour", "week", "month"];
+const windows = ["five_hour", "week"] as const;
+type LimitWindow = (typeof windows)[number];
 
 /** Rows the card has room for. */
 const accountsShown = 3;
 
-function AccountRow(props: { account: LimitAccount; window: LimitWindow }) {
-  const value = () => props.account[props.window];
+function AccountRow(props: {
+  account: LimitsAccount;
+  window: LimitWindow;
+  watch: LimitsWatch;
+}) {
+  const view = () => {
+    const current = classWindow(props.account.reading, props.window);
+    return current ? windowView(current) : null;
+  };
+  /** What stands in the bar's place: never an empty bar. */
+  const said = () => {
+    if (props.watch.reading(props.account.account_id))
+      return usage.limits.reading;
+    const why = readingText(props.account.reading);
+    if (why) return why.text;
+    const current = view();
+    return current
+      ? usage.list([current.note, current.end].filter((part) => part !== null))
+      : usage.limits.noWindow;
+  };
+  const percent = () =>
+    props.watch.reading(props.account.account_id)
+      ? null
+      : (view()?.percent ?? null);
   return (
-    <li class="ov-limit">
-      <span class="ov-limit-name" translate="no" title={props.account.name}>
-        {props.account.name}
+    <li class="ov-limit" data-account={props.account.account_id}>
+      <span class="ov-limit-name" translate="no" title={props.account.label}>
+        {props.account.label}
       </span>
       <Show
-        when={value() !== null}
+        when={percent() !== null}
         fallback={
-          <>
-            <Bar value={0} />
-            <span class="ov-limit-value muted">{strings.overview.noData}</span>
-          </>
+          <span class="ov-limit-text muted" title={said()}>
+            {said()}
+          </span>
         }
       >
-        <Bar value={value() ?? 0} tone={usageTone(value() ?? 0)} />
-        <span class="ov-limit-value">
-          <Show
-            when={(value() ?? 0) >= 100 && props.account.reset}
-            fallback={strings.overview.percent(value() ?? 0)}
-          >
-            {(reset) => text.reset(reset())}
-          </Show>
+        <Bar value={percent() ?? 0} tone={usageTone(percent() ?? 0)} />
+        <span class="ov-limit-value" title={said()}>
+          {strings.percentOf(percent() ?? 0)}
         </span>
       </Show>
     </li>
@@ -44,56 +70,98 @@ function AccountRow(props: { account: LimitAccount; window: LimitWindow }) {
 }
 
 export function LimitsCard(props: {
-  accounts: readonly LimitAccount[];
+  projectId: string;
+  /** The block is on screen: only then it asks and reads. */
+  open: boolean;
   /** «Лимиты проекта» unless named otherwise, as under the roster. */
   title?: string;
 }) {
-  const [window, setWindow] = createSignal<LimitWindow>("fiveHour");
-  const known = () =>
-    props.accounts.some((account) => account[window()] !== null);
+  const source = useContext(UsageSourceContext);
+  const watch = source.watchLimits(() =>
+    props.open ? { projectId: props.projectId, reads: "project" } : null,
+  );
+  const [window, setWindow] = createSignal<LimitWindow>("five_hour");
+  const accounts = () =>
+    watch.result()?.accounts.filter((account) => account.place !== "other") ??
+    [];
   // A list longer than the card gives its last row to «ещё N».
   const rows = () =>
-    props.accounts.length > accountsShown
-      ? props.accounts.slice(0, accountsShown - 1)
-      : props.accounts;
-  const hidden = () => props.accounts.length - rows().length;
+    accounts().length > accountsShown
+      ? accounts().slice(0, accountsShown - 1)
+      : accounts();
+  const hidden = () => accounts().length - rows().length;
+  const href = () => usageHref("limits", { scope: props.projectId });
   return (
     <Card
       area="limits"
       title={props.title ?? text.title}
       head={
-        <div class="ov-switch" role="group" aria-label={text.period}>
-          <For each={windows}>
-            {(name) => (
-              <button
-                type="button"
-                aria-pressed={window() === name ? "true" : "false"}
-                onClick={() => setWindow(name)}
-              >
-                {text.periods[name]}
-              </button>
-            )}
-          </For>
-        </div>
+        <>
+          <div class="ov-switch" role="group" aria-label={text.period}>
+            <For each={windows}>
+              {(name) => (
+                <button
+                  type="button"
+                  aria-pressed={window() === name ? "true" : "false"}
+                  onClick={() => setWindow(name)}
+                >
+                  {usage.limits.classes[name]}
+                </button>
+              )}
+            </For>
+          </div>
+          <a
+            class="icon-button"
+            href={href()}
+            aria-label={usage.card.allLimits}
+            title={usage.card.allLimits}
+            onClick={(event) => followInApp(event, href())}
+          >
+            <ArrowRight />
+          </a>
+        </>
       }
     >
       <Show
-        when={props.accounts.length > 0}
-        fallback={<NoData title={text.none} text={text.noneText} />}
+        when={!watch.problem()}
+        fallback={<NoData text={problemText(watch)} />}
       >
-        <Show when={known()} fallback={<NoData text={text.noMonth} />}>
-          <ul class="ov-limit-list">
-            <For each={rows()}>
-              {(account) => <AccountRow account={account} window={window()} />}
-            </For>
-            <Show when={hidden() > 0}>
-              <li class="ov-limit ov-limit-more muted">
-                {strings.overview.more(hidden())}
-              </li>
-            </Show>
-          </ul>
+        <Show
+          when={watch.result()}
+          fallback={
+            <p class="muted ov-empty" role="status">
+              {usage.loading}
+            </p>
+          }
+        >
+          <Show
+            when={accounts().length > 0}
+            fallback={<NoData title={text.none} text={text.noneText} />}
+          >
+            <ul class="ov-limit-list">
+              <For each={rows()} keyed={(account) => account.account_id}>
+                {(account) => (
+                  <AccountRow
+                    account={account()}
+                    window={window()}
+                    watch={watch}
+                  />
+                )}
+              </For>
+              <Show when={hidden() > 0}>
+                <li class="ov-limit ov-limit-more muted">
+                  {strings.overview.more(hidden())}
+                </li>
+              </Show>
+            </ul>
+          </Show>
         </Show>
       </Show>
     </Card>
   );
+}
+
+function problemText(watch: LimitsWatch): string {
+  const problem = watch.problem();
+  return problem ? usage.problems[problem] : "";
 }

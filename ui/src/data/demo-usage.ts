@@ -1,0 +1,454 @@
+// The demo's answers to `usage.limits`, `usage.spend` and `usage.models`: the
+// fixtures summed by the rules of docs/contracts/usage.md (2.4, 3.1 to 3.6,
+// 4.1, 4.2), so a row, its detail and the totals agree.
+import { createMemo, createSignal } from "solid-js";
+import type { Common_AccountClient } from "../ipc/wire.generated";
+import type {
+  LimitsAccount,
+  LimitsResult,
+  ModelsArgs,
+  ModelsResult,
+  SpendArgs,
+  SpendFilter,
+  SpendResult,
+  SpendRow,
+  UsageSource,
+  UsageWatch,
+} from "../usage/usage-source";
+import type { DemoDataset } from "./demo-fixtures";
+import {
+  demoLedgerOf,
+  type DemoEntry,
+  type DemoLedger,
+  type DemoRole,
+} from "./demo-usage-fixtures";
+
+type Period = SpendArgs["period"];
+type Measures = Pick<
+  ModelsResult["models"][number],
+  | "sessions"
+  | "usage_hours"
+  | "roles"
+  | "projects"
+  | "tokens"
+  | "counted_tokens"
+  | "equivalent"
+  | "rate_ids"
+>;
+
+const HOUR = 3_600_000;
+const periodHours: Record<Period, number> = {
+  "24h": 24,
+  "7d": 168,
+  "30d": 720,
+};
+/** The fixtures hold seven days; the other periods are scaled from them. */
+const periodScale: Record<Period, number> = {
+  "24h": 0.15,
+  "7d": 1,
+  "30d": 3.7,
+};
+const clientOrder: readonly Common_AccountClient[] = [
+  "claude_code",
+  "codex",
+  "qwen_code",
+  "antigravity",
+];
+const places = ["allowed", "bound", "saved", "used"] as const;
+
+function times(period: Period) {
+  const now = Date.now();
+  const to = (Math.floor(now / HOUR) + 1) * HOUR;
+  return {
+    as_of: new Date(now).toISOString(),
+    period,
+    from: new Date(to - periodHours[period] * HOUR).toISOString(),
+    to: new Date(to).toISOString(),
+  };
+}
+
+function groups<T>(
+  items: readonly T[],
+  key: (item: T) => string,
+): Map<string, T[]> {
+  const found = new Map<string, T[]>();
+  for (const item of items) {
+    const id = key(item);
+    const group = found.get(id);
+    if (group) group.push(item);
+    else found.set(id, [item]);
+  }
+  return found;
+}
+
+function codePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function createDemoUsageSource(dataset: DemoDataset): UsageSource {
+  // Built on first use: most pages of the stand never open these views.
+  let built: DemoLedger | undefined;
+  const ledger = () => (built ??= demoLedgerOf(dataset));
+  let rolesById: ReadonlyMap<string, DemoRole> | undefined;
+  const role = (id: string) => {
+    rolesById ??= new Map(ledger().roles.map((item) => [item.id, item]));
+    return rolesById.get(id);
+  };
+
+  function matches(
+    item: {
+      role: string;
+      client: Common_AccountClient;
+      account: string | null;
+    },
+    filter: SpendFilter,
+  ): boolean {
+    return (
+      (filter.project_id === undefined ||
+        role(item.role)?.project === filter.project_id) &&
+      (filter.role_id === undefined || item.role === filter.role_id) &&
+      (filter.client === undefined || item.client === filter.client) &&
+      (filter.account_id === undefined || item.account === filter.account_id)
+    );
+  }
+
+  function measure(entries: readonly DemoEntry[], period: Period): Measures {
+    const scale = periodScale[period];
+    const sum = (of: (entry: DemoEntry) => number) =>
+      entries.reduce(
+        (total, entry) => total + Math.round(of(entry) * scale),
+        0,
+      );
+    const tokens = {
+      input_tokens: sum((entry) => entry.input),
+      cache_write_tokens: sum((entry) => entry.cacheWrite),
+      cache_read_tokens: sum((entry) => entry.cacheRead),
+      output_tokens: sum((entry) => entry.output),
+      reasoning_tokens: null,
+    };
+    const rateOf = (entry: DemoEntry) =>
+      ledger().rates.find((rate) => rate.id === entry.rate);
+    const priced = entries.filter(rateOf);
+    const unpriced = entries.filter((entry) => !rateOf(entry));
+    const rateIds = [
+      ...new Set(priced.flatMap((entry) => entry.rate ?? [])),
+    ].sort(codePoints);
+    return {
+      sessions: entries.reduce(
+        (total, entry) =>
+          total + Math.max(1, Math.round(entry.sessions * scale)),
+        0,
+      ),
+      usage_hours: Math.min(
+        periodHours[period],
+        entries.reduce(
+          (total, entry) =>
+            total + Math.max(1, Math.round(entry.hours * scale)),
+          0,
+        ),
+      ),
+      roles: new Set(entries.map((entry) => entry.role)).size,
+      projects: new Set(entries.map((entry) => role(entry.role)?.project)).size,
+      tokens,
+      counted_tokens:
+        tokens.input_tokens + tokens.cache_write_tokens + tokens.output_tokens,
+      equivalent: {
+        state:
+          priced.length === 0
+            ? "none"
+            : unpriced.length === 0
+              ? "priced"
+              : "partial",
+        amount_micros: Math.round(
+          priced.reduce((total, entry) => {
+            const prices = rateOf(entry)?.micros_per_mtok;
+            if (!prices) return total;
+            return (
+              total +
+              (scale *
+                (entry.input * prices.input +
+                  entry.cacheWrite * prices.cache_write +
+                  entry.cacheRead * prices.cache_read +
+                  entry.output * prices.output)) /
+                1_000_000
+            );
+          }, 0),
+        ),
+        currency: "USD",
+        unpriced_tokens: unpriced.reduce(
+          (total, entry) =>
+            total +
+            Math.round(
+              (entry.input +
+                entry.cacheWrite +
+                entry.cacheRead +
+                entry.output) *
+                scale,
+            ),
+          0,
+        ),
+        lower_bound: priced.some((entry) => rateOf(entry)?.lower_bound),
+      },
+      rate_ids: rateIds,
+    };
+  }
+
+  function coverage(filter: SpendFilter): SpendResult["coverage"] {
+    const launches = ledger().launches.filter((item) => matches(item, filter));
+    const byClient = groups(launches, (item) => item.client);
+    return {
+      model_filter_ignored: filter.model !== undefined,
+      clients: clientOrder.flatMap((client) => {
+        const items = byClient.get(client);
+        if (!items) return [];
+        return {
+          client,
+          intake:
+            client === "codex"
+              ? ("not_built" as const)
+              : ("supported" as const),
+          launches: items.reduce((sum, item) => sum + item.launches, 0),
+          with_usage: items.reduce((sum, item) => sum + item.withUsage, 0),
+        };
+      }),
+    };
+  }
+
+  function keyOf(entry: DemoEntry, by: SpendArgs["by"]): SpendRow["key"] {
+    const owner = role(entry.role);
+    const project = ledger().projects.find(
+      (item) => item.id === owner?.project,
+    );
+    switch (by) {
+      case "project":
+        return {
+          kind: "project",
+          id: project?.id ?? "",
+          label: project?.label ?? "",
+          removed: project?.removed ?? false,
+        };
+      case "role":
+        return {
+          kind: "role",
+          id: entry.role,
+          key: owner?.key ?? "",
+          label: owner?.label ?? "",
+          project_id: project?.id ?? "",
+          project_label: project?.label ?? "",
+          removed: owner?.removed ?? false,
+        };
+      case "account": {
+        if (entry.account === null)
+          return { kind: "no_account", client: entry.client };
+        const live = ledger().accounts.find(
+          (item) => item.account_id === entry.account,
+        );
+        const gone = ledger().removedAccounts.find(
+          (item) => item.id === entry.account,
+        );
+        return {
+          kind: "account",
+          id: entry.account,
+          label: live?.label ?? gone?.label ?? "",
+          client: entry.client,
+          removed: live === undefined,
+        };
+      }
+      case "model":
+        return entry.model === ""
+          ? { kind: "no_model", client: entry.client }
+          : { kind: "model", client: entry.client, model: entry.model };
+    }
+  }
+
+  const labelOf = (key: SpendRow["key"]) =>
+    key.kind === "model" ? key.model : "label" in key ? key.label : "";
+
+  function row(
+    key: SpendRow["key"],
+    entries: readonly DemoEntry[],
+    period: Period,
+  ): SpendRow {
+    const { tokens, counted_tokens, sessions, equivalent, rate_ids } = measure(
+      entries,
+      period,
+    );
+    return {
+      key,
+      tokens,
+      counted_tokens,
+      sessions,
+      equivalent,
+      rate_ids,
+      ...(key.kind === "account"
+        ? {
+            charges: {
+              state: "unavailable" as const,
+              reason: "no_supported_read" as const,
+            },
+          }
+        : {}),
+    };
+  }
+
+  function spend({
+    period,
+    by,
+    filter = {},
+    limit = 1_000,
+  }: SpendArgs): SpendResult {
+    const entries = ledger().entries.filter(
+      (entry) =>
+        matches(entry, filter) &&
+        (filter.model === undefined || entry.model === filter.model),
+    );
+    const grouped = [
+      ...groups(entries, (entry) => JSON.stringify(keyOf(entry, by))).values(),
+    ].flatMap((items) => {
+      const [first] = items;
+      return first ? { items, row: row(keyOf(first, by), items, period) } : [];
+    });
+    const apart = (item: (typeof grouped)[number]) =>
+      item.row.key.kind === "no_account" || item.row.key.kind === "no_model";
+    const rows = grouped
+      .filter((item) => !apart(item))
+      .sort(
+        (a, b) =>
+          b.row.counted_tokens - a.row.counted_tokens ||
+          codePoints(labelOf(a.row.key), labelOf(b.row.key)),
+      );
+    const hidden = rows.slice(limit);
+    const total = row({ kind: "rest", rows: 0 }, entries, period);
+    const shown = rows.slice(0, limit).map((item) => item.row);
+    if (hidden.length > 0)
+      shown.push(
+        row(
+          { kind: "rest", rows: hidden.length },
+          hidden.flatMap((item) => item.items),
+          period,
+        ),
+      );
+    const unallocated = grouped.filter(apart).map((item) => item.row);
+    const named = new Set(
+      [...shown, ...unallocated].flatMap((item) => item.rate_ids),
+    );
+    return {
+      ...times(period),
+      by,
+      total: {
+        tokens: total.tokens,
+        counted_tokens: total.counted_tokens,
+        sessions: total.sessions,
+        equivalent: total.equivalent,
+      },
+      rows: shown,
+      unallocated,
+      coverage: coverage(filter),
+      rates: ledger().rates.filter((rate) => named.has(rate.id)),
+    };
+  }
+
+  function models({ period, filter = undefined }: ModelsArgs): ModelsResult {
+    const entries = ledger().entries.filter((entry) =>
+      matches(entry, filter ?? {}),
+    );
+    const bySample = (a: Measures, b: Measures) =>
+      b.sessions - a.sessions || b.counted_tokens - a.counted_tokens;
+    const rows = [
+      ...groups(entries, (entry) => `${entry.client} ${entry.model}`).values(),
+    ].flatMap((items) => {
+      const [first] = items;
+      if (!first) return [];
+      const kinds = [
+        ...groups(items, (entry) => role(entry.role)?.key ?? "").entries(),
+      ]
+        .map(([key, own]) => ({
+          kind: { source: "role_key" as const, key },
+          ...measure(own, period),
+        }))
+        .sort((a, b) => bySample(a, b) || codePoints(a.kind.key, b.kind.key));
+      return {
+        client: first.client,
+        model: first.model === "" ? null : first.model,
+        kinds,
+        ...measure(items, period),
+      };
+    });
+    rows.sort(
+      (a, b) =>
+        Number(a.model === null) - Number(b.model === null) ||
+        bySample(a, b) ||
+        codePoints(a.model ?? "", b.model ?? ""),
+    );
+    const named = new Set(rows.flatMap((item) => item.rate_ids));
+    return {
+      ...times(period),
+      models: rows,
+      coverage: coverage(filter ?? {}),
+      outcomes: { state: "unavailable", reason: "no_task_journal" },
+      rates: ledger().rates.filter((rate) => named.has(rate.id)),
+    };
+  }
+
+  function limits(projectId: string | null): LimitsResult {
+    const placed = ledger().accounts.map((account): LimitsAccount => {
+      if (projectId === null) return account;
+      const relations =
+        account.projects.find((item) => item.project_id === projectId)
+          ?.relations ?? [];
+      return {
+        ...account,
+        place: places.find((place) => relations.includes(place)) ?? "other",
+      };
+    });
+    const rank = (account: LimitsAccount) =>
+      account.place === undefined
+        ? 0
+        : account.place === "other"
+          ? places.length
+          : places.indexOf(account.place);
+    return {
+      as_of: new Date().toISOString(),
+      fresh_ms: 300_000,
+      next_change_at: null,
+      accounts: placed
+        .map((account, index) => ({ account, index }))
+        .sort((a, b) => rank(a.account) - rank(b.account) || a.index - b.index)
+        .map(({ account }) => account),
+    };
+  }
+
+  function settled<A, T>(
+    args: () => A | null,
+    answer: (args: A) => T,
+  ): UsageWatch<T> {
+    const result = createMemo(() => {
+      const asked = args();
+      return asked === null ? undefined : answer(asked);
+    });
+    return {
+      result,
+      pending: () => false,
+      problem: () => null,
+      retry: () => undefined,
+    };
+  }
+
+  return {
+    watchLimits(scope) {
+      const [busy, setBusy] = createSignal<string | null>(null);
+      return {
+        ...settled(scope, ({ projectId }) => limits(projectId)),
+        reading: (id) => busy() === id,
+        readFailed: () => false,
+        // The demo has no client to ask: it only shows how a read looks.
+        read(id) {
+          setBusy(id);
+          setTimeout(() => setBusy(null), 800);
+        },
+      };
+    },
+    watchSpend: (args) => settled(args, spend),
+    watchModels: (args) => settled(args, models),
+  };
+}

@@ -1,0 +1,340 @@
+// What the views say about a result of the core (docs/contracts/usage.md
+// section 1, 2.2 to 2.5, 3.4, 3.6, 6.5). An unknown value is named, never
+// drawn as a number: a function that has no number to give returns null.
+import type {
+  Common_UsageCoverage,
+  Common_UsageLimitShare,
+  Common_UsageLimitWindow,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import type {
+  LimitsAccount,
+  Rate,
+  SpendFilter,
+  SpendRow,
+} from "./usage-source";
+
+const limits = strings.usage.limits;
+const spend = strings.usage.spend;
+
+export type Reading = LimitsAccount["reading"];
+export type LimitWindow = Common_UsageLimitWindow;
+export type Tokens = SpendRow["tokens"];
+export type Equivalent = SpendRow["equivalent"];
+export type SpendKey = SpendRow["key"];
+
+export function clientName(client: LimitsAccount["client"]): string {
+  return strings.accounts.clients[client];
+}
+
+// ---------------------------------------------------------------- «Лимиты»
+
+/** A window as drawn: a bar only where the vendor gave a percent for now. */
+export interface WindowView {
+  percent: number | null;
+  /** «исчерпан», «окно сброшено в 14:00, новых данных нет»… */
+  note: string | null;
+  /** «сброс 14:00», «не позже 14:00». */
+  end: string | null;
+}
+
+export function windowView(window: LimitWindow): WindowView {
+  const past = window.ends_at ?? window.resets_at;
+  if (window.state !== "current" && past !== null)
+    return {
+      percent: null,
+      note:
+        window.state === "reset" ? limits.wasReset(past) : limits.ended(past),
+      end: null,
+    };
+  const end =
+    window.ends_at === null || window.ends_by === "none"
+      ? null
+      : window.ends_by === "reset"
+        ? limits.resets(window.ends_at)
+        : limits.notLater(window.ends_at);
+  if (window.used_percent !== null)
+    return {
+      percent: window.used_percent,
+      note: window.reached ? limits.reached : null,
+      end,
+    };
+  if (window.reached)
+    return {
+      percent: null,
+      note: limits.quotaReached,
+      end: end ?? limits.resetUnknown,
+    };
+  return { percent: null, note: limits.noPercent, end };
+}
+
+/** «5 ч», «Неделя», «Квота», else the client's own name of the window. */
+export function windowName(
+  window: LimitWindow,
+  among: readonly LimitWindow[] = [],
+): string {
+  if (window.class !== "other") {
+    const name = limits.classes[window.class];
+    // Two weeks of one account, as a model's own: the client's name tells them.
+    return among.filter((other) => other.class === window.class).length > 1
+      ? `${name} (${window.name})`
+      : name;
+  }
+  if (window.name === "quota" || window.name === "spend_limit")
+    return limits.names[window.name];
+  return window.name;
+}
+
+/** The order of the core's headline: spent, then by percent, as listed. */
+function ahead(window: LimitWindow, than: LimitWindow): boolean {
+  const current = (item: LimitWindow) => (item.state === "current" ? 1 : 0);
+  const reached = (item: LimitWindow) => (item.reached ? 1 : 0);
+  const percent = (item: LimitWindow) => item.used_percent ?? -1;
+  return (
+    (current(window) - current(than) ||
+      reached(window) - reached(than) ||
+      percent(window) - percent(than)) > 0
+  );
+}
+
+/** The window a column of one class shows: its most used one. */
+export function classWindow(
+  reading: Reading,
+  kind: LimitWindow["class"],
+): LimitWindow | null {
+  if (!("windows" in reading)) return null;
+  return reading.windows
+    .filter((window) => window.class === kind)
+    .reduce<LimitWindow | null>(
+      (best, window) => (best && !ahead(window, best) ? best : window),
+      null,
+    );
+}
+
+/** The one window of a phone's row: the core's headline, or the first one. */
+export function rowWindow(reading: Reading): LimitWindow | null {
+  if (!("windows" in reading)) return null;
+  return (
+    reading.windows.find((window) => window.name === reading.headline) ??
+    reading.windows[0] ??
+    null
+  );
+}
+
+/** Why a reading has no windows, with what adehq cannot tell about it. */
+export function readingText(
+  reading: Reading,
+): { text: string; detail: string | null } | null {
+  if (reading.state === "empty")
+    return {
+      text: limits.empty(reading.read_at, limits.through[reading.source]),
+      detail: limits.emptyDetail,
+    };
+  if (reading.state !== "none") return null;
+  if (reading.why === "agy_no_windows")
+    return {
+      text: reading.checked_at
+        ? limits.agyChecked(reading.checked_at)
+        : limits.why.no_reading,
+      detail: limits.agyDetail,
+    };
+  return {
+    text: limits.why[reading.why],
+    detail: reading.why === "no_reading" ? limits.noReadingDetail : null,
+  };
+}
+
+/** The subscription's ceiling, or a project's share, with when it lifts. */
+export function shareText(
+  kind: "ceiling" | "share",
+  share: Common_UsageLimitShare,
+  account: LimitsAccount,
+): string {
+  const { gate, limit_percent: limit } = share;
+  if (share.basis === "zero_limit")
+    return kind === "ceiling" ? limits.ceilingZero : limits.shareZero;
+  const qwenQuota =
+    account.client === "qwen_code" && "windows" in account.reading;
+  const percent =
+    gate.percent === null ? null : strings.percentOf(gate.percent);
+  const state = (): string => {
+    switch (share.basis) {
+      case "reached":
+        if (kind === "ceiling")
+          return qwenQuota && gate.resets_at === null
+            ? limits.quotaReachedCeiling
+            : limits.windowReached;
+        return percent === null
+          ? limits.windowReached
+          : limits.windowReachedShare(percent);
+      case "observed":
+        if (percent === null) return limits.unknown;
+        return limit === null ? limits.noLimit(percent) : limits.now(percent);
+      case "no_current_window":
+        return limits.noCurrentWindow;
+      default:
+        return kind === "share" && qwenQuota
+          ? limits.qwenShare
+          : limits.unknown;
+    }
+  };
+  const until =
+    gate.state === "at" && gate.resets_at !== null
+      ? share.inferred_end
+        ? limits.notLater(gate.resets_at)
+        : limits.until(gate.resets_at)
+      : null;
+  const said = until === null ? state() : strings.usage.list([state(), until]);
+  const of = limit === null ? null : strings.percentOf(limit);
+  return kind === "ceiling"
+    ? limits.ceiling(of ?? limits.unknown, said)
+    : limits.share(of, said);
+}
+
+// ------------------------------------------------------ «Расход», «Модели»
+
+export function allTokens(tokens: Tokens): number {
+  return (
+    tokens.input_tokens +
+    tokens.cache_write_tokens +
+    tokens.cache_read_tokens +
+    tokens.output_tokens
+  );
+}
+
+/** «≈ 0,66 $ по ценам API», «от…», «не меньше…» or «нет цены». */
+export function priceText(row: {
+  equivalent: Equivalent;
+  tokens: Tokens;
+}): string {
+  const { equivalent } = row;
+  const amount = strings.money(equivalent.amount_micros);
+  switch (equivalent.state) {
+    case "priced":
+      return equivalent.lower_bound
+        ? spend.pricedFrom(amount)
+        : spend.priced(amount);
+    case "partial":
+      return spend.partial(
+        amount,
+        strings.portion(equivalent.unpriced_tokens, allTokens(row.tokens)),
+      );
+    case "none":
+      return spend.unpriced;
+  }
+}
+
+/** The site and date of each price a row used, once each. */
+export function rateTexts(
+  ids: readonly string[],
+  rates: readonly Rate[],
+): string[] {
+  const texts = rates
+    .filter((rate) => ids.includes(rate.id))
+    .map((rate) =>
+      spend.rate(siteOf(rate.source), strings.calendarDay(rate.from)),
+    );
+  return [...new Set(texts)];
+}
+
+function siteOf(source: string): string {
+  return URL.canParse(source) ? new URL(source).hostname : source;
+}
+
+/** One row's identity across answers, so an open row stays open. */
+export function keyId(key: SpendKey): string {
+  switch (key.kind) {
+    case "project":
+    case "account":
+    case "role":
+      return `${key.kind}:${key.id}`;
+    case "model":
+      return `model:${key.client}:${key.model}`;
+    case "no_account":
+    case "no_model":
+      return `${key.kind}:${key.client}`;
+    case "rest":
+      return "rest";
+  }
+}
+
+export function keyLabel(key: SpendKey): string {
+  switch (key.kind) {
+    case "project":
+    case "account":
+    case "role":
+      return key.label;
+    case "model":
+      return key.model;
+    case "no_account":
+      return spend.noAccount(clientName(key.client));
+    case "no_model":
+      return spend.noModel(clientName(key.client));
+    case "rest":
+      return spend.rest(key.rows);
+  }
+}
+
+/** What opening a row asks (3.2); null for a row with nothing behind it. */
+export function detailOf(
+  key: SpendKey,
+  scope: string | null,
+): {
+  filter: SpendFilter;
+  by: "project" | "account" | "model" | "role";
+} | null {
+  const within: SpendFilter = scope === null ? {} : { project_id: scope };
+  switch (key.kind) {
+    case "project":
+      return { filter: { ...within, project_id: key.id }, by: "role" };
+    case "account":
+      return { filter: { ...within, account_id: key.id }, by: "model" };
+    case "model":
+      return {
+        filter: { ...within, client: key.client, model: key.model },
+        by: scope === null ? "project" : "role",
+      };
+    case "role":
+      return { filter: { ...within, role_id: key.id }, by: "model" };
+    case "no_account":
+      return {
+        filter: { ...within, client: key.client, account_id: null },
+        by: "model",
+      };
+    case "no_model":
+      return {
+        filter: { ...within, client: key.client, model: "" },
+        by: "role",
+      };
+    case "rest":
+      return null;
+  }
+}
+
+/** Launches with no recorded usage; never shown as zero use. */
+export function missingLaunches(coverage: Common_UsageCoverage): number {
+  return coverage.clients.reduce(
+    (sum, client) => sum + client.launches - client.with_usage,
+    0,
+  );
+}
+
+/** One line per client with such launches, and whether the causes apply. */
+export function coverageTexts(coverage: Common_UsageCoverage): {
+  lines: string[];
+  causes: boolean;
+} {
+  const missing = coverage.clients.filter(
+    (client) => client.launches > client.with_usage,
+  );
+  return {
+    lines: missing.map((client) => {
+      const name = clientName(client.client);
+      const count = client.launches - client.with_usage;
+      return client.intake === "not_built"
+        ? spend.notBuilt(name, count)
+        : spend.withoutUsage(name, count, client.launches);
+    }),
+    causes: missing.some((client) => client.intake === "supported"),
+  };
+}

@@ -43,7 +43,8 @@ function Meter(props: {
   );
 }
 
-function MachineMeters(props: { machine?: Events_machine_load }) {
+/** The computer's meters, here and in «Ресурсы». */
+export function MachineMeters(props: { machine?: Events_machine_load }) {
   const ready = () =>
     props.machine?.state === "ready" ? props.machine : undefined;
   const message = () => {

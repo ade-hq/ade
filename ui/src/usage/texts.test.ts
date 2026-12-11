@@ -1,0 +1,331 @@
+// What the views say about a result (docs/contracts/usage.md 2.2 to 2.5, 3.4,
+// 3.6, 6.5): an unknown value is named and never drawn as a number.
+import { describe, expect, test } from "vitest";
+import type {
+  Common_UsageLimitShare,
+  Common_UsageLimitWindow,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import {
+  classWindow,
+  coverageTexts,
+  detailOf,
+  missingLaunches,
+  priceText,
+  rateTexts,
+  rowWindow,
+  shareText,
+  windowName,
+  windowView,
+  type Reading,
+} from "./texts";
+import type { LimitsAccount, Rate } from "./usage-source";
+
+const limits = strings.usage.limits;
+const spend = strings.usage.spend;
+const at = "2026-12-12T05:00:00.000Z";
+
+const window = (
+  fields: Partial<Common_UsageLimitWindow> = {},
+): Common_UsageLimitWindow => ({
+  name: "primary",
+  class: "five_hour",
+  used_percent: 40,
+  reached: false,
+  resets_at: at,
+  window_minutes: 300,
+  state: "current",
+  ends_at: at,
+  ends_by: "reset",
+  ...fields,
+});
+
+const reading = (
+  windows: Common_UsageLimitWindow[],
+  headline: string | null = null,
+): Reading => ({
+  state: "fresh",
+  source: "codex_app_server",
+  read_at: at,
+  completeness: "complete",
+  headline,
+  windows,
+});
+
+describe("a limit window", () => {
+  test("draws the vendor's percent with its end", () => {
+    expect(windowView(window())).toEqual({
+      percent: 40,
+      note: null,
+      end: limits.resets(at),
+    });
+    expect(windowView(window({ ends_by: "length" })).end).toBe(
+      limits.notLater(at),
+    );
+    expect(windowView(window({ reached: true })).note).toBe(limits.reached);
+  });
+
+  test("gives no percent once it is past", () => {
+    expect(windowView(window({ state: "reset" }))).toEqual({
+      percent: null,
+      note: limits.wasReset(at),
+      end: null,
+    });
+    expect(windowView(window({ state: "ended" })).note).toBe(limits.ended(at));
+  });
+
+  test("gives no percent where the vendor has none", () => {
+    const quota = window({
+      name: "quota",
+      class: "other",
+      used_percent: null,
+      reached: true,
+      resets_at: null,
+      ends_at: null,
+      ends_by: "none",
+    });
+    expect(windowView(quota)).toEqual({
+      percent: null,
+      note: limits.quotaReached,
+      end: limits.resetUnknown,
+    });
+    expect(windowView({ ...quota, reached: false })).toEqual({
+      percent: null,
+      note: limits.noPercent,
+      end: null,
+    });
+  });
+
+  test("a column shows the most used one of its class, a spent one first", () => {
+    const low = window({ name: "low", used_percent: 10 });
+    const high = window({ name: "high", used_percent: 90 });
+    const spent = window({ name: "spent", used_percent: null, reached: true });
+    const past = window({ name: "past", used_percent: 99, state: "reset" });
+    expect(classWindow(reading([low, past, high]), "five_hour")?.name).toBe(
+      "high",
+    );
+    expect(classWindow(reading([high, spent]), "five_hour")?.name).toBe(
+      "spent",
+    );
+    expect(classWindow(reading([low]), "week")).toBeNull();
+    expect(
+      classWindow({ state: "none", why: "no_reading" }, "week"),
+    ).toBeNull();
+  });
+
+  test("a row shows the core's headline", () => {
+    const first = window({ name: "a" });
+    const second = window({ name: "b" });
+    expect(rowWindow(reading([first, second], "b"))?.name).toBe("b");
+    expect(rowWindow(reading([first, second]))?.name).toBe("a");
+  });
+
+  test("two windows of one class are told apart by the client's name", () => {
+    const week = window({ name: "seven_day", class: "week" });
+    const own = window({ name: "seven_day_scoped.1", class: "week" });
+    expect(windowName(week, [week])).toBe(limits.classes.week);
+    expect(windowName(own, [week, own])).toContain("seven_day_scoped.1");
+  });
+});
+
+describe("a ceiling and a share", () => {
+  const share = (
+    fields: Partial<Common_UsageLimitShare>,
+    gate: Partial<Common_UsageLimitShare["gate"]> = {},
+  ): Common_UsageLimitShare => ({
+    limit_percent: 50,
+    basis: "observed",
+    inferred_end: false,
+    ...fields,
+    gate: {
+      state: "under",
+      percent: null,
+      window: null,
+      resets_at: null,
+      ...gate,
+    },
+  });
+  const account = (
+    client: LimitsAccount["client"],
+    state: Reading,
+  ): LimitsAccount => ({
+    account_id: "one",
+    client,
+    label: "one",
+    kind: "subscription",
+    is_default: false,
+    sign_in: "signed_in",
+    reading: state,
+    projects: [],
+  });
+  const codex = account("codex", reading([window()]));
+  const qwen = account("qwen_code", reading([window({ name: "quota" })]));
+
+  test("name the percent only when it was observed or reached", () => {
+    const now = strings.percentOf(34);
+    expect(shareText("share", share({}, { percent: 34 }), codex)).toBe(
+      limits.share(strings.percentOf(50), limits.now(now)),
+    );
+    expect(
+      shareText(
+        "share",
+        share({ limit_percent: null }, { percent: 34 }),
+        codex,
+      ),
+    ).toBe(limits.share(null, limits.noLimit(now)));
+    expect(
+      shareText("share", share({ basis: "reached" }, { percent: 34 }), codex),
+    ).toBe(limits.share(strings.percentOf(50), limits.windowReachedShare(now)));
+  });
+
+  test("a share of windows that were reset has no percent of its own", () => {
+    const said = shareText(
+      "share",
+      share({ basis: "no_current_window" }, { percent: 0 }),
+      codex,
+    );
+    expect(said).toBe(
+      limits.share(strings.percentOf(50), limits.noCurrentWindow),
+    );
+    expect(said).not.toContain(strings.percentOf(0));
+  });
+
+  test("a gate that holds says until when, and whether that is inferred", () => {
+    const gate = { state: "at" as const, percent: 60, resets_at: at };
+    expect(shareText("ceiling", share({}, gate), codex)).toContain(
+      limits.until(at),
+    );
+    expect(
+      shareText("ceiling", share({ inferred_end: true }, gate), codex),
+    ).toContain(limits.notLater(at));
+    expect(
+      shareText("ceiling", share({}, { ...gate, resets_at: null }), codex),
+    ).toBe(
+      limits.ceiling(strings.percentOf(50), limits.now(strings.percentOf(60))),
+    );
+  });
+
+  test("zero and Qwen Code's quota have their own words", () => {
+    const zero = share({ basis: "zero_limit", limit_percent: 0 });
+    expect(shareText("ceiling", zero, codex)).toBe(limits.ceilingZero);
+    expect(shareText("share", zero, codex)).toBe(limits.shareZero);
+    expect(
+      shareText("ceiling", share({ basis: "reached" }, { state: "at" }), qwen),
+    ).toBe(limits.ceiling(strings.percentOf(50), limits.quotaReachedCeiling));
+    expect(shareText("share", share({ basis: "unknown" }), qwen)).toBe(
+      limits.share(strings.percentOf(50), limits.qwenShare),
+    );
+    expect(shareText("share", share({ basis: "unknown" }), codex)).toBe(
+      limits.share(strings.percentOf(50), limits.unknown),
+    );
+  });
+});
+
+describe("the equivalent", () => {
+  const tokens = {
+    input_tokens: 10,
+    cache_write_tokens: 20,
+    cache_read_tokens: 30,
+    output_tokens: 40,
+    reasoning_tokens: 5,
+  };
+  const row = (
+    state: "priced" | "partial" | "none",
+    lower_bound = false,
+    unpriced_tokens = 0,
+  ) => ({
+    tokens,
+    equivalent: {
+      state,
+      amount_micros: 660_000,
+      currency: "USD" as const,
+      unpriced_tokens,
+      lower_bound,
+    },
+  });
+  const amount = strings.money(660_000);
+
+  test("takes the form of its state", () => {
+    expect(priceText(row("priced"))).toBe(spend.priced(amount));
+    expect(priceText(row("priced", true))).toBe(spend.pricedFrom(amount));
+    // Of all four kinds, cache reads included.
+    expect(priceText(row("partial", false, 25))).toBe(
+      spend.partial(amount, strings.portion(25, 100)),
+    );
+    expect(priceText(row("none"))).toBe(spend.unpriced);
+    expect(priceText(row("none"))).not.toMatch(/\d/);
+  });
+
+  test("names each price behind it once, by site and date", () => {
+    const rate = (id: string, from: string): Rate => ({
+      id,
+      client: "claude_code",
+      model: id,
+      from,
+      currency: "USD",
+      source: "https://prices.example.com/models",
+      read_on: from,
+      evidence: "",
+      lower_bound: false,
+      micros_per_mtok: { input: 1, cache_write: 1, cache_read: 1, output: 1 },
+    });
+    const rates = [
+      rate("a", "2026-12-01"),
+      rate("b", "2026-12-01"),
+      rate("c", "2026-11-18"),
+    ];
+    expect(rateTexts(["a", "b"], rates)).toEqual([
+      spend.rate("prices.example.com", strings.calendarDay("2026-12-01")),
+    ]);
+    expect(rateTexts(["a", "c"], rates)).toHaveLength(2);
+  });
+});
+
+test("opening a row asks for its breakdown within the scope", () => {
+  const model = {
+    kind: "model",
+    client: "claude_code",
+    model: "claude-opus-5-5",
+  } as const;
+  const filter = { client: "claude_code", model: "claude-opus-5-5" };
+  expect(detailOf(model, null)).toEqual({ by: "project", filter });
+  expect(detailOf(model, "p")).toEqual({
+    by: "role",
+    filter: { ...filter, project_id: "p" },
+  });
+  expect(detailOf({ kind: "no_account", client: "codex" }, null)).toEqual({
+    by: "model",
+    filter: { client: "codex", account_id: null },
+  });
+  expect(detailOf({ kind: "rest", rows: 3 }, null)).toBeNull();
+});
+
+test("coverage counts launches without usage and explains the supported ones", () => {
+  const client = (
+    name: "claude_code" | "codex",
+    intake: "supported" | "not_built",
+    launches: number,
+    with_usage: number,
+  ) => ({ client: name, intake, launches, with_usage });
+  const coverage = {
+    model_filter_ignored: false,
+    clients: [
+      client("claude_code", "supported", 5, 3),
+      client("codex", "not_built", 2, 0),
+    ],
+  };
+  expect(missingLaunches(coverage)).toBe(4);
+  expect(coverageTexts(coverage)).toEqual({
+    lines: [
+      spend.withoutUsage("Claude Code", 2, 5),
+      spend.notBuilt("Codex", 2),
+    ],
+    causes: true,
+  });
+  expect(
+    coverageTexts({
+      model_filter_ignored: false,
+      clients: [client("codex", "not_built", 2, 0)],
+    }).causes,
+  ).toBe(false);
+});

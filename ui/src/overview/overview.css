@@ -800,6 +800,15 @@
   white-space: nowrap;
 }
 
+/* In the bar's place, for an account with no percent to draw. */
+.ov-limit-text {
+  grid-column: 2 / -1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ov-limit-more {
   display: block;
 }
@@ -1135,30 +1144,16 @@
   gap: var(--space-2);
 }
 
-/* Rank, then the model's name over its count, so the name keeps the width. */
+/* The model's name over its count, so the name keeps the width. */
 .ov-model {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 0 var(--space-2);
+  align-content: center;
   min-inline-size: 0;
-  padding: 0.25rem 0.625rem 0.25rem 0.375rem;
+  padding: 0.25rem 0.625rem;
   border: 1px solid var(--border);
   border-radius: 0.625rem;
   background: var(--canvas);
   font-size: var(--text-sm);
-}
-
-.ov-model-rank {
-  display: grid;
-  grid-row: span 2;
-  place-items: center;
-  inline-size: 1.5rem;
-  block-size: 1.5rem;
-  border-radius: 50%;
-  background: var(--surface-raised);
-  font-size: var(--text-xs);
-  font-weight: 700;
 }
 
 .ov-model-name {
@@ -1169,22 +1164,21 @@
   white-space: nowrap;
 }
 
-.ov-model-closed {
+.ov-model-count {
   font-size: var(--text-xs);
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-model-note {
+  font-size: var(--text-xs);
 }
 
 /* Расход */
 
 .ov-spend-body {
   display: grid;
-  gap: 0.375rem;
-}
-
-.ov-spend-value {
+  gap: var(--space-2);
   font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
 }
 
 .ov-error {
@@ -1200,18 +1194,6 @@
   .ov-model-list {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-1);
-  }
-
-  /* One line per model: rank, name, count. */
-  .ov-model {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    padding-block: 0.125rem;
-  }
-
-  .ov-model-rank {
-    grid-row: auto;
-    inline-size: 1.25rem;
-    block-size: 1.25rem;
   }
 
   .ov-meters {
@@ -1295,7 +1277,8 @@
     grid-template-columns: minmax(0, 1fr) minmax(3.5rem, auto);
   }
 
-  .ov-limit .ov-bar {
+  .ov-limit .ov-bar,
+  .ov-limit-text {
     grid-column: 1 / -1;
     grid-row: 2;
   }

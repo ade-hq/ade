@@ -1,0 +1,346 @@
+// Pieces «Лимиты», «Расход» and «Модели» share: the switches, a window's bar,
+// the token kinds, the price with its source, and what stands in for a result
+// that is not there.
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Bar, usageTone } from "../overview/parts";
+import { ChevronDown } from "../shell/icons";
+import { followInApp } from "../shell/section-list";
+import { strings } from "../strings";
+import { usageHref, type ResourcePart } from "./address";
+import {
+  coverageTexts,
+  missingLaunches,
+  priceText,
+  rateTexts,
+  windowView,
+  type Equivalent,
+  type LimitWindow,
+  type Tokens,
+} from "./texts";
+import type {
+  Rate,
+  SpendResult,
+  UsageProblem,
+  UsageWatch,
+} from "./usage-source";
+import "./usage.css";
+
+const text = strings.usage;
+
+/** Rows a phone shows before «Ещё N». */
+export const firstRows = 5;
+
+/** A table where its columns fit, a list of rows on narrower windows. */
+export function createTableWidth(): () => boolean {
+  const media = window.matchMedia("(min-width: 60rem)");
+  const [wide, setWide] = createSignal(media.matches);
+  const change = () => setWide(media.matches);
+  media.addEventListener("change", change);
+  onCleanup(() => media.removeEventListener("change", change));
+  return wide;
+}
+
+/** A choice of one of a few values, all in view. */
+export function Choice<T extends string>(props: {
+  label: string;
+  options: readonly { id: T; label: string }[];
+  value: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div class="segmented usage-choice" role="group" aria-label={props.label}>
+      <For each={props.options}>
+        {(option) => (
+          <button
+            type="button"
+            aria-pressed={props.value === option.id ? "true" : "false"}
+            onClick={() => props.onChange(option.id)}
+          >
+            {option.label}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+/** The project a view is narrowed to, and the way back to all of them. */
+export function ScopeBar(props: {
+  section: "limits" | "resources";
+  part?: ResourcePart;
+  name: string;
+}) {
+  const href = () => usageHref(props.section, { part: props.part ?? "spend" });
+  return (
+    <p class="usage-scope">
+      <span class="muted">{text.scope}</span>{" "}
+      <span class="usage-scope-name" title={props.name}>
+        {props.name}
+      </span>
+      <a
+        class="ov-link"
+        href={href()}
+        onClick={(event) => followInApp(event, href())}
+      >
+        {text.allProjects}
+      </a>
+    </p>
+  );
+}
+
+/** A problem in place of the result, with what can be done about it. */
+export function Problem(props: {
+  problem: UsageProblem;
+  /** A shorter period or a project makes a result too large for a frame fit. */
+  narrow?: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div class="usage-problem" role="alert">
+      <p>
+        {text.problems[props.problem]}
+        <Show when={props.problem === "too_large" && props.narrow}>
+          {": "}
+          {text.narrow}
+        </Show>
+      </p>
+      <Show
+        when={props.problem === "failed" || props.problem === "unsupported"}
+      >
+        <button type="button" class="ov-button" onClick={() => props.onRetry()}>
+          {text.retry}
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+/** The result, or why there is none yet. */
+export function Answer<T>(props: {
+  watch: UsageWatch<T>;
+  narrow?: boolean;
+  children: (result: () => T) => JSX.Element;
+}) {
+  return (
+    <Show
+      when={props.watch.problem()}
+      fallback={
+        <Show
+          when={props.watch.result() as NonNullable<T> | undefined}
+          fallback={
+            <p class="muted" role="status">
+              {text.loading}
+            </p>
+          }
+        >
+          {(result) => (
+            <div
+              class="usage-answer"
+              aria-busy={props.watch.pending() ? "true" : "false"}
+            >
+              {props.children(result)}
+            </div>
+          )}
+        </Show>
+      }
+    >
+      {(problem) => (
+        <Problem
+          problem={problem()}
+          narrow={props.narrow}
+          onRetry={props.watch.retry}
+        />
+      )}
+    </Show>
+  );
+}
+
+/** A line that opens what is under it: «Без привязки», «Не записано»… */
+export function Fold(props: {
+  label: JSX.Element;
+  open: boolean;
+  onToggle: () => void;
+  class?: JSX.ClassValue;
+  /** For the specs, which fold this is. */
+  name: string;
+}) {
+  return (
+    <button
+      type="button"
+      class={["usage-row usage-fold", props.class]}
+      data-fold={props.name}
+      aria-expanded={props.open ? "true" : "false"}
+      onClick={() => props.onToggle()}
+    >
+      <span class="usage-fold-label">{props.label}</span>
+      <span class="chevron">
+        <ChevronDown />
+      </span>
+    </button>
+  );
+}
+
+/** The rest of a list: it opens in place and then is gone. */
+export function More(props: {
+  label: string;
+  name: string;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class="usage-row usage-fold"
+      data-fold={props.name}
+      onClick={() => props.onOpen()}
+    >
+      <span class="usage-fold-label">{props.label}</span>
+      <span class="chevron">
+        <ChevronDown />
+      </span>
+    </button>
+  );
+}
+
+/** One window: a bar only with the vendor's percent, else what is known. */
+export function WindowValue(props: { window: LimitWindow; muted?: boolean }) {
+  const view = () => windowView(props.window);
+  const said = () => [view().note, view().end].filter((part) => part !== null);
+  return (
+    <span class="usage-window" data-muted={props.muted ? "" : undefined}>
+      <Show when={view().percent !== null}>
+        <span class="usage-window-value">
+          <Bar
+            value={view().percent ?? 0}
+            tone={usageTone(view().percent ?? 0)}
+          />
+          <span class="usage-percent">
+            {strings.percentOf(view().percent ?? 0)}
+          </span>
+        </span>
+      </Show>
+      <Show when={said().length > 0}>
+        <span class="usage-window-text">{text.list(said())}</span>
+      </Show>
+    </span>
+  );
+}
+
+export function TokenKinds(props: { tokens: Tokens }) {
+  const kinds = strings.usage.spend.kinds;
+  const rows = () => [
+    { label: kinds.input, value: props.tokens.input_tokens },
+    { label: kinds.cache_write, value: props.tokens.cache_write_tokens },
+    { label: kinds.cache_read, value: props.tokens.cache_read_tokens },
+    { label: kinds.output, value: props.tokens.output_tokens },
+  ];
+  return (
+    <dl class="usage-kinds">
+      <For each={rows()}>
+        {(row) => (
+          <div>
+            <dt>{row.label}</dt>
+            <dd>{strings.usage.spend.amount(row.value)}</dd>
+          </div>
+        )}
+      </For>
+    </dl>
+  );
+}
+
+/** The equivalent in full, then the site and date of each price behind it. */
+export function Price(props: {
+  row: { equivalent: Equivalent; tokens: Tokens; rate_ids: readonly string[] };
+  rates: readonly Rate[];
+}) {
+  return (
+    <div class="usage-price">
+      <p>{priceText(props.row)}</p>
+      <Show when={props.row.equivalent.state !== "priced"}>
+        <p class="muted">{text.spend.unpricedDetail}</p>
+      </Show>
+      <For each={rateTexts(props.row.rate_ids, props.rates)}>
+        {(rate) => <p class="muted">{rate}</p>}
+      </For>
+    </div>
+  );
+}
+
+export function CoverageLines(props: { coverage: SpendResult["coverage"] }) {
+  const said = () => coverageTexts(props.coverage);
+  return (
+    <div class="usage-coverage">
+      <ul>
+        <For each={said().lines}>{(line) => <li>{line}</li>}</For>
+      </ul>
+      <Show when={said().causes}>
+        <p class="muted">{text.spend.causes}</p>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * Launches with no recorded usage: one line that opens on a phone, open under
+ * the table on a wide window. Nothing when every launch left usage.
+ */
+export function Coverage(props: {
+  coverage: SpendResult["coverage"];
+  wide: boolean;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const missing = () => missingLaunches(props.coverage);
+  return (
+    <Show when={missing() > 0}>
+      <Show
+        when={!props.wide}
+        fallback={
+          <section class="usage-under">
+            <h3>{text.spend.missing(missing())}</h3>
+            <CoverageLines coverage={props.coverage} />
+          </section>
+        }
+      >
+        <div class="usage-item">
+          <Fold
+            name="coverage"
+            label={text.spend.missing(missing())}
+            open={open()}
+            onToggle={() => setOpen((shown) => !shown)}
+          />
+          <Show when={open()}>
+            <div class="usage-detail">
+              <CoverageLines coverage={props.coverage} />
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </Show>
+  );
+}
+
+/**
+ * The longer list is another request: the button that asked for it stays
+ * until the answer, then focus moves to the first row the answer added,
+ * unless it went elsewhere meanwhile.
+ */
+export function createLanding(
+  list: () => HTMLElement | undefined,
+  count: () => number,
+): () => void {
+  let waiting = false;
+  createEffect(count, (rows) => {
+    if (!waiting || rows <= firstRows) return;
+    waiting = false;
+    const active = document.activeElement;
+    if (!active || active === document.body) focusRow(list(), firstRows);
+  });
+  return () => {
+    waiting = true;
+  };
+}
+
+/** Opening «Ещё N» removes its button; focus goes to the first row it added. */
+export function focusRow(list: HTMLElement | undefined, index: number) {
+  list?.querySelectorAll<HTMLElement>("[data-usage-row]").item(index)?.focus();
+}

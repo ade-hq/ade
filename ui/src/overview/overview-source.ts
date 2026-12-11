@@ -1,5 +1,6 @@
 // The interface the project overview reads its own blocks through; the PM,
-// «Ждёт вас» and the accounts come from the team session (team-view.ts).
+// and «Ждёт вас» come from the team session (team-view.ts), the limits, the
+// spend and the models from the usage source (usage/usage-source.ts).
 // Demo snapshots also populate blocks whose live sources are still pending.
 import { createContext, type Accessor } from "solid-js";
 import { createDemoOverviewSource } from "../data/demo-source";
@@ -54,17 +55,6 @@ export interface CiRun {
   stages: readonly CiStage[];
 }
 
-/** Account use in percent per window; null where the window is unknown. */
-export interface LimitAccount {
-  name: string;
-  client: ClientId;
-  fiveHour: number | null;
-  week: number | null;
-  month: number | null;
-  /** When a spent window resets, `HH:MM`. */
-  reset: string | null;
-}
-
 /** `worktree.list` status of a ready worktree (core-ipc 4.4.1). */
 export interface WorktreeStatus {
   modified: number;
@@ -82,25 +72,9 @@ export interface LoadSample {
   gpu: number | null;
 }
 
-export interface ModelRank {
-  model: string;
-  client: ClientId;
-  /** Tasks the model closed in the period. */
-  closed: number;
-}
-
-export type SpendPeriod = "week" | "month";
-
-export interface Spend {
-  period: SpendPeriod;
-  tokens: number;
-  /** Share of the period's token budget, percent. */
-  share: number;
-}
-
 /**
- * Blocks with their own source. The PM, «Ждёт вас» and the accounts come from
- * the team session (team-view.ts), so they agree with «Задачи» and «Агенты».
+ * Blocks with their own source. The PM and «Ждёт вас» come from the team
+ * session (team-view.ts), so they agree with «Задачи» and «Агенты».
  */
 /** Where the project deploys, as the owner set it up; no source yet. */
 export interface DeployTarget {
@@ -116,8 +90,6 @@ export interface ProjectOverview {
   /** By worktree id. */
   worktreeStatus: Readonly<Record<string, WorktreeStatus>>;
   load: LoadSample | null;
-  models: readonly ModelRank[] | null;
-  spend: Spend | null;
   /** Null when the project has no deploy set up: the overview shows nothing. */
   deploy: DeployTarget | null;
 }

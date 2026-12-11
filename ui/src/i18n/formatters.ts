@@ -28,6 +28,34 @@ export function createFormatters(locale: string, justNow: string) {
     maximumFractionDigits: 0,
   });
   const percentOf = (value: number) => percent.format(value / 100);
+  const cents = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+  });
+
+  /** An amount in millionths of a dollar: «0,66 $», «< 0,01 $» below a cent. */
+  function money(micros: number): string {
+    return micros > 0 && micros < 10_000
+      ? `< ${cents.format(0.01)}`
+      : cents.format(micros / 1_000_000);
+  }
+
+  /** A part of a whole; a trace of it is not «0%», nor almost all «100%». */
+  function portion(part: number, whole: number): string {
+    const share = whole > 0 ? part / whole : 0;
+    if (share > 0 && share < 0.01) return `< ${percent.format(0.01)}`;
+    if (share < 1 && share > 0.99) return `> ${percent.format(0.99)}`;
+    return percent.format(share);
+  }
+
+  /** A date without a time, as the rate table keeps it: «1 дек. 2026 г.». */
+  const calendar = new Intl.DateTimeFormat(locale, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const calendarDay = (date: string) => calendar.format(new Date(date));
 
   const clock = new Intl.DateTimeFormat(locale, {
     hour: "2-digit",
@@ -43,12 +71,14 @@ export function createFormatters(locale: string, justNow: string) {
     hourCycle: "h23",
   });
 
+  function isToday(iso: string, now: Date = new Date()): boolean {
+    return daysBefore(new Date(iso), now) === 0;
+  }
+
   /** «14:00» today, «12 дек., 14:00» on another day. */
   function moment(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
-    return daysBefore(date, now) === 0
-      ? clock.format(date)
-      : dayClock.format(date);
+    return isToday(iso, now) ? clock.format(date) : dayClock.format(date);
   }
 
   // Times read the local clock; days and «ago» come from Intl, so the forms
@@ -96,7 +126,11 @@ export function createFormatters(locale: string, justNow: string) {
     gibibytes,
     dollars,
     percentOf,
+    money,
+    portion,
+    calendarDay,
     clock,
+    isToday,
     moment,
     ago,
     when,

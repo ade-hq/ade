@@ -16,7 +16,6 @@ import {
 import type { JSX } from "@solidjs/web";
 import { isRendered } from "../format";
 import { LimitsCard } from "../overview/LimitsCard";
-import { limitAccounts } from "../overview/team-view";
 import { strings } from "../strings";
 import { AgentView } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
@@ -150,7 +149,14 @@ function TeamLoad(props: {
 }
 
 /** What one tab shows: its root list, or the task or agent on top. */
-function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
+function TabArea(props: {
+  tab: TeamTab;
+  session: TeamSession;
+  nav: TeamNav;
+  projectId: string;
+  /** The tab is on screen. */
+  open: boolean;
+}) {
   const view = createMemo(() => props.nav.top(props.tab).view);
   const taskId = createMemo(() => {
     const current = view();
@@ -235,7 +241,8 @@ function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
         <div class="roster-limits">
           <LimitsCard
             title={text.roster.limits}
-            accounts={limitAccounts(props.session.team)}
+            projectId={props.projectId}
+            open={props.open}
           />
         </div>
       </Match>
@@ -245,6 +252,9 @@ function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
 
 /** The «Задачи» and «Агенты» tab panels; the project page owns the tab bar. */
 export function TeamPanels(props: {
+  projectId: string;
+  /** The project's page is on screen. */
+  active: boolean;
   team: ProjectTeam;
   ids: TabIds;
   selected: ProjectTab;
@@ -373,7 +383,15 @@ export function TeamPanels(props: {
             props.agentsLive
           ) : (
             <TeamLoad team={props.team}>
-              {(session) => <TabArea tab={tab} session={session} nav={nav} />}
+              {(session) => (
+                <TabArea
+                  tab={tab}
+                  session={session}
+                  nav={nav}
+                  projectId={props.projectId}
+                  open={props.active && props.selected === tab}
+                />
+              )}
             </TeamLoad>
           )}
         </div>

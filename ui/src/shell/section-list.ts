@@ -5,6 +5,7 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import type { strings } from "../strings";
+import { dropUsageParams } from "../usage/address";
 import {
   ChartIcon,
   CubeIcon,
@@ -96,6 +97,8 @@ function sectionUrl(section: Section): URL {
   else url.searchParams.set(sectionParam, section);
   // Настройки keeps its open section (`?settings=`) only while it is shown.
   if (section !== "settings") url.searchParams.delete("settings");
+  // A rail link opens «Лимиты» and «Ресурсы» for all projects.
+  dropUsageParams(url);
   url.hash = "";
   return url;
 }
@@ -158,8 +161,15 @@ export function createSections(): Sections {
       return url.pathname + url.search;
     },
     open(next) {
-      if (next === readSection() || !entries.some((entry) => entry.id === next))
+      if (!entries.some((entry) => entry.id === next)) return;
+      if (next === readSection()) {
+        // «Лимиты» from a project's limits leads to everyone's.
+        if (new URLSearchParams(location.search).has("scope")) {
+          history.pushState(null, "", sectionUrl(next));
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }
         return;
+      }
       history.pushState(null, "", sectionUrl(next));
       setSection(next);
     },

@@ -138,6 +138,8 @@ export function ProjectPage(props: {
 
         <Show when={!single()}>
           <TeamPanels
+            projectId={props.project.id}
+            active={props.active}
             team={team}
             ids={tabs.ids}
             selected={tabs.selected()}

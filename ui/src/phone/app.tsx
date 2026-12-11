@@ -2,6 +2,7 @@ import { render } from "@solidjs/web";
 import { App } from "../App";
 import { createCoreOverviewSource } from "../data/core-overview";
 import { createCoreSource } from "../data/core-source";
+import { createCoreUsageSource } from "../data/core-usage";
 import { refusesToken } from "../data/lan";
 import { ProjectsSourceContext } from "../data/projects-source";
 import type { HandoffCarrier } from "../ipc/carriers";
@@ -9,6 +10,7 @@ import { CoreClient } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { OverviewSourceContext } from "../overview/overview-source";
+import { UsageSourceContext } from "../usage/usage-source";
 import { buildPath, PhoneBuildError } from "./loader";
 import { remoteSession } from "./pairing";
 import "../styles.css";
@@ -76,7 +78,9 @@ export function mountPhoneApp(
     () => (
       <ProjectsSourceContext value={source}>
         <OverviewSourceContext value={createCoreOverviewSource(source)}>
-          <App demo="core" />
+          <UsageSourceContext value={createCoreUsageSource(source)}>
+            <App demo="core" />
+          </UsageSourceContext>
         </OverviewSourceContext>
       </ProjectsSourceContext>
     ),

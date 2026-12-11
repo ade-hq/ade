@@ -1,64 +1,84 @@
-// «Модели (рейтинг)»: models ranked by the tasks they closed, as a row naming
-// the first three. No source counts them yet, so the demo says «нет данных».
-import { For, Show, createSignal } from "solid-js";
-import { SparkIcon } from "../shell/icons";
+// «Модели»: the project's most used models over seven days, as a row naming
+// the first three; opened, their sessions and tokens and why there is no
+// rating (docs/contracts/usage.md 6.4). No places: the order is by sessions.
+import { For, Show, createSignal, useContext } from "solid-js";
+import { ChevronRight, SparkIcon } from "../shell/icons";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import type { ModelRank } from "./overview-source";
+import { usageHref } from "../usage/address";
+import { UsageSourceContext } from "../usage/usage-source";
 import { NoData, RowBlock, noValue } from "./parts";
 
 const text = strings.overview.models;
+const usage = strings.usage;
 
-/** Places the card shows. */
+/** Models the card names. */
 const modelsShown = 3;
 
-export function ModelsCard(props: { models: readonly ModelRank[] | null }) {
+export function ModelsCard(props: { projectId: string; open: boolean }) {
+  const source = useContext(UsageSourceContext);
   const [expanded, setExpanded] = createSignal(false);
+  const watch = source.watchModels(() =>
+    props.open
+      ? { period: "7d", filter: { project_id: props.projectId } }
+      : null,
+  );
+  const models = () => (watch.problem() ? [] : (watch.result()?.models ?? []));
+  const name = (model: { model: string | null }) =>
+    model.model ?? usage.models.unknown;
   const summary = () =>
-    props.models && props.models.length > 0
-      ? props.models
-          .slice(0, modelsShown)
-          .map((model) => model.model)
-          .join(" · ")
+    models().length > 0
+      ? models().slice(0, modelsShown).map(name).join(" · ")
       : noValue;
+  const without = () => {
+    const problem = watch.problem();
+    if (problem) return usage.problems[problem];
+    return watch.result() ? usage.spend.emptyText : usage.loading;
+  };
+  const href = () =>
+    usageHref("resources", { part: "models", scope: props.projectId });
   return (
     <RowBlock
       area="models"
       icon={<SparkIcon />}
       title={text.title}
-      qualifier={text.qualifier}
       summary={summary()}
       literal
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
+      end={
+        <a
+          class="ov-link"
+          href={href()}
+          onClick={(event) => followInApp(event, href())}
+        >
+          {usage.card.allModels}
+          <ChevronRight />
+        </a>
+      }
     >
-      <Show
-        when={props.models && props.models.length > 0 ? props.models : null}
-        keyed
-        fallback={<NoData text={text.noDataText} />}
-      >
-        {(models) => (
-          <ol class="ov-model-list">
-            <For each={models.slice(0, modelsShown)}>
-              {(model, index) => (
-                <li class="ov-model">
-                  <span class="ov-model-rank" aria-hidden="true">
-                    {strings.number(index() + 1)}
-                  </span>
-                  <span
-                    class="ov-model-name"
-                    translate="no"
-                    title={model.model}
-                  >
-                    {model.model}
-                  </span>
-                  <span class="ov-model-closed muted">
-                    {text.closed(model.closed)}
-                  </span>
-                </li>
-              )}
-            </For>
-          </ol>
-        )}
+      <Show when={models().length > 0} fallback={<NoData text={without()} />}>
+        <ul class="ov-model-list">
+          <For each={models().slice(0, modelsShown)}>
+            {(model) => (
+              <li class="ov-model">
+                <span
+                  class="ov-model-name"
+                  translate={model.model === null ? undefined : "no"}
+                  title={name(model)}
+                >
+                  {name(model)}
+                </span>
+                <span class="ov-model-count muted">
+                  {usage.spend.sessions(model.sessions)}
+                  {" · "}
+                  {strings.overview.spend.tokens(model.counted_tokens)}
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+        <p class="muted ov-model-note">{usage.models.noRating}</p>
       </Show>
     </RowBlock>
   );

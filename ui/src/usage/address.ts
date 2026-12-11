@@ -1,0 +1,116 @@
+// The address of «Лимиты» and «Ресурсы» beside `?section=`: the part of
+// «Ресурсы», the project scope, the period and the dimension
+// (docs/contracts/usage.md 6.1). Switching one replaces the entry, so back
+// leaves the section as it does elsewhere; a reload finds the same view.
+import { createSignal, onSettled, type Accessor } from "solid-js";
+import type { SpendArgs } from "./usage-source";
+
+export const resourceParts = ["spend", "models", "load"] as const;
+export type ResourcePart = (typeof resourceParts)[number];
+export const periods = ["24h", "7d", "30d"] as const;
+export type Period = SpendArgs["period"];
+export const dimensions = ["project", "account", "model", "role"] as const;
+export type Dimension = SpendArgs["by"];
+
+export const defaultPeriod: Period = "7d";
+
+export interface UsagePlace {
+  part: ResourcePart;
+  /** The project the view is narrowed to; null for all of them. */
+  scope: string | null;
+  period: Period;
+  /** Null when the address names none: the view has its own default. */
+  by: Dimension | null;
+}
+
+const params = { part: "view", scope: "scope", period: "period", by: "by" };
+
+/** Other sections have no use for them. */
+export function dropUsageParams(url: URL): void {
+  for (const name of Object.values(params)) url.searchParams.delete(name);
+}
+
+function known<T extends string>(
+  values: readonly T[],
+  value: string | null,
+): T | null {
+  return values.find((item) => item === value) ?? null;
+}
+
+export function readUsagePlace(search: string): UsagePlace {
+  const query = new URLSearchParams(search);
+  return {
+    part: known(resourceParts, query.get(params.part)) ?? "spend",
+    scope: query.get(params.scope) || null,
+    period: known(periods, query.get(params.period)) ?? defaultPeriod,
+    by: known(dimensions, query.get(params.by)),
+  };
+}
+
+/** Writes the place into the address; what equals its default is left out. */
+export function writeUsagePlace(url: URL, place: UsagePlace): void {
+  const set = (name: string, value: string | null) => {
+    if (value === null) url.searchParams.delete(name);
+    else url.searchParams.set(name, value);
+  };
+  set(params.part, place.part === "spend" ? null : place.part);
+  set(params.scope, place.scope);
+  set(params.period, place.period === defaultPeriod ? null : place.period);
+  set(params.by, place.by);
+}
+
+/**
+ * The dimensions a view offers and the one it opens on: within a scope there
+ * is nothing to split by project, and one agent's project has one role.
+ */
+export function dimensionsIn(
+  scope: string | null,
+  single: boolean,
+): { offered: readonly Dimension[]; initial: Dimension } {
+  if (scope === null) return { offered: dimensions, initial: "project" };
+  return {
+    offered: dimensions.filter((dimension) => dimension !== "project"),
+    initial: single ? "model" : "role",
+  };
+}
+
+/** A link into «Лимиты» or a part of «Ресурсы», as the overview's cards have. */
+export function usageHref(
+  section: "limits" | "resources",
+  place: Partial<UsagePlace> = {},
+): string {
+  const url = new URL(location.href);
+  url.searchParams.set("section", section);
+  url.searchParams.delete("settings");
+  writeUsagePlace(url, {
+    part: "spend",
+    scope: null,
+    period: defaultPeriod,
+    by: null,
+    ...place,
+  });
+  url.hash = "";
+  return url.pathname + url.search;
+}
+
+export function createUsagePlace(): {
+  place: Accessor<UsagePlace>;
+  change: (next: Partial<UsagePlace>) => void;
+} {
+  const [place, setPlace] = createSignal(readUsagePlace(location.search));
+  onSettled(() => {
+    const sync = () => setPlace(readUsagePlace(location.search));
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  });
+  return {
+    place,
+    change(next) {
+      const changed = { ...readUsagePlace(location.search), ...next };
+      const url = new URL(location.href);
+      writeUsagePlace(url, changed);
+      history.replaceState(history.state, "", url);
+      setPlace(changed);
+    },
+  };
+}

@@ -408,6 +408,188 @@
     );
   }
 
+  /**
+   * ADE-133: «Лимиты» and «Ресурсы» on the real core, after the single agent's
+   * turns left recorded usage in beta. A Codex and a Qwen Code account are
+   * made in the settings with an empty folder each: no client signs in, and
+   * the Codex on PATH is the harness's stand-in that cannot start, so reading
+   * its limits ends without windows. usage.spec.ts counts the requests. The
+   * reload starts this file again; `usageMark` tells that second run apart.
+   */
+  const usageMark = "ade-e2e-usage";
+  const usageAccounts = [
+    ["codex", "Codex", "Codex e2e"],
+    ["qwen_code", "Qwen Code", "Qwen e2e"],
+  ];
+  const usageView = () => document.querySelector(".usage");
+  const usageRow = (kind, name) =>
+    all(`tr[data-${kind}]`, usageView() ?? document).find(
+      (row) => shown(row) && text(row.querySelector(".usage-name")) === name,
+    );
+  const usageChoice = (group) =>
+    all(".usage-choice", usageView() ?? document).find(
+      (item) => item.getAttribute("aria-label") === group,
+    );
+  const usageChosen = (group) =>
+    text(usageChoice(group)?.querySelector('[aria-pressed="true"]'));
+  const accountSection = (client) =>
+    until(`the accounts of ${client}`, () => {
+      const found = document.querySelector(
+        `.accounts-client[data-client="${client}"]`,
+      );
+      return shown(found) ? found : null;
+    });
+
+  async function usageViews() {
+    const model = "claude-fake";
+    await check(
+      "a Codex and a Qwen Code account without a sign-in",
+      async () => {
+        await openSettings("accounts");
+        for (const [client, name, label] of usageAccounts) {
+          const section = await accountSection(client);
+          await press(`Добавить аккаунт ${name}`, section);
+          await press("Новый аккаунт", section);
+          const field = await until(`the ${name} account's name field`, () => {
+            const found = all("form label", section).find(
+              (item) => text(item) === "Название",
+            );
+            return found ? document.getElementById(found.htmlFor) : null;
+          });
+          fill(field, label);
+          await press("Создать", section.querySelector("form"));
+          await until(`the account ${label}`, () =>
+            button(`Действия: ${label}`, section),
+          );
+        }
+      },
+    );
+    await check(
+      "«Лимиты» reads Codex on opening and not Qwen Code",
+      async () => {
+        await open("limits");
+        // The row went from no reading to what the read left, with no tap.
+        await until(
+          "the Codex read without windows",
+          () =>
+            text(usageRow("account", "Codex e2e")).includes(
+              "через app-server Codex: пригодных окон нет",
+            ),
+          30_000,
+        );
+        const qwen = text(usageRow("account", "Qwen e2e"));
+        if (!qwen.includes("Qwen Code сообщает лимит, только когда квота"))
+          throw new Error(`the Qwen Code row says «${qwen}»`);
+        if (
+          usageAccounts.some(([, , label]) =>
+            usageRow("account", label).querySelector(".ov-bar"),
+          )
+        )
+          throw new Error("a bar is drawn for an account without windows");
+        await shot("usage-limits-1440");
+      },
+    );
+    await check(
+      "«Расход» has the single agent's tokens by project",
+      async () => {
+        await open("resources");
+        await until("beta in «Расход»", () => usageRow("row", "beta"));
+        await press("30 д", usageChoice("Период"));
+        await press("Модели", usageChoice("Разбивка"));
+        const row = await until(`${model} in «Расход»`, () =>
+          usageRow("row", model),
+        );
+        if (!text(row).includes("нет цены"))
+          throw new Error(`a model without a price says «${text(row)}»`);
+        row.querySelector(".usage-open").click();
+        const part = await until("the model's breakdown by project", () =>
+          all('[data-breakdown="project"] .usage-part', usageView()).find(
+            (item) => text(item.querySelector(".usage-name")) === "beta",
+          ),
+        );
+        if (!/токен/.test(text(part)))
+          throw new Error(`the breakdown says «${text(part)}»`);
+        await shot("usage-spend-1440");
+      },
+    );
+    await check("«Модели» and «Нагрузка» open", async () => {
+      await press("Модели", usageChoice("Что показать"));
+      await until(`${model} in «Модели»`, () => usageRow("model", model));
+      await shot("usage-models-1440");
+      await press("Нагрузка", usageChoice("Что показать"));
+      await until(
+        "the computer's meters",
+        () => all(".usage-load .ov-meter-value").filter(shown).length === 4,
+      );
+      await shot("usage-load-1440");
+    });
+    await check("the overview's links open the project's scope", async () => {
+      await open("projects");
+      await openProject("beta");
+      (
+        await until("the Overview tab", () =>
+          all('[role="tab"]').find((tab) => text(tab) === "Обзор"),
+        )
+      ).click();
+      const link = await until("«Весь расход»", () =>
+        all(".ov-spend a").find(
+          (item) => shown(item) && text(item) === "Весь расход",
+        ),
+      );
+      link.click();
+      await until("beta's scope", () =>
+        text(document.querySelector(".usage-scope-name")) === "beta"
+          ? true
+          : null,
+      );
+      await press("24 ч", usageChoice("Период"));
+      await press("Роли", usageChoice("Разбивка"));
+      await until("a role of beta", () =>
+        usageView()?.querySelector('tr[data-row^="role:"]'),
+      );
+    });
+    // The page goes away here; its next ready starts this file again.
+    sessionStorage.setItem(
+      usageMark,
+      JSON.stringify({ failures, search: location.search }),
+    );
+    location.reload();
+    await new Promise(() => {});
+  }
+
+  async function usageAfterReload(mark) {
+    failures = mark.failures;
+    await check("a reload finds the same view of «Ресурсы»", async () => {
+      await until("a role of beta again", () =>
+        usageView()?.querySelector('tr[data-row^="role:"]'),
+      );
+      const found = [
+        location.search,
+        usageChosen("Что показать"),
+        usageChosen("Период"),
+        usageChosen("Разбивка"),
+        text(document.querySelector(".usage-scope-name")),
+      ];
+      const wanted = [mark.search, "Расход", "24 ч", "Роли", "beta"];
+      if (found.join() !== wanted.join())
+        throw new Error(`after the reload: ${found.join(", ")}`);
+    });
+    await check("the two accounts leave", async () => {
+      // The later runs choose among the accounts they know.
+      await openSettings("accounts");
+      for (const [client, , label] of usageAccounts) {
+        const section = await accountSection(client);
+        await press(`Действия: ${label}`, section);
+        await press(`Убрать из adehq: ${label}`, section);
+        await press("Да, убрать", section);
+        await until(
+          `${label} gone`,
+          () => !button(`Действия: ${label}`, section),
+        );
+      }
+    });
+  }
+
   async function openProject(name) {
     const link = await until(`project ${name} in the list`, () =>
       all("#projects .project-item").find(
@@ -2361,7 +2543,8 @@
     await log(
       `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
     );
-    await live();
+    // After the reload of `usageViews` the project list is not on screen.
+    if (!sessionStorage.getItem(usageMark)) await live();
     if (messagesRun)
       await check("WebKit's own language is English (LC_CTYPE)", () => {
         if (!navigator.language.startsWith("en"))
@@ -2384,8 +2567,14 @@
       await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
-    else if (globalThis.ADE_E2E_SINGLE) await singleAgent(window.innerWidth);
-    else if (globalThis.ADE_E2E_SANDBOX)
+    else if (globalThis.ADE_E2E_SINGLE) {
+      const mark = sessionStorage.getItem(usageMark);
+      if (mark) await usageAfterReload(JSON.parse(mark));
+      else {
+        await singleAgent(window.innerWidth);
+        await usageViews();
+      }
+    } else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);
     else if (messagesRun) await messages();
     else if (expectedLanguage === "en") await english();

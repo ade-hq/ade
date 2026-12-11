@@ -1,0 +1,191 @@
+// When «Лимиты», «Расход» and «Модели» ask the core again, and which accounts
+// opening «Лимиты» reads (docs/contracts/usage.md 2.6, 2.7, 3.8). Plain rules
+// without a view or a connection, so they are tested alone.
+import type { Common_Terminal as Terminal, Wire } from "../ipc/wire.generated";
+import type { LimitsAccount, LimitsResult } from "./usage-source";
+
+type Event = Wire["subscriptionEvent"];
+
+/** «Лимиты» asks at most once per half second, the ledger's views per second. */
+export const LIMITS_MS = 500;
+export const LEDGER_MS = 1_000;
+
+/** `account.read_limits` calls at a time. */
+export const READS_AT_ONCE = 4;
+
+/** Browsers fire a longer timer at once. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * How long until `at`, by the core's clock: both times are the core's, so a
+ * phone with another clock waits as long as the window does.
+ */
+export function delayUntil(asOf: string, at: string | null): number | null {
+  if (at === null) return null;
+  const delay = Date.parse(at) - Date.parse(asOf);
+  return Math.min(LONGEST_TIMER_MS, Math.max(0, delay));
+}
+
+/**
+ * Runs `ask` on demand, its starts at least `minMs` apart and never two at
+ * once. Demands that come meanwhile are one more run.
+ */
+export function createPacer(minMs: number, ask: () => Promise<void>) {
+  let last = -Infinity;
+  let running = false;
+  let again = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function start() {
+    timer = undefined;
+    running = true;
+    again = false;
+    last = performance.now();
+    void ask().finally(() => {
+      running = false;
+      if (again) poke();
+    });
+  }
+
+  function poke() {
+    if (stopped || timer !== undefined) return;
+    if (running) {
+      again = true;
+      return;
+    }
+    const wait = last + minMs - performance.now();
+    if (wait <= 0) start();
+    else timer = setTimeout(start, wait);
+  }
+
+  return {
+    poke,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
+/** What a view remembers of the terminals to tell a change that counts. */
+export interface EventRule<T> {
+  seed(terminals: readonly Terminal[]): void;
+  /** The event may change the result on screen. */
+  matters(event: Event, result: T | undefined): boolean;
+}
+
+export function createLimitsRule(): EventRule<LimitsResult> {
+  const seen = new Map<string, string>();
+  const mark = (terminal: Terminal) =>
+    JSON.stringify([
+      terminal.state,
+      terminal.generation,
+      terminal.accounts ?? [],
+    ]);
+  return {
+    seed(terminals) {
+      seen.clear();
+      for (const terminal of terminals) seen.set(terminal.id, mark(terminal));
+    },
+    matters(event, result) {
+      switch (event.name) {
+        case "account.added":
+        case "account.updated":
+        case "account.removed":
+        case "account.project.updated":
+        case "account.move.updated":
+        case "role.added":
+        case "role.removed":
+        case "project.added":
+        case "project.updated":
+        case "project.removed":
+        case "terminal.exited":
+          return true;
+        case "terminal.removed":
+          seen.delete(event.data.terminal_id);
+          return true;
+        case "terminal.added":
+        case "terminal.updated": {
+          const { terminal } = event.data;
+          const next = mark(terminal);
+          const changed = seen.get(terminal.id) !== next;
+          seen.set(terminal.id, next);
+          return changed || event.name === "terminal.added";
+        }
+        case "usage.changed": {
+          const touched = new Set(event.data.account_ids);
+          return (
+            result === undefined ||
+            result.accounts.some((account) => touched.has(account.account_id))
+          );
+        }
+        default:
+          return false;
+      }
+    },
+  };
+}
+
+export function createLedgerRule(): EventRule<{ from: string; to: string }> {
+  const seen = new Set<string>();
+  const mark = (terminal: Terminal) =>
+    `${terminal.id}:${String(terminal.generation)}`;
+  return {
+    seed(terminals) {
+      seen.clear();
+      for (const terminal of terminals)
+        if (terminal.agent) seen.add(mark(terminal));
+    },
+    matters(event, result) {
+      switch (event.name) {
+        case "terminal.added":
+          if (event.data.terminal.agent) seen.add(mark(event.data.terminal));
+          return true;
+        case "terminal.updated": {
+          const { terminal } = event.data;
+          if (!terminal.agent || seen.has(mark(terminal))) return false;
+          seen.add(mark(terminal));
+          return true;
+        }
+        case "usage.changed":
+          return (
+            result === undefined ||
+            (Date.parse(event.data.first_hour) < Date.parse(result.to) &&
+              Date.parse(event.data.last_hour) >= Date.parse(result.from))
+          );
+        default:
+          return false;
+      }
+    },
+  };
+}
+
+/** Opening the view reads this account's limits (2.6). */
+export function readsOnOpen(account: LimitsAccount): boolean {
+  const { reading } = account;
+  switch (reading.state) {
+    case "stale":
+    case "empty":
+      return true;
+    case "none":
+      return reading.why === "agy_no_windows" || reading.why === "no_reading";
+    case "fresh":
+      return false;
+  }
+}
+
+/**
+ * A call can bring something for this account, so its detail offers
+ * «Обновить». Qwen Code's only reader is the quota error, and for a signed
+ * out account or a probe that may not run the reader reads nothing.
+ */
+export function canRead(account: LimitsAccount): boolean {
+  if (account.client === "qwen_code") return false;
+  const { reading } = account;
+  return (
+    reading.state !== "none" ||
+    reading.why === "agy_no_windows" ||
+    reading.why === "no_reading"
+  );
+}

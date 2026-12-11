@@ -18,8 +18,6 @@ const empty: ProjectOverview = {
   live: [],
   worktreeStatus: {},
   load: null,
-  models: null,
-  spend: null,
   deploy: null,
 };
 

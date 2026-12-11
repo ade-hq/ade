@@ -35,7 +35,6 @@ import {
 import { Card } from "./parts";
 import { PmCard } from "./PmCard";
 import { SpendCard } from "./SpendCard";
-import { limitAccounts } from "./team-view";
 import { WaitingCard } from "./WaitingCard";
 import { WorktreeCard } from "./WorktreeCard";
 import "./overview.css";
@@ -186,15 +185,7 @@ function Blocks(props: {
     limits: () => (
       <Show
         when={props.teamless}
-        fallback={
-          <TeamBlock team={props.team} area="limits" title={text.limits.title}>
-            {(session) => (
-              <LimitsCard
-                accounts={session ? limitAccounts(session.team) : []}
-              />
-            )}
-          </TeamBlock>
-        }
+        fallback={<LimitsCard projectId={props.project.id} open={props.open} />}
       >
         {props.agentLimits}
       </Show>
@@ -225,8 +216,8 @@ function Blocks(props: {
         )}
       </Show>
     ),
-    models: () => <ModelsCard models={props.overview.models} />,
-    spend: () => <SpendCard spend={props.overview.spend} />,
+    models: () => <ModelsCard projectId={props.project.id} open={props.open} />,
+    spend: () => <SpendCard projectId={props.project.id} open={props.open} />,
   };
 
   // A block with nothing to show (no deploy set up, no team) takes no place.

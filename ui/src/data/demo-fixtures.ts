@@ -6,9 +6,7 @@ import type {
   CiRun,
   DeployTarget,
   LoadSample,
-  ModelRank,
   ProjectOverview,
-  Spend,
   WorktreeStatus,
 } from "../overview/overview-source";
 import { strings } from "../strings";
@@ -333,9 +331,9 @@ export function demoData(dataset: DemoDataset): DemoData {
 
 // ------------------------------------------------------------ Project overview
 // Overview blocks per project key and dataset, in the shapes of
-// overview-source.ts. Load, model rating and spend have no source yet, so the
-// demo and the one-project set leave them null; the worst case fills them to
-// stress the layout. Change counts are derived from the worktrees above, so
+// overview-source.ts. Load has no source in the demo, so the demo and the
+// one-project set leave it null; the worst case fills it to stress the layout.
+// Limits, spend and models are in demo-usage-fixtures.ts. Change counts are derived from the worktrees above, so
 // the overview and the Worktree tab count the same entries.
 
 interface OverviewSpec {
@@ -345,8 +343,6 @@ interface OverviewSpec {
   /** Status of each worktree by its index in the project's list, main first. */
   status?: (index: number) => WorktreeStatus;
   load?: LoadSample;
-  models?: readonly ModelRank[];
-  spend?: Spend;
 }
 
 type StageSpec = readonly [string, CheckStatus, string | (() => string)];
@@ -547,16 +543,6 @@ const paymentsOverview: OverviewSpec = {
   ),
   deploy: { server: "payments-prod-01 · eu-central-1 · stage и production" },
   load: { cpu: 100, ramUsedGb: 127.6, ramTotalGb: 128, gpu: null },
-  models: [
-    {
-      model: "Opus 5.5 (1M контекст, долгое рассуждение)",
-      client: "claude",
-      closed: 1_284,
-    },
-    { model: "GPT-6.2 Codex Max", client: "codex", closed: 977 },
-    { model: "Qwen3 Coder 480B A35B Instruct", client: "qwen", closed: 0 },
-  ],
-  spend: { period: "month", tokens: 1_284_000_000, share: 137 },
 };
 
 const longProjectOverview: OverviewSpec = {
@@ -582,8 +568,6 @@ const longProjectOverview: OverviewSpec = {
   },
   status: varied,
   load: { cpu: 3, ramUsedGb: 0.4, ramTotalGb: 7.6, gpu: 0 },
-  models: [{ model: "GPT-6.2", client: "codex", closed: 1 }],
-  spend: { period: "week", tokens: 0, share: 0 },
 };
 
 const overviewSpecs: Record<
@@ -614,8 +598,6 @@ function buildOverview(
     live: spec.live ?? [],
     worktreeStatus,
     load: spec.load ?? null,
-    models: spec.models ?? null,
-    spend: spec.spend ?? null,
     deploy: spec.deploy ?? null,
   };
 }

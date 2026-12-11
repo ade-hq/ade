@@ -28,7 +28,7 @@ const blocks = [
   "Worktree",
   "Нагрузка (ПК)",
   "Деплой (сервер)",
-  "Модели (рейтинг)",
+  "Модели",
 ];
 
 /** The button that opens a block in place; it lies under the whole block. */
@@ -619,7 +619,7 @@ test.describe("Overview layout at 1440x900", () => {
   const models = (page: Page) =>
     page.getByRole("heading", {
       level: 3,
-      name: "Модели (рейтинг)",
+      name: "Модели",
       exact: true,
     });
 
@@ -1062,7 +1062,7 @@ test.describe("Navigation at 1440px", () => {
     expect(settings.y - (resources.y + resources.height)).toBeLessThan(24);
 
     // Each page without data yet says what will be there, once.
-    for (const name of names.slice(1, -1)) {
+    for (const name of ["Агенты", "Обзор"]) {
       await rail.getByRole("link", { name, exact: true }).click();
       const title = page.getByRole("heading", { level: 2, name });
       await expect(title).toBeFocused();

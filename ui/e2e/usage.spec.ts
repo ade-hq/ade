@@ -1,0 +1,1178 @@
+// ADE-133 (S4-L3): «Лимиты», «Ресурсы» and the three overview cards on them
+// (docs/contracts/usage.md 6). The first part draws the demo and worst-case
+// data of the built page: the phone's first screen, every fold, every state
+// and its text, no number where the wire has none. The second part counts what
+// the views ask a core for; that core is a bridge in the page, so no real
+// core, client or account is involved. The same views on a real core are in
+// desktop/real-core.js.
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import type {
+  Common_Account,
+  Common_Project,
+  Common_usage_limits_result,
+  Common_usage_models_result,
+  Common_usage_spend_result,
+} from "../src/ipc/wire.generated";
+
+const sizes = [
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
+] as const;
+
+const gateway = "worst-payments-gateway";
+
+async function open(page: Page, query: string) {
+  await page.goto(`/?${query}`);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await expect(page.locator(".usage")).toBeVisible();
+}
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await page.evaluate(() => document.fonts.ready);
+  const width = page.viewportSize()?.width ?? 0;
+  await shot(page, {
+    path: info.outputPath(
+      `${info.project.name}-${String(width)}-usage-${name}.png`,
+    ),
+    fullPage: true,
+    animations: "disabled",
+  });
+}
+
+const fold = (page: Page, name: string) =>
+  page.locator(`[data-fold="${name}"]`).first();
+const accountRow = (page: Page, label: string) =>
+  page.locator(`[data-account="demo-account-${label}"]`);
+const opener = (row: Locator) => row.locator("[data-usage-row]").first();
+const spendRows = (page: Page) =>
+  page.locator(".usage-list > ul > [data-row], tbody > [data-row]");
+const pressed = (page: Page, group: string) =>
+  page
+    .getByRole("group", { name: group, exact: true })
+    .locator('[aria-pressed="true"]');
+
+test.describe("the phone's first screen with the worst case set", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  for (const { name, query, rows } of [
+    { name: "limits", query: "section=limits", rows: "[data-account]" },
+    {
+      name: "limits-scope",
+      query: `section=limits&scope=${gateway}`,
+      rows: "[data-account]",
+    },
+    ...["project", "account", "model", "role"].map((by) => ({
+      name: `spend-${by}`,
+      query: `section=resources&by=${by}`,
+      rows: "[data-row]",
+    })),
+    {
+      name: "spend-scope",
+      query: `section=resources&scope=${gateway}&by=account`,
+      rows: "[data-row]",
+    },
+    {
+      name: "models",
+      query: "section=resources&view=models",
+      rows: "[data-model]",
+    },
+    {
+      name: "models-scope",
+      query: `section=resources&view=models&scope=${gateway}`,
+      rows: "[data-model]",
+    },
+  ])
+    test(`${name} needs no scroll`, async ({ page }, info) => {
+      await open(page, `${query}&data=worst`);
+      await expect(page.locator(rows)).toHaveCount(5);
+      await capture(page, info, `first-${name}`);
+      const size = await page.evaluate(() => {
+        const element = document.scrollingElement as Element;
+        return {
+          scroll: element.scrollHeight,
+          client: element.clientHeight,
+          across: element.scrollWidth,
+        };
+      });
+      console.log(`${info.project.name} ${name} ${JSON.stringify(size)}`);
+      expect(size.scroll).toBeLessThanOrEqual(size.client);
+      expect(size.across).toBeLessThanOrEqual(390);
+    });
+});
+
+test.describe("every fold opens all it names", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test.setTimeout(90_000);
+
+  test("«Лимиты»: 64 accounts, in a scope too", async ({ page }) => {
+    await open(page, "section=limits&data=worst");
+    await page.getByRole("button", { name: "Ещё 59 аккаунтов" }).click();
+    await expect(page.locator("[data-account]")).toHaveCount(64);
+    await expect(fold(page, "accounts")).toHaveCount(0);
+    // Focus goes to the first account the tap added.
+    await expect(opener(page.locator("[data-account]").nth(5))).toBeFocused();
+
+    await open(page, `section=limits&data=worst&scope=${gateway}`);
+    await fold(page, "accounts").click();
+    await page.getByRole("button", { name: /^Другие аккаунты · \d+$/ }).click();
+    await expect(page.locator("[data-account]")).toHaveCount(64);
+  });
+
+  test("«Расход»: the under-cap set's 40 rows", async ({ page }, info) => {
+    await open(page, "section=resources&data=worst");
+    await page.getByRole("button", { name: "Остальные · 35" }).click();
+    await expect(spendRows(page)).toHaveCount(40);
+    await expect(page.locator('[data-fold="rest"], [data-rest]')).toHaveCount(
+      0,
+    );
+    await capture(page, info, "rest-40");
+  });
+
+  test("«Расход»: 1,000 rows and a rest that does not open", async ({
+    page,
+  }) => {
+    await open(page, "section=resources&data=worst&by=role");
+    await page.getByRole("button", { name: /^Остальные · 996$/ }).click();
+    await expect(spendRows(page)).toHaveCount(1000, { timeout: 30_000 });
+    const rest = page.locator("[data-rest]");
+    await expect(rest).toHaveAttribute("data-rest", "1");
+    await expect(rest).toContainText("Остальные · 1");
+    await expect(rest).toContainText("Сузьте период или выберите проект");
+    await expect(rest.getByRole("button")).toHaveCount(0);
+    await expect(fold(page, "rest")).toHaveCount(0);
+  });
+
+  test("«Расход»: the unallocated rows and the coverage", async ({
+    page,
+  }, info) => {
+    await open(page, "section=resources&data=worst&by=account");
+    await page.getByRole("button", { name: /^Без привязки · / }).click();
+    // One row per client whose sessions had no account.
+    await expect(page.locator("[data-unallocated] [data-row]")).toHaveCount(4);
+    await page.getByRole("button", { name: /^Не записано: / }).click();
+    await expect(page.locator(".usage-coverage li")).toHaveCount(4);
+    await capture(page, info, "unallocated-coverage");
+  });
+
+  test("«Модели»: every model and every kind", async ({ page }, info) => {
+    await open(page, "section=resources&view=models&data=worst");
+    await page.getByRole("button", { name: /^Ещё 39 моделей$/ }).click();
+    // 40 models, and one row per client whose model is not known.
+    await expect(page.locator("[data-model]")).toHaveCount(44);
+    await opener(page.locator("[data-model]").first()).click();
+    const kinds = page.locator('[data-breakdown="kinds"]');
+    await expect(kinds.locator("li")).toHaveCount(5);
+    await kinds.getByRole("button", { name: "Ещё 7" }).click();
+    await expect(kinds.locator("li")).toHaveCount(12);
+    await capture(page, info, "models-all");
+  });
+});
+
+test.describe("tables at 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.setTimeout(90_000);
+
+  for (const { name, query, rows } of [
+    { name: "limits", query: "section=limits", rows: 64 },
+    {
+      name: "limits-scope",
+      query: `section=limits&scope=${gateway}`,
+      rows: 64,
+    },
+    { name: "project", query: "section=resources", rows: 40 },
+    { name: "account", query: "section=resources&by=account", rows: null },
+    { name: "model", query: "section=resources&by=model", rows: null },
+    { name: "role", query: "section=resources&by=role", rows: 1000 },
+    { name: "models", query: "section=resources&view=models", rows: 44 },
+  ])
+    test(`no text overflows its cell: ${name}`, async ({ page }, info) => {
+      await open(page, `${query}&data=worst`);
+      const lines = page
+        .locator(".usage-table")
+        .first()
+        .locator("tr.usage-line");
+      await expect(lines.first()).toBeVisible();
+      if (rows !== null) await expect(lines).toHaveCount(rows);
+      if (name === "role")
+        await expect(page.locator("tr[data-rest]")).toContainText(
+          "Сузьте период или выберите проект",
+        );
+      await opener(lines.first()).click();
+      await expect(page.locator(".usage-detail")).toBeVisible();
+      const over = await page.evaluate(() => {
+        const found: string[] = [];
+        for (const cell of document.querySelectorAll(
+          ".usage-table :is(th, td)",
+        )) {
+          const { right } = cell.getBoundingClientRect();
+          const wide = [...cell.querySelectorAll("*")].some(
+            (element) =>
+              !element.closest(".visually-hidden") &&
+              element.getBoundingClientRect().right > right + 1,
+          );
+          if (wide || cell.scrollWidth > cell.clientWidth + 1)
+            found.push(cell.textContent.slice(0, 80));
+        }
+        return found;
+      });
+      expect(over).toEqual([]);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(1440);
+      if (rows !== 1000) await capture(page, info, `table-${name}`);
+    });
+});
+
+/** What each demo account says in place of a bar, or beside one. */
+const readings: {
+  label: string;
+  row: string | RegExp;
+  detail?: (string | RegExp)[];
+  bars: "some" | "none";
+}[] = [
+  {
+    label: "claude-1",
+    row: /сброс /,
+    detail: [
+      "нет процента",
+      "Источник: строка состояния Claude Code",
+      /Прочитано \S/,
+      "Неизвестно, все ли окна прочитаны",
+      /Потолок adehq 80\s%: сейчас 62\s%/,
+      "в списке проекта, работает сейчас, расход за 30 д",
+      /Доля проекта 50\s%: сейчас 34\s%/,
+      /Доля проекта: 9\s%, предел не задан/,
+      "Лимит считает всё, что потратил аккаунт, в том числе вне adehq.",
+    ],
+    bars: "some",
+  },
+  {
+    label: "claude-2",
+    row: /сброс /,
+    detail: [
+      /не позже /,
+      "Прочитаны не все окна",
+      "Неделя (seven_day_scoped.1)",
+      "сохранён у роли",
+    ],
+    bars: "some",
+  },
+  {
+    label: "claude-3",
+    row: "Аккаунт не вошёл: лимиты появятся после входа",
+    bars: "none",
+  },
+  {
+    label: "claude-4",
+    row: "Без запущенной сессии adehq не читает лимиты этой версии Claude Code",
+    detail: [/Потолок adehq 0\s%: роли на этом аккаунте не запускаются/],
+    bars: "none",
+  },
+  {
+    label: "claude-5",
+    row: "Без запущенной сессии adehq не может прочитать лимиты этого аккаунта",
+    bars: "none",
+  },
+  {
+    label: "claude-6",
+    row: "устарело",
+    detail: [/окно сброшено .+, новых данных нет/],
+    bars: "some",
+  },
+  {
+    label: "claude-7",
+    row: /окно сброшено .+, новых данных нет/,
+    detail: [/Доля проекта 50\s%: окна сброшены, новых данных нет/],
+    bars: "none",
+  },
+  { label: "codex-1", row: /сброс /, bars: "some" },
+  { label: "codex-2", row: /сброс /, bars: "some" },
+  {
+    label: "codex-3",
+    row: /Проверка .+ через app-server Codex: пригодных окон нет/,
+    detail: [
+      "adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон",
+    ],
+    bars: "none",
+  },
+  {
+    label: "codex-4",
+    row: "Нет данных о лимитах",
+    detail: ["adehq не хранит, почему чтение не дало данных"],
+    bars: "none",
+  },
+  {
+    label: "codex-5",
+    row: "исчерпан",
+    detail: [
+      /окно закончилось не позже .+, новых данных нет/,
+      /Потолок adehq 90\s%: окно исчерпано, до /,
+      /Доля проекта 30\s%: окно исчерпано, на проект пришлось 41\s%/,
+    ],
+    bars: "some",
+  },
+  {
+    label: "qwen-1",
+    row: "Qwen Code сообщает лимит, только когда квота исчерпана",
+    bars: "none",
+  },
+  {
+    label: "qwen-2",
+    row: "Квота исчерпана, время сброса неизвестно",
+    detail: [
+      "Источник: ошибка квоты Qwen Code",
+      /Потолок adehq 95\s%: квота исчерпана, время сброса неизвестно/,
+      "доля не считается: у квоты Qwen Code нет начала окна",
+    ],
+    bars: "none",
+  },
+  { label: "gemini-1", row: /сброс /, bars: "some" },
+  {
+    label: "gemini-2",
+    row: /Проверка .+ через agy usage: окон нет/,
+    detail: [
+      "клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи",
+    ],
+    bars: "none",
+  },
+];
+
+for (const viewport of sizes) {
+  const at = `${String(viewport.width)}x${String(viewport.height)}`;
+  const phone = viewport.width === 390;
+
+  test.describe(`the states at ${at}`, () => {
+    test.use({ viewport });
+    test.setTimeout(120_000);
+
+    test("«Лимиты»: every reading, window and basis", async ({
+      page,
+    }, info) => {
+      await open(page, "section=limits");
+      await capture(page, info, "limits");
+      if (phone) await fold(page, "accounts").click();
+      await expect(page.locator("[data-account]")).toHaveCount(readings.length);
+      const bases = new Set<string>();
+      for (const { label, row, detail, bars } of readings) {
+        const line = accountRow(page, label);
+        await expect(line, label).toContainText(row);
+        await opener(line).click();
+        const opened = page.locator(".usage-account-detail");
+        await expect(opened).toHaveCount(1);
+        for (const said of detail ?? [])
+          await expect(opened, label).toContainText(said);
+        // No bar and no percent of use where the vendor gave none.
+        if (bars === "none") {
+          await expect(line.locator(".ov-bar"), label).toHaveCount(0);
+          await expect(opened.locator(".ov-bar"), label).toHaveCount(0);
+          await expect(opened, label).not.toContainText(/сейчас \d/);
+          await expect(line.locator(".usage-percent"), label).toHaveCount(0);
+        } else await expect(opened.locator(".ov-bar").first()).toBeVisible();
+        for (const basis of await opened
+          .locator("[data-basis]")
+          .evaluateAll((items) =>
+            items.map((item) => item.getAttribute("data-basis") ?? ""),
+          ))
+          bases.add(basis);
+        await capture(page, info, `limits-${label}`);
+      }
+      expect([...bases].sort()).toEqual([
+        "no_current_window",
+        "observed",
+        "reached",
+        "unknown",
+        "zero_limit",
+      ]);
+    });
+
+    test("«Лимиты» of a project, then of all projects", async ({
+      page,
+    }, info) => {
+      await open(page, "section=limits&scope=demo-lotos");
+      await expect(page.locator(".usage-scope")).toContainText("Лотос");
+      if (phone) {
+        await expect(page.locator("[data-account]")).toHaveCount(5);
+        await capture(page, info, "limits-scope");
+        await fold(page, "others").click();
+      } else await capture(page, info, "limits-scope");
+      await expect(page.locator("[data-account]")).toHaveCount(readings.length);
+      await page.getByRole("link", { name: "Все проекты" }).click();
+      await expect(page).not.toHaveURL(/scope=/);
+      await expect(page.locator(".usage-scope")).toHaveCount(0);
+    });
+
+    test("«Расход» by each dimension with a row open", async ({
+      page,
+    }, info) => {
+      const prices = new Set<string>();
+      for (const [by, label] of [
+        ["project", "Проекты"],
+        ["account", "Аккаунты"],
+        ["model", "Модели"],
+        ["role", "Роли"],
+      ] as const) {
+        await open(page, "section=resources");
+        await page
+          .getByRole("group", { name: "Разбивка" })
+          .getByRole("button", { name: label, exact: true })
+          .click();
+        await expect(spendRows(page).first()).toHaveAttribute(
+          "data-row",
+          new RegExp(`^${by}:`),
+        );
+        const rest = fold(page, "rest");
+        if (await rest.count()) await rest.click();
+        await expect(rest).toHaveCount(0);
+        if (phone)
+          for (const name of ["unallocated", "coverage"]) {
+            const line = fold(page, name);
+            if (await line.count()) await line.click();
+          }
+        for (const said of await page
+          .locator("[data-row]")
+          .evaluateAll((items) => items.map((item) => item.textContent)))
+          for (const form of ["≈ ", "от ", "не меньше ", "нет цены"])
+            if (said.includes(form)) prices.add(form);
+        // Both coverage lines: a client not recorded yet, and one that is.
+        const coverage = page.locator(".usage-coverage");
+        await expect(coverage).toContainText(
+          /Codex: adehq пока не записывает расход \(\d+ запус/,
+        );
+        await expect(coverage).toContainText(
+          /Claude Code: \d+ из \d+ запус\S+ без записанного расхода/,
+        );
+        await opener(spendRows(page).first()).click();
+        const detail = page.locator(".usage-detail", {
+          has: page.locator("[data-breakdown]"),
+        });
+        await expect(detail).toContainText(/Сессий с расходом: \d/);
+        await expect(detail.locator(".usage-part").first()).toBeVisible();
+        if (by === "account")
+          await expect(detail).toContainText(
+            "Списания: провайдер не даёт adehq их читать",
+          );
+        await capture(page, info, `spend-${by}`);
+      }
+      expect([...prices].sort()).toEqual(
+        ["≈ ", "от ", "не меньше ", "нет цены"].sort(),
+      );
+    });
+
+    test("a price that is not there is words, not zero", async ({ page }) => {
+      await open(page, "section=resources&by=model");
+      const row = page.locator('[data-row="model:qwen_code:qwen3-coder-plus"]');
+      await expect(row).toContainText("нет цены");
+      await expect(row).not.toContainText("$");
+      await opener(row).click();
+      await expect(page.locator(".usage-price")).toContainText(
+        "Цена есть только у моделей с одной публичной ценой у создателя модели",
+      );
+      await expect(page.locator(".usage-price")).not.toContainText("$");
+    });
+
+    test("«Модели» without a rating, and one open", async ({ page }, info) => {
+      await open(page, "section=resources&view=models");
+      const text =
+        "Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель.";
+      await expect(page.locator(".usage-no-rating")).toContainText(text);
+      await capture(page, info, "models");
+      if (phone) await fold(page, "no-rating").click();
+      const rows = page.locator("[data-model]");
+      // Sessions order the list; no row has a place number.
+      for (const said of await rows.evaluateAll((items) =>
+        items.map(
+          (item) => item.querySelector(".usage-name")?.textContent ?? "",
+        ),
+      ))
+        expect(said).not.toMatch(/^\s*(\d+[.)]?|#\d+)\s/);
+      await opener(rows.first()).click();
+      const detail = page.locator(".usage-detail", {
+        has: page.locator('[data-breakdown="kinds"]'),
+      });
+      await expect(detail).toContainText(/Сессий с расходом: \d+/);
+      await expect(detail).toContainText(/Часов с расходом: \d+/);
+      await expect(detail).toContainText(
+        "часы, в которые записан хоть один запрос; это не время работы",
+      );
+      await expect(detail).toContainText("По ролям");
+      expect(await detail.locator(".usage-part").count()).toBeGreaterThan(1);
+      await capture(page, info, "models-open");
+    });
+
+    test("«Нагрузка» is the third part", async ({ page }, info) => {
+      await open(page, "section=resources");
+      await page
+        .getByRole("group", { name: "Что показать" })
+        .getByRole("button", { name: "Нагрузка", exact: true })
+        .click();
+      await expect(page).toHaveURL(/[?&]view=load(&|$)/);
+      // The demo has no machine to read, so no meter is drawn.
+      await expect(page.locator(".usage-load")).toContainText("нет данных");
+      await expect(page.locator(".usage-load .ov-bar")).toHaveCount(0);
+      await expect(page.getByRole("group", { name: "Период" })).toHaveCount(0);
+      await capture(page, info, "load");
+    });
+
+    test("the overview's three cards and their links", async ({
+      page,
+    }, info) => {
+      const overview = async () => {
+        await page.goto("/?project=demo-lotos");
+        await expect(page.locator(".ov-limits")).toBeVisible();
+      };
+      const toggle = async (area: string) => {
+        const hit = page.locator(`.ov-${area} .ov-disclosure-hit`);
+        // Beside the row's own link, which lies over the button.
+        await hit.click({ position: { x: 20, y: 20 } });
+        await expect(hit).toHaveAttribute("aria-expanded", "true");
+      };
+      await overview();
+      const limits = page.locator(".ov-limits");
+      await expect(limits.locator("[data-account]")).toHaveCount(2);
+      await expect(limits).toContainText("ещё 3");
+      await limits.getByRole("button", { name: "Неделя" }).click();
+      await expect(
+        limits.locator('[data-account="demo-account-codex-1"]'),
+      ).toContainText(/70\s%/);
+      await expect(page.locator(".ov-spend")).toContainText(
+        /7 д: .+ токенов · от .+ по ценам API/,
+      );
+      await toggle("spend");
+      await toggle("models");
+      await expect(page.locator(".ov-spend .ov-model")).toHaveCount(3);
+      const models = page.locator(".ov-models");
+      await expect(models.locator(".ov-model")).toHaveCount(3);
+      await expect(models).toContainText("Рейтинга пока нет");
+      await capture(page, info, "overview-cards");
+
+      await page.getByRole("link", { name: "Весь расход" }).click();
+      await expect(page).toHaveURL(/section=resources/);
+      await expect(page).toHaveURL(/scope=demo-lotos/);
+      await expect(page.locator(".usage-scope")).toContainText("Лотос");
+      // A scope has nothing to split by project.
+      await expect(
+        page
+          .getByRole("group", { name: "Разбивка" })
+          .getByRole("button", { name: "Проекты" }),
+      ).toHaveCount(0);
+      await overview();
+      await page.getByRole("link", { name: "Все модели" }).click();
+      await expect(pressed(page, "Что показать")).toHaveText("Модели");
+      await overview();
+      await page.getByRole("link", { name: "Все лимиты" }).click();
+      await expect(page).toHaveURL(/section=limits/);
+      await expect(page.locator(".usage-scope")).toContainText("Лотос");
+    });
+
+    test("the keyboard reaches and opens a row with a visible ring", async ({
+      page,
+    }) => {
+      await open(page, "section=resources&by=role");
+      await page
+        .getByRole("group", { name: "Разбивка" })
+        .getByRole("button", { name: "Роли", exact: true })
+        .focus();
+      await page.keyboard.press("Tab");
+      const first = opener(spendRows(page).first());
+      await expect(first).toBeFocused();
+      const ring = await first.evaluate((element) => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(element);
+        return { style: outlineStyle, width: Number.parseFloat(outlineWidth) };
+      });
+      expect(ring.style).toBe("solid");
+      expect(ring.width).toBeGreaterThanOrEqual(2);
+      await page.keyboard.press("Enter");
+      await expect(first).toHaveAttribute("aria-expanded", "true");
+      await expect(first).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(first).toHaveAttribute("aria-expanded", "false");
+      if (!phone) return;
+      // The button that opened the rest is gone; focus is on what it added.
+      await fold(page, "rest").focus();
+      await page.keyboard.press("Enter");
+      await expect(opener(spendRows(page).nth(5))).toBeFocused();
+    });
+  });
+}
+
+// ------------------------------------------------- what the views ask for
+
+const projectId = "01a254bc-f780-7001-8001-133000000001";
+const codexId = "01a254bc-f780-7004-8004-133000000002";
+const qwenId = "01a254bc-f780-7004-8004-133000000003";
+const epoch = "01a254bc-f780-7000-8000-133000000000";
+const now = new Date().toISOString();
+
+const project: Common_Project = {
+  id: projectId,
+  key: "fixture",
+  name: "Рабочий проект",
+  path: "/projects/fixture",
+  canonical_path: "/projects/fixture",
+  common_dir: "/projects/fixture/.git",
+  default_branch: "main",
+  agent_mode: "team",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 0,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 0 },
+  },
+  added_at: now,
+};
+
+const account = (
+  id: string,
+  client: Common_Account["client"],
+  label: string,
+): Common_Account => ({
+  id,
+  client,
+  label,
+  kind: "subscription",
+  overage: "none",
+  home: {
+    path: `/fixture/${label}`,
+    canonical_path: `/fixture/${label}`,
+    location: "ade",
+    origin: "created",
+    state: "ok",
+  },
+  is_default: true,
+  sign_in: {
+    state: "configured",
+    source: "credential_present",
+    method: null,
+    identity: null,
+    plan: null,
+    expires_at: null,
+    checked_at: now,
+  },
+  limits: null,
+  projection: "none",
+  created_at: now,
+  updated_at: now,
+});
+
+const limits: Common_usage_limits_result = {
+  as_of: now,
+  fresh_ms: 600_000,
+  next_change_at: null,
+  accounts: [
+    {
+      account_id: codexId,
+      client: "codex",
+      label: "Codex рабочий",
+      kind: "subscription",
+      is_default: true,
+      sign_in: "configured",
+      reading: { state: "none", why: "no_reading" },
+      projects: [],
+    },
+    {
+      account_id: qwenId,
+      client: "qwen_code",
+      label: "Qwen рабочий",
+      kind: "subscription",
+      is_default: true,
+      sign_in: "configured",
+      reading: { state: "none", why: "quota_only" },
+      projects: [],
+    },
+  ],
+};
+
+const measures = {
+  tokens: {
+    input_tokens: 1200,
+    cache_write_tokens: 0,
+    cache_read_tokens: 0,
+    output_tokens: 34,
+    reasoning_tokens: 0,
+  },
+  counted_tokens: 1234,
+  sessions: 1,
+  equivalent: {
+    state: "none" as const,
+    amount_micros: 0,
+    currency: "USD" as const,
+    unpriced_tokens: 1234,
+    lower_bound: false,
+  },
+};
+const period = {
+  as_of: now,
+  from: new Date(Date.parse(now) - 7 * 24 * 3_600_000).toISOString(),
+  to: new Date(Date.parse(now) + 3_600_000).toISOString(),
+};
+const coverage = { model_filter_ignored: false, clients: [] };
+
+const spend: Omit<Common_usage_spend_result, "by" | "period"> = {
+  ...period,
+  total: measures,
+  rows: [
+    {
+      ...measures,
+      key: { kind: "model", client: "claude_code", model: "claude-fake" },
+      rate_ids: [],
+    },
+  ],
+  unallocated: [],
+  coverage,
+  rates: [],
+};
+const models: Omit<Common_usage_models_result, "period"> = {
+  ...period,
+  models: [],
+  coverage,
+  outcomes: { state: "unavailable", reason: "no_task_journal" },
+  rates: [],
+};
+
+type Setup = {
+  project: Common_Project;
+  accounts: Common_Account[];
+  limits: Common_usage_limits_result;
+  spend: typeof spend;
+  models: typeof models;
+  features: string[];
+  /** The error code `usage.spend` answers with instead of a result. */
+  spendError: string | null;
+  epoch: string;
+  now: string;
+} & FixtureBuild;
+
+type Asked = { op: string; args: Record<string, unknown> };
+type Bridge = {
+  asked: Asked[];
+  emit: (topic: string, name: string, data: object) => void;
+};
+
+/** The core's side of the desktop bridge, in the page before the app loads. */
+function coreBridge(setup: Setup) {
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.now,
+    build: setup.build,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: setup.now },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const frames = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const subscriptions = new Map<number, string[]>();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, code: string) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code,
+        message: code,
+        retryable: false,
+        admitted: false,
+        details: {},
+      },
+    });
+  const bridge: Bridge = {
+    asked: [],
+    emit(topic, name, data) {
+      ev += 1;
+      for (const [sub, topics] of subscriptions)
+        if (topics.includes(topic)) send({ t: "evt", sub, ev, name, data });
+    },
+  };
+  type Frame = { t: string; id: number; op: string } & Pick<Asked, "args">;
+  const answer = ({ id, op, args }: Frame) => {
+    if (op.startsWith("usage.") || op === "account.read_limits")
+      bridge.asked.push({ op, args });
+    switch (op) {
+      case "core.status":
+        return reply(id, { ...status, limits: frames });
+      case "events.subscribe": {
+        const sub = subscriptions.size + 1;
+        subscriptions.set(sub, (args.topics as string[] | undefined) ?? []);
+        return reply(id, {
+          sub,
+          cursor: { epoch: setup.epoch, ev },
+          snapshot: {
+            core: status,
+            projects: [setup.project],
+            terminals: [],
+            operations: [],
+            worktrees: [],
+            accounts: setup.accounts,
+          },
+        });
+      }
+      case "events.unsubscribe":
+        subscriptions.set(args.sub as number, []);
+        return reply(id, {});
+      case "terminal.list":
+        return reply(id, { terminals: [] });
+      case "worktree.list":
+        return reply(id, { worktrees: [] });
+      case "account.list":
+        return reply(id, { accounts: setup.accounts });
+      case "account.detect":
+        return reply(id, { clients: [], candidates: [] });
+      case "account.client_icons":
+        return reply(id, { icons: [] });
+      case "account.read_limits": {
+        // The read brought no windows: the reading is `empty` from now on.
+        const item = setup.limits.accounts.find(
+          (known) => known.account_id === args.account_id,
+        );
+        if (item)
+          item.reading = {
+            state: "empty",
+            source: "codex_app_server",
+            read_at: setup.now,
+          };
+        bridge.emit("accounts", "account.updated", {
+          account: setup.accounts.find((known) => known.id === args.account_id),
+        });
+        return reply(id, { account_id: args.account_id, limits: null });
+      }
+      case "usage.limits":
+        return reply(id, setup.limits);
+      case "usage.spend":
+        return setup.spendError
+          ? refuse(id, setup.spendError)
+          : reply(id, { ...setup.spend, by: args.by, period: args.period });
+      case "usage.models":
+        return reply(id, { ...setup.models, period: args.period });
+      default:
+        return refuse(id, "unsupported");
+    }
+  };
+  Object.assign(window, {
+    isTauri: true,
+    ADE_BRIDGE: bridge,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const frame = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as Frame;
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: setup.features,
+                limits: frames,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            else if (frame.t === "req") answer(frame);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function openCore(
+  page: Page,
+  query: string,
+  setup: Partial<Omit<Setup, keyof FixtureBuild>> = {},
+) {
+  await addCoreBridge(page, coreBridge, {
+    project,
+    accounts: [
+      account(codexId, "codex", "Codex рабочий"),
+      account(qwenId, "qwen_code", "Qwen рабочий"),
+    ],
+    limits,
+    spend,
+    models,
+    features: ["agents", "accounts", "usage"],
+    spendError: null,
+    epoch,
+    now,
+    ...setup,
+  });
+  await open(page, query);
+}
+
+const asked = (page: Page, op: string) =>
+  page.evaluate(
+    (name) =>
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.asked
+        .filter((request) => request.op === name)
+        .map((request) => request.args),
+    op,
+  );
+const emit = (page: Page, topic: string, name: string, data: object) =>
+  page.evaluate(
+    ([where, what, body]) => {
+      (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.emit(
+        where,
+        what,
+        body,
+      );
+    },
+    [topic, name, data] as const,
+  );
+
+for (const viewport of sizes) {
+  const phone = viewport.width === 390;
+  const limit = phone ? 5 : 1000;
+
+  test.describe(`the requests at ${String(viewport.width)}px`, () => {
+    test.use({ viewport });
+
+    test("«Лимиты» reads an account without a reading once, and no Qwen Code", async ({
+      page,
+    }) => {
+      await openCore(page, "section=limits");
+      const codex = page.locator(`[data-account="${codexId}"]`);
+      // What the read left is on screen, so every request of opening is out.
+      await expect(codex).toContainText("пригодных окон нет");
+      await expect(page.locator(`[data-account="${qwenId}"]`)).toContainText(
+        "Qwen Code сообщает лимит, только когда квота исчерпана",
+      );
+      expect(await asked(page, "account.read_limits")).toEqual([
+        { account_id: codexId },
+      ]);
+      // The reading it left is `empty`; only a tap or a new visit reads again.
+      const known = (await asked(page, "usage.limits")).length;
+      await emit(page, "projects", "project.updated", { project });
+      await expect
+        .poll(async () => (await asked(page, "usage.limits")).length)
+        .toBe(known + 1);
+      expect(await asked(page, "account.read_limits")).toHaveLength(1);
+
+      await opener(codex).click();
+      await page
+        .getByRole("button", { name: "Обновить лимиты: Codex рабочий" })
+        .click();
+      await expect
+        .poll(() => asked(page, "account.read_limits"))
+        .toEqual([{ account_id: codexId }, { account_id: codexId }]);
+      await opener(page.locator(`[data-account="${qwenId}"]`)).click();
+      await expect(page.locator(".usage-account-detail")).toContainText(
+        "Qwen рабочий",
+      );
+      await expect(page.locator(".usage-read")).toHaveCount(0);
+    });
+
+    test("a switch, an opened row and a reload ask for what they show", async ({
+      page,
+    }) => {
+      await openCore(page, "section=resources");
+      const switches = page.getByRole("button", { name: "30 д", exact: true });
+      await expect
+        .poll(() => asked(page, "usage.spend"))
+        .toEqual([{ period: "7d", by: "project", limit }]);
+      await switches.click();
+      await page
+        .getByRole("group", { name: "Разбивка" })
+        .getByRole("button", { name: "Модели", exact: true })
+        .click();
+      await expect
+        .poll(async () => (await asked(page, "usage.spend")).slice(1))
+        .toEqual([
+          { period: "30d", by: "project", limit },
+          { period: "30d", by: "model", limit },
+        ]);
+      await opener(page.locator("[data-row]").first()).click();
+      await expect
+        .poll(async () => (await asked(page, "usage.spend")).slice(3))
+        .toEqual([
+          {
+            period: "30d",
+            by: "project",
+            filter: { client: "claude_code", model: "claude-fake" },
+            limit: 5,
+          },
+        ]);
+
+      await page.reload();
+      await expect(page.locator(".usage")).toBeVisible();
+      await expect(pressed(page, "Что показать")).toHaveText("Расход");
+      await expect(pressed(page, "Период")).toHaveText("30 д");
+      await expect(pressed(page, "Разбивка")).toHaveText("Модели");
+      await expect
+        .poll(() => asked(page, "usage.spend"))
+        .toEqual([{ period: "30d", by: "model", limit }]);
+
+      await page
+        .getByRole("group", { name: "Что показать" })
+        .getByRole("button", { name: "Модели", exact: true })
+        .click();
+      await expect
+        .poll(() => asked(page, "usage.models"))
+        .toEqual([{ period: "30d" }]);
+      await page.reload();
+      await expect(pressed(page, "Что показать")).toHaveText("Модели");
+      await expect(pressed(page, "Период")).toHaveText("30 д");
+    });
+
+    test("a scope stays in the address and in every request", async ({
+      page,
+    }) => {
+      await openCore(page, `section=resources&scope=${projectId}&by=model`);
+      await expect(page.locator(".usage-scope")).toContainText(
+        "Рабочий проект",
+      );
+      await expect
+        .poll(() => asked(page, "usage.spend"))
+        .toEqual([
+          {
+            period: "7d",
+            by: "model",
+            limit,
+            filter: { project_id: projectId },
+          },
+        ]);
+      await opener(page.locator("[data-row]").first()).click();
+      await expect
+        .poll(async () => (await asked(page, "usage.spend")).slice(1))
+        .toEqual([
+          {
+            period: "7d",
+            by: "role",
+            filter: {
+              project_id: projectId,
+              client: "claude_code",
+              model: "claude-fake",
+            },
+            limit: 5,
+          },
+        ]);
+      await page.reload();
+      await expect(page.locator(".usage-scope")).toContainText(
+        "Рабочий проект",
+      );
+      await page.goto(`/?section=limits&scope=${projectId}`);
+      await expect
+        .poll(async () => (await asked(page, "usage.limits"))[0])
+        .toEqual({ project_id: projectId });
+    });
+
+    test("recorded usage asks again, and only inside the period", async ({
+      page,
+    }) => {
+      await openCore(page, "section=resources&by=model");
+      await expect(page.locator("[data-row]")).toHaveCount(1);
+      const hour = `${now.slice(0, 13)}:00:00.000Z`;
+      const old = "2026-01-01T00:00:00.000Z";
+      const changed = (first_hour: string, last_hour: string) =>
+        emit(page, "usage", "usage.changed", {
+          first_hour,
+          last_hour,
+          account_ids: [],
+        });
+      await changed(old, old);
+      await changed(hour, hour);
+      await expect
+        .poll(async () => (await asked(page, "usage.spend")).length)
+        .toBe(2);
+      // Longer than the pause between two requests of one view.
+      await page.waitForTimeout(1_500);
+      expect(await asked(page, "usage.spend")).toHaveLength(2);
+    });
+
+    test("a core without the operations is named, not drawn as zero", async ({
+      page,
+    }, info) => {
+      await openCore(page, "section=resources", {
+        features: ["agents", "accounts"],
+      });
+      await expect(page.locator(".usage-problem")).toContainText(
+        "Запущенное ядро adehq не отдаёт лимиты и расход.",
+      );
+      await expect(page.locator("[data-row], .usage-total")).toHaveCount(0);
+      expect(await asked(page, "usage.spend")).toEqual([]);
+      await capture(page, info, "unsupported");
+    });
+
+    test("an answer too large for a frame says how to narrow it", async ({
+      page,
+    }, info) => {
+      await openCore(page, "section=resources", {
+        spendError: "response_too_large",
+      });
+      await expect(page.locator(".usage-problem")).toContainText(
+        "Слишком много данных для одного ответа: выберите проект или период короче",
+      );
+      // The switches stay, since they are the way out.
+      await expect(page.getByRole("group", { name: "Разбивка" })).toBeVisible();
+      await capture(page, info, "too-large");
+    });
+  });
+}

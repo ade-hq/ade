@@ -1,8 +1,9 @@
-// The rail's pages: «Настройки» in sections, and an empty state for the
-// sections that have no data yet.
-import { Show } from "solid-js";
+// The rail's pages: «Лимиты» and «Ресурсы», «Настройки» in sections, and an
+// empty state for the sections that have no data yet.
+import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { strings } from "../strings";
+import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
 import { SettingsPage } from "./Settings";
 
@@ -14,29 +15,47 @@ export function SectionPage(props: {
   developer?: JSX.Element;
   developerShown?: boolean;
 }) {
+  const title = () => text.sections[props.entry.titleKey];
+  const usage = () => {
+    const { id } = props.entry;
+    return id === "limits" || id === "resources" ? id : null;
+  };
+  /** What a section without data yet will show. */
+  const later = () => {
+    const { id } = props.entry;
+    return id === "agents" || id === "overview" ? text.sectionText[id] : null;
+  };
   return (
     <section
       class="section-page"
       data-section={props.entry.id}
       aria-labelledby="section-title"
     >
-      <h2 id="section-title" tabindex="-1">
-        {text.sections[props.entry.titleKey]}
-      </h2>
-      <Show
-        when={props.entry.id === "settings"}
-        fallback={
-          <p class="section-empty">
-            <span class="section-empty-title">{text.sectionLater}</span>
-            <span>{text.sectionText[props.entry.id]}</span>
-          </p>
-        }
-      >
-        <SettingsPage
-          developer={props.developer}
-          developerShown={props.developerShown}
-        />
-      </Show>
+      <Switch>
+        {/* Their title shares its line with the scope and the read time. */}
+        <Match when={usage()} keyed>
+          {(id) => <UsagePage section={id} title={title()} />}
+        </Match>
+        <Match when={!usage()}>
+          <h2 id="section-title" tabindex="-1">
+            {title()}
+          </h2>
+          <Show when={props.entry.id === "settings"}>
+            <SettingsPage
+              developer={props.developer}
+              developerShown={props.developerShown}
+            />
+          </Show>
+          <Show when={later()}>
+            {(said) => (
+              <p class="section-empty">
+                <span class="section-empty-title">{text.sectionLater}</span>
+                <span>{said()}</span>
+              </p>
+            )}
+          </Show>
+        </Match>
+      </Switch>
     </section>
   );
 }

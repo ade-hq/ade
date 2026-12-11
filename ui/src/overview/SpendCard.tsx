@@ -1,44 +1,103 @@
-// «Расход»: a row with the tokens spent in the period and their share of its
-// budget. No source counts them yet, so the demo says «нет данных».
-import { Show, createSignal } from "solid-js";
-import { DatabaseIcon } from "../shell/icons";
+// «Расход»: the project's tokens over seven days and what they would cost at
+// API prices, as a row; opened, the token kinds and the top three models
+// (docs/contracts/usage.md 6.4).
+import { For, Show, createSignal, useContext } from "solid-js";
+import { ChevronRight, DatabaseIcon } from "../shell/icons";
+import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import type { Spend } from "./overview-source";
-import { Bar, NoData, RowBlock, noValue, usageTone } from "./parts";
+import { usageHref } from "../usage/address";
+import { TokenKinds } from "../usage/parts";
+import { keyLabel, priceText } from "../usage/texts";
+import { UsageSourceContext } from "../usage/usage-source";
+import { NoData, RowBlock, noValue } from "./parts";
 
 const text = strings.overview.spend;
+const usage = strings.usage;
 
-export function SpendCard(props: { spend: Spend | null }) {
+/** Models the open row names. */
+const modelsShown = 3;
+
+export function SpendCard(props: { projectId: string; open: boolean }) {
+  const source = useContext(UsageSourceContext);
   const [expanded, setExpanded] = createSignal(false);
-  const summary = () =>
-    props.spend
-      ? `${text.tokens(props.spend.tokens)} · ${strings.overview.percent(props.spend.share)}`
+  const watch = source.watchSpend(() =>
+    props.open
+      ? {
+          period: "7d",
+          by: "model",
+          filter: { project_id: props.projectId },
+          limit: modelsShown,
+        }
+      : null,
+  );
+  const spent = () => {
+    const result = watch.problem() ? undefined : watch.result();
+    return result && result.total.sessions + result.total.counted_tokens > 0
+      ? result
+      : undefined;
+  };
+  const summary = () => {
+    const total = spent()?.total;
+    return total
+      ? usage.card.spend(
+          usage.periods["7d"],
+          text.tokens(total.counted_tokens),
+          priceText(total),
+        )
       : noValue;
+  };
+  const without = () => {
+    const problem = watch.problem();
+    if (problem) return usage.problems[problem];
+    return watch.result() ? usage.spend.emptyText : usage.loading;
+  };
+  const href = () =>
+    usageHref("resources", { part: "spend", scope: props.projectId });
   return (
     <RowBlock
       area="spend"
       icon={<DatabaseIcon />}
       title={text.title}
-      qualifier={props.spend ? text.periods[props.spend.period] : undefined}
       summary={summary()}
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
+      end={
+        <a
+          class="ov-link"
+          href={href()}
+          onClick={(event) => followInApp(event, href())}
+        >
+          {usage.card.allSpend}
+          <ChevronRight />
+        </a>
+      }
     >
-      <Show
-        when={props.spend}
-        keyed
-        fallback={<NoData text={text.noDataText} />}
-      >
-        {(spend) => (
+      <Show when={spent()} fallback={<NoData text={without()} />}>
+        {(result) => (
           <div class="ov-spend-body">
-            <p class="ov-spend-value">
-              {text.tokens(spend.tokens)}
-              <span class="muted">
-                {" "}
-                · {strings.overview.percent(spend.share)}
-              </span>
-            </p>
-            <Bar value={spend.share} tone={usageTone(spend.share)} />
+            <TokenKinds tokens={result().total.tokens} />
+            <ul class="ov-model-list">
+              <For
+                each={result().rows.filter((row) => row.key.kind === "model")}
+              >
+                {(row) => (
+                  <li class="ov-model">
+                    <span
+                      class="ov-model-name"
+                      translate="no"
+                      title={keyLabel(row.key)}
+                    >
+                      {keyLabel(row.key)}
+                    </span>
+                    <span class="ov-model-count muted">
+                      {text.tokens(row.counted_tokens)}
+                      {" · "}
+                      {priceText(row)}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
           </div>
         )}
       </Show>

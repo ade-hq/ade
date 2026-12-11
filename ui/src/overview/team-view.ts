@@ -1,10 +1,9 @@
 // What the overview reads from the project's team session (card T, ADE-10c):
-// the PM, the tasks waiting for the owner, the accounts and the agents that
-// hold work up. The «Задачи» and «Агенты» tabs read the same session, so a
+// the PM, the tasks waiting for the owner and the agents that hold work up. The «Задачи» and «Агенты» tabs read the same session, so a
 // stopped agent or a changed model shows the same everywhere.
 import { blockedStates } from "../team/session";
 import type { Agent, AgentState, Team, TaskStep } from "../team/team-source";
-import type { LimitAccount, WaitingItem, WaitingKind } from "./overview-source";
+import type { WaitingItem, WaitingKind } from "./overview-source";
 
 export function projectPm(team: Team): Agent | undefined {
   return team.agents.find((agent) => agent.role === "pm");
@@ -30,18 +29,6 @@ export function waitingItems(team: Team): WaitingItem[] {
       minutes: task.updatedMinutes,
     }))
     .sort((a, b) => a.minutes - b.minutes);
-}
-
-/** The team's accounts; the source has no monthly window yet. */
-export function limitAccounts(team: Team): LimitAccount[] {
-  return team.accounts.map((account) => ({
-    name: account.name,
-    client: account.client,
-    fiveHour: account.fiveHour,
-    week: account.week,
-    month: null,
-    reset: account.reset ?? null,
-  }));
 }
 
 export interface StateCount {
