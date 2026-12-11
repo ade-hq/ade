@@ -72,6 +72,11 @@ export function createCoreStore(
   const [dialogueUpdates, setDialogueUpdates] = createSignal<
     ReadonlyMap<string, EventData<"terminal.dialogue_updated">>
   >(new Map());
+  // ADE-83: counts the times the subscription was taken up again after the first
+  // (a lag, a reconnect, an expired journal): an event may have been lost with the
+  // gap, and what the client reads from files is not in a snapshot.
+  const [dialogueResync, setDialogueResync] = createSignal(0);
+  let synced = false;
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
@@ -235,6 +240,8 @@ export function createCoreStore(
           setAccountsLive(withAccounts);
           setError(undefined);
           setStatus("live");
+          if (synced) setDialogueResync((count) => count + 1);
+          synced = true;
         },
       );
     } catch (problem) {
@@ -305,6 +312,7 @@ export function createCoreStore(
     clientVersions,
     projectCiUpdates,
     dialogueUpdates,
+    dialogueResync,
     projectAccountChanges,
     lastExit,
     status,

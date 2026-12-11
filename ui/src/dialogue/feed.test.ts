@@ -100,6 +100,32 @@ test("trimming cuts at a line's edge and says where the held part ends", () => {
   ]);
 });
 
+test("trimming the oldest blocks keeps a line whole and reports where the held part starts", () => {
+  const feed = createFeed();
+  feed.reset([
+    message(0, "a"),
+    message(10, "b"),
+    message(10, "c", 1),
+    message(20, "d"),
+    call(30, "x"),
+    result(40, "x"),
+  ]);
+  flush();
+  expect(feed.trimOldest(10)).toBeNull();
+  // Three blocks would cut the line at 10 in two: the cut moves past it.
+  expect(feed.trimOldest(3)).toBe(20);
+  flush();
+  expect(feed.blocks().map((block) => block.key)).toEqual(["20.0", "30.0"]);
+  // The call that stayed still takes its result in place.
+  const tool = feed.blocks()[1];
+  if (tool?.kind !== "tool") throw new Error("expected the call");
+  expect(tool.result()).toEqual({
+    text: "ok",
+    truncated: false,
+    isError: false,
+  });
+});
+
 test("keys are unique and in file order", () => {
   const feed = createFeed();
   feed.reset([message(0, "a"), message(0, "b", 1), message(5, "c")]);

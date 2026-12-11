@@ -18,13 +18,23 @@ export type DialogueState =
   | { phase: "failed" }
   | { phase: "ready" };
 
+function expired(problem: unknown): boolean {
+  return problem instanceof CoreError && problem.code === "cursor_expired";
+}
+
 export function createDialogue(input: {
   client: () => CoreClient | undefined;
   terminalId: () => string;
   /** What the core last told of the tab's session file. */
   grown: () => unknown;
-  /** Changes when the tab's agent does: a read is due even if an event was lost. */
+  /**
+   * Changes when the tab's agent does, and when the core's events were taken up
+   * again after a lag, a reconnect or an expired journal: an event may have been
+   * lost, so a read is due.
+   */
   nudge: () => unknown;
+  /** Whether the view shows the end: only then are the oldest blocks dropped. */
+  atEnd?: () => boolean;
 }) {
   const feed = createFeed();
   const [state, setState] = createSignal<DialogueState>({ phase: "loading" });
@@ -139,10 +149,11 @@ export function createDialogue(input: {
           end = result.end ?? end;
           if (!result.more) break;
         }
+        settle();
       } while (again && token === epoch);
     } catch (problem) {
       if (token !== epoch) return;
-      if (problem instanceof CoreError && problem.code === "cursor_expired") {
+      if (expired(problem)) {
         following = false;
         reload();
         return;
@@ -150,6 +161,43 @@ export function createDialogue(input: {
       // The next growth or change of the agent reads again.
     } finally {
       if (token === epoch) following = false;
+    }
+  }
+
+  /**
+   * Holds the blocks to the limit by dropping the oldest ones, which the view asks
+   * for again as the owner scrolls up. While the owner reads above the end nothing
+   * is dropped, so what they read does not move; the view calls this on its return.
+   */
+  function settle() {
+    if (!(input.atEnd?.() ?? true)) return;
+    const edge = feed.trimOldest(HELD_LIMIT);
+    if (edge === null) return;
+    start = edge;
+    showOlder(true);
+  }
+
+  /**
+   * The owner reads older pages and the newest ones are not held: only a change of
+   * session, of the file or a lost journal matters. One line is asked for, and
+   * none of it is kept.
+   */
+  async function probe() {
+    const client = untrack(input.client);
+    if (!client || session === undefined) return;
+    const token = epoch;
+    try {
+      const result = await client.request("dialogue.read", {
+        terminal_id: untrack(input.terminalId),
+        after: end,
+        limit: 1,
+      });
+      if (token !== epoch) return;
+      if (result.state === "unavailable" || result.session_id !== session) {
+        reload();
+      }
+    } catch (problem) {
+      if (token === epoch && expired(problem)) reload();
     }
   }
 
@@ -177,8 +225,11 @@ export function createDialogue(input: {
         end = cut;
         showLatest(false);
       }
-    } catch {
-      // The view offers it again on the next scroll to the top.
+    } catch (problem) {
+      // The file was replaced or shortened below the held start: the newest page
+      // is the way on. Any other failure is offered again on the next scroll to
+      // the top.
+      if (token === epoch && expired(problem)) reload();
     } finally {
       if (token === epoch) showAsking(false);
     }
@@ -192,14 +243,24 @@ export function createDialogue(input: {
       reload();
     },
   );
-  // What grew, or what changed about the agent, reads what came after.
+  // What grew reads what came after, while the newest blocks are held.
   createEffect(
-    () => [input.grown(), input.nudge()] as const,
+    () => input.grown(),
+    () => {
+      if (started && phase === "ready" && onLatest) void follow();
+    },
+  );
+  // A change of the agent, or events that may have been lost, reads what came
+  // after too, and while the owner is on older pages it only looks for a changed
+  // session.
+  createEffect(
+    () => input.nudge(),
     () => {
       if (!started) return;
-      const current = phase;
-      if (current === "ready") void follow();
-      else if (current !== "loading") reload();
+      if (phase === "ready") {
+        if (onLatest) void follow();
+        else void probe();
+      } else if (phase !== "loading") reload();
     },
   );
   onCleanup(() => {
@@ -213,6 +274,7 @@ export function createDialogue(input: {
     loadingOlder,
     atLatest,
     loadOlder,
+    settle,
     /** The way back to the newest page. */
     latest: reload,
     retry: reload,

@@ -194,6 +194,23 @@ export function createFeed() {
       hold(held.slice(0, cut));
       return edge;
     },
+    /**
+     * Drops the oldest blocks past `limit`, at a line's edge. Returns the offset of
+     * the first line kept, which is where the held part now starts, or null when
+     * nothing was dropped.
+     */
+    trimOldest(limit: number): number | null {
+      if (held.length <= limit) return null;
+      let cut = held.length - limit;
+      while (cut < held.length && held[cut]?.offset === held[cut - 1]?.offset) {
+        cut += 1;
+      }
+      const edge = held[cut]?.offset;
+      if (edge === undefined) return null;
+      forget(held.slice(0, cut));
+      hold(held.slice(cut));
+      return edge;
+    },
   };
 }
 

@@ -43,10 +43,16 @@ export function DialoguePane(props: {
   nudge: () => unknown;
 }) {
   const heading = createUniqueId();
-  const dialogue = createDialogue(props);
+  let following = true;
+  const dialogue = createDialogue({
+    client: props.client,
+    terminalId: props.terminalId,
+    grown: props.grown,
+    nudge: props.nudge,
+    atEnd: () => following,
+  });
   const { feed } = dialogue;
   let scroller: HTMLDivElement | undefined;
-  let following = true;
   let anchor: { height: number; top: number } | undefined;
   const [unseen, setUnseen] = createSignal(false);
 
@@ -58,11 +64,14 @@ export function DialoguePane(props: {
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
     following = true;
     setUnseen(false);
+    dialogue.settle();
   };
 
   function onScroll() {
+    const was = following;
     following = nearEnd();
     if (following) setUnseen(false);
+    if (following && !was) dialogue.settle();
     if (
       scroller &&
       scroller.scrollTop < TOP_REACH &&

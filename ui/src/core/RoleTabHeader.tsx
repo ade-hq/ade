@@ -194,7 +194,7 @@ export function RoleTabHeader(props: {
   );
   const accountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
-    text.unknown;
+    text.dash;
   const busyReason = () =>
     !props.controls.client()
       ? text.disconnected
@@ -286,7 +286,7 @@ export function RoleTabHeader(props: {
     if (agent().notes.includes("usage_unreadable")) return text.usageIncomplete;
     return agent().usage
       ? strings.number(usageTotal(props.terminal))
-      : text.unknown;
+      : text.dash;
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». The one

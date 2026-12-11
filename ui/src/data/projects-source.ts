@@ -246,6 +246,8 @@ export interface CoreActions {
   terminalClient(): CoreClient | undefined;
   /** ADE-83: where each role tab's session file stands, by terminal id. */
   dialogueUpdates(): ReadonlyMap<string, { generation: number; size: number }>;
+  /** Counts the times the core's events were taken up again after a gap. */
+  dialogueResync(): number;
   terminal(id: string): Common_Terminal | undefined;
   terminals(projectId: string): Common_Terminal[];
   createTerminal(

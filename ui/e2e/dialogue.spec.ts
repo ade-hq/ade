@@ -5,6 +5,8 @@
 //
 // Screenshots go to the test's output folder, which CI keeps as an artifact. The
 // 5,000-line measurement runs only with ADE_MEASURE=1 and prints its numbers.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   expect,
   test,
@@ -180,6 +182,35 @@ function conversation(turns: number, from = 0): Line[] {
   return lines;
 }
 
+/**
+ * What the core's readers made of a session recorded from the installed CLI (the
+ * fixtures of crates/ade-core/tests/fixtures; the core's own test holds the decoders
+ * to the same files), as the lines the bridge serves.
+ */
+function recorded(client: "claude" | "codex"): Line[] {
+  const file = JSON.parse(
+    readFileSync(
+      fileURLToPath(
+        new URL(
+          `../../crates/ade-core/tests/fixtures/${client}/recorded-dialogue.items.json`,
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    ),
+  ) as { size: number; items: Common_DialogueItem[] };
+  const lines: Line[] = [];
+  for (const item of file.items) {
+    const last = lines.at(-1);
+    if (last && last.offset === item.offset) last.items.push(item);
+    else lines.push({ offset: item.offset, end: file.size, items: [item] });
+  }
+  lines.forEach((line, index) => {
+    line.end = lines[index + 1]?.offset ?? file.size;
+  });
+  return lines;
+}
+
 function coreBridge({
   project,
   terminal,
@@ -203,6 +234,8 @@ function coreBridge({
     boot: "fixture",
     state: "ready",
     started_at: at,
+    // The window's own build is "0.1.0" below: the same build, so no banner.
+    build: "0.1.0",
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -589,6 +622,90 @@ test("older messages load as the owner reaches the top", async ({ page }) => {
     await page.waitForTimeout(150);
   }
   await expect(dialogue.getByText("Запрос 0:")).toHaveCount(1);
+});
+
+for (const client of ["claude", "codex"] as const) {
+  test(`a session recorded from ${client} shows its turns, calls, failed call and error`, async ({
+    page,
+  }, info) => {
+    const exceptions: string[] = [];
+    page.on("pageerror", (error) => exceptions.push(error.message));
+    await open(page, { width: 1440, lines: recorded(client) });
+    const dialogue = page.getByRole("region", { name: "Диалог" });
+    await expect(dialogue).toBeVisible();
+    await expect(dialogue.getByText("TOOL_OK run a command")).toBeVisible();
+    await expect(dialogue.getByText("Running the command now.")).toHaveCount(2);
+    const calls = dialogue.locator("details.dialogue-tool");
+    await expect(calls).toHaveCount(2);
+    await expect(calls.first()).not.toHaveAttribute("open", "");
+    await expect(calls.first()).toContainText("echo hello from the tool");
+    await calls.first().locator("summary").click();
+    await expect(calls.first()).toContainText("hello from the tool");
+    const failed = dialogue.locator("details.dialogue-tool[data-failed]");
+    await expect(failed).toHaveCount(1);
+    await expect(failed).toHaveAttribute("open", "");
+    await expect(failed).toContainText("ls /nonexistent-dir-for-the-recording");
+    await expect(failed).toContainText("No such file or directory");
+    await expect(dialogue.getByRole("note")).toContainText(
+      "The recorded request was refused by the fake server",
+    );
+    await expect(dialogue.getByText("API_ERROR ask something")).toBeVisible();
+    // The session has ended: the dialogue has the whole width, not a column.
+    const box = await dialogue.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThan(800);
+    // The window and its core are one build: no mismatch banner on this screen.
+    await expect(page.getByText("осталось от другой сборки")).toHaveCount(0);
+    // An unknown account or usage is a dash, not a sentence.
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await expect(header).not.toContainText("Нет данных");
+    await shot(page, info, `recorded-${client}-1440`);
+    expect(exceptions).toEqual([]);
+  });
+}
+
+test("following a record that grows past the cap holds the newest blocks and offers the rest as older", async ({
+  page,
+}) => {
+  await open(page, { width: 1440, lines: conversation(6) });
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue.getByText("Готово (5): всё зелёное.")).toBeVisible();
+  const base = 400 * 1000;
+  await page.evaluate(
+    ({ base, at }) => {
+      const lines = Array.from({ length: 700 }, (_, index) => {
+        const offset = base + index * 400;
+        return {
+          offset,
+          end: offset + 400,
+          items: [
+            {
+              kind: "message",
+              offset,
+              n: 0,
+              at,
+              role: "assistant",
+              text: `Строка ${index}`,
+              truncated: false,
+            },
+          ],
+        };
+      });
+      (
+        window as unknown as { ADE_DIALOGUE_APPEND(lines: unknown[]): void }
+      ).ADE_DIALOGUE_APPEND(lines);
+    },
+    { base, at },
+  );
+  await expect(dialogue.getByText("Строка 699")).toBeVisible();
+  const held = await dialogue.locator(".dialogue-list > li").count();
+  expect(held).toBeLessThanOrEqual(600);
+  expect(held).toBeGreaterThan(500);
+  // The oldest blocks went: the first request of the conversation is not drawn,
+  // and the way to older ones is offered.
+  await expect(dialogue.getByText("Запрос 0:")).toHaveCount(0);
+  await expect(
+    dialogue.getByRole("button", { name: "Более ранние сообщения" }),
+  ).toBeVisible();
 });
 
 for (const width of [390, 1440]) {

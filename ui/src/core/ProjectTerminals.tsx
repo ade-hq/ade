@@ -188,6 +188,8 @@ export function createProjectTerminals(
     /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
     dialogueUpdate: (terminalId: string) =>
       core.dialogueUpdates().get(terminalId),
+    /** Counts the times the core's events were taken up again after a gap. */
+    dialogueResync: core.dialogueResync,
     close,
     respawn,
     createShell: () =>
@@ -315,8 +317,13 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
+  // A role whose session has ended has no screen worth the room: wide, the dialogue
+  // takes the whole width.
+  const sessionEnded = () =>
+    terminal()?.state === "exited" || terminal()?.state === "lost";
   const terminalShown = () =>
-    !isRole() || wide() || props.controls.roleView() === "terminal";
+    !isRole() ||
+    (wide() ? !sessionEnded() : props.controls.roleView() === "terminal");
   const dialogueShown = () =>
     wide() || props.controls.roleView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
@@ -586,7 +593,11 @@ export function ProjectTerminals(props: {
             </For>
           </div>
         </Show>
-        <div class="role-view" data-role={isRole() ? "" : undefined}>
+        <div
+          class="role-view"
+          data-role={isRole() ? "" : undefined}
+          data-ended={isRole() && sessionEnded() ? "" : undefined}
+        >
           <div class="role-view-terminal">
             <Show
               when={props.open && terminalShown() ? client() : undefined}
@@ -630,7 +641,7 @@ export function ProjectTerminals(props: {
                   grown={() => props.controls.dialogueUpdate(current().id)}
                   nudge={() => {
                     const agent = current().agent;
-                    return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}`;
+                    return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}:${props.controls.dialogueResync()}`;
                   }}
                 />
               </div>

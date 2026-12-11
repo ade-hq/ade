@@ -315,6 +315,7 @@ export const en = {
       usage: "Tokens this run",
       usageIncomplete: "Usage incomplete",
       unknown: "No data",
+      dash: "—",
       default: "Default",
       keepAccount: "Use role settings",
       limitReached: "Reached",
@@ -477,7 +478,7 @@ export const en = {
       truncated: "The text is cut.",
       reasons: {
         session_pending:
-          "The agent's session is not confirmed yet, so ADE does not read its record. Talk to the agent in the terminal for now.",
+          "The agent's session is not confirmed yet, so ADE does not read its record. A Codex role stays in this state for now: ADE cannot confirm a Codex session yet. Talk to the agent in the terminal.",
         session_unverified:
           "ADE cannot confirm that this is the session it started: the agent changed it from inside. The record is not read and the conversation goes on in the terminal. A new session brings the dialogue back.",
         unsupported_client:
