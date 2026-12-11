@@ -1685,7 +1685,9 @@ The owner's paired devices negotiate `usage` as the desktop window does (3.3, 3.
 
 ### 17.2 Events, errors, store
 
-- 7.1: the topic `usage` joins the table, with `usage.changed` (`usage_changed_data`: `project_id`, `hour`), published at most once per project per `usage_event_ms` after usage is committed (usage.md 5.6). The topic has no snapshot.
-- 2.9: no new error code; `not_found` carries `details.kind` `project`, `account` or `role`.
+- 7.1: the topic `usage` joins the table, with `usage.changed` (`usage_changed_data`: `project_id`, `first_hour`, `last_hour`, `account_ids`), published after usage is committed: at once after a quiet `usage_event_ms`, otherwise held and published as one event `usage_event_ms` after the project's previous one (usage.md 5.6). The topic has no snapshot, as `roles` has none.
+- 4.2: `events.subscribe` takes `usage` only on a connection that negotiated the feature, else `invalid_argument` with the topic's pointer, as for `roles` and `accounts`; `project_id` filters `usage` as it filters `roles`.
+- 2.9: no new error code; `not_found` carries `details.kind` `project`, `account` or `role`. A result above `max_frame_bytes` fails with `response_too_large` (2.4, 7.3); the results have no array caps of their own apart from `usage.spend`'s `limit` (usage.md 5.9).
+- The schema registry of the request decoder and both family lists of `ui/src/ipc/generate-wire.mjs` gain `usage` (usage.md 5.10).
 - 6.1: `config.toml` gains `usage_event_ms` (10,000).
 - 6.3 and 13.4: no new table and no migration. The operations read the tables usage.md 5.3 to 5.5 name, and the rate table compiled into the core from `crates/ade-core/src/usage/rates.json` (usage.md 5.11).
