@@ -1,9 +1,12 @@
 // A client's mark beside its name (ADE-23e). Every screen uses this one
-// component, so size and placement are the same everywhere: 16 px before the
-// name, smaller than ADE's own 28 px mark. Decorative, since the name is
-// always written beside it. Images, the owner's own SVG included, go through
-// an img element, where an SVG runs no script. An image that fails to load
-// gives way to the shipped mark, so a damaged file never leaves a blank.
+// component, so size and placement are the same everywhere: 20 px before the
+// name, smaller than ADE's own 28 px mark (ADE-98). Each mark sits on a plate
+// (clients.css): the owner's own icon, vendor artwork made for a light page,
+// on a light plate; ADE's shipped marks, drawn for the dark theme, on the
+// theme's raised surface. Decorative, since the name is always written beside
+// it. Images, the owner's own SVG included, go through an img element, where
+// an SVG runs no script. An image that fails to load gives way to the shipped
+// mark, so a damaged file never leaves a blank.
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
@@ -15,7 +18,10 @@ import {
 } from "./marks";
 import "./clients.css";
 
-/** Neutral letters drawn for ADE as strokes, no vendor artwork and no text node. */
+/**
+ * Neutral letters drawn for ADE as strokes, no vendor artwork and no text node.
+ * The 16-unit drawing keeps a 2-unit margin of plate around it (viewBox).
+ */
 const letters: Record<string, string> = {
   C: "M10.55 5.45A3.6 3.6 0 1 0 10.55 10.55",
   G: "M10.55 5.45A3.6 3.6 0 1 0 11.6 8H8.6",
@@ -36,15 +42,20 @@ export function ClientMark(props: { client: ClientIconId }) {
     const current = source();
     return current.kind === "neutral" ? current.letter : "";
   };
+  // The owner's own file, not the vendor mark ADE ships.
+  const owned = () => {
+    const src = image();
+    return src !== undefined && src === localIcons()[props.client];
+  };
   return (
     <Show
       when={image()}
       fallback={
         <svg
           class="client-mark neutral"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
+          viewBox="-2 -2 20 20"
+          width="20"
+          height="20"
           fill="none"
           stroke="currentColor"
           stroke-linecap="round"
@@ -52,7 +63,6 @@ export function ClientMark(props: { client: ClientIconId }) {
           aria-hidden="true"
           data-letter={letter()}
         >
-          <rect x="1" y="1" width="14" height="14" rx="3.5" />
           <path d={letters[letter()] ?? ""} />
         </svg>
       }
@@ -60,10 +70,11 @@ export function ClientMark(props: { client: ClientIconId }) {
       {(src) => (
         <img
           class="client-mark"
+          data-plate={owned() ? "light" : undefined}
           src={src()}
           alt=""
-          width="16"
-          height="16"
+          width="20"
+          height="20"
           decoding="async"
           draggable={false}
           onError={() => imageFailed(src())}

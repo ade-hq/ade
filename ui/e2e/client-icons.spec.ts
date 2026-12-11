@@ -365,26 +365,41 @@ async function open(
   await page.goto(path);
 }
 
-/** The neutral letter ADE draws, or the image's address. */
+/** The neutral letter ADE draws, or the image's address; with its plate's colour. */
 async function mark(scope: Locator) {
   const found = scope.locator(".client-mark").first();
   await expect(found).toBeVisible();
   return found.evaluate((element) => {
     const box = element.getBoundingClientRect();
     const size = { width: box.width, height: box.height };
+    const plate = getComputedStyle(element).backgroundColor;
     return element instanceof HTMLImageElement
       ? {
           kind: "image",
           src: element.currentSrc || element.src,
           loaded: element.complete && element.naturalWidth > 0,
           size,
+          plate,
         }
       : {
           kind: "neutral",
           letter: element.getAttribute("data-letter"),
           size,
+          plate,
         };
   });
+}
+
+/** A theme token's colour as the page computes a background in it. */
+async function token(page: Page, name: `--${string}`) {
+  return page.evaluate((name) => {
+    const probe = document.createElement("i");
+    probe.style.backgroundColor = `var(${name})`;
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return colour;
+  }, name);
 }
 
 async function noSideScroll(page: Page, width: number) {
@@ -421,7 +436,7 @@ for (const width of [390, 1440]) {
     );
     const chosen = await mark(form.locator(".client-select"));
     expect(chosen).toMatchObject({ kind: "neutral", letter: "C" });
-    expect(chosen.size).toEqual({ width: 16, height: 16 });
+    expect(chosen.size).toEqual({ width: 20, height: 20 });
     expect(await mark(start)).toMatchObject({ kind: "neutral", letter: "C" });
     await noSideScroll(page, width);
     const agent = page.locator(".single-agent");
@@ -444,7 +459,7 @@ for (const width of [390, 1440]) {
     ).toBeVisible();
     const shown = await mark(header.locator(".role-tab-title"));
     expect(shown).toMatchObject({ kind: "neutral", letter: "C" });
-    expect(shown.size).toEqual({ width: 16, height: 16 });
+    expect(shown.size).toEqual({ width: 20, height: 20 });
     await noSideScroll(page, width);
     await shot(page, header, info.outputPath(`client-icons-role-${width}.png`));
   });
@@ -461,6 +476,8 @@ for (const width of [390, 1440]) {
       screen.locator("section.accounts-client").filter({
         has: page.getByRole("heading", { name, exact: true }),
       });
+    // ADE-98: the shipped marks sit on the theme's raised surface.
+    const themePlate = await token(page, "--surface-raised");
     for (const [name, letter] of [
       ["Claude Code", "C"],
       ["Qwen Code", "Q"],
@@ -469,11 +486,17 @@ for (const width of [390, 1440]) {
       expect(await mark(heading(name))).toMatchObject({
         kind: "neutral",
         letter,
+        size: { width: 20, height: 20 },
+        plate: themePlate,
       });
-    // Codex: OpenAI's own mark as shipped, loaded and the same 16 px.
+    // Codex: OpenAI's own mark as shipped, loaded and the same 20 px.
     const codex = await mark(heading("Codex"));
-    expect(codex).toMatchObject({ kind: "image", loaded: true });
-    expect(codex.size).toEqual({ width: 16, height: 16 });
+    expect(codex).toMatchObject({
+      kind: "image",
+      loaded: true,
+      plate: themePlate,
+    });
+    expect(codex.size).toEqual({ width: 20, height: 20 });
     // The sign-in button carries its client's mark too; ADE-73: it is in
     // the account's «⋯».
     const more = section("Codex")
@@ -521,11 +544,11 @@ for (const width of [390, 1440]) {
       palette.getByRole("option", { name, exact: true });
     const claude = await mark(option("Запустить Claude"));
     expect(claude).toMatchObject({ kind: "neutral", letter: "C" });
-    expect(claude.size).toEqual({ width: 16, height: 16 });
+    expect(claude.size).toEqual({ width: 20, height: 20 });
     expect(await mark(option("Запустить Codex"))).toMatchObject({
       kind: "image",
       loaded: true,
-      size: { width: 16, height: 16 },
+      size: { width: 20, height: 20 },
     });
     // A command that starts no client has no mark.
     await expect(
@@ -550,12 +573,17 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
     { terminals: [terminal], icons: [ownIcon] },
   );
   const header = page.getByRole("region", { name: "Агент", exact: true });
+  // ADE-98: the owner's icon, vendor artwork made for a light page, sits on
+  // a light plate.
+  const lightPlate = await token(page, "--text");
   await expect
     .poll(async () => mark(header.locator(".role-tab-title")))
     .toMatchObject({
       kind: "image",
       src: `data:image/svg+xml;base64,${ownIcon.data}`,
       loaded: true,
+      size: { width: 20, height: 20 },
+      plate: lightPlate,
     });
   expect(
     await page.evaluate(() => Reflect.get(window, "ADE_CORE_ASKED") as unknown),
@@ -567,6 +595,7 @@ test("an icon the core serves replaces the shipped mark", async ({ page }) => {
   expect(await mark(qwen)).toMatchObject({
     kind: "neutral",
     letter: "Q",
+    plate: await token(page, "--surface-raised"),
   });
 });
 

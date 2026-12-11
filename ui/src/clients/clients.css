@@ -1,5 +1,8 @@
 /* A client's mark beside its name (ADE-23e): one size and placement on every
-   screen, smaller than ADE's own mark. */
+   screen, smaller than ADE's own mark. ADE-98: 20 px on a plate, so a vendor
+   mark drawn for a light page still reads on the dark theme. At 16 px the
+   plate's margin left a 13 px glyph; at 20 px the glyph keeps the 16 px it
+   had and the plate comes around it. */
 /* The name's text gives the line its baseline; the mark centres on it. */
 .client-name {
   display: inline-flex;
@@ -9,12 +12,33 @@
   vertical-align: middle;
 }
 
+/* The plate: the theme's raised surface with a ring, the frame ADE's
+   neutral marks used to draw themselves. A screen that wants a smaller mark
+   sets --client-mark-size; the plate's margin follows it. */
 .client-mark {
+  --client-mark-plate: var(--surface-raised);
   flex: none;
   align-self: center;
-  inline-size: 1rem;
-  block-size: 1rem;
+  box-sizing: border-box;
+  inline-size: var(--client-mark-size, 1.25rem);
+  block-size: var(--client-mark-size, 1.25rem);
+  border-radius: calc(var(--client-mark-size, 1.25rem) / 4);
+  background-color: var(--client-mark-plate);
+  box-shadow: inset 0 0 0 1px var(--text-muted);
   object-fit: contain;
+}
+
+/* An image's plate margin is padding; the neutral mark draws its own in its
+   viewBox. */
+img.client-mark {
+  padding: calc(var(--client-mark-size, 1.25rem) / 10);
+}
+
+/* The owner's own icon is the vendor's artwork as published, made for a
+   light page: a light plate, without the ring. */
+img.client-mark[data-plate="light"] {
+  --client-mark-plate: var(--text);
+  box-shadow: none;
 }
 
 svg.client-mark.neutral {
@@ -22,11 +46,12 @@ svg.client-mark.neutral {
   stroke-width: 1.5;
 }
 
-/* Inside a button or a line of text the mark sits before the words. */
+/* Inside a button or a line of text the mark sits before the words, its
+   middle at the middle of a capital letter. */
 button > .client-mark,
 .client-inline > .client-mark {
   margin-inline-end: var(--space-1);
-  vertical-align: -0.15em;
+  vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
 }
 
 button svg.client-mark.neutral {
