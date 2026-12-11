@@ -1207,6 +1207,10 @@ So the probe starts the shell as an interactive login shell, `<shell> -l -i -c '
 
 One owner for each, matching `core-ipc.md` 4.5.3: the core's terminal launch sets `TERM`, `COLORTERM` and `TERM_PROGRAM` with these values on top of `base_environment`, which does not set them; `base_environment` itself applies the locale fallback, on every OS where the row above has one, so Git and agents started through `spawn_piped` get it too, and reading the macOS user's locale stays in this crate.
 
+### 5.5 The host OS and the vendor's install folder (ADE-90)
+
+The core never selects an OS with `cfg`. `host_os()` returns `HostOs::Linux`, `Macos` or `Windows` for the build, and `is_runnable_file(path)` says whether a path is a regular file the user can run (a link is followed; on Linux and macOS it needs an execute bit, on Windows any regular file). accounts.md 2.7 uses them to pick a client's install plan and to look in the vendor's default install folder when PATH misses a fresh install.
+
 ## 6. Secret store
 
 ### 6.1 Interface

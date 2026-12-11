@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use ade_platform::{Environment, LaunchSpec, Platform};
+use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os, is_runnable_file};
 
 use super::scan;
 use crate::{
@@ -84,7 +84,7 @@ pub(super) fn program(
 
 /// Where the vendor's own script puts the program (ADE-88 section 5).
 fn default_locations(client: AccountClient, home: &Path, env: &Environment) -> Vec<PathBuf> {
-    if !cfg!(windows) {
+    if host_os() != HostOs::Windows {
         return vec![home.join(".local").join("bin").join(client.program())];
     }
     let local = env
@@ -118,23 +118,7 @@ fn default_locations(client: AccountClient, home: &Path, env: &Environment) -> V
 fn default_location(client: AccountClient, home: &Path, env: &Environment) -> Option<PathBuf> {
     default_locations(client, home, env)
         .into_iter()
-        .find(|path| runnable(path))
-}
-
-/// A regular file (a link is followed) the user can execute.
-fn runnable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
+        .find(|path| is_runnable_file(path))
 }
 
 pub(super) fn detect(

@@ -20,9 +20,10 @@ use std::{
 
 use ade_core::supervisor::{StartError, run_with_install_origin};
 use ade_platform::{
-    BaseEnvironment, CoreLifetime, Environment, IpcStream, Platform, PlatformError, ShellInfo,
-    Shells,
+    BaseEnvironment, CoreLifetime, Environment, HostOs, IpcStream, Platform, PlatformError,
+    ShellInfo, Shells,
     fake::{FakeConfig, FakeHandle, ProcCtx, platform, set_unix_mode},
+    host_os,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -259,7 +260,7 @@ struct Fixture {
 }
 
 fn exe(name: &str) -> String {
-    if cfg!(windows) {
+    if host_os() == HostOs::Windows {
         format!("{name}.exe")
     } else {
         name.to_owned()
@@ -509,6 +510,15 @@ fn the_missing_client_gets_a_plan_the_installed_one_does_not() {
             .unwrap()
             .starts_with("https://claude.ai/install.")
     );
+    // A file in the vendor's folder with no execute bit is not a client: left as it was.
+    if host_os() != HostOs::Windows {
+        let stub = fx.home.join(".local").join("bin").join("claude");
+        fs::create_dir_all(stub.parent().unwrap()).unwrap();
+        fs::write(&stub, b"").unwrap();
+        set_unix_mode(&stub, 0o644);
+        assert_eq!(fx.detected("claude_code")["installed"], false);
+        fs::remove_file(&stub).unwrap();
+    }
     // Detection reads the plan only: nothing was fetched or run.
     assert!(fx.server.asked().is_empty() && fx.runs().is_empty());
     assert_eq!(fx.latest("claude_code")["error"]["code"], "not_found");
@@ -558,7 +568,7 @@ fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
     // The script was fetched once, from the path the vendor's own URL has, and run once.
     let asked = fx.server.asked();
     assert_eq!(asked.len(), 1, "{asked:?}");
-    let path = if cfg!(windows) {
+    let path = if host_os() == HostOs::Windows {
         "/install.ps1"
     } else {
         "/install.sh"
@@ -571,7 +581,7 @@ fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
     assert_eq!(run.script, GOOD);
     let given = Path::new(run.args.last().unwrap());
     assert!(given.starts_with(fx.cache.join("install")), "{given:?}");
-    if cfg!(windows) {
+    if host_os() == HostOs::Windows {
         assert_eq!(
             run.args[..4],
             ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]

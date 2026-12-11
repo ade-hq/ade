@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, ExitStatus, LaunchSpec, PipedStdio, Signal};
+use ade_platform::{Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Signal, host_os};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -47,12 +47,10 @@ const READER_WAIT: Duration = Duration::from_secs(2);
 
 impl InstallPlatform {
     pub(super) fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::Macos
-        } else {
-            Self::Linux
+        match host_os() {
+            HostOs::Linux => Self::Linux,
+            HostOs::Macos => Self::Macos,
+            HostOs::Windows => Self::Windows,
         }
     }
 }

@@ -21,6 +21,7 @@ mod desktop;
 pub mod error;
 pub mod fake;
 pub mod fixture_fs;
+mod host;
 pub mod portable;
 pub mod trace;
 pub mod types;
@@ -48,6 +49,7 @@ pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{OWN_WINDOW_FRAME, desktop_notification, interface_locale};
 pub use error::{OsCode, PathRefusal, PlatformError};
+pub use host::{HostOs, host_os, is_runnable_file};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;
 
