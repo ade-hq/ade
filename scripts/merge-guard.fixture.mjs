@@ -39,10 +39,11 @@ test("merge guard accepts only this repository's gate on a hosted runner", async
     `#!/usr/bin/env node
 const endpoint = process.argv.at(-1);
 if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
-  console.log(JSON.stringify([{ check_runs: [{
-    id: 1, name: "gate", head_sha: "${sha}", status: "completed",
-    conclusion: "success", app: { slug: "github-actions" },
-  }] }]));
+  const fixture = JSON.parse(process.env.ADE_FIXTURE);
+  console.log(JSON.stringify([{ check_runs: fixture.checks.map((check) => ({
+    id: check.id, name: "gate", head_sha: "${sha}", status: "completed",
+    conclusion: check.conclusion, app: { slug: "github-actions" },
+  })) }]));
 } else if (endpoint === "repos/ade-hq/ade/actions/jobs/1") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify({
@@ -74,6 +75,9 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     event: "push",
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
+    // Gate checks of the head, as the API lists them; the higher id is newer.
+    // The skipped one is a quick run's: its `gate` job is skipped.
+    checks: [{ id: 1, conclusion: "success" }],
   };
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
@@ -106,6 +110,33 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       name: "another workflow",
       fixture: { ...hosted, path: ".github/workflows/other.yml" },
       error: "merge-guard: gate run is not this repository's own gate workflow",
+    },
+    {
+      name: "a quick run only: its gate is skipped",
+      fixture: { ...hosted, checks: [{ id: 1, conclusion: "skipped" }] },
+      error: "merge-guard: only quick runs on exact head: run the full gate",
+    },
+    {
+      name: "a full run, then a quick push of the same commit",
+      fixture: {
+        ...hosted,
+        checks: [
+          { id: 1, conclusion: "success" },
+          { id: 2, conclusion: "skipped" },
+        ],
+      },
+      error: null,
+    },
+    {
+      name: "a failed full run, then a quick push of the same commit",
+      fixture: {
+        ...hosted,
+        checks: [
+          { id: 1, conclusion: "failure" },
+          { id: 2, conclusion: "skipped" },
+        ],
+      },
+      error: "merge-guard: latest gate check is not successful on exact head",
     },
   ];
   for (const { name, fixture, error } of cases) {

@@ -830,6 +830,28 @@ function checkPrivateCheckFixtures() {
       fail(self, `the private-check order rule misjudges ${what}`);
 }
 
+// A quick run (ADE-116) is not a gate: where a workflow has a `gate` job, its
+// `if` must come out false for the quick lane, so merge-guard never sees a
+// successful gate from a run that skipped the builds and tests.
+function checkQuickLane(file, jobs) {
+  if (!jobs.gate) return;
+  const context = {
+    github: {
+      event_name: "push",
+      repository: ownRepository,
+      ref: "refs/heads/some-branch",
+      event: {},
+    },
+    needs: { plan: { result: "success", outputs: { lane: "quick" } } },
+  };
+  try {
+    if (runsFor(jobs.gate.if, context))
+      fail(file, "job gate runs in the quick lane: a quick run is no gate");
+  } catch (error) {
+    fail(file, `job gate: if cannot be evaluated: ${error.message}`);
+  }
+}
+
 function checkWorkflows() {
   checkGuardFixtures();
   checkPrivateCheckFixtures();
@@ -851,6 +873,7 @@ function checkWorkflows() {
       continue;
     }
     for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
+    checkQuickLane(file, jobs);
     for (const name of privateCheckLate(jobs))
       fail(
         file,

@@ -32,7 +32,10 @@ env:
 
 jobs:
   # The quick checks run first and pick the lane (scripts/ci/lane.mjs); the
-  # builds and tests start only when they pass.
+  # builds and tests start only when they pass. A push to a branch other than
+  # main takes the quick lane: this job, `check` and `unit` on Linux, and the
+  # `quick` job reports them. The `gate` job is skipped there, so only a full
+  # run (a manual one, scripts/ci/full-gate.mjs, or the nightly) is a gate.
   plan:
     name: Plan and quick checks
     if: github.repository == 'ade-hq/ade'
@@ -166,7 +169,7 @@ jobs:
   unit:
     name: Unit tests
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: github.repository == 'ade-hq/ade' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.lane == 'quick')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -208,7 +211,7 @@ jobs:
   check:
     name: Check
     needs: plan
-    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
+    if: github.repository == 'ade-hq/ade' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.lane == 'quick')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -393,6 +396,26 @@ jobs:
           fi
       - *save-cargo
 
+  # The quick lane's own result. It is not the gate: merge-guard reads only the
+  # `gate` job, which this lane skips.
+  quick:
+    name: quick
+    needs: [plan, check, unit]
+    if: ${{ always() && github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the quick lane to pass
+        shell: bash
+        env:
+          PLAN: ${{ needs.plan.result }}
+          CHECK: ${{ needs.check.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "quick lane; plan: $PLAN; check: $CHECK; unit: $UNIT"
+          echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
+          [[ $PLAN == success && $CHECK == success && $UNIT == success ]]
+
   gate:
     name: gate
     needs:
@@ -408,7 +431,8 @@ jobs:
         history-and-dependencies,
         native,
       ]
-    if: ${{ always() && github.repository == 'ade-hq/ade' }}
+    # Skipped in the quick lane, so a quick run never reports a gate.
+    if: ${{ always() && github.repository == 'ade-hq/ade' && needs.plan.outputs.lane != 'quick' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
