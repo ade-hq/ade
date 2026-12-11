@@ -64,6 +64,10 @@ impl Call {
                 | Request::AccountResolve(_)
                 | Request::AccountCreate(_)
                 | Request::AccountRegister(_)
+                | Request::AccountUpdate(_)
+                | Request::AccountGeneratorGet(_)
+                | Request::AccountGeneratorPreview(_)
+                | Request::AccountGeneratorLayer(_)
                 | Request::AccountCheckSignIn(_)
                 | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
@@ -751,19 +755,26 @@ fn dispatch_module(
         Request::AccountCreate(call) => {
             service.create_account(receipt.ok_or_else(internal)?, &call.args)
         }
-        Request::AccountUpdate(call) => service
-            .update_account(
-                &mut store.lock().expect("store poisoned"),
-                principal,
-                &call.args,
-            )
-            .map(|result| {
-                service.pty.check_gates(
-                    service,
-                    crate::pty::GateScope::Account(call.args.account_id.clone()),
-                );
-                object(result)
-            }),
+        Request::AccountGeneratorGet(call) => {
+            service.generator_options(store, &call.args).map(object)
+        }
+        Request::AccountGeneratorPreview(call) => {
+            service.generator_preview(store, &call.args).map(object)
+        }
+        Request::AccountGeneratorLayer(call) => service
+            .generator_layer(store, principal, &call.args)
+            .map(object),
+        Request::AccountUpdate(call) => {
+            service
+                .update_account(store, principal, &call.args)
+                .map(|result| {
+                    service.pty.check_gates(
+                        service,
+                        crate::pty::GateScope::Account(call.args.account_id.clone()),
+                    );
+                    object(result)
+                })
+        }
         Request::AccountSetDefault(call) => service
             .set_default_account(
                 &mut store.lock().expect("store poisoned"),

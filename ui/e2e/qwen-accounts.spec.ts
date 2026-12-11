@@ -251,6 +251,12 @@ function coreBridge(setup: Setup) {
         details,
       },
     });
+  const rulesync = "/fixture/rules";
+  const accountPath = "/fixture/.qwen/QWEN.md";
+  const destination = `${rulesync}/rulesync.local.jsonc`;
+  const content =
+    '{"inputRoots":["/fixture/data/rulesync-layer","/fixture/rules/.rulesync"]}';
+  let layerOn = false;
   Object.assign(window, {
     isTauri: true,
     ADE_CORE_CALLS: calls,
@@ -325,6 +331,69 @@ function coreBridge(setup: Setup) {
               case "account.detect":
                 reply(frame.id, { clients, candidates: [] });
                 break;
+              case "account.generator.get":
+                reply(frame.id, {
+                  evidence: ["QWEN.md holds the Rulesync fence line"],
+                  sources: [rulesync],
+                  layer: {
+                    base: `${rulesync}/rulesync.jsonc`,
+                    folder: rulesync,
+                    destination,
+                    content,
+                    blockers: [],
+                  },
+                  layer_on: layerOn,
+                });
+                break;
+              case "account.generator.layer":
+                layerOn = frame.args.action === "add";
+                reply(
+                  frame.id,
+                  layerOn
+                    ? { state: "written", paths: [destination] }
+                    : { state: "off", paths: [] },
+                );
+                break;
+              case "account.generator.preview":
+                reply(frame.id, {
+                  review: "01a254bc-f780-7007-8007-1c000000006f",
+                  targets: [
+                    {
+                      id: 0,
+                      path: accountPath,
+                      key: null,
+                      scope: "adopted_home",
+                      kind: "file",
+                      size: 96,
+                      current_hash: "a",
+                      generated_hash: "b",
+                      blocked: false,
+                    },
+                    {
+                      id: 1,
+                      path: "/fixture/.qwen/skills/shared",
+                      key: null,
+                      scope: "adopted_home",
+                      kind: "dir",
+                      size: null,
+                      current_hash: null,
+                      generated_hash: null,
+                      blocked: true,
+                    },
+                  ],
+                  left_out: [],
+                });
+                break;
+              case "account.update":
+                reply(frame.id, {
+                  account: {
+                    ...setup.accounts.find(
+                      (account) => account.id === frame.args.account_id,
+                    ),
+                    projection: "ade",
+                  },
+                });
+                break;
               case "account.client_icons":
                 reply(frame.id, { icons: [] });
                 break;
@@ -346,9 +415,18 @@ function coreBridge(setup: Setup) {
   });
 }
 
-async function open(page: Page, width: number) {
+async function open(page: Page, width: number, withGenerator = false) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await addCoreBridge(page, coreBridge, { project, accounts, epoch, at });
+  await addCoreBridge(page, coreBridge, {
+    project,
+    accounts: accounts.map((account) =>
+      withGenerator && account.id === personalId
+        ? { ...account, projection: "external" as const }
+        : account,
+    ),
+    epoch,
+    at,
+  });
   await page.goto("/?section=settings&settings=accounts");
 }
 
@@ -497,5 +575,106 @@ for (const width of [390, 1440]) {
         ),
       )
       .toEqual([personalId]);
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`an external home offers three generator choices at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, true);
+    const personal = row(
+      page.locator('section.accounts-client[data-client="qwen_code"]'),
+      "Qwen личный",
+    );
+    await personal
+      .getByRole("button", { name: "Подробнее: Qwen личный" })
+      .click();
+    await personal
+      .getByRole("button", { name: "Кто обновляет эту папку?" })
+      .click();
+    const dialog = personal.locator(".accounts-generator");
+    const calls = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            ADE_CORE_CALLS: { op: string; args: unknown }[];
+          }
+        ).ADE_CORE_CALLS.filter(
+          ({ op }) =>
+            op === "account.update" || op === "account.generator.layer",
+        ),
+      );
+    await expect(
+      dialog.getByRole("radio", { name: "Оставить как есть" }),
+    ).toBeChecked();
+    await expect(
+      dialog.getByText("Ваш инструмент продолжит обновлять эту папку.", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    expect(await calls()).toHaveLength(0);
+    await shot(dialog, {
+      path: info.outputPath(`generator-keep-${width}.png`),
+      animations: "disabled",
+    });
+
+    await dialog.getByRole("radio", { name: "Добавить слой ADE" }).check();
+    await expect(dialog.locator("pre")).toContainText("inputRoots");
+    await shot(dialog, {
+      path: info.outputPath(`generator-layer-${width}.png`),
+      animations: "disabled",
+    });
+    await dialog.getByRole("button", { name: "Добавить слой ADE" }).click();
+    await expect(
+      dialog.getByRole("button", { name: "Отключить слой" }),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Отключить слой" }).click();
+    await expect(dialog.getByText("Слой отключён.")).toBeVisible();
+
+    await dialog.getByRole("radio", { name: "Передать выбранное ADE" }).check();
+    await dialog.getByRole("button", { name: "Посмотреть файлы" }).click();
+    const rule = dialog.getByRole("checkbox", { name: /QWEN.md/ });
+    await expect(rule).not.toBeChecked();
+    await expect(
+      dialog.getByRole("checkbox", { name: /skills\/shared/ }),
+    ).toBeDisabled();
+    await rule.check();
+    const handover = dialog.getByRole("button", {
+      name: "Передать выбранное ADE",
+    });
+    await expect(handover).toBeDisabled();
+    await noSideScroll(page, width);
+    await shot(dialog, {
+      path: info.outputPath(`generator-handover-${width}.png`),
+      animations: "disabled",
+    });
+    await dialog
+      .getByRole("checkbox", {
+        name: "Выбранные файлы и записи будет обновлять только ADE",
+      })
+      .check();
+    await handover.click();
+    await expect(
+      dialog.getByText("Передача сохранена.", { exact: false }),
+    ).toBeVisible();
+    expect(await calls()).toMatchObject([
+      {
+        op: "account.generator.layer",
+        args: { action: "add", source: "/fixture/rules" },
+      },
+      {
+        op: "account.generator.layer",
+        args: { action: "disable", source: "/fixture/rules" },
+      },
+      {
+        op: "account.update",
+        args: {
+          projection: "ade",
+          confirm_sole_writer: true,
+          handover: { targets: [0] },
+        },
+      },
+    ]);
   });
 }

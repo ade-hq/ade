@@ -230,6 +230,10 @@ The handover rule:
 - ADE never projects into a home whose `projection` is not `ade`, nor outside the targets and scopes `homes.md` 1.1 allows.
 - With a Rulesync hint the dialog offers three paths (`homes.md` 1.5, as amended by ADE-103 for options 2 and A): keep the home `external`, the default; add ADE's layer as one more input of the owner's Rulesync, which leaves the home `external` and writes no home; or hand targets over (card S10-n). ADE never imports the Rulesync source: it reads the source in place at each generation (`homes.md` 1.6). On a handover the owner stops Rulesync from writing the targets handed over before confirming.
 
+On the accounts screen, register a detected home first. The core sets `projection: external` and leaves the home alone. Open its details to see the choices. `account.generator.get` returns the hints, the applicable Rulesync source folders and the layer's line, destination and conditions. `account.generator.layer` adds or disables that layer. To add it, the request repeats the reviewed destination and line. Existing local configuration is left for the owner to edit.
+
+`account.generator.preview` takes the account and source folder. It runs the pinned engine in scratch and returns a review ID and the target list, including the live and generated hashes. The owner selects targets and sends the review ID and selected row IDs in `handover` with `projection: ade` and `confirm_sole_writer: true` in `account.update`. The core checks the current file identity, live hashes and overlapping ownership before recording manifest 0 with the approved input roots. The first write uses the S11-b projector.
+
 ### 2.6 Removing an account
 
 `account.remove` (`op_id`) removes the account from ADE's list only: the folder, its history and its credentials stay. Refused while a running terminal uses it (`conflict` with `details.state: "in_use"` and the terminal ids). Project entries naming it are dropped in the same transaction (`account.project.updated` for each project concerned), and a role's saved binding to it is cleared. The row is soft-deleted, so registering the same home again restores it (2.3).

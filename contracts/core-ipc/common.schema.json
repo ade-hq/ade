@@ -3452,6 +3452,306 @@
       "required": ["account"],
       "properties": { "account": { "$ref": "#/$defs/Account" } }
     },
+    "account_generator_get_args": {
+      "type": "object",
+      "required": [
+        "account_id"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "source": {
+          "$ref": "#/$defs/DisplayPath"
+        }
+      },
+      "additionalProperties": false
+    },
+    "account_generator_get_result": {
+      "type": "object",
+      "required": [
+        "evidence",
+        "sources",
+        "layer",
+        "layer_on"
+      ],
+      "properties": {
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DisplayPath"
+          }
+        },
+        "layer": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/GeneratorLayerPlan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer_on": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneratorLayerPlan": {
+      "type": "object",
+      "required": [
+        "base",
+        "folder",
+        "destination",
+        "content",
+        "blockers"
+      ],
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "folder": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "destination": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "roots",
+              "another_config",
+              "local_file",
+              "global",
+              "version",
+              "layer_named"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "account_generator_layer_args": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "source",
+        "action"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "source": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "action": {
+          "enum": [
+            "add",
+            "disable"
+          ]
+        },
+        "destination": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      },
+      "additionalProperties": false
+    },
+    "account_generator_layer_result": {
+      "type": "object",
+      "required": [
+        "state",
+        "paths"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "written",
+            "shown",
+            "other_source",
+            "remove_line",
+            "off"
+          ]
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DisplayPath"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "account_generator_preview_args": {
+      "type": "object",
+      "required": [
+        "account_id",
+        "source"
+      ],
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "source": {
+          "$ref": "#/$defs/DisplayPath"
+        }
+      },
+      "additionalProperties": false
+    },
+    "account_generator_preview_result": {
+      "type": "object",
+      "required": [
+        "review",
+        "targets",
+        "left_out"
+      ],
+      "properties": {
+        "review": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GeneratorTarget"
+          }
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneratorTarget": {
+      "type": "object",
+      "required": [
+        "id",
+        "path",
+        "key",
+        "scope",
+        "kind",
+        "size",
+        "current_hash",
+        "generated_hash",
+        "blocked"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "path": {
+          "$ref": "#/$defs/DisplayPath"
+        },
+        "key": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "enum": [
+            "adopted_home",
+            "plain_home_sidecar",
+            "user_shared"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "file",
+            "dir",
+            "key"
+          ]
+        },
+        "size": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_hash": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generated_hash": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blocked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneratorHandover": {
+      "type": "object",
+      "required": [
+        "review",
+        "targets"
+      ],
+      "properties": {
+        "review": {
+          "$ref": "#/$defs/Uuid7"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 4096
+        }
+      },
+      "additionalProperties": false
+    },
     "account_update_args": {
       "type": "object",
       "required": ["account_id"],
@@ -3463,7 +3763,8 @@
         "limit_ceiling_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "projection": { "enum": ["ade", "external", "none"] },
-        "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" }
+        "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" },
+        "handover": { "$ref": "#/$defs/GeneratorHandover" }
       },
       "additionalProperties": false
     },

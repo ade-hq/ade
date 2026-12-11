@@ -26,6 +26,7 @@ import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { strings } from "../strings";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { GeneratorChoices } from "./GeneratorChoices";
 import { createInstallClient } from "./InstallClient";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
@@ -578,6 +579,20 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
+        <Show
+          when={
+            details() &&
+            account().home.origin === "adopted" &&
+            account().home.state === "ok" &&
+            (account().projection === "external" || generator())
+          }
+        >
+          <GeneratorChoices
+            core={props.core}
+            actions={props.actions}
+            account={account()}
+          />
+        </Show>
         <AccountSteps
           account={account()}
           remote={remote()}

@@ -316,6 +316,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       };
     },
     probeHome: (args) => live().request("account.probe_home", args),
+    generatorOptions: (args) => live().request("account.generator.get", args),
+    generatorPreview: (args) =>
+      live().request("account.generator.preview", args),
+    generatorLayer: (args) => live().request("account.generator.layer", args),
     register: (args, track) => perform("account.register", args, track),
     async create(args, track) {
       return (await perform("account.create", args, track)).account;

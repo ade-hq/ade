@@ -1331,3 +1331,70 @@ fn his_own_run_reads_the_base_and_the_local_file_and_the_check_agrees() {
     );
     assert_eq!(seen[&(claude, rule, "team".to_owned())], ItemState::Present);
 }
+
+#[test]
+fn generator_layer_leaves_rulesync_as_the_only_writer_of_live_targets() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let machine = Machine::new();
+    let home = machine.home();
+    let source = rulesync_folder(&machine, absolute_roots);
+    let before_source = tree_digest(&source.join(".rulesync")).unwrap();
+    let target = home.join(".claude/rules/mine.md");
+    write(&target, "before the owner's next run");
+    let before = tree_digest(&home.join(".claude")).unwrap();
+    let fs = machine.fs();
+    let git = RunnerGit(&machine.runner);
+    let repo = SourceRepo::open(&*machine.paths, &git).unwrap();
+    let revision = repo.revise(&layer_change("ADE layer rule")).unwrap();
+    let built = LayerBuilder {
+        paths: &*machine.paths,
+        fs: &fs,
+        source: &repo,
+    }
+    .build(&revision, &Selection::All)
+    .unwrap();
+    let path = rulesync_on_path(&machine, Some("46.0.0"));
+    let context = context(&machine, &fs, &source, &path);
+    let plan = preview(&context).unwrap();
+    assert!(matches!(
+        apply(
+            &context,
+            Some(Approved {
+                destination: &plan.line.local_file,
+                content: &plan.line.content,
+            })
+        )
+        .unwrap(),
+        WriteOutcome::Written { .. }
+    ));
+    StateStore {
+        paths: &*machine.paths,
+        fs: &fs,
+    }
+    .record_build(&built)
+    .unwrap();
+    assert_eq!(tree_digest(&home.join(".claude")).unwrap(), before);
+    assert!(!home.join(".claude/rules/team.md").exists());
+
+    let runtime = Runtime::new(on_path("node"), package_dir());
+    his_run(
+        &machine,
+        &runtime,
+        &source.join(".rulesync"),
+        &[Client::ClaudeCode],
+    );
+    assert_ne!(tree_digest(&home.join(".claude")).unwrap(), before);
+    assert!(fs::read_to_string(&target).unwrap().contains("Rule body"));
+    assert!(
+        fs::read_to_string(home.join(".claude/rules/team.md"))
+            .unwrap()
+            .contains("ADE layer rule")
+    );
+    assert_eq!(
+        tree_digest(&source.join(".rulesync")).unwrap(),
+        before_source
+    );
+    assert!(!machine.paths.dirs().data.join("projection").exists());
+}

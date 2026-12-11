@@ -733,12 +733,15 @@ fn projection_handover_and_metering_are_explicit() {
         "projection_needs_confirm",
     );
     assert_eq!(denied["account_id"], id);
-    let confirmed = ok(fx.read(
-        "account.update",
-        json!({"account_id":id,"projection":"ade","confirm_sole_writer":true,"overage":"possible"}),
-    ));
-    assert_eq!(confirmed["account"]["projection"], "ade");
-    assert!(confirmation().is_some());
+    let missing_review = refusal(
+        fx.read(
+            "account.update",
+            json!({"account_id":id,"projection":"ade","confirm_sole_writer":true,"overage":"possible"}),
+        ),
+        "projection_needs_confirm",
+    );
+    assert_eq!(missing_review["account_id"], id);
+    assert!(confirmation().is_none());
     assert_eq!(tree_hash(&folder), before);
 }
 
@@ -3827,4 +3830,48 @@ fn antigravity_credits_setting_keeps_the_overage_possible_until_it_is_off() {
             json!({"account_id":id,"overage":"possible"}),
         ));
     }
+}
+
+#[test]
+fn generator_keep_leaves_every_target_to_rulesync_and_ade_writes_nothing() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".qwen");
+    let rules = fx.dir(".qwen/rules");
+    let source = fx.dir("fixture-config/rulesync/.rulesync/rules");
+    fs::write(
+        source
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("rulesync.jsonc"),
+        r#"{"targets":["qwencode"],"features":["rules"]}"#,
+    )
+    .unwrap();
+    fs::write(source.join("team.md"), "fixture source").unwrap();
+    let target = rules.join("team.md");
+    fs::write(&target, "only the user's generator writes here").unwrap();
+    let before = tree_hash(&fx.home);
+
+    let mut args = register_args("qwen_code", &home);
+    args["projection"] = json!("none");
+    let account = ok(fx.write("account.register", args))["account"].clone();
+    let id = account_id(&account);
+    assert_eq!(account["projection"], "external");
+    let options = ok(fx.read("account.generator.get", json!({"account_id":id})));
+    assert!(!options["sources"].as_array().unwrap().is_empty());
+    assert_eq!(options["layer_on"], false);
+    assert_eq!(tree_hash(&fx.home), before);
+    assert!(!fx.data.join("projection").join(id).exists());
+    let result = refusal(
+        fx.read(
+            "account.update",
+            json!({
+                "account_id":id,"projection":"ade","confirm_sole_writer":true
+            }),
+        ),
+        "projection_needs_confirm",
+    );
+    assert_eq!(result["account_id"], id);
+    assert_eq!(tree_hash(&fx.home), before);
 }

@@ -32,6 +32,9 @@ pub(crate) const OPS: &[&str] = &[
     "account.register",
     "account.create",
     "account.update",
+    "account.generator.get",
+    "account.generator.preview",
+    "account.generator.layer",
     "account.set_default",
     "account.remove",
     "account.check_sign_in",
@@ -593,12 +596,72 @@ pub struct UpdateArgs {
     pub projection: Option<Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_sole_writer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handover: Option<GeneratorHandover>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "ceiling_patch"
     )]
     pub limit_ceiling_percent: Option<Option<u8>>,
+}
+
+args!(GeneratorGetArgs { account_id: Uuid7 } optional { source: String });
+args!(GeneratorPreviewArgs { account_id: Uuid7, source: String } optional {});
+args!(GeneratorLayerArgs { account_id: Uuid7, action: GeneratorLayerAction } optional {
+    source: String, destination: String, content: String,
+});
+
+wire_enum!(GeneratorLayerAction { Add, Disable });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratorHandover {
+    pub review: Uuid7,
+    pub targets: Vec<usize>,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorOptions {
+    pub evidence: Vec<String>,
+    pub sources: Vec<String>,
+    pub layer: Option<GeneratorLayerPlan>,
+    pub layer_on: bool,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorLayerPlan {
+    pub base: String,
+    pub folder: String,
+    pub destination: String,
+    pub content: String,
+    pub blockers: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorLayerResult {
+    pub state: &'static str,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorPreview {
+    pub review: Uuid7,
+    pub targets: Vec<GeneratorTarget>,
+    pub left_out: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct GeneratorTarget {
+    pub id: usize,
+    pub path: String,
+    pub key: Option<Vec<String>>,
+    pub scope: &'static str,
+    pub kind: &'static str,
+    pub size: Option<u64>,
+    pub current_hash: Option<String>,
+    pub generated_hash: Option<String>,
+    pub blocked: bool,
 }
 
 fn ceiling_patch<'de, D: serde::Deserializer<'de>>(

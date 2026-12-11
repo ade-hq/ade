@@ -10,7 +10,7 @@ use std::{
 
 use ade_platform::{Environment, HostOs, LaunchSpec, Platform, host_os, is_runnable_file};
 
-use super::scan;
+use super::{generator as ownership, scan};
 use crate::{
     store::AccountRecord,
     supervisor::{now, timestamp},
@@ -130,7 +130,7 @@ pub(super) fn detect(
 ) -> DetectResult {
     let checked_at = timestamp(now());
     let home = platform.paths.home();
-    let rulesync = global_rulesync(home, env);
+    let legacy_global = global_rulesync(home, env);
     let mut candidates = Vec::new();
     let clients = CLIENTS
         .into_iter()
@@ -143,7 +143,6 @@ pub(super) fn detect(
                 client,
                 &default,
                 FoundBy::ClientDefault,
-                rulesync,
             ));
             if let Some(value) = client
                 .home_variable()
@@ -162,7 +161,6 @@ pub(super) fn detect(
                         client,
                         path,
                         FoundBy::Environment,
-                        rulesync,
                     ));
                 }
             }
@@ -222,8 +220,58 @@ pub(super) fn detect(
             found.client,
             &found.path,
             FoundBy::Scan,
-            rulesync,
         ));
+    }
+    let mut specs = ownership::specs(accounts, home);
+    let candidates_specs: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+            candidate
+                .exists
+                .then(|| {
+                    let path = Path::new(&candidate.path);
+                    let root = platform.paths.canonicalize(path).ok()?.as_path().to_owned();
+                    let class = if candidate.found_by == FoundBy::ClientDefault {
+                        crate::homes::rows::HomeClass::AdoptedPlain
+                    } else {
+                        crate::homes::rows::HomeClass::AdoptedOther
+                    };
+                    Some(crate::homes::rows::HomeSpec {
+                        client: ownership::client(candidate.client),
+                        class,
+                        root,
+                        user_home: home.to_owned(),
+                    })
+                })
+                .flatten()
+        })
+        .collect();
+    for spec in candidates_specs.iter().flatten() {
+        if !specs
+            .iter()
+            .any(|known| known.root == spec.root && known.client == spec.client)
+        {
+            specs.push(spec.clone());
+        }
+    }
+    let detection = ownership::detect(platform, Some(env), &specs, &[]);
+    for (candidate, spec) in candidates.iter_mut().zip(&candidates_specs) {
+        if let Some(spec) = spec {
+            let legacy = (legacy_global && candidate.found_by == FoundBy::ClientDefault)
+                .then(|| generator(Path::new(&candidate.path), true))
+                .flatten();
+            candidate.generator = match (ownership::hint(&detection, spec), legacy) {
+                (Some(hint), Some(legacy))
+                    if hint
+                        .evidence
+                        .iter()
+                        .all(|line| line.ends_with("holds the Rulesync fence line")) =>
+                {
+                    Some(legacy)
+                }
+                (hint, legacy) => hint.or(legacy),
+            };
+        }
     }
     DetectResult {
         clients,
@@ -249,7 +297,6 @@ fn candidate(
     client: AccountClient,
     path: &Path,
     found_by: FoundBy,
-    rulesync: bool,
 ) -> AccountHomeCandidate {
     let canonical = platform.paths.canonicalize(path).ok();
     let directory = canonical.as_ref().map(|path| path.as_path());
@@ -266,7 +313,7 @@ fn candidate(
         found_by,
         exists,
         account_id,
-        generator: exists.then(|| generator(path, rulesync)).flatten(),
+        generator: None,
     }
 }
 
@@ -308,7 +355,7 @@ fn regular_file(path: &Path) -> Option<File> {
         .flatten()
 }
 
-fn global_rulesync(home: &Path, env: &Environment) -> bool {
+pub(super) fn global_rulesync(home: &Path, env: &Environment) -> bool {
     let config = env
         .get(OsStr::new("XDG_CONFIG_HOME"))
         .map(PathBuf::from)

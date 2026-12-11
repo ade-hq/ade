@@ -114,6 +114,7 @@ pub struct Projection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub id: TargetId,
+    pub hash: String,
     pub kind: TargetKind,
     pub scope: Scope,
     /// The row's path in the home is a link to somewhere else: reported under its writer, never
@@ -374,6 +375,7 @@ pub fn translate(
         } else {
             left_to_writer.push(Candidate {
                 id: placed.id,
+                hash: placed.hash,
                 kind: placed.kind,
                 scope: placed.scope,
                 link: placed.link,
@@ -625,7 +627,7 @@ pub struct Engine<'a> {
 /// One owner input root as the owner approved it: the folder as listed in his configuration, and
 /// the folder his approval covers. The listed path and the place it resolves to must both lie
 /// under `approved`; a link retargeted elsewhere is refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnerRoot {
     pub tree: PathBuf,
     pub approved: PathBuf,

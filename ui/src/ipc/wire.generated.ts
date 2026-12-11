@@ -421,6 +421,21 @@ export type Wire = {
       result: Common_adapter_handover_confirm_result;
       idempotent: true;
     };
+    "account.generator.get": {
+      args: Common_account_generator_get_args;
+      result: Common_account_generator_get_result;
+      idempotent: false;
+    };
+    "account.generator.preview": {
+      args: Common_account_generator_preview_args;
+      result: Common_account_generator_preview_result;
+      idempotent: false;
+    };
+    "account.generator.layer": {
+      args: Common_account_generator_layer_args;
+      result: Common_account_generator_layer_result;
+      idempotent: false;
+    };
     "account.detect": {
       args: Common_account_detect_args;
       result: Common_account_detect_result;
@@ -1050,6 +1065,42 @@ export type Common_adapter_handover_confirm_result = {
   handover: Common_AdapterHandover;
 };
 
+export type Common_account_generator_get_args = {
+  account_id: Common_Uuid7;
+  source?: Common_DisplayPath;
+};
+
+export type Common_account_generator_get_result = {
+  evidence: string[];
+  sources: Common_DisplayPath[];
+  layer: Common_GeneratorLayerPlan | null;
+  layer_on: boolean;
+};
+
+export type Common_account_generator_preview_args = {
+  account_id: Common_Uuid7;
+  source: Common_DisplayPath;
+};
+
+export type Common_account_generator_preview_result = {
+  review: Common_Uuid7;
+  targets: Common_GeneratorTarget[];
+  left_out: string[];
+};
+
+export type Common_account_generator_layer_args = {
+  account_id: Common_Uuid7;
+  source: Common_DisplayPath;
+  action: "add" | "disable";
+  destination?: Common_DisplayPath;
+  content?: string;
+};
+
+export type Common_account_generator_layer_result = {
+  state: "written" | "shown" | "other_source" | "remove_line" | "off";
+  paths: Common_DisplayPath[];
+};
+
 export type Common_account_detect_args = {
   rescan?: boolean;
 };
@@ -1119,6 +1170,7 @@ export type Common_account_update_args = {
   overage?: Common_AccountOverage;
   projection?: "ade" | "external" | "none";
   confirm_sole_writer?: boolean;
+  handover?: Common_GeneratorHandover;
 };
 
 export type Common_account_update_result = {
@@ -1979,6 +2031,33 @@ export type Common_AdapterHandoverConfirmOther = {
   pack_sha256?: Common_Sha256Hex;
 };
 
+export type Common_GeneratorLayerPlan = {
+  base: Common_DisplayPath;
+  folder: Common_DisplayPath;
+  destination: Common_DisplayPath;
+  content: string;
+  blockers: (
+    | "roots"
+    | "another_config"
+    | "local_file"
+    | "global"
+    | "version"
+    | "layer_named"
+  )[];
+};
+
+export type Common_GeneratorTarget = {
+  id: number;
+  path: Common_DisplayPath;
+  key: string[] | null;
+  scope: "adopted_home" | "plain_home_sidecar" | "user_shared";
+  kind: "file" | "dir" | "key";
+  size: number | null;
+  current_hash: string | null;
+  generated_hash: string | null;
+  blocked: boolean;
+};
+
 export type Common_AccountClientInfo = {
   client: Common_AccountClient;
   installed: boolean;
@@ -2019,6 +2098,11 @@ export type Common_AccountSignIn = {
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
+
+export type Common_GeneratorHandover = {
+  review: Common_Uuid7;
+  targets: number[];
+};
 
 export type Common_AccountInstall = {
   install_id: Common_Uuid7;

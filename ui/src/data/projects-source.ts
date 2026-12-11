@@ -280,6 +280,15 @@ export interface AccountActions {
   probeHome(
     args: Args<"account.probe_home">,
   ): Promise<Result<"account.probe_home">>;
+  generatorOptions(
+    args: Args<"account.generator.get">,
+  ): Promise<Result<"account.generator.get">>;
+  generatorPreview(
+    args: Args<"account.generator.preview">,
+  ): Promise<Result<"account.generator.preview">>;
+  generatorLayer(
+    args: Args<"account.generator.layer">,
+  ): Promise<Result<"account.generator.layer">>;
   register(
     args: Args<"account.register">,
     track?: (opId: string) => void,

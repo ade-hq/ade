@@ -10,6 +10,10 @@ const text = strings.accounts;
 export const accountErrorText: ErrorTexts = (code, details) => {
   if (code === "invalid_argument" && details.reason === "home_fixed")
     return text.errors.home_fixed;
+  if (code === "conflict" && details.state === "generator_changed")
+    return text.generator.changed;
+  if (code === "conflict" && details.state === "generator_failed")
+    return text.generator.failed;
   if (code === "conflict" && details.state === "in_use")
     return text.errors.in_use;
   if (code === "conflict" && details.state === "install_running")

@@ -5,6 +5,8 @@ mod claude_usage;
 pub mod codex;
 mod detection;
 pub(crate) mod gate;
+mod generator;
+mod generator_choices;
 pub(crate) mod icons;
 pub(crate) mod install;
 mod launch;
@@ -62,6 +64,7 @@ pub(crate) struct Registry {
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
+    generator: generator_choices::Choices,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
@@ -87,6 +90,7 @@ impl Default for Registry {
             limits: limits::Policy::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
+            generator: generator_choices::Choices::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),
@@ -369,7 +373,16 @@ impl Service {
         let origin = old
             .as_ref()
             .map_or(HomeOrigin::Adopted, |row| row.account.home.origin);
-        let projection = args.projection.unwrap_or(Projection::None);
+        let external = origin == HomeOrigin::Adopted
+            && self.generator_hint(&live, args.client, &home).is_some();
+        if external && args.projection == Some(Projection::Ade) {
+            return Err(needs_confirm(json!({"path": args.path})));
+        }
+        let projection = if external {
+            Projection::External
+        } else {
+            args.projection.unwrap_or(Projection::None)
+        };
         let confirm = args.confirm_sole_writer == Some(true);
         if origin == HomeOrigin::Adopted && projection == Projection::Ade && !confirm {
             return Err(needs_confirm(json!({"path": args.path})));
@@ -501,11 +514,42 @@ impl Service {
 
     pub(crate) fn update_account(
         &self,
-        store: &mut Store,
+        store: &Mutex<Store>,
         principal: &Principal,
         args: &UpdateArgs,
     ) -> Result<AccountResult> {
-        let mut row = get(store, &args.account_id)?;
+        use crate::homes::handover::{AwaitingActivation, FirstProjection};
+        let mut store = store.lock().expect("store poisoned");
+        let mut row = get(&store, &args.account_id)?;
+        let mut adoption = None;
+        if let Some(choice) = &args.handover {
+            if args.projection != Some(Projection::Ade)
+                || args.confirm_sole_writer != Some(true)
+                || row.account.home.origin != HomeOrigin::Adopted
+                || row.account.projection == Projection::Ade
+            {
+                return Err(needs_confirm(json!({"account_id": args.account_id})));
+            }
+            adoption = Some(self.approve_generator_handover(&store, &row, choice)?);
+        }
+        if args.handover.is_none()
+            && args
+                .projection
+                .is_some_and(|projection| projection != Projection::External)
+            && row.account.home.origin == HomeOrigin::Adopted
+            && row.account.projection != Projection::Ade
+        {
+            let home =
+                self.inspect_home(&row.account.home.path, row.account.client, "account.update")?;
+            let live = store.accounts().map_err(store_error)?;
+            if row.account.projection == Projection::External
+                || self
+                    .generator_hint(&live, row.account.client, &home)
+                    .is_some()
+            {
+                return Err(needs_confirm(json!({"account_id": args.account_id})));
+            }
+        }
         let at = now();
         let mut confirmation = row.sole_writer_confirmed_at;
         if let Some(projection) = args.projection
@@ -558,10 +602,21 @@ impl Service {
                 .fence
                 .pass(principal)
                 .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            if let Some((baseline, inputs)) = &adoption {
+                self.generator_manifests()
+                    .write_adoption(baseline, inputs)
+                    .map_err(generator_choices::projection_error)?;
+            }
             store
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
             let account = self.publish_account(row, false);
+            drop(store);
+            drop(_pass);
+            if let Some((baseline, inputs)) = adoption {
+                self.clear_generator_review(&account.id);
+                AwaitingActivation.start(&baseline, &inputs);
+            }
             return Ok(AccountResult { account });
         }
         Ok(AccountResult {

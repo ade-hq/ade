@@ -137,9 +137,16 @@ export function AccountForm(props: {
     props.count === 0 || !props.hasDefault,
   );
 
+  const generatorManagesHome =
+    mode.kind !== "create" &&
+    (mode.kind === "register"
+      ? mode.generator !== null
+      : mode.account.projection !== "ade" &&
+        (mode.account.projection === "external" || mode.generator !== null));
   const asksProjection =
-    mode.kind === "register" ||
-    (mode.kind === "update" && mode.account.home.origin === "adopted");
+    !generatorManagesHome &&
+    (mode.kind === "register" ||
+      (mode.kind === "update" && mode.account.home.origin === "adopted"));
   // An adopted home becomes ADE's to write only on the owner's word (2.5).
   const needsConfirm = () =>
     asksProjection && projection() === "ade" && existing?.projection !== "ade";
@@ -350,6 +357,9 @@ export function AccountForm(props: {
         </Show>
       </Show>
 
+      <Show when={mode.kind === "register" && generatorManagesHome}>
+        <p class="muted">{text.generator.afterRegister}</p>
+      </Show>
       <Show when={asksProjection}>
         <Choice
           legend={form.projection}

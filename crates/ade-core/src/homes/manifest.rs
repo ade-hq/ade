@@ -179,9 +179,26 @@ impl ManifestStore {
         Ok(self.account_dir(account_id)?.join(format!("{n}.json")))
     }
 
-    /// Writes the manifest atomically: a private temporary file, flushed, then renamed. A
-    /// manifest that exists is never replaced.
+    /// Writes the manifest atomically: a private temporary file, flushed, then renamed.
     pub fn write(&self, manifest: &Manifest) -> Result<(), ProjectionError> {
+        self.write_value(manifest, manifest.to_json())
+    }
+
+    pub fn write_adoption(
+        &self,
+        manifest: &Manifest,
+        inputs: &super::handover::Inputs,
+    ) -> Result<(), ProjectionError> {
+        if manifest.n != 0 {
+            return Err(ProjectionError::new(Reason::NotApproved, "manifest 0"));
+        }
+        let mut value = manifest.to_json();
+        value["adoption"] = serde_json::to_value(inputs)
+            .map_err(|_| ProjectionError::new(Reason::Io, "adoption inputs"))?;
+        self.write_value(manifest, value)
+    }
+
+    fn write_value(&self, manifest: &Manifest, value: Value) -> Result<(), ProjectionError> {
         let failed = |_| ProjectionError::new(Reason::Io, "manifest");
         let dir = self.account_dir(&manifest.account_id)?;
         self.paths.ensure_private_dir(&self.root).map_err(failed)?;
@@ -190,7 +207,7 @@ impl ManifestStore {
         let temporary = dir.join(format!("{}.json.tmp", manifest.n));
         let _ = std::fs::remove_file(&temporary);
         let mut file = self.paths.create_private_file(&temporary).map_err(failed)?;
-        let bytes = serde_json::to_vec_pretty(&manifest.to_json())
+        let bytes = serde_json::to_vec_pretty(&value)
             .map_err(|_| ProjectionError::new(Reason::Io, "manifest"))?;
         file.write_all(&bytes)
             .map_err(|_| ProjectionError::new(Reason::Io, "manifest"))?;
@@ -202,15 +219,39 @@ impl ManifestStore {
     }
 
     pub fn read(&self, account_id: &str, n: u64) -> Result<Manifest, ProjectionError> {
-        let path = self.file(account_id, n)?;
-        let bytes = super::StdFs::new(Arc::clone(&self.paths))
-            .read(&path, MANIFEST_LIMIT)
-            .map_err(|_| ProjectionError::new(Reason::Io, format!("{n}.json")))?;
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|value| Manifest::from_json(&value))
+        let value = self.read_value(account_id, n)?;
+        Manifest::from_json(&value)
             .filter(|manifest| manifest.account_id == account_id && manifest.n == n)
             .ok_or_else(|| ProjectionError::new(Reason::Io, format!("{n}.json")))
+    }
+
+    pub fn read_adoption(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<(Manifest, super::handover::Inputs)>, ProjectionError> {
+        if !self.list(account_id)?.contains(&0) {
+            return Ok(None);
+        }
+        let value = self.read_value(account_id, 0)?;
+        let Some(inputs) = value.get("adoption") else {
+            return Ok(None);
+        };
+        let manifest = Manifest::from_json(&value)
+            .filter(|manifest| manifest.account_id == account_id && manifest.n == 0)
+            .ok_or_else(|| ProjectionError::new(Reason::Io, "manifest 0"))?;
+        let inputs = serde_json::from_value(inputs.clone())
+            .map_err(|_| ProjectionError::new(Reason::Io, "adoption inputs"))?;
+        Ok(Some((manifest, inputs)))
+    }
+
+    fn read_value(&self, account_id: &str, n: u64) -> Result<Value, ProjectionError> {
+        let path = self.file(account_id, n)?;
+        let fail = |_| ProjectionError::new(Reason::Io, format!("{n}.json"));
+        let bytes = super::StdFs::new(Arc::clone(&self.paths))
+            .read(&path, MANIFEST_LIMIT)
+            .map_err(fail)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| ProjectionError::new(Reason::Io, format!("{n}.json")))
     }
 
     /// The numbers of the account's manifests, ascending.
@@ -239,14 +280,13 @@ impl ManifestStore {
     }
 
     /// Keeps the last [`KEEP`] manifests and every number in `pinned` (the ones a rollback
-    /// names); returns the numbers removed. Manifest 0, the adopted one, is a pinned number
-    /// only while a rollback names it.
+    /// names); returns the numbers removed. An adoption keeps its input roots in manifest 0.
     pub fn prune(&self, account_id: &str, pinned: &[u64]) -> Result<Vec<u64>, ProjectionError> {
         let numbers = self.list(account_id)?;
         let keep_from = numbers.len().saturating_sub(KEEP);
         let mut removed = Vec::new();
         for n in &numbers[..keep_from] {
-            if pinned.contains(n) {
+            if pinned.contains(n) || (*n == 0 && self.read_adoption(account_id)?.is_some()) {
                 continue;
             }
             std::fs::remove_file(self.file(account_id, *n)?)

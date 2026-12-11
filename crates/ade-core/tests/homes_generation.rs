@@ -1040,3 +1040,169 @@ fn a_cleanup_that_fails_is_reported_beside_the_original_error() {
     let bare = ade_core::homes::ProjectionError::bare(Reason::Rulesync);
     assert_eq!(bare.clone().with_cleanup(&[]), bare);
 }
+
+#[test]
+fn generator_handover_only_activates_selected_targets_after_review() {
+    use std::cell::RefCell;
+
+    use ade_core::homes::{
+        Roots,
+        handover::{FirstProjection, Inputs, approve, review},
+        manifest::{Manifest, ManifestStore},
+        project::Payload,
+    };
+
+    struct FakeProjector<'a> {
+        engine: &'a Engine<'a>,
+        home: &'a HomeSpec,
+        writes: RefCell<Vec<PathBuf>>,
+    }
+
+    impl FirstProjection for FakeProjector<'_> {
+        fn start(&self, baseline: &Manifest, inputs: &Inputs) {
+            let generated = self
+                .engine
+                .project(&ProjectRequest {
+                    account_id: &baseline.account_id,
+                    n: 1,
+                    client: self.home.client,
+                    features: &inputs.features(),
+                    revision: &inputs.source_revision,
+                    owner_trees: &inputs.owner_roots,
+                    home: self.home,
+                    approvals: &inputs.approvals(baseline),
+                    active: Some(baseline),
+                })
+                .unwrap();
+            assert_eq!(generated.projection.revision, baseline.revision);
+            assert_eq!(generated.projection.targets.len(), 1);
+            for (target, expected) in generated
+                .projection
+                .targets
+                .iter()
+                .zip(&inputs.generated_hashes)
+            {
+                assert_eq!(&target.hash, expected);
+                let Payload::File { bytes, .. } = &target.payload else {
+                    panic!("expected rule file")
+                };
+                fs::write(&target.listed, bytes).unwrap();
+                self.writes.borrow_mut().push(target.listed.clone());
+            }
+            assert!(generated.projection.deletions.is_empty());
+        }
+    }
+
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let tools = Tools::new();
+    let user_home = tools.paths.home().to_owned();
+    let root = user_home.join(".claude");
+    fs::create_dir_all(root.join("rules")).unwrap();
+    let selected = root.join("rules/second.md");
+    let kept = root.join("rules/mine.md");
+    fs::write(&selected, "before handover").unwrap();
+    fs::write(&kept, "current owner's file").unwrap();
+    let owner_config = user_home.join(".aiglobal");
+    let owner_root = owner_config.join(".rulesync");
+    fs::create_dir_all(owner_root.join("rules")).unwrap();
+    fs::write(
+        owner_root.join("rules/mine.md"),
+        "---\nroot: false\ntargets: [\"*\"]\ndescription: Mine\n---\nNext owner write\n",
+    )
+    .unwrap();
+    let source_before = tree_digest(&owner_config).unwrap();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    let fs = StdFs::new(Arc::clone(&tools.paths));
+    let revision = repo.revise(&change()).unwrap();
+    let runtime = Runtime::new(tools.node.clone(), package_dir());
+    let engine = Engine {
+        platform: &tools.platform,
+        fs: &fs,
+        runtime: &runtime,
+        source: &repo,
+    };
+    let home = HomeSpec {
+        client: Client::ClaudeCode,
+        class: HomeClass::AdoptedPlain,
+        root: root.clone(),
+        user_home,
+    };
+    let roots = Roots {
+        home: root.clone(),
+        user_home: home.user_home.clone(),
+    };
+    let inputs = Inputs {
+        source: owner_config.clone(),
+        source_revision: revision.clone(),
+        owner_roots: vec![OwnerRoot {
+            tree: owner_root,
+            approved: owner_config.clone(),
+        }],
+        features: vec!["rules".to_owned()],
+        generated_hashes: Vec::new(),
+    };
+    let before = tree_digest(&root).unwrap();
+    let generated = engine
+        .project(&ProjectRequest {
+            account_id: ACCOUNT,
+            n: 0,
+            client: home.client,
+            features: &[Feature::Rules],
+            revision: &revision,
+            owner_trees: &inputs.owner_roots,
+            home: &home,
+            approvals: &Approvals::default(),
+            active: None,
+        })
+        .unwrap();
+    let review = review(&fs, &roots, &[], &[], generated, inputs);
+    let id = review
+        .targets
+        .iter()
+        .position(|row| row.target.id.path == selected.to_string_lossy())
+        .unwrap();
+    assert_ne!(
+        review.targets[id].current_hash,
+        review.targets[id].generated_hash
+    );
+    assert_eq!(tree_digest(&root).unwrap(), before);
+    assert!(approve(&fs, &roots, ACCOUNT, &review, &[], &[]).is_err());
+
+    fs::write(&selected, "changed since review").unwrap();
+    assert!(approve(&fs, &roots, ACCOUNT, &review, &[id], &[]).is_err());
+    fs::write(&selected, "before handover").unwrap();
+    let (baseline, inputs) = approve(&fs, &roots, ACCOUNT, &review, &[id], &[]).unwrap();
+    let store = ManifestStore::new(
+        tools.paths.dirs().data.join("projection"),
+        Arc::clone(&tools.paths),
+    );
+    store.write_adoption(&baseline, &inputs).unwrap();
+    assert_eq!(
+        store.read_adoption(ACCOUNT).unwrap(),
+        Some((baseline.clone(), inputs.clone()))
+    );
+    assert_eq!(tree_digest(&root).unwrap(), before);
+    assert!(approve(&fs, &roots, ACCOUNT, &review, &[id], &[baseline.clone()]).is_err());
+
+    // The former generator has stopped writing second.md. Its next write touches mine.md only.
+    let external_writes = [kept.clone()];
+    fs::write(&kept, "next external write").unwrap();
+    let projector = FakeProjector {
+        engine: &engine,
+        home: &home,
+        writes: RefCell::default(),
+    };
+    projector.start(&baseline, &inputs);
+    assert_eq!(*projector.writes.borrow(), vec![selected.clone()]);
+    assert!(!external_writes.contains(&selected));
+    assert_eq!(fs::read_to_string(kept).unwrap(), "next external write");
+    assert!(
+        fs::read_to_string(selected)
+            .unwrap()
+            .contains("Second rule body")
+    );
+    assert_eq!(tree_digest(&owner_config).unwrap(), source_before);
+}

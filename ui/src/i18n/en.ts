@@ -1712,6 +1712,74 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    generator: {
+      title: "Who updates this folder?",
+      question: "Choose who updates the rules and skills",
+      keep: "Keep my setup",
+      layer: "Add the ADE layer",
+      handover: "Hand selected files to ADE",
+      afterRegister:
+        "Your current setup stays in charge. Open the account details to change how rules and skills are updated.",
+      keepNote:
+        "Your current tool keeps updating this folder. ADE leaves its files alone.",
+      source: "Rulesync source",
+      otherFolder: "Folder that contains your Rulesync configuration",
+      findSource: "Find source",
+      layerNote:
+        "Your Rulesync still updates the client folders. It reads ADE’s skills and rules on its next run. Your own items win when the names match.",
+      layerAssumes: (file: string, folder: string) =>
+        `This applies when your Rulesync uses ${file} and starts in ${folder}.`,
+      manual:
+        "Build the ADE layer, then add the inputRoots setting to the configuration your Rulesync uses.",
+      blockers: {
+        roots:
+          "The configuration needs an explicit list of absolute input paths.",
+        another_config:
+          "This folder has more than one possible base configuration.",
+        local_file: "A local configuration file already exists.",
+        global: "A configuration file sets global mode.",
+        version:
+          "ADE could not verify that your Rulesync supports this setting.",
+        layer_named: "The configuration already names the ADE layer.",
+      },
+      layerState: {
+        written:
+          "Layer added. It reaches your folders on your next Rulesync run.",
+        shown:
+          "Layer built. Add the setting above before your next Rulesync run.",
+        other_source: "Turn off the layer for the other configuration first.",
+        remove_line:
+          "Layer emptied. Remove its inputRoots entry from the file below.",
+        off: "Layer turned off.",
+      },
+      remnants:
+        "If you turn the layer off, files it already generated may stay until your Rulesync removes them or you delete them.",
+      prepare: "Build layer and show setting",
+      disable: "Turn off layer",
+      handoverNote:
+        "Choose the files or entries ADE should update. ADE reads your Rulesync source where it is.",
+      preview: "Review files",
+      noTargets: "There are no matching files to hand over.",
+      scope: {
+        adopted_home: "This client folder",
+        plain_home_sidecar: "Client settings outside this folder",
+        user_shared: "Shared with other clients in your home folder",
+      },
+      kind: { file: "File", dir: "Skill folder", key: "Settings entry" },
+      bytes: (size: number) => `${size} bytes`,
+      blocked: "Leave with the current writer",
+      same: "ADE produces the same content",
+      differs: "ADE produces different content",
+      leftOut: "Items left with your Rulesync",
+      stopFirst:
+        "Before confirming, stop your Rulesync and any scheduled runs from updating the selected entries. ADE cannot stop them for you.",
+      confirm: "Only ADE will update the selected entries",
+      saved:
+        "Handover saved. ADE can update the selected entries when projection is available.",
+      working: "Reading the setup…",
+      changed: "The setup changed. Review the files again before confirming.",
+      failed: "ADE could not prepare this change.",
+    },
     ceiling: {
       title: "Subscription ceiling",
       percent: "Subscription ceiling (%)",
