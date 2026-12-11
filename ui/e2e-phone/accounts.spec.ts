@@ -702,6 +702,9 @@ for (const state of ["running", "exited"] as const) {
       "data-state",
       state === "exited" ? "ended" : "running",
     );
+    // The ended role's terminal can be below the dialogue at desktop width.
+    // xterm pauses rendering, including accessibility updates, offscreen.
+    await terminals.locator(".xterm-screen").scrollIntoViewIfNeeded();
     await expect(output).toContainText("ADE65 working 1");
     const after = await request.post("/_phone-e2e/agent/state");
     expect(after.ok()).toBe(true);
