@@ -1871,6 +1871,110 @@
     );
   }
 
+  // ADE-114: the wizard's parts, for the runs below.
+  const wizardBox = () => document.querySelector("section.wizard");
+  const wizardField = (label) => {
+    const found = all("label", wizardBox() ?? document).find(
+      (item) => text(item) === label,
+    );
+    return found ? document.getElementById(found.htmlFor) : null;
+  };
+  const wizardQuestion = (words) =>
+    all("h3", wizardBox() ?? document).find(
+      (item) => shown(item) && text(item) === words,
+    );
+  const agentsPanel = () => {
+    const tab = all('[role="tab"]').find(
+      (item) =>
+        text(item) === "Агенты" &&
+        item.getAttribute("aria-selected") === "true",
+    );
+    const panel =
+      tab && document.getElementById(tab.getAttribute("aria-controls"));
+    return shown(panel) ? panel : null;
+  };
+  const pmRow = () =>
+    all("button.agent-row", agentsPanel() ?? document).find(
+      (row) => text(row.querySelector(".agent-row-name")) === "ПМ",
+    );
+  const leadWaits = () =>
+    text(
+      agentsPanel()?.querySelector('.agent-row-waiting[data-role-key="lead"]'),
+    ).includes("Ждёт запуска");
+  const planWrites = () =>
+    all(".wizard-writes li", wizardBox() ?? document).map(text);
+  const creationRow = (name) =>
+    all("#projects .creation-item").find(
+      (row) =>
+        shown(row) && text(row.querySelector(".project-item-name")) === name,
+    ) ?? null;
+
+  /** Opens «Новый проект» and answers the name, code and agents steps. */
+  async function wizardSteps(name, key, options = {}) {
+    if (!shown(document.getElementById("projects"))) await press("Все проекты");
+    await press("Новый проект", document.getElementById("projects"));
+    await until("the wizard", () => shown(wizardBox()));
+    fill(await until("the name field", () => wizardField("Название")), name);
+    const folder = wizardField("Имя папки латиницей")?.value;
+    if (folder !== key) throw new Error(`the folder is ${folder}`);
+    for (const [words, step] of [
+      ["Как назовём проект?", "1-name"],
+      ["Где лежит код?", "2-code"],
+      ["Кто будет в команде?", "3-agents"],
+    ]) {
+      await until(`the question «${words}»`, () => wizardQuestion(words));
+      if (step === "3-agents" && options.account) {
+        // The PM's account by name, so the run knows which one signs out.
+        const member = await until("the PM's row", () =>
+          wizardBox()?.querySelector('li.wizard-member[data-agent="pm"]'),
+        );
+        await press("Настроить: ПМ", member);
+        const label = await until("the PM's account field", () =>
+          all("label", member).find((item) => text(item) === "Аккаунт"),
+        );
+        chooseOption(label.parentElement, (value) => value === options.account);
+        await until("the chosen account in the summary", () =>
+          text(member.querySelector(".wizard-member-model")).endsWith(
+            options.account,
+          ),
+        );
+      }
+      if (options.shots) await shot(`${options.shots}-${step}`);
+      await press("Далее", wizardBox());
+    }
+  }
+
+  /** The plan's writes once it has arrived without problems. */
+  async function cleanPlan() {
+    const lines = await until("the plan's writes", () => {
+      const found = planWrites();
+      return found.some((line) => line.startsWith("Запустит «ПМ»"))
+        ? found
+        : null;
+    });
+    const problems = wizardBox()?.querySelector(".wizard-problems");
+    if (problems) throw new Error(`the plan has problems: ${text(problems)}`);
+    return lines;
+  }
+
+  /** «Агенты» of the project made, with ПМ started and Разработка waiting. */
+  async function teamStarted(name) {
+    await until(
+      `«Агенты» of ${name}`,
+      () =>
+        text(document.getElementById("project-title")) === name &&
+        agentsPanel(),
+      60_000,
+    );
+    await until(
+      "ПМ started and Разработка waiting",
+      () =>
+        ["running", "waiting_input"].includes(pmRow()?.dataset.state) &&
+        leadWaits(),
+      60_000,
+    );
+  }
+
   /**
    * ADE-114: «Новый проект» on the real core, after the single-agent run made
    * a Claude Code account. The four steps with a key per width (the second
@@ -1882,68 +1986,12 @@
   async function newProject(width) {
     const name = `E2E new ${width}`;
     const key = `e2e-new-${width}`;
-    const wizard = () => document.querySelector("section.wizard");
-    const field = (label) => {
-      const found = all("label", wizard() ?? document).find(
-        (item) => text(item) === label,
-      );
-      return found ? document.getElementById(found.htmlFor) : null;
-    };
-    const question = (words) =>
-      all("h3", wizard() ?? document).find(
-        (item) => shown(item) && text(item) === words,
-      );
-    async function answered(words, name) {
-      await until(`the question «${words}»`, () => question(words));
-      await shot(`new-project-${width}-${name}`);
-      await press("Далее", wizard());
-    }
-    const agentsPanel = () => {
-      const tab = all('[role="tab"]').find(
-        (item) =>
-          text(item) === "Агенты" &&
-          item.getAttribute("aria-selected") === "true",
-      );
-      const panel =
-        tab && document.getElementById(tab.getAttribute("aria-controls"));
-      return shown(panel) ? panel : null;
-    };
-    const pmRow = () =>
-      all("button.agent-row", agentsPanel() ?? document).find(
-        (row) => text(row.querySelector(".agent-row-name")) === "ПМ",
-      );
-    const leadWaits = () =>
-      text(
-        agentsPanel()?.querySelector(
-          '.agent-row-waiting[data-role-key="lead"]',
-        ),
-      ).includes("Ждёт запуска");
-
-    await check(`${width}: «Новый проект» opens the wizard`, async () => {
-      if (!shown(document.getElementById("projects")))
-        await press("Все проекты");
-      await press("Новый проект", document.getElementById("projects"));
-      await until("the wizard", () => shown(wizard()));
-    });
-    await check(`${width}: the name, code and agents steps`, async () => {
-      fill(await until("the name field", () => field("Название")), name);
-      const folder = field("Имя папки латиницей")?.value;
-      if (folder !== key) throw new Error(`the folder is ${folder}`);
-      await answered("Как назовём проект?", "1-name");
-      await answered("Где лежит код?", "2-code");
-      await answered("Кто будет в команде?", "3-agents");
-    });
-    let target = "";
+    await check(`${width}: the name, code and agents steps`, () =>
+      wizardSteps(name, key, { shots: `new-project-${width}` }),
+    );
     await check(`${width}: the core's plan with ADE's identity`, async () => {
-      const lines = await until("the plan's writes", () => {
-        const found = all(".wizard-writes li", wizard() ?? document).map(text);
-        return found.some((line) => line.startsWith("Запустит «ПМ»"))
-          ? found
-          : null;
-      });
-      const problems = wizard()?.querySelector(".wizard-problems");
-      if (problems) throw new Error(`the plan has problems: ${text(problems)}`);
-      target =
+      const lines = await cleanPlan();
+      const target =
         lines
           .find((line) => line.startsWith("Создаст папку /"))
           ?.replace("Создаст папку ", "") ?? "";
@@ -1957,30 +2005,18 @@
         throw new Error(`the first commit's author: ${lines.join(" | ")}`);
       await shot(`new-project-${width}-4-plan`);
       await call("e2e_note", { name: `new-project-${width}`, text: target });
-      await press("Да, создать", wizard());
+      await press("Да, создать", wizardBox());
     });
     await check(`${width}: the steps run and «Агенты» opens`, async () => {
       await until(
         "the creation's steps or the new project",
         () =>
-          shown(wizard()?.querySelector(".wizard-progress")) || agentsPanel(),
-      );
-      if (shown(wizard()?.querySelector(".wizard-progress")))
-        await shot(`new-project-${width}-5-progress`);
-      await until(
-        `«Агенты» of ${name}`,
-        () =>
-          text(document.getElementById("project-title")) === name &&
+          shown(wizardBox()?.querySelector(".wizard-progress")) ||
           agentsPanel(),
-        60_000,
       );
-      await until(
-        "ПМ started and Разработка waiting",
-        () =>
-          ["running", "waiting_input"].includes(pmRow()?.dataset.state) &&
-          leadWaits(),
-        60_000,
-      );
+      if (shown(wizardBox()?.querySelector(".wizard-progress")))
+        await shot(`new-project-${width}-5-progress`);
+      await teamStarted(name);
     });
     await check(`${width}: ПМ works, Разработка waits`, async () => {
       if (pmRow()?.dataset.state !== "running") {
@@ -2011,6 +2047,135 @@
         await press("Все проекты");
       await until(`${name} in the list`, () => railNames().includes(name));
       await shot(`new-project-${width}-7-projects`);
+    });
+  }
+
+  /** Has the core read an account's sign-in now, from «Аккаунты». */
+  async function checkSignIn(label, wanted) {
+    await openSettings("accounts");
+    const row = () =>
+      all("li.account").find((item) => button(`Действия: ${label}`, item));
+    await press(`Действия: ${label}`, await until(`the account ${label}`, row));
+    await press("Проверить вход", row());
+    await until(`the sign-in of ${label}`, () =>
+      wanted(row()?.querySelector(".account-chip")?.dataset.state ?? ""),
+    );
+  }
+
+  /**
+   * ADE-114 on the real core: a start refused after the «Да» (projects.md
+   * 7.3). scripts/desktop-e2e.sh pauses each creation after its registration
+   * (ADE_TEST_CREATE_FAULT) and signs the fixture account out meanwhile; the
+   * window has the core read that with «Проверить вход», so the PM's start is
+   * refused for its account. The first creation then starts on another
+   * account with «Выбрать аккаунт» (`project.create_choose_account`); the
+   * second is cancelled, lists its folder and is dismissed. Each part is a
+   * window of its own: `part` is "choose" or "cancel".
+   */
+  async function newProjectFails(part) {
+    const account = "Claude рабочий";
+    const spare = "Запасной";
+    /** One creation from «Да» to its failed start, the creation row open. */
+    async function failsAtStart(name, key, round) {
+      await check(`${round}: the plan for ${name} on ${account}`, async () => {
+        await open("projects");
+        await wizardSteps(name, key, { account });
+        const lines = await cleanPlan();
+        if (!lines.some((line) => line.includes(`, ${account}, `)))
+          throw new Error(`the PM's account: ${lines.join(" | ")}`);
+        await call("e2e_note", {
+          name: `new-project-${key}`,
+          text:
+            lines
+              .find((line) => line.startsWith("Создаст папку /"))
+              ?.replace("Создаст папку ", "") ?? "",
+        });
+        await press("Да, создать", wizardBox());
+      });
+      await check(`${round}: ${account} signs out while it waits`, async () => {
+        await call("e2e_wait", {
+          name: `create-paused-${round}`,
+          timeoutMs: 60_000,
+        });
+        await checkSignIn(account, (state) => state === "signed_out");
+        await call("e2e_note", { name: `create-checked-${round}`, text: "" });
+      });
+      await check(`${round}: the start fails for the account`, async () => {
+        await open("projects");
+        const row = await until(
+          `the failed creation row of ${name}`,
+          () => {
+            const found = creationRow(name);
+            return found?.dataset.state === "failed" ? found : null;
+          },
+          60_000,
+        );
+        await shot(`new-project-${key}-1-rows`);
+        row.click();
+        const failure = await until("the failed step", () => {
+          const found = wizardBox()?.querySelector(".wizard-failure");
+          return shown(found) ? found : null;
+        });
+        // The reason the core gives is logged; the stand-in spec pins it.
+        await log(`${round}: the failed step says «${text(failure)}»`);
+        if (
+          !text(failure).includes("«ПМ» не запущен") ||
+          !button("Выбрать аккаунт", failure)
+        )
+          throw new Error(`the failure: ${text(failure)}`);
+        await shot(`new-project-${key}-2-failed`);
+      });
+    }
+
+    if (part === "choose") {
+      await failsAtStart("E2E choose", "e2e-choose", 1);
+      await check(
+        "1: «Выбрать аккаунт» starts the PM on another one",
+        async () => {
+          await press("Выбрать аккаунт", wizardBox());
+          const label = await until("the account picker", () =>
+            all("label", wizardBox() ?? document).find(
+              (item) => text(item) === "Аккаунт для «ПМ»",
+            ),
+          );
+          chooseOption(label.parentElement, (value) => value === spare);
+          await until("the plan on the other account", () =>
+            planWrites().some((line) => line.includes(`, ${spare}, `)),
+          );
+          if (!planWrites().some((line) => line.endsWith("сделано")))
+            throw new Error(`no done step: ${planWrites().join(" | ")}`);
+          await shot("new-project-e2e-choose-3-choose");
+          await press("Да, запустить", wizardBox());
+          await teamStarted("E2E choose");
+          await shot("new-project-e2e-choose-4-agents");
+        },
+      );
+      return;
+    }
+
+    await check("2: the account is usable again", async () => {
+      await call("e2e_note", { name: "create-again", text: "" });
+      await call("e2e_wait", { name: "create-armed", timeoutMs: 30_000 });
+      await checkSignIn(account, (state) => state && state !== "signed_out");
+    });
+    await failsAtStart("E2E cancel", "e2e-cancel", 2);
+    await check("2: «Отменить создание» lists the folder left", async () => {
+      await press("Отменить создание", wizardBox());
+      const note = await until("the cancelled creation", () => {
+        const found = wizardBox()?.querySelector(".wizard-cancelled");
+        return shown(found) ? found : null;
+      });
+      if (!text(note).includes("/e2e-cancel"))
+        throw new Error(`the folder left: ${text(note)}`);
+      await shot("new-project-e2e-cancel-3-cancelled");
+      await press("Скрыть", wizardBox());
+      await until("the wizard to close", () => !shown(wizardBox()));
+      await open("projects");
+      await until(
+        "no row of the dismissed creation",
+        () => !creationRow("E2E cancel") && !railNames().includes("E2E cancel"),
+      );
+      await shot("new-project-e2e-cancel-4-projects");
     });
   }
 
@@ -2144,7 +2309,10 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_NEW_PROJECT) await newProject(window.innerWidth);
+    if (globalThis.ADE_E2E_NEW_PROJECT_FAILS)
+      await newProjectFails(globalThis.ADE_E2E_NEW_PROJECT_FAILS);
+    else if (globalThis.ADE_E2E_NEW_PROJECT)
+      await newProject(window.innerWidth);
     else if (globalThis.ADE_E2E_SINGLE) await singleAgent(window.innerWidth);
     else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);

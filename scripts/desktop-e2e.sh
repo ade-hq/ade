@@ -169,7 +169,13 @@ install -d -m 0700 "$XDG_RUNTIME_DIR"
 cat >"$home/bin/claude" <<EOF
 #!/bin/sh
 [ "\$1" = --version ] && { echo '2.1.340 (Claude Code)'; exit 0; }
-[ "\$1 \$2" = "auth status" ] && exit 0
+# ADE-114: a marker in the account's folder makes it answer signed out (the core reads exit 1 with
+# the folder it was given); without the marker it says nothing, as before.
+[ "\$1 \$2" = "auth status" ] && {
+  [ -e "\$CLAUDE_CONFIG_DIR/ade-e2e-signed-out" ] || exit 0
+  printf '{"authMethod":"none","configDirectory":"%s"}\n' "\$CLAUDE_CONFIG_DIR"
+  exit 1
+}
 for arg do case "\$arg" in --session-id|--resume) exec "$(command -v node)" "$repo/ui/e2e-phone/fake-claude.mjs" "\$@";; esac; done
 EOF
 cat >>"$home/bin/claude" <<'EOF'
@@ -200,7 +206,14 @@ printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
 EOF
 chmod +x "$home/bin/claude" "$home/bin/codex" "$home/bin/xdg-open"
 
-"$core" --service --test-loopback "$root/port.json" --test-origin http://127.0.0.1 \
+# ADE-114: each creation waits after its registration until `$pause/after_register.go` exists
+# (ADE_TEST_CREATE_FAULT of the test-loopback build). The file is there except while the
+# refused-start run below needs the wait.
+pause="$work/create-pause"
+mkdir -p "$pause"
+: >"$pause/after_register.go"
+ADE_TEST_CREATE_FAULT="after_register=pause:$pause" \
+  "$core" --service --test-loopback "$root/port.json" --test-origin http://127.0.0.1 \
   --test-root "$root" --test-instance "$suffix" >"$out/core-stdout.log" 2>&1 &
 core_pid=$!
 for ((i = 0; i < 300; i++)); do
@@ -507,15 +520,17 @@ done
 if ((status != 0)); then
   echo "Skipping the single-agent run after an earlier failure"
 else
-  node --input-type=module -e '
+  # ADE-114 keeps the account's folder: the refused-start run signs it out there.
+  claude_home=$(node --input-type=module -e '
     const { ownerRequest } = await import(process.argv[1]);
-    await ownerRequest(process.argv[2], "http://127.0.0.1", "account.create", {
+    const { account } = await ownerRequest(process.argv[2], "http://127.0.0.1", "account.create", {
       client: "claude_code",
       label: "Claude рабочий",
       kind: "subscription",
       make_default: true,
     }, ["accounts"]);
-  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json"
+    console.log(account.home.canonical_path);
+  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json")
   single="$work/single.js"
   {
     printf '%s\n' 'globalThis.ADE_E2E_SINGLE = true;'
@@ -541,10 +556,10 @@ fi
 # `.git` with exactly one commit, by ADE's fallback identity (the scratch home sets none), carrying
 # the creation's trailer (docs/contracts/projects.md 3).
 check_new_project() {
-  local width=$1 path count body who
-  path=$(cat "$out/lan/new-project-$width" 2>/dev/null) || path=
+  local note=$1 path count body who
+  path=$(cat "$out/lan/new-project-$note" 2>/dev/null) || path=
   if [[ -z $path || ! -d $path/.git ]]; then
-    echo "FAIL: new project at ${width}px: no repository at «$path»" >&2
+    echo "FAIL: new project $note: no repository at «$path»" >&2
     status=1
     return
   fi
@@ -552,43 +567,118 @@ check_new_project() {
   body=$(git -C "$path" log -1 --format=%B)
   who=$(git -C "$path" log -1 --format='%an <%ae> / %cn <%ce>')
   if ((count != 1)); then
-    echo "FAIL: new project at ${width}px: $count commits" >&2
+    echo "FAIL: new project $note: $count commits" >&2
     status=1
   elif ! grep -Eq '^ADE-Create: [0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$' <<<"$body"; then
-    echo "FAIL: new project at ${width}px: no ADE-Create trailer in «$body»" >&2
+    echo "FAIL: new project $note: no ADE-Create trailer in «$body»" >&2
     status=1
   elif [[ ! $who =~ ^ADE\ \<[^\>]+\.invalid\>\ /\ ADE\ \<[^\>]+\.invalid\>$ ]]; then
-    echo "FAIL: new project at ${width}px: the first commit is by $who" >&2
+    echo "FAIL: new project $note: the first commit is by $who" >&2
     status=1
   else
-    echo "pass: new project at ${width}px: one commit by ADE's identity with its trailer"
+    echo "pass: new project $note: one commit by ADE's identity with its trailer"
+  fi
+}
+# One window of real-core.js with `$1` set first, at `$2` x `$3`, logged as `$4`.
+new_project_window() {
+  local flag=$1 width=$2 height=$3 name=$4 script="$work/$4.js"
+  {
+    printf '%s\n' "$flag"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$script"
+  if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
+    ADE_E2E_SCRIPT="$script" window "$out/$name.log" \
+      xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24" \
+      env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+  elif start_weston "$width" "$height" "ade-e2e-$name"; then
+    ADE_E2E_SCRIPT="$script" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+      window "$out/$name.log" env -u DISPLAY "${russian[@]}" \
+      WAYLAND_DISPLAY="ade-e2e-$name" GDK_BACKEND=wayland "$desktop"
+    stop_weston
+  else
+    echo "Weston did not start for $name" >&2
+    status=1
   fi
 }
 if ((status != 0)); then
   echo "Skipping the new-project runs after an earlier failure"
 else
-  new_project="$work/new-project.js"
-  {
-    printf '%s\n' 'globalThis.ADE_E2E_NEW_PROJECT = true;'
-    cat "$ADE_E2E_SCRIPT"
-  } >"$new_project"
   for width in 1440 390; do
     height=900
     [[ $width != 390 ]] || height=844
-    if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
-      ADE_E2E_SCRIPT="$new_project" window "$out/new-project-$width.log" \
-        xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24" \
-        env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
-    elif start_weston "$width" "$height" "ade-e2e-new-$width"; then
-      ADE_E2E_SCRIPT="$new_project" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
-        window "$out/new-project-$width.log" env -u DISPLAY "${russian[@]}" \
-        WAYLAND_DISPLAY="ade-e2e-new-$width" GDK_BACKEND=wayland "$desktop"
-      stop_weston
-    else
-      echo "Weston did not start for the new-project run at ${width}px" >&2
-      status=1
-    fi
+    new_project_window 'globalThis.ADE_E2E_NEW_PROJECT = true;' "$width" "$height" \
+      "new-project-$width"
     check_new_project "$width"
   done
+fi
+
+# ADE-114: a start the core refuses after the «Да» (projects.md 7.3), on the real
+# project.create_choose_account, project.create_cancel and project.creation_dismiss. While each of
+# the two creations waits after its registration, the fixture reports the account signed out and
+# the window has the core read it with «Проверить вход», so the PM's start is refused for that
+# account. «Запасной» is the other account «Выбрать аккаунт» offers. One window chooses it, the
+# next cancels the second creation and dismisses it; both folders keep their one commit.
+await_file() {
+  local i
+  for ((i = 0; i < 1200; i++)); do
+    [[ -e $1 ]] && return 0
+    sleep 0.1
+  done
+  echo "No $1 within 120 s" >&2
+  return 1
+}
+sign_out_rounds() {
+  local round
+  for round in 1 2; do
+    await_file "$pause/after_register.reached" || return 1
+    : >"$claude_home/ade-e2e-signed-out"
+    : >"$out/lan/create-paused-$round"
+    await_file "$out/lan/create-checked-$round" || return 1
+    rm -f "$pause/after_register.reached"
+    : >"$pause/after_register.go"
+    ((round == 1)) || return 0
+    await_file "$out/lan/create-again" || return 1
+    rm -f "$claude_home/ade-e2e-signed-out" "$pause/after_register.go"
+    : >"$out/lan/create-armed"
+  done
+}
+if ((status != 0)); then
+  echo "Skipping the refused-start runs after an earlier failure"
+elif [[ ! -d $claude_home ]]; then
+  echo "FAIL: no folder for the account the single-agent run made («$claude_home»)" >&2
+  status=1
+else
+  node --input-type=module -e '
+    const { ownerRequest } = await import(process.argv[1]);
+    await ownerRequest(process.argv[2], "http://127.0.0.1", "account.create", {
+      client: "claude_code",
+      label: "Запасной",
+      kind: "subscription",
+      make_default: false,
+    }, ["accounts"]);
+  ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json"
+  mkdir -p "$out/lan"
+  rm -f "$pause/after_register.go" "$pause/after_register.reached"
+  sign_out_rounds &
+  rounds=$!
+  new_project_window 'globalThis.ADE_E2E_NEW_PROJECT_FAILS = "choose";' 1440 900 \
+    new-project-choose
+  if ((status == 0)); then
+    new_project_window 'globalThis.ADE_E2E_NEW_PROJECT_FAILS = "cancel";' 1440 900 \
+      new-project-cancel
+  fi
+  if kill -0 "$rounds" 2>/dev/null; then
+    kill "$rounds"
+    wait "$rounds" 2>/dev/null
+    echo "FAIL: the windows ended before both sign-out rounds" >&2
+    status=1
+  elif ! wait "$rounds"; then
+    echo "FAIL: a sign-out round did not finish" >&2
+    status=1
+  fi
+  rm -f "$claude_home/ade-e2e-signed-out"
+  : >"$pause/after_register.go"
+  check_new_project e2e-choose
+  check_new_project e2e-cancel
 fi
 exit "$status"
