@@ -124,12 +124,16 @@ fn recover_generations(
             _ => None,
         };
         if let Some(n) = generation {
-            reserved.insert((row.terminal_id.clone(), n), row.id.clone());
+            reserved.insert(
+                (row.terminal_id.clone(), n),
+                (row.id.clone(), row.phase == Phase::Starting),
+            );
         }
     }
     let mut handover_ends = HashMap::new();
     for mut generation in generations {
         let active = generation.ended_at.is_none();
+        let handover = reserved.get(&(generation.terminal_id.clone(), generation.n));
         let rebooted = boot.proves_reboot_since(&generation.boot);
         generation.survivors = if rebooted {
             Survivors::None
@@ -145,11 +149,13 @@ fn recover_generations(
             let ended_at = now();
             generation.state = GenerationState::Ended;
             generation.ended_at = Some(ended_at);
-            generation.end_reason = Some(if rebooted {
-                EndReason::Reboot
-            } else {
-                EndReason::CoreCrash
-            });
+            generation.end_reason = Some(
+                if rebooted && !handover.is_some_and(|(_, spawning)| *spawning) {
+                    EndReason::Reboot
+                } else {
+                    EndReason::CoreCrash
+                },
+            );
             terminal = store.terminal(&generation.terminal_id)?.filter(|terminal| {
                 terminal.generation == generation.n && terminal.state != State::Closed
             });
@@ -158,7 +164,7 @@ fn recover_generations(
                 terminal.updated_at = ended_at;
             }
         }
-        if active && let Some(id) = reserved.get(&(generation.terminal_id.clone(), generation.n)) {
+        if active && let Some((id, _)) = handover {
             handover_ends.insert(id.clone(), (generation, terminal));
             continue;
         }
@@ -228,12 +234,7 @@ fn recover_handover_files(service: &Service, store: &mut Store) -> Result<(), St
                 }
             }
         } else {
-            for mut row in rows.into_iter().filter(|row| row.pack_kept) {
-                if crate::handover::remove_pack(std::path::Path::new(&row.pack_dir)).is_ok() {
-                    row.pack_kept = false;
-                    store.apply(&[Change::PutHandover(&row)])?;
-                }
-            }
+            crate::handover::remove_role_packs(store, &role);
         }
     }
     Ok(())

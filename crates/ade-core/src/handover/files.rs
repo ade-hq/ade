@@ -263,6 +263,17 @@ pub fn prune_packs(rows: &[HandoverRecord]) -> io::Result<Vec<&HandoverRecord>> 
         .collect()
 }
 
+pub(crate) fn remove_role_packs(store: &mut crate::store::Store, role_id: &str) {
+    if let Ok(rows) = store.handovers_of(role_id) {
+        for mut row in rows.into_iter().filter(|row| row.pack_kept) {
+            if remove_pack(Path::new(&row.pack_dir)).is_ok() {
+                row.pack_kept = false;
+                let _ = store.apply(&[crate::store::Change::PutHandover(&row)]);
+            }
+        }
+    }
+}
+
 enum Directory {
     Missing,
     Invalid,

@@ -26,8 +26,8 @@ use crate::{
     },
 };
 
-pub(crate) use files::read_text;
 pub use files::{FILE_LIMIT, PACK_LIMIT, PackPaths, prune_packs, read_pack, remove_pack};
+pub(crate) use files::{read_text, remove_role_packs};
 pub(crate) use filter::FILTER_MARKERS;
 pub use filter::filter;
 pub(crate) use preview::{ConfirmDefault, Snapshot, note_preview};

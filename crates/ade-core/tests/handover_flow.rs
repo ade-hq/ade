@@ -1,5 +1,4 @@
 //! IPC and SQLite coverage with fake agent processes and a real fixture repository.
-#![cfg(target_os = "linux")]
 
 use std::{
     ffi::OsStr,
@@ -248,7 +247,7 @@ fn git(root: &Path, args: &[&str]) -> std::process::Output {
     Command::new("git")
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", root.join("absent-git-config"))
         .args([
             "-c",
             "user.name=Fixture",
@@ -558,7 +557,7 @@ fn submit_note(
 
 #[test]
 fn note_uses_the_final_stop_and_survives_generation_directory_cleanup() {
-    for continuation in [false, true] {
+    for final_reason in [None, Some("no_marker"), Some("too_long"), Some("empty")] {
         let mut fixture = Fixture::new();
         let source = fixture.start("claude_code");
         let terminal = &source["terminal"];
@@ -585,9 +584,25 @@ fn note_uses_the_final_stop_and_survives_generation_directory_cleanup() {
             "\n[adehq note {marker}]\nContinue from the fixture."
         ));
         fixture.report(terminal, "Stop", stop.clone());
-        if continuation {
-            stop["last_assistant_message"] = json!("The continuation did not produce a note.");
-            fixture.report(terminal, "Stop", stop);
+        match final_reason {
+            Some("no_marker") => {
+                stop["last_assistant_message"] = json!("The continuation did not produce a note.");
+                fixture.report(terminal, "Stop", stop);
+            }
+            Some("too_long") => fixture.core.write(
+                &mut *fixture.stream,
+                &json!({
+                    "t": "ntf", "op": "adapter.report", "args": {
+                        "terminal_id": terminal["id"], "generation": 1, "source": "claude_hook",
+                        "event": "Stop", "payload": {}, "truncated": true, "payload_bytes": 262145
+                    }
+                }),
+            ),
+            Some("empty") => {
+                stop["last_assistant_message"] = json!(format!("[adehq note {marker}]\n  "));
+                fixture.report(terminal, "Stop", stop);
+            }
+            _ => {}
         }
         // The adapter requires five seconds of quiet input before idle_prompt counts.
         thread::sleep(Duration::from_millis(5100));
@@ -603,8 +618,8 @@ fn note_uses_the_final_stop_and_survives_generation_directory_cleanup() {
         assert_eq!(result["handover"]["phase"], "confirming");
         assert_eq!(result["handover"]["input_held"], false);
         let pack = fixture.root.join(".adehq/handover").join(&marker);
-        if continuation {
-            assert_eq!(result["handover"]["note"]["reason"], "no_marker");
+        if let Some(reason) = final_reason {
+            assert_eq!(result["handover"]["note"]["reason"], reason);
             assert!(!pack.join("note.md").exists());
         } else {
             assert_eq!(result["handover"]["note"]["state"], "received");
@@ -665,6 +680,29 @@ fn owner_stop_interrupts_a_pending_note() {
     let session = fixture.bind(&source["terminal"], &launch);
     let mut relaunch = begin_note(&mut fixture, &source, &session);
     request_bytes(&launch);
+    let mut controller = connect(&fixture.core);
+    let tab = &source["terminal"];
+    let attached = fixture.core.request(
+        &mut *controller,
+        11,
+        "terminal.attach",
+        json!({
+            "terminal_id": tab["id"], "mode": "control",
+            "resume": {"epoch": tab["output_epoch"], "seq": tab["seq_head"]}
+        }),
+    );
+    let input = fixture.core.request(
+        &mut *controller,
+        12,
+        "terminal.input",
+        json!({
+            "stream": ok(&attached)["stream"], "expect_generation": 1, "data": "ZA=="
+        }),
+    );
+    assert_eq!(
+        input["error"]["details"]["state"], "handing_over",
+        "{input}"
+    );
     let stop = fixture.write(
         "agent.stop",
         json!({
@@ -677,4 +715,140 @@ fn owner_stop_interrupts_a_pending_note() {
     assert_eq!(reply["error"]["admitted"], true);
     assert_eq!(fixture.role()["handover"]["phase"], "failed");
     assert!(fixture.launch.try_recv().is_err());
+}
+
+#[test]
+fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
+    use ade_core::{
+        store::{
+            Admission, Change, GenerationState, OperationProgress, Store, UnitKind, hash_arguments,
+        },
+        wire::{
+            agents::AdapterHandoverPhase,
+            terminals::{State, Survivors},
+        },
+    };
+
+    for admitted_spawn in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        let original = fixture.bind(&source["terminal"], &launch);
+        let account = source["terminal"]["accounts"][0]["account_id"].clone();
+        let pending = fixture.start_confirmation(&source, "claude_code", &account);
+        let args = confirm_args(&pending, "start");
+        let id = Uuid::now_v7();
+        let handover = pending["handover"]["id"].as_str().unwrap();
+        fixture.core.stop(&mut *fixture.stream);
+        let platform = fixture.machine.another_instance();
+        {
+            let guard = platform.lifetime.acquire_instance().unwrap();
+            let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+            let mut row = store.handover(handover).unwrap().unwrap();
+            let operation = store
+                .operation_row(Uuid::parse_str(&row.op_id).unwrap())
+                .unwrap()
+                .unwrap();
+            let mut request = operation.request;
+            request.op_id = id;
+            request.op = "agent.handover_confirm".into();
+            request.args_hash = hash_arguments(args.as_object().unwrap()).unwrap();
+            row.confirm_op_id = Some(id.to_string());
+            row.phase = AdapterHandoverPhase::Starting;
+
+            let mut terminal = store.terminal(&row.terminal_id).unwrap().unwrap();
+            let mut generation = store.generation(&row.terminal_id, 1).unwrap().unwrap();
+            if admitted_spawn {
+                row.to_generation = Some(2);
+                terminal.state = State::Starting;
+                terminal.generation = 2;
+                generation.n = 2;
+                generation.op_id = Some(id);
+                generation.state = GenerationState::Spawning;
+                generation.unit_kind = UnitKind::Unknown;
+                generation.process = None;
+                generation.tree = None;
+                generation.ended_at = None;
+                generation.end_reason = None;
+                generation.exit_status = None;
+                generation.final_seq = None;
+                generation.survivors = Survivors::None;
+            }
+            let progress = OperationProgress {
+                phase: Some(
+                    if admitted_spawn {
+                        "spawning"
+                    } else {
+                        "starting"
+                    }
+                    .into(),
+                ),
+                plan: None,
+                trees: Vec::new(),
+                unit_kind: None,
+                survivors: Survivors::None,
+            };
+            let mut changes = vec![Change::PutHandover(&row)];
+            if admitted_spawn {
+                changes.extend([
+                    Change::PutTerminal(&terminal),
+                    Change::PutGeneration(&generation),
+                ]);
+            }
+            let at = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+            assert!(matches!(
+                store.admit(&request, &progress, at, &changes).unwrap(),
+                Admission::Admitted
+            ));
+        }
+        (fixture.core, fixture.stream) = open(platform, &fixture.machine, &fixture.bin);
+        let role = fixture.role();
+        assert_eq!(role["session"]["id"], original);
+        assert_eq!(role["model"], "initial-model");
+        assert_eq!(role["handover"]["phase"], "failed");
+        let replay = write(
+            &fixture.core,
+            &mut *fixture.stream,
+            "agent.handover_confirm",
+            args,
+            id,
+        );
+        assert_eq!(replay["error"]["code"], "interrupted", "{replay}");
+        assert_eq!(replay["error"]["admitted"], true);
+        assert_eq!(
+            replay["error"]["details"]["phase"],
+            if admitted_spawn {
+                "spawning"
+            } else {
+                "starting"
+            }
+        );
+        let state: String = fixture
+            .db
+            .query_row(
+                "SELECT state FROM terminals WHERE id = ?1",
+                [source["terminal"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, if admitted_spawn { "lost" } else { "exited" });
+        if admitted_spawn {
+            let generation: (String, String, String) = fixture.db.query_row(
+                "SELECT state, end_reason, survivors FROM generations WHERE terminal_id = ?1 AND n = 2",
+                [source["terminal"]["id"].as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            ).unwrap();
+            assert_eq!(
+                generation,
+                ("ended".into(), "core_crash".into(), "possible".into())
+            );
+        }
+        assert!(!fixture.state.join("handovers").join(handover).exists());
+        assert!(fixture.launch.try_recv().is_err());
+    }
 }

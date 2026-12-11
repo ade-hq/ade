@@ -152,18 +152,6 @@ pub(crate) fn cleanup(service: &Service, row: &HandoverRecord) {
     }
 }
 
-pub(super) fn remove_role_packs(service: &Service, store: &mut Store, role_id: &str) {
-    if let Ok(rows) = store.handovers_of(role_id) {
-        for mut row in rows {
-            cleanup(service, &row);
-            if handover::remove_pack(Path::new(&row.pack_dir)).is_ok() {
-                row.pack_kept = false;
-                let _ = store.apply(&[Change::PutHandover(&row)]);
-            }
-        }
-    }
-}
-
 fn prune(service: &Service, store: &mut Store, role: &str) {
     let result = (|| {
         let rows = store.handovers_of(role).map_err(store_failure)?;
@@ -277,6 +265,7 @@ pub(super) fn capture(
             NOTE_LIMIT,
         )
         .and_then(|text| write_private(service, &paths.state.join(STATE_NOTE), text.as_bytes()));
+        let _ = std::fs::remove_file(generation_directory(service, terminal).join(GENERATION_NOTE));
         if captured.is_err() {
             row.note = note(NoteState::Failed, Some(Reason::NotKept), None);
             return Ok(Some(row));
@@ -802,6 +791,7 @@ impl Flow<'_> {
             match completion.try_recv() {
                 Ok(Ok(_)) => return Ok(()),
                 Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    self.note_status(process)?;
                     return Err(Reason::NotSubmitted);
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
@@ -1005,6 +995,7 @@ impl Flow<'_> {
                     &completion,
                     &[Change::PutHandover(&self.row)],
                 )?;
+                prune(self.service, &mut db, &self.row.role_id);
                 self.publish(&db)?;
                 return match completion {
                     Completion::Succeeded(result) => Ok(result),

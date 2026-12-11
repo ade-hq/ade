@@ -401,6 +401,11 @@ fn remove_with(
             },
             &changes,
         )?;
+        if committed.updated.is_some() && committed.result.is_ok() {
+            for role in &roles {
+                crate::handover::remove_role_packs(&mut store, role);
+            }
+        }
         (committed, terminals, roles, unfinished)
     };
     if let Some(operation) = committed.updated {

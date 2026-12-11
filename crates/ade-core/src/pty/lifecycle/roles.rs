@@ -467,7 +467,7 @@ impl Manager {
             session
                 .lock_streams()
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
-            super::handovers::remove_role_packs(service, &mut store, id);
+            crate::handover::remove_role_packs(&mut store, id);
             self.sessions
                 .lock()
                 .expect("PTY manager poisoned")
