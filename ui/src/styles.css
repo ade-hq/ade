@@ -1083,20 +1083,20 @@ button.creation-item {
   cursor: pointer;
 }
 
+/* The step a creation stopped at wraps rather than lose its end in a
+   narrow rail. */
 .project-item-creation {
   min-inline-size: 0;
-  overflow: hidden;
   color: var(--warn);
   font-size: var(--text-xs);
   line-height: 1.25rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .project-item:has(.project-item-creation) .project-item-text {
-  grid-template-rows: repeat(4, 1.25rem);
+  grid-template-rows: repeat(3, 1.25rem) auto;
 }
 
 .creation-item .project-item-text {
-  grid-template-rows: repeat(3, 1.25rem);
+  grid-template-rows: repeat(2, 1.25rem) auto;
 }
