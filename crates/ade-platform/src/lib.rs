@@ -157,6 +157,53 @@ pub fn set_permission_bits(path: &std::path::Path, bits: u32) -> std::io::Result
     }
 }
 
+/// Exchanges two existing directories in one step (`renameat2` with `RENAME_EXCHANGE` on Linux),
+/// so a reader that opens either path sees the old tree or the new one and never a missing path.
+/// `ErrorKind::Unsupported` where the OS or the file system has no such call; nothing changed then.
+pub fn exchange_directories(
+    first: &std::path::Path,
+    second: &std::path::Path,
+) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::CString, io, os::unix::ffi::OsStrExt};
+        let name = |path: &std::path::Path| {
+            CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holds a NUL"))
+        };
+        let (first, second) = (name(first)?, name(second)?);
+        // SAFETY: both names are NUL-terminated and outlive the call.
+        let status = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                first.as_ptr(),
+                libc::AT_FDCWD,
+                second.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        if status == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the file system cannot exchange two directories",
+            )),
+            _ => Err(error),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (first, second);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "directory exchange is not implemented on this OS",
+        ))
+    }
+}
+
 /// The implementation for the OS this crate is compiled for.
 pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
     config.check()?;

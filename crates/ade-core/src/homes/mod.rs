@@ -11,6 +11,7 @@ pub mod guard;
 pub mod hashing;
 pub mod hooks;
 pub mod jsonc;
+pub mod layer;
 pub mod manifest;
 pub mod plan;
 pub mod project;

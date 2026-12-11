@@ -124,7 +124,7 @@ impl From<ProjectionError> for ReviseError {
     }
 }
 
-fn parse_front_matter(bytes: &[u8]) -> Result<Option<Value>, ()> {
+pub(super) fn parse_front_matter(bytes: &[u8]) -> Result<Option<Value>, ()> {
     let text = std::str::from_utf8(bytes).map_err(|_| ())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
