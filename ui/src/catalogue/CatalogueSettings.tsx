@@ -99,11 +99,11 @@ function MemoryModeSwitch(props: { source: CatalogueSource }) {
       options={[
         {
           value: "owner",
-          label: text.setup.memory.owner.title,
+          label: text.setup.modes.owner,
           disabled: !offered(),
           hint: offered() ? undefined : text.setup.closed,
         },
-        { value: "bundled", label: text.setup.memory.bundled.title },
+        { value: "bundled", label: text.setup.modes.bundled },
       ]}
       onChange={(mode) => props.source.actions.chooseMemory(mode)}
     />

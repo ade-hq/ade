@@ -104,12 +104,24 @@
 .catalogue-home-facts > div {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
+  align-content: start;
   gap: 0 var(--space-2);
   min-inline-size: 0;
 }
 
 .catalogue-home-facts dt {
   color: var(--text-muted);
+}
+
+/* Side by side, each fact puts its name over its value. */
+@media (min-width: 60rem) {
+  .catalogue-home-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .catalogue-home-facts dt {
+    font-size: var(--text-xs);
+  }
 }
 
 .catalogue-home-facts dd {

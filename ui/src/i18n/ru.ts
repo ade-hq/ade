@@ -2248,6 +2248,7 @@ export const ru = {
         },
       },
       memoryTitle: "Память проектов",
+      modes: { owner: "Ваш Basic Memory", bundled: "Встроенная копия" },
       memory: {
         owner: {
           title: "В вашем Basic Memory",

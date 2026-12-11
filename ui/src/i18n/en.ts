@@ -2255,6 +2255,7 @@ export const en = {
         },
       },
       memoryTitle: "Project memory",
+      modes: { owner: "Your Basic Memory", bundled: "Bundled copy" },
       memory: {
         owner: {
           title: "In your Basic Memory",

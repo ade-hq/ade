@@ -53,7 +53,13 @@ async function capture(
   const width = page.viewportSize()?.width ?? 0;
   const phone = width < 600;
   if (target) await target.evaluate((element) => element.scrollIntoView());
-  else await page.evaluate(() => window.scrollTo(0, 0));
+  else
+    await page.evaluate(() => {
+      // The desktop's content pane keeps its own scroll after a click lower down.
+      for (const element of document.querySelectorAll("*"))
+        if (element.scrollTop > 0) element.scrollTop = 0;
+      window.scrollTo(0, 0);
+    });
   await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-s11f-${name}.png`),
     fullPage: phone && !target,
