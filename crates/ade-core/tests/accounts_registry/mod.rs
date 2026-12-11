@@ -3403,10 +3403,7 @@ fn created_codex_homes_share_one_store_that_adopted_homes_do_not_get() {
     }
     {
         let launches = fx.launches.lock().unwrap();
-        let launches: Vec<_> = launches[before..]
-            .iter()
-            .filter(|launch| launch.program.file_name() == Some(OsStr::new("codex")))
-            .collect();
+        let launches: Vec<_> = launches[before..].iter().collect();
         assert_eq!(launches.len(), 3);
         for (launch, account) in launches.iter().zip([&first, &second, &adopted]) {
             assert_eq!(
@@ -3489,8 +3486,8 @@ fn a_created_codex_home_made_before_the_store_launches_as_it_did() {
     let launches = fx.launches.lock().unwrap();
     let launch = launches[before..]
         .iter()
-        .find(|launch| launch.program.file_name() == Some(OsStr::new("codex")))
-        .expect("the shell tab launched codex");
+        .find(|launch| launch.env.get(OsStr::new("CODEX_HOME")).is_some())
+        .expect("the shell tab's launch names the home");
     assert_eq!(
         launch.env.get(OsStr::new("CODEX_SQLITE_HOME")),
         Some(OsStr::new("/owner/sqlite")),
