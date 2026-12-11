@@ -1484,7 +1484,7 @@ The UI asks once per connection and shows each icon as a `data:` URL in an `img`
 
 ## 15. S5a additions: feature `create_project` (ADE-99)
 
-Task ADE-99, 2026-12-11. `docs/contracts/projects.md` gives the meaning of everything below; this section names what changes in this contract. As in section 13, the wrappers, definitions, events and conformance examples come with the core card (projects.md 11, S5a-1), together with the Rust types.
+Task ADE-99, 2026-12-11. `docs/contracts/projects.md` gives the meaning of everything below; this section names what changes in this contract. As in section 13, the wrappers, definitions, events and conformance examples come with the core card (projects.md 11, S5a-1a), together with the Rust types.
 
 ### 15.1 Feature and operations
 
@@ -1492,17 +1492,18 @@ The feature name is `create_project` (2.7). The core offers it only with `agents
 
 | Operation | Family | Class | Target | Idempotency | Request / response `$defs` (projects) |
 | --- | --- | --- | --- | --- | --- |
-| `project.plan` | projects | read | none | none needed | `plan_request` / `plan_response` |
+| `project.plan` | projects | read | none, or the creation for `continue` | none needed | `plan_request` / `plan_response` |
 | `project.create` | projects | write | none, or the creation for `continue` | `op_id` | `create_request` / `create_response` |
+| `project.create_choose_account` | projects | write | creation | `op_id` | `create_choose_account_request` / `create_choose_account_response` |
 | `project.create_cancel` | projects | write | creation | `op_id` | `create_cancel_request` / `create_cancel_response` |
 | `project.creation_dismiss` | projects | write | creation | by value | `creation_dismiss_request` / `creation_dismiss_response` |
 
-The creation is a new scope kind for S12's grants (3.2), like the role in 13.1; S5a adds no grant kinds.
+The creation is a new scope kind for S12's grants (3.2), like the role in 13.1; S5a adds no grant kinds. A creation's id is the `op_id` of its first `project.create`.
 
 ### 15.2 Entities and events
 
-- `ProjectCreation`, `ProjectCreatePlan`, `ProjectCreateArgs`, `ProjectCreateRole` (projects.md 2.1, 8), in `common.schema.json`.
-- `project.list` returns `creations` beside `projects` on a connection with the feature (projects.md 2.5).
+- `ProjectCreation`, `ProjectCreatePlan`, `ProjectCreateArgs`, `ProjectCreateRole` (projects.md 2.1, 8), in `common.schema.json`. `ProjectCreateArgs.code.kind` is `new` or `folder`; a clone value comes with its own card.
+- `project.list` returns `creations` beside `projects` on a connection with the feature (projects.md 2.6).
 - `Project.creation` (optional): `{id, state, step}` while the project's creation is not `done`.
 - `AdapterRole` gains optional `standing` (`{area, reason}`) and `first_prompt_set` (boolean); the prompt text is never sent.
 - Topic `projects` (7.1): `project.creation.added`, `project.creation.updated`, `project.creation.removed` with `{creation}` or `{creation_id}`, coalesced to at most four per second per creation.
@@ -1513,17 +1514,16 @@ Added to `ErrorCode` with their `details` in `DetailsByCode`:
 
 | Code | Retryable | Meaning; `details` |
 | --- | --- | --- |
-| `plan_changed` | no | The plan read now differs from the approved hash; a new approval is needed. `plan`, `plan_hash`. |
-| `folder_not_empty` | no | `path`; optional `suggest` (`folder`). |
+| `plan_changed` | no | The plan read now differs from the approved hash, before admission or at the register step's evidence check; a new approval is needed. `plan`, `plan_hash`. |
+| `folder_not_empty` | no | `path`. |
 | `folder_taken` | no | A file, link or junction at the target. `path`, `kind` (`file`, `link`). |
-| `creation_in_progress` | yes | Another creation holds the key or the target. `creation_id`. |
-| `creation_cancelled` | no, admitted | The create stopped at a cancel. `creation_id`, `step`. |
-| `creation_finished` | no | Cancel of a `done` creation. `creation_id`. |
+| `registered_before` | no | The folder belongs to a removed or a missing registered project, which `project.register` would restore or relocate. `project_id`, `outcome` (`restore`, `relocate`). |
+| `creation_in_progress` | yes | Another creation holds the key or the target, or this creation's Git step may still run. `creation_id`; optional `survivors` (`possible`). |
+| `creation_cancelled` | no, admitted | The create or the account choice stopped at a cancel. `creation_id`, `step`. |
+| `creation_finished` | no | Cancel or dismiss of a `done` creation. `creation_id`. |
 | `creation_running` | yes | Dismiss of a creation that runs. `creation_id`. |
-| `git_identity_missing` | no | `git var GIT_COMMITTER_IDENT` fails in the projects root, so the first commit cannot be made. |
-| `clone_needs_owner` | no, admitted | Reserved for card S5a-3 (projects.md 3). |
 
-`project.create` refusals before admission also carry `plan` and `plan_hash` in `details` (projects.md 2.2 check 3); `DetailsByCode` declares both as optional on every code that `project.create` can return. A failure after admission carries `creation_id` and `step`.
+`project.create` and `project.create_choose_account` refusals before admission also carry `plan` and `plan_hash` in `details` (projects.md 2.2 check 3); `DetailsByCode` declares both as optional on every code these operations can return. A failure after admission carries `creation_id` and `step`.
 
 ### 15.4 Store
 
@@ -1531,23 +1531,20 @@ One migration step to the next schema version (6.4) after version 6:
 
 ```sql
 CREATE TABLE project_creations (
-  id TEXT PRIMARY KEY,                 -- UUIDv7, issued at the first admission
-  op_id TEXT NOT NULL,                 -- the latest project.create or project.create_cancel
+  id TEXT PRIMARY KEY,                 -- the op_id of the first project.create; the key in the commit trailer
+  op_id TEXT NOT NULL,                 -- the latest create, choose_account or cancel
   key TEXT NOT NULL,
   name TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('new','folder','clone')),
+  kind TEXT NOT NULL CHECK (kind IN ('new','folder')),
   path TEXT NOT NULL,                  -- display path of the target
   canonical_path TEXT NOT NULL,
   agent_mode TEXT NOT NULL CHECK (agent_mode IN ('single','team')),
   plan TEXT NOT NULL,                  -- JSON ProjectCreatePlan; prompts only as SHA-256
   plan_hash TEXT NOT NULL,
   args TEXT,                           -- JSON ProjectCreateArgs with prompts; NULL once done, cancelled or dismissed
-  steps TEXT NOT NULL,                 -- JSON, projects.md 8
-  folder_file_id TEXT,                 -- evidence, projects.md 7.1
-  git_dir_file_id TEXT,
-  first_commit TEXT,
+  steps TEXT NOT NULL,                 -- JSON journal, projects.md 7.1: substep states, first commit,
+                                       -- child op_ids, role ids, undo items
   project_id TEXT REFERENCES projects(id),
-  role_ids TEXT NOT NULL DEFAULT '[]',  -- JSON array of the roles this creation wrote
   state TEXT NOT NULL CHECK (state IN ('running','cancelling','failed','cancelled','done')),
   failure TEXT,                        -- JSON {step, error, next}
   left_paths TEXT NOT NULL DEFAULT '[]',
@@ -1561,11 +1558,14 @@ ALTER TABLE roles ADD COLUMN first_prompt TEXT;  -- cleared by the admission of 
 ALTER TABLE roles ADD COLUMN standing TEXT;      -- JSON {area, reason} or NULL
 ```
 
-The step creates no rows. `projects.agent_mode` is written from the record instead of derived from the sandbox origin (`crates/ade-core/src/store/entities.rs:570-575`): the sandbox's registration writes `team`, `project.create` writes its `agent_mode`, `project.register` writes `single`. Retention: a `done` or `cancelled` row is deleted 30 days after it ended (6.6); a `failed` row stays until it is continued, cancelled or dismissed.
+The step creates no rows and leaves `projects.agent_mode` as it is. That column exists since version 4 (13.4), and `put_project` fills it with a value derived from the sandbox origin, while the record reader leaves it out and the views derive the mode from the origin again (`crates/ade-core/src/store/entities.rs:433-449`, `:570-575`; `crates/ade-core/src/wire/projects.rs:37-40`). From this version the column is the source: the reader reads it, the views show it, `project.create` writes the requested mode, the sandbox's registration writes `team`, and `project.register` writes `single`, so existing projects keep their modes. Retention: a `done` or `cancelled` row is deleted 30 days after it ended (6.6); a `failed` row stays until it is continued, cancelled or dismissed.
 
 ### 15.5 Changes to earlier rules
 
-- 1.7 step 6 and 4.6: a running `project.create` is settled after step 5 has settled its Git child (4.4.8) and its `agent.start` child is settled by the `terminal.create` row of 4.6: the creation becomes `failed` at its recorded step and the operation fails `interrupted` with `phase` the step. A running `project.create_cancel` is finished at start-up: its undo steps are each idempotent (projects.md 7.3).
+- 1.7 step 5 and 4.4.8: the Git substeps of `project.create` (`init`, `commit`) are Git steps of 4.4.3, with their spawn tag, unit kind and tree record in the operation row, and they are settled by 4.4.8 rule 1 before anything else looks at the target (`is_git_operation` in `crates/ade-core/src/git/operation.rs:431-433` covers `project.create`). A `possible` tree leaves the creation `failed` with `details.survivors: "possible"` until the flag clears by 4.5.10.
+- 1.7 step 6 and 4.6: a running `project.create` or `project.create_choose_account` is settled after step 5 and after its children are settled by their own rows (the `agent.start` child by the `terminal.create` row): the creation becomes `failed` at its recorded step and the operation fails `interrupted` with `phase` the step. A running `project.create_cancel` goes on from the first undo item its journal does not mark done (projects.md 7.4).
+- 4.4.3: a creation's Git calls run isolated, as `sandbox_git` does (`crates/ade-core/src/git/runner.rs:221-238`): every inherited `GIT_*` variable removed, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` an empty file, and `-c commit.gpgsign=false` with ADE's identity on the commit (projects.md 3, 4).
 - 4.3: `project.remove` of a project whose creation is not `done` also marks the creation `failed` at its current step with `details.removed: true`; the folder is untouched as always.
 - 13.1 and adapters.md 9: `agent.start` checks the stored `projects.agent_mode` rather than the sandbox origin (`crates/ade-core/src/pty/lifecycle/roles.rs:70-77`); a `team` project takes any role key.
+- 13.1 and adapters.md 8: `role.remove` on a `never_started` role, which has no tab, is one store transaction: `removed_at` set, its `role_accounts` rows and `first_prompt` deleted, `role.removed` published (projects.md 7.5).
 - 13.4: the first start of a role with `first_prompt` and no `prompt` in the request uses it; the admission of that start clears the column in its transaction.
