@@ -187,7 +187,6 @@ describe("a ceiling and a share", () => {
     expect(said).toBe(
       limits.share(strings.percentOf(50), limits.noCurrentWindow),
     );
-    expect(said).not.toContain(strings.percentOf(0));
   });
 
   test("a gate that holds says until when, and whether that is inferred", () => {

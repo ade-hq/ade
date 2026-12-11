@@ -1,4 +1,4 @@
-// The interface the project overview reads its own blocks through; the PM,
+// The interface the project overview reads its own blocks through; the PM
 // and «Ждёт вас» come from the team session (team-view.ts), the limits, the
 // spend and the models from the usage source (usage/usage-source.ts).
 // Demo snapshots also populate blocks whose live sources are still pending.
