@@ -42,6 +42,7 @@ run() {
     fail "$label: exit code $status, wanted $want"
     return
   fi
+  sed -i $'s/\x1b\\[[0-9;]*m//g' "$out"
   grep -qF -- "$text" "$out" || { fail "$label: the output lacks: $text"; return; }
   echo "ok: $label"
 }
@@ -70,7 +71,7 @@ grep -qF -- "$allowed" "$out" || fail "vitest runs only the named file: the log 
 
 # Playwright, both configs, through the CLI and through the script that wraps it.
 run "playwright refuses" 2 "$refused" "${playwright[@]}" --config ui/playwright.config.ts
-run "playwright refuses without a config option" 2 "$refused" "${playwright[@]}" ui/e2e/projects.spec.ts
+run "playwright refuses one file with no escape" 2 "$refused" "${playwright[@]}" --config ui/playwright.config.ts --list ui/e2e/projects.spec.ts
 run "playwright refuses another file than the named one" 2 "$refused" \
   env ADE_ALLOW_LOCAL_MEASURE=ui/e2e/projects.spec.ts "${playwright[@]}" --config ui/playwright.config.ts --list ui/e2e/roles.spec.ts
 run "playwright refuses two files" 2 "$refused" \
@@ -99,7 +100,8 @@ done
 # A named script's own Playwright run passes with no file argument: the script hands the escape on.
 run "browser-e2e.sh runs Playwright when named" 0 "$allowed" \
   env ADE_ALLOW_LOCAL_MEASURE=scripts/browser-e2e.sh bash scripts/browser-e2e.sh --list --project=chromium ui/e2e/projects.spec.ts
-run "CI set passes a script" 0 "" env CI=true bash scripts/local-test-guard.sh --script scripts/browser-e2e.sh
+run "CI set passes a script" 0 "ci-passed" \
+  env CI=true bash -c 'bash scripts/local-test-guard.sh --script scripts/browser-e2e.sh && echo ci-passed'
 
 # cargo test: the runner of .cargo/config.toml stops a test binary; cargo reports that as a failed test.
 run_without "cargo test refuses" "running " nonzero "$refused" \

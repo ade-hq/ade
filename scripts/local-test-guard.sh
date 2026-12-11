@@ -6,8 +6,8 @@
 #       at the top of an e2e shell script; exits 2 when refused.
 #   local-test-guard.sh --cargo-runner <binary> [arguments...]
 #       the test-binary runner of .cargo/config.toml for Linux. Cargo hands over every executable it
-#       runs: a test or bench binary (in a `deps` folder) is checked, anything else (`cargo run`)
-#       starts as it is. Doc tests are started by rustdoc and never pass through a runner.
+#       runs: a test or bench binary (in `deps`, or in `build/<package>/<hash>/out` with Cargo's
+#       split build directory) is checked, anything else (`cargo run`) starts as it is. Doc tests are started by rustdoc and never pass through a runner.
 #
 # POSIX sh and nothing else, so a Linux machine without Node still runs `cargo test`.
 marker="${HOME:-/nonexistent}/.config/ade/no-local-tests"
@@ -18,7 +18,7 @@ if [ "$mode" = --cargo-runner ]; then
   guarded=
   [ -z "${CI:-}" ] && [ -e "$marker" ] && guarded=1
   if [ -z "$guarded" ]; then exec "$@"; fi
-  case $(dirname -- "$1") in deps | */deps) ;; *) exec "$@" ;; esac
+  case $1 in */deps/* | deps/* | */build/*/out/* | build/*/out/*) ;; *) exec "$@" ;; esac
   kind="cargo test binary $1"
 else
   [ "$mode" = --script ] || {
