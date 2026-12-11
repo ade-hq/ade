@@ -7,6 +7,8 @@
      "message": { "t": "res", "id": 4, "ok": true, "ev": 44, "result": { "sub": 4, "cursor": { "epoch": "01a254bc-f780-7000-8000-5eed00000000", "ev": 44 }, "snapshot": { "machine_load": { "state": "ready", "cpu_percent": null, "ram_used_bytes": 10240000, "ram_total_bytes": 16384000, "disk_available_bytes": 72000000000, "disk_total_bytes": 150000000000, "load_1m_hundredths": 107 } } } }},
     {"name": "hello from the desktop bridge", "ref": "session.schema.json#/$defs/hello",
      "message": { "t": "hello", "protocol": { "versions": [1] }, "client": { "name": "ade-desktop", "version": "0.1.0" }, "features": [], "auth": { "scheme": "peer" } }},
+    {"name": "hello asking for the create_project feature", "ref": "session.schema.json#/$defs/hello",
+     "message": { "t": "hello", "protocol": { "versions": [1] }, "client": { "name": "ade-desktop", "version": "0.1.0" }, "features": ["agents", "accounts", "create_project"], "auth": { "scheme": "peer" } }},
     {"name": "hello without auth (peer check only)", "ref": "session.schema.json#/$defs/hello",
      "message": { "t": "hello", "protocol": { "versions": [1] }, "client": { "name": "ade-desktop", "version": "0.1.0" }, "features": [] }},
     {"name": "hello from a test browser over the loopback carrier", "ref": "session.schema.json#/$defs/hello",

@@ -8,7 +8,7 @@
       "description": "The local endpoint accepts peer, and loopback-token in test builds only (section 2.1). The LAN listener accepts phone-session with a device token and phone-pairing (section 4.7). The remote endpoint accepts remote-session and remote-pairing, both without proof: the connection's endpoint key is the credential (section 4.8). role-capability, owner-credential and cli-approval (S12) are reserved.",
       "enum": ["peer", "loopback-token", "role-capability", "owner-credential", "cli-approval", "phone-session", "phone-pairing", "remote-session", "remote-pairing"]
     },
-    "Feature": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,63}$" },
+    "Feature": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
     "hello": {
       "description": "Unknown fields are ignored by the core, so a newer client can still negotiate.",
       "type": "object",
