@@ -1569,6 +1569,7 @@ fn global_and_output_roots_are_read_as_rulesync_resolves_them() {
         r#"{"global": false, "targets": ["claudecode", "codexcli"], "features": ["skills"],
             "outputRoots": [".."]}"#,
     );
+    fs::create_dir_all(home.join("list/.rulesync")).unwrap();
     let found = detection(&machine, &machine.fs, &homes, &[home.join("list")]);
     assert_eq!(
         find(&found, &claude, "/.claude/skills/s1").owner,
