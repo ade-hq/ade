@@ -166,14 +166,20 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstall
                 vec![
                     "~/.local/bin/claude",
                     "~/.local/share/claude",
-                    "~/.claude/downloads",
+                    "~/.claude.json",
+                    "~/.claude",
                 ],
                 ProfileEdit::None,
                 vec![],
                 vec![],
             ),
             (AccountClient::ClaudeCode, true) => (
-                vec!["%USERPROFILE%\\.local\\bin\\claude.exe"],
+                vec![
+                    "%USERPROFILE%\\.local\\bin\\claude.exe",
+                    "%USERPROFILE%\\.local\\share\\claude",
+                    "%USERPROFILE%\\.claude.json",
+                    "%USERPROFILE%\\.claude",
+                ],
                 ProfileEdit::None,
                 vec![],
                 vec![],
@@ -206,7 +212,7 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstall
                 vec![InstallNote::AlibabaBucket],
             ),
             (AccountClient::Antigravity, false) => (
-                vec!["~/.local/bin/agy", "~/.cache/antigravity/staging"],
+                vec!["~/.local/bin/agy"],
                 ProfileEdit::ShellProfile,
                 vec!["storage.googleapis.com"],
                 if macos {
@@ -216,10 +222,7 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstall
                 },
             ),
             (AccountClient::Antigravity, true) => (
-                vec![
-                    "%LOCALAPPDATA%\\agy\\bin",
-                    "%LOCALAPPDATA%\\antigravity\\staging",
-                ],
+                vec!["%LOCALAPPDATA%\\agy\\bin"],
                 ProfileEdit::UserPath,
                 vec!["storage.googleapis.com"],
                 vec![],
