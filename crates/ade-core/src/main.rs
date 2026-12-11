@@ -43,7 +43,7 @@ fn usage() -> ExitCode {
     eprintln!("Usage: ade-core --service | --health | --version");
     #[cfg(feature = "test-loopback")]
     eprintln!(
-        "Test service: ade-core --service --test-loopback <port-file> --test-origin <origin> --test-root <root> --test-instance <suffix>"
+        "Test service: ade-core --service --test-loopback <port-file> --test-origin <origin> --test-root <root> --test-instance <suffix> [--test-install-origin <origin>]"
     );
     ExitCode::FAILURE
 }
@@ -64,6 +64,7 @@ fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode 
         flag = next;
     }
     let (mut port_file, mut origin, mut root, mut suffix) = (None, None, None, None);
+    let mut install_origin = None;
     loop {
         let Some(value) = args.next() else {
             return usage();
@@ -75,6 +76,9 @@ fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode 
             Some("--test-origin") if origin.is_none() => origin = value.into_string().ok(),
             Some("--test-root") if root.is_none() => root = Some(PathBuf::from(value)),
             Some("--test-instance") if suffix.is_none() => suffix = value.into_string().ok(),
+            Some("--test-install-origin") if install_origin.is_none() => {
+                install_origin = value.into_string().ok()
+            }
             _ => return usage(),
         }
         match args.next() {
@@ -108,6 +112,6 @@ fn test_service(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode 
         origin,
     };
     service(config, |platform| {
-        run_test_instance(platform, loopback, suffix)
+        run_test_instance(platform, loopback, suffix, install_origin)
     })
 }

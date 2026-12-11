@@ -180,7 +180,13 @@ pub(super) fn detect(
                 default_home: default.to_string_lossy().into_owned(),
                 multi_account: client.home_variable().is_some(),
                 checked_at: checked_at.clone(),
-                install: missing.then(|| super::install::plan(client, InstallPlatform::current())),
+                install: (missing && super::install::offered()).then(|| {
+                    let shell = env
+                        .get(OsStr::new("SHELL"))
+                        .map(|shell| shell.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    super::install::plan(client, InstallPlatform::current(), &shell)
+                }),
             }
         })
         .collect();

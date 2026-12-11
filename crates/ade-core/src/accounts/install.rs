@@ -10,12 +10,17 @@ use std::{
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Signal, host_os};
+use ade_platform::{
+    Environment, ExitStatus, HostOs, LaunchSpec, PipedStdio, Signal, UserId, host_os,
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -59,27 +64,134 @@ impl InstallPlatform {
 #[derive(Default)]
 pub(crate) struct Installs {
     latest: Mutex<HashMap<&'static str, AccountInstall>>,
+    /// Set when the core begins to stop: no install starts, and a running one is stopped and cleaned
+    /// up before the process ends (accounts.md 2.7, step 4).
+    stopping: AtomicBool,
+    wake: tokio::sync::Notify,
+    /// How many installs are between admission and their cleanup.
+    active: Arc<ActiveCount>,
     /// The origin the scripts are fetched from instead of the vendors' hosts. A test build only:
     /// a release build has no such field, so there is no mirror to point it at.
     #[cfg(feature = "test-loopback")]
     pub(crate) origin: std::sync::OnceLock<String>,
 }
 
+/// The hosts a hop of the script's download may name (ADE-90, B1).
+#[derive(Clone)]
+struct Hops {
+    /// The vendor's hosts, https on port 443 only.
+    vendor: Vec<String>,
+    /// A test build's own origin: http, this host and this port only, and no vendor host.
+    loopback: Option<(String, u16)>,
+}
+
+impl Hops {
+    fn allows(&self, url: &reqwest::Url) -> bool {
+        match &self.loopback {
+            Some((host, port)) => {
+                url.scheme() == "http"
+                    && url.host_str() == Some(host.as_str())
+                    && url.port_or_known_default() == Some(*port)
+            }
+            None => {
+                url.scheme() == "https"
+                    && url.port_or_known_default() == Some(443)
+                    && url.host_str().is_some_and(|host| {
+                        self.vendor
+                            .iter()
+                            .any(|allowed| allowed.eq_ignore_ascii_case(host))
+                    })
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActiveCount {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+/// Keeps one install counted until its cleanup has run.
+struct Active(Arc<ActiveCount>);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut count = self.0.count.lock().expect("installs poisoned");
+        *count -= 1;
+        self.0.idle.notify_all();
+    }
+}
+
 impl Installs {
     #[cfg(feature = "test-loopback")]
-    fn source(&self, plan: &AccountInstallPlan) -> (String, bool) {
-        match self.origin.get() {
-            Some(origin) => {
-                let path = plan.script_url.splitn(4, '/').nth(3).unwrap_or_default();
-                (format!("{origin}/{path}"), true)
-            }
-            None => (plan.script_url.clone(), false),
-        }
+    fn source(&self, plan: &AccountInstallPlan, vendor: &[&str]) -> (String, Hops) {
+        let vendor: Vec<String> = vendor.iter().map(|host| (*host).to_owned()).collect();
+        let Some(origin) = self.origin.get() else {
+            return (
+                plan.script_url.clone(),
+                Hops {
+                    vendor,
+                    loopback: None,
+                },
+            );
+        };
+        let path = plan.script_url.splitn(4, '/').nth(3).unwrap_or_default();
+        let loopback = reqwest::Url::parse(origin)
+            .ok()
+            .and_then(|url| Some((url.host_str()?.to_owned(), url.port_or_known_default()?)));
+        (format!("{origin}/{path}"), Hops { vendor, loopback })
     }
 
     #[cfg(not(feature = "test-loopback"))]
-    fn source(&self, plan: &AccountInstallPlan) -> (String, bool) {
-        (plan.script_url.clone(), false)
+    fn source(&self, plan: &AccountInstallPlan, vendor: &[&str]) -> (String, Hops) {
+        let vendor = vendor.iter().map(|host| (*host).to_owned()).collect();
+        (
+            plan.script_url.clone(),
+            Hops {
+                vendor,
+                loopback: None,
+            },
+        )
+    }
+
+    /// The core is stopping: running installs stop themselves and clean up.
+    pub(crate) fn begin_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.wake.notify_waiters();
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once `begin_stop` has been called.
+    async fn stopped(&self) {
+        loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.stopping() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Waits until no install is left between admission and its cleanup, up to `bound`.
+    pub(crate) fn wait_idle(&self, bound: Duration) -> bool {
+        let count = self.active.count.lock().expect("installs poisoned");
+        let (count, _) = self
+            .active
+            .idle
+            .wait_timeout_while(count, bound, |count| *count > 0)
+            .expect("installs poisoned");
+        *count == 0
+    }
+
+    fn enter(&self) -> Active {
+        *self.active.count.lock().expect("installs poisoned") += 1;
+        Active(self.active.clone())
     }
 
     fn get(&self, client: AccountClient) -> Option<AccountInstall> {
@@ -98,9 +210,13 @@ fn running(install: &AccountInstall) -> bool {
     )
 }
 
+/// One client's script on one OS. `hosts` are the only hosts a hop of the script's download may
+/// name: the host of `url` first, then the vendor's own CDN host the E1 runs saw it redirect to
+/// (ADE-90). Any other host ends the install.
 struct Recipe {
     url: &'static str,
     shell: &'static str,
+    hosts: &'static [&'static str],
 }
 
 fn recipe(client: AccountClient, os: InstallPlatform) -> Recipe {
@@ -109,34 +225,42 @@ fn recipe(client: AccountClient, os: InstallPlatform) -> Recipe {
         (AccountClient::ClaudeCode, false) => Recipe {
             url: "https://claude.ai/install.sh",
             shell: "bash",
+            hosts: &["claude.ai", "downloads.claude.ai"],
         },
         (AccountClient::ClaudeCode, true) => Recipe {
             url: "https://claude.ai/install.ps1",
             shell: "powershell",
+            hosts: &["claude.ai", "downloads.claude.ai"],
         },
         (AccountClient::Codex, false) => Recipe {
             url: "https://chatgpt.com/codex/install.sh",
             shell: "sh",
+            hosts: &["chatgpt.com", "releases.openai.com"],
         },
         (AccountClient::Codex, true) => Recipe {
             url: "https://chatgpt.com/codex/install.ps1",
             shell: "powershell",
+            hosts: &["chatgpt.com", "releases.openai.com"],
         },
         (AccountClient::QwenCode, false) => Recipe {
             url: "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh",
             shell: "bash",
+            hosts: &["qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"],
         },
         (AccountClient::QwenCode, true) => Recipe {
             url: "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1",
             shell: "powershell",
+            hosts: &["qwen-code-assets.oss-cn-hangzhou.aliyuncs.com"],
         },
         (AccountClient::Antigravity, false) => Recipe {
             url: "https://antigravity.google/cli/install.sh",
             shell: "bash",
+            hosts: &["antigravity.google"],
         },
         (AccountClient::Antigravity, true) => Recipe {
             url: "https://antigravity.google/cli/install.ps1",
             shell: "powershell",
+            hosts: &["antigravity.google"],
         },
     }
 }
@@ -145,9 +269,59 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
 }
 
-/// What installing `client` would do on `os`: the table of 2.7, facts only.
-pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstallPlan {
-    let Recipe { url, shell } = recipe(client, os);
+/// Whether this build can run an install here: Linux only for now (2.7). The macOS and Windows
+/// platform layers have no shell (`Shells::base_environment`, `resolve_program`) and no piped
+/// spawn (`ProcessSupervisor::spawn_piped`) yet, so the offer is not shown there.
+pub(super) fn offered() -> bool {
+    InstallPlatform::current() == InstallPlatform::Linux
+}
+
+/// The shell's name from `SHELL`, for the profile file the vendor's script picks.
+fn shell_name(shell: &str) -> &str {
+    shell.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// The profile files the vendor's script edits, as the E1 runs and the scripts show: Codex picks by
+/// OS and shell, Qwen by shell and adds nothing for a shell it does not know, Antigravity's
+/// `agy install` wrote all five. Claude edits none.
+fn profile_files(client: AccountClient, os: InstallPlatform, shell: &str) -> Vec<&'static str> {
+    let shell = shell_name(shell);
+    let macos = os == InstallPlatform::Macos;
+    match client {
+        AccountClient::ClaudeCode => vec![],
+        AccountClient::Codex => vec![match (macos, shell) {
+            (true, "zsh") => "~/.zprofile",
+            (true, "bash") => "~/.bash_profile",
+            (false, "zsh") => "~/.zshrc",
+            (false, "bash") => "~/.bashrc",
+            _ => "~/.profile",
+        }],
+        AccountClient::QwenCode => match shell {
+            "zsh" => vec!["~/.zshrc"],
+            "bash" => vec!["~/.bashrc"],
+            "fish" => vec!["~/.config/fish/config.fish"],
+            _ => vec![],
+        },
+        AccountClient::Antigravity => {
+            vec![
+                "~/.profile",
+                "~/.bashrc",
+                "~/.bash_profile",
+                "~/.zshrc",
+                "~/.zprofile",
+            ]
+        }
+    }
+}
+
+/// What installing `client` would do on `os` for a user whose shell is `shell` (the `SHELL` of the
+/// base environment): the table of 2.7, facts only.
+pub(super) fn plan(client: AccountClient, os: InstallPlatform, shell: &str) -> AccountInstallPlan {
+    let Recipe {
+        url,
+        shell: runner,
+        hosts,
+    } = recipe(client, os);
     let windows = os == InstallPlatform::Windows;
     let host = url
         .strip_prefix("https://")
@@ -155,9 +329,9 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstall
         .unwrap_or_default()
         .to_owned();
     let command = if windows {
-        format!("{shell} -NoProfile -ExecutionPolicy Bypass -File <script>")
+        format!("{runner} -NoProfile -ExecutionPolicy Bypass -File <script>")
     } else {
-        format!("{shell} <script>")
+        format!("{runner} <script>")
     };
     let macos = os == InstallPlatform::Macos;
     let (files, profile_edit, other_hosts, notes): (Vec<&str>, _, Vec<&str>, Vec<InstallNote>) =
@@ -228,14 +402,33 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform) -> AccountInstall
                 vec![],
             ),
         };
+    // The hosts the script's own download passes through come first, then the ones the vendor's
+    // script fetches its files from.
+    let mut hosts_named: Vec<&str> = hosts.iter().skip(1).copied().collect();
+    for extra in other_hosts {
+        if !hosts_named.contains(&extra) {
+            hosts_named.push(extra);
+        }
+    }
+    let profile_files = if windows {
+        Vec::new()
+    } else {
+        profile_files(client, os, shell)
+    };
+    // A shell the script does not know gets no edit at all.
+    let profile_edit = match profile_edit {
+        ProfileEdit::ShellProfile if profile_files.is_empty() => ProfileEdit::None,
+        other => other,
+    };
     AccountInstallPlan {
         platform: os,
         command,
         script_url: url.to_owned(),
         source_host: host,
-        other_hosts: strings(&other_hosts),
+        other_hosts: strings(&hosts_named),
         files: strings(&files),
         profile_edit,
+        profile_files: strings(&profile_files),
         notes,
     }
 }
@@ -262,6 +455,8 @@ fn removed_from_install(name: &str) -> bool {
             .any(|suffix| upper.ends_with(suffix))
         || upper == "GOOGLE_APPLICATION_CREDENTIALS"
         || upper == "AGY_ADC_AUTH"
+        // Claude's script runs as root only with this set (ADE-88 section 7); ADE never offers it.
+        || upper == "CLAUDE_INSTALL_ALLOW_SUDO"
 }
 
 /// The last `OUTPUT_BYTES` of the script's lines, in arrival order.
@@ -376,7 +571,7 @@ fn describe(cause: &reqwest::Error) -> &'static str {
 
 /// Step 1: the vendor's script, https only, bounded. The text of a failure is ADE's own and never
 /// carries the address.
-async fn download(url: String, allow_http: bool) -> std::result::Result<Vec<u8>, String> {
+async fn download(url: String, hops: Hops) -> std::result::Result<Vec<u8>, String> {
     // reqwest's rustls-no-provider feature leaves the provider to the application; the ring
     // provider is already in ADE's cross-platform build.
     #[expect(
@@ -384,15 +579,18 @@ async fn download(url: String, allow_http: bool) -> std::result::Result<Vec<u8>,
         reason = "use the ring provider already in ADE's cross-platform build"
     )]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    // Every hop, the first included, stays on the recipe's vendor hosts (B1): a redirect to any
+    // other host or over plain http ends the install before anything is saved or run.
+    if !reqwest::Url::parse(&url).is_ok_and(|first| hops.allows(&first)) {
+        return Err("a host that is not the vendor's".into());
+    }
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             attempt.error("too many redirects")
-        } else if attempt.url().scheme() == "https"
-            || (allow_http && attempt.url().scheme() == "http")
-        {
+        } else if hops.allows(attempt.url()) {
             attempt.follow()
         } else {
-            attempt.error("a redirect to a plain http address")
+            attempt.error("a redirect away from the vendor's hosts")
         }
     });
     let http = reqwest::Client::builder()
@@ -431,6 +629,8 @@ async fn download(url: String, allow_http: bool) -> std::result::Result<Vec<u8>,
 enum Outcome {
     Exited(Option<u32>),
     TimedOut,
+    /// The core is stopping: the installer was stopped and its folder removed.
+    Stopped,
     SpawnFailed(&'static str),
 }
 
@@ -447,6 +647,32 @@ impl Service {
         if let Some(result) = receipt.check(&*store)? {
             return Ok(result);
         }
+        if !offered() {
+            return Err(error(
+                ErrorCode::Unsupported,
+                "Installing a client is not offered on this platform yet",
+                false,
+                json!({"what": "account.install", "reason": "platform"}),
+            ));
+        }
+        // The vendor's scripts check for root themselves; ADE never runs one with elevated rights
+        // and never sets Claude's override (2.7, B6).
+        if self.platform.processes.current_user() == UserId::Uid(0) {
+            return Err(error(
+                ErrorCode::Conflict,
+                "adehq runs with administrator rights, so it will not run an installer",
+                false,
+                json!({"state": "install_elevated"}),
+            ));
+        }
+        if self.accounts.installs.stopping() {
+            return Err(error(
+                ErrorCode::ShuttingDown,
+                "The core is stopping",
+                true,
+                json!({}),
+            ));
+        }
         let env = self
             .platform
             .shells
@@ -460,8 +686,17 @@ impl Service {
                 json!({"state": "client_installed", "program": program.to_string_lossy()}),
             ));
         }
-        let plan = plan(client, InstallPlatform::current());
-        let (url, allow_http) = self.accounts.installs.source(&plan);
+        let os = InstallPlatform::current();
+        let shell = env
+            .env
+            .get(OsStr::new("SHELL"))
+            .map(|shell| shell.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let plan = plan(client, os, &shell);
+        let (url, hops) = self
+            .accounts
+            .installs
+            .source(&plan, recipe(client, os).hosts);
         let started = timestamp(now());
         let install = AccountInstall {
             install_id: Uuid::now_v7().to_string(),
@@ -499,6 +734,7 @@ impl Service {
             }
             latest.insert(client.storage_name(), install.clone());
         }
+        let active = self.accounts.installs.enter();
         let result = object(InstallResult {
             install: install.clone(),
         });
@@ -506,6 +742,7 @@ impl Service {
             self.finish_account_write(&mut store, receipt, &progress, &result, &[])
         {
             // Nothing runs for a receipt that did not settle.
+            drop(active);
             self.accounts
                 .installs
                 .latest
@@ -524,7 +761,11 @@ impl Service {
         let service = self.clone();
         let id = install.install_id;
         tokio::spawn(async move {
-            let downloaded = download(url.clone(), allow_http).await;
+            let _active = active;
+            let downloaded = tokio::select! {
+                result = download(url.clone(), hops) => result,
+                () = service.accounts.installs.stopped() => return,
+            };
             let worker = service.clone();
             let work = tokio::task::spawn_blocking(move || {
                 worker.run_install(client, &id, &url, downloaded);
@@ -626,6 +867,7 @@ impl Service {
             (output.text(), output.truncated)
         };
         let code = match outcome {
+            Outcome::Stopped => return,
             Outcome::SpawnFailed(detail) => {
                 self.fail_install(client, id, InstallFailure::SpawnFailed, Some(detail));
                 return;
@@ -685,6 +927,9 @@ impl Service {
         script: &[u8],
         output: &Arc<Mutex<Output>>,
     ) -> Outcome {
+        if self.accounts.installs.stopping() {
+            return Outcome::Stopped;
+        }
         let os = InstallPlatform::current();
         let paths = self.platform.paths.as_ref();
         let name = if os == InstallPlatform::Windows {
@@ -751,12 +996,17 @@ impl Service {
             .collect();
         let deadline = Instant::now() + RUN_BOUND;
         let mut sent = (0, Instant::now());
+        let mut stopped = false;
         let status = loop {
             let wait = OUTPUT_EVERY.min(deadline.saturating_duration_since(Instant::now()));
             match child.tree.wait(wait) {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => {}
                 Err(_) => break Some(ExitStatus::Unknown),
+            }
+            if self.accounts.installs.stopping() {
+                stopped = true;
+                break None;
             }
             if Instant::now() >= deadline {
                 break None;
@@ -790,6 +1040,7 @@ impl Service {
             }
         }
         match status {
+            None if stopped => Outcome::Stopped,
             None => Outcome::TimedOut,
             Some(ExitStatus::UnixCode { code }) => Outcome::Exited(Some(u32::from(code))),
             Some(ExitStatus::WindowsCode { code }) => Outcome::Exited(Some(code)),
@@ -825,7 +1076,7 @@ mod tests {
             InstallPlatform::Windows,
         ] {
             for client in detection::CLIENTS {
-                let plan = plan(client, os);
+                let plan = plan(client, os, "/bin/bash");
                 assert!(plan.script_url.starts_with("https://"), "{client:?}");
                 assert!(plan.command.contains("<script>"));
                 assert!(plan.script_url.contains(&plan.source_host));
@@ -840,7 +1091,7 @@ mod tests {
 
     #[test]
     fn the_plan_says_what_each_vendor_edits() {
-        let edit = |client, os| plan(client, os).profile_edit;
+        let edit = |client, os| plan(client, os, "/bin/bash").profile_edit;
         assert_eq!(
             edit(AccountClient::ClaudeCode, InstallPlatform::Linux),
             ProfileEdit::None
@@ -854,17 +1105,25 @@ mod tests {
             ProfileEdit::UserPath
         );
         assert!(
-            plan(AccountClient::Antigravity, InstallPlatform::Linux)
-                .notes
-                .contains(&InstallNote::NeedsSecretService)
+            plan(
+                AccountClient::Antigravity,
+                InstallPlatform::Linux,
+                "/bin/bash"
+            )
+            .notes
+            .contains(&InstallNote::NeedsSecretService)
         );
         assert!(
-            plan(AccountClient::Antigravity, InstallPlatform::Macos)
-                .notes
-                .contains(&InstallNote::ClearsQuarantine)
+            plan(
+                AccountClient::Antigravity,
+                InstallPlatform::Macos,
+                "/bin/zsh"
+            )
+            .notes
+            .contains(&InstallNote::ClearsQuarantine)
         );
         assert!(
-            plan(AccountClient::QwenCode, InstallPlatform::Linux)
+            plan(AccountClient::QwenCode, InstallPlatform::Linux, "/bin/bash")
                 .notes
                 .contains(&InstallNote::AlibabaBucket)
         );
@@ -885,6 +1144,7 @@ mod tests {
             "SOME_AUTH_TOKEN",
             "GOOGLE_APPLICATION_CREDENTIALS",
             "AGY_ADC_AUTH",
+            "CLAUDE_INSTALL_ALLOW_SUDO",
         ] {
             env.set(name, "value");
         }
@@ -920,5 +1180,91 @@ mod tests {
         assert!(text.len() <= OUTPUT_BYTES);
         assert!(!text.contains('\u{fffd}'));
         assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_plan_names_the_profile_files_for_the_users_shell() {
+        let files = |client, os, shell: &str| plan(client, os, shell).profile_files;
+        use AccountClient::{Antigravity, ClaudeCode, Codex, QwenCode};
+        use InstallPlatform::{Linux, Macos};
+        // Codex's script picks by OS and shell, and `.profile` for another shell.
+        assert_eq!(files(Codex, Linux, "/bin/bash"), ["~/.bashrc"]);
+        assert_eq!(files(Codex, Linux, "/usr/bin/zsh"), ["~/.zshrc"]);
+        assert_eq!(files(Codex, Macos, "/bin/zsh"), ["~/.zprofile"]);
+        assert_eq!(files(Codex, Macos, "/bin/bash"), ["~/.bash_profile"]);
+        assert_eq!(files(Codex, Linux, "/usr/bin/fish"), ["~/.profile"]);
+        // Qwen's script knows bash, zsh and fish, and edits nothing for another shell.
+        assert_eq!(files(QwenCode, Linux, "/bin/bash"), ["~/.bashrc"]);
+        assert_eq!(files(QwenCode, Macos, "/bin/zsh"), ["~/.zshrc"]);
+        assert_eq!(
+            files(QwenCode, Linux, "/usr/bin/fish"),
+            ["~/.config/fish/config.fish"]
+        );
+        assert!(files(QwenCode, Linux, "/bin/dash").is_empty());
+        assert_eq!(
+            plan(QwenCode, Linux, "/bin/dash").profile_edit,
+            ProfileEdit::None
+        );
+        // Antigravity's `agy install` wrote all five in the E1 runs; Claude edits none.
+        assert_eq!(files(Antigravity, Linux, "/bin/bash").len(), 5);
+        assert!(files(ClaudeCode, Linux, "/bin/bash").is_empty());
+    }
+
+    #[test]
+    fn the_plan_lists_the_vendor_hosts_the_script_passes_through() {
+        let others = |client, shell| plan(client, InstallPlatform::Linux, shell).other_hosts;
+        assert_eq!(
+            others(AccountClient::ClaudeCode, "/bin/bash"),
+            ["downloads.claude.ai"]
+        );
+        assert_eq!(
+            others(AccountClient::Codex, "/bin/bash"),
+            ["releases.openai.com"]
+        );
+        assert_eq!(others(AccountClient::QwenCode, "/bin/bash"), ["github.com"]);
+        // Every host a recipe allows is named by the plan: the source host or another host.
+        for client in detection::CLIENTS {
+            for os in [InstallPlatform::Linux, InstallPlatform::Windows] {
+                let plan = plan(client, os, "/bin/bash");
+                for host in recipe(client, os).hosts {
+                    assert!(
+                        *host == plan.source_host || plan.other_hosts.iter().any(|h| h == host),
+                        "{client:?} {host}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hop_must_stay_on_the_vendors_https_hosts() {
+        let hops = Hops {
+            vendor: vec!["claude.ai".into(), "downloads.claude.ai".into()],
+            loopback: None,
+        };
+        let allows = |url: &str| hops.allows(&reqwest::Url::parse(url).unwrap());
+        assert!(allows("https://claude.ai/install.sh"));
+        assert!(allows(
+            "https://DOWNLOADS.claude.ai/claude-code-releases/bootstrap.sh"
+        ));
+        assert!(!allows("https://example.com/install.sh"));
+        assert!(!allows("https://claude.ai.example.com/install.sh"));
+        assert!(!allows("https://notclaude.ai/install.sh"));
+        assert!(!allows("http://claude.ai/install.sh"));
+        assert!(!allows("https://claude.ai:8443/install.sh"));
+        // A vendor name used as the user part of an address names the host after the at sign.
+        assert!(!allows(&format!(
+            "https://claude.ai{}evil.example/install.sh",
+            '@'
+        )));
+        let test = Hops {
+            vendor: vec!["claude.ai".into()],
+            loopback: Some(("127.0.0.1".into(), 4000)),
+        };
+        let allows = |url: &str| test.allows(&reqwest::Url::parse(url).unwrap());
+        assert!(allows("http://127.0.0.1:4000/install.sh"));
+        assert!(!allows("http://127.0.0.1:4001/install.sh"));
+        assert!(!allows("http://localhost:4000/install.sh"));
+        assert!(!allows("https://claude.ai/install.sh"));
     }
 }

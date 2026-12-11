@@ -361,6 +361,7 @@ pub struct AccountInstallPlan {
     pub other_hosts: Vec<String>,
     pub files: Vec<String>,
     pub profile_edit: ProfileEdit,
+    pub profile_files: Vec<String>,
     pub notes: Vec<InstallNote>,
 }
 

@@ -5,6 +5,7 @@
 #![cfg(feature = "test-loopback")]
 
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs,
     io::{Read, Write},
@@ -21,7 +22,7 @@ use std::{
 use ade_core::supervisor::{StartError, run_with_install_origin};
 use ade_platform::{
     BaseEnvironment, CoreLifetime, Environment, HostOs, IpcStream, Platform, PlatformError,
-    ShellInfo, Shells,
+    ShellInfo, Shells, UserId,
     fake::{FakeConfig, FakeHandle, ProcCtx, platform, set_unix_mode},
     host_os,
 };
@@ -36,13 +37,21 @@ use uuid::Uuid;
 
 const IO_BOUND: Duration = Duration::from_secs(5);
 const INSTALL_BOUND: Duration = Duration::from_secs(20);
-const REMOVED: [&str; 5] = [
+const REMOVED: [&str; 6] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "QWEN_HOME",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
+    // Claude's script runs as root only with this set; the core never passes it on.
+    "CLAUDE_INSTALL_ALLOW_SUDO",
 ];
+
+/// The install is offered on Linux only for now (accounts.md 2.7); on another OS these tests
+/// check that it is not offered and stop there.
+fn linux() -> bool {
+    host_os() == HostOs::Linux
+}
 
 // The vendor script's own text: the fake program reads it and acts on the marker.
 const GOOD: &str = "#!/bin/sh\n# fake vendor script: OK\n";
@@ -50,10 +59,14 @@ const FAILING: &str = "#!/bin/sh\n# fake vendor script: FAIL\n";
 const SILENT: &str = "#!/bin/sh\n# fake vendor script: NOOP\n";
 const SLOW: &str = "#!/bin/sh\n# fake vendor script: HOLD OK\n";
 
-/// One answer for every path, and the paths asked.
+type Answer = (u16, Vec<u8>);
+
+/// One answer for every path unless a route names the path, and the paths asked. A 3xx answer's
+/// body is its `Location`.
 struct Server {
     origin: String,
-    answer: Arc<Mutex<(u16, Vec<u8>)>>,
+    answer: Arc<Mutex<Answer>>,
+    routes: Arc<Mutex<HashMap<String, Answer>>>,
     asked: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -65,14 +78,16 @@ impl Server {
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let answer = Arc::new(Mutex::new((200, GOOD.as_bytes().to_vec())));
+        let routes = Arc::new(Mutex::new(HashMap::new()));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (answer, asked, stop) = (answer.clone(), asked.clone(), stop.clone());
+            let (answer, routes, asked, stop) =
+                (answer.clone(), routes.clone(), asked.clone(), stop.clone());
             thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _)) => serve(stream, &answer, &asked),
+                        Ok((stream, _)) => serve(stream, &answer, &routes, &asked),
                         Err(_) => thread::sleep(Duration::from_millis(5)),
                     }
                 }
@@ -81,6 +96,7 @@ impl Server {
         Self {
             origin,
             answer,
+            routes,
             asked,
             stop,
             thread: Some(thread),
@@ -89,6 +105,13 @@ impl Server {
 
     fn answer(&self, status: u16, body: &str) {
         *self.answer.lock().unwrap() = (status, body.as_bytes().to_vec());
+    }
+
+    fn route(&self, path: &str, status: u16, body: &str) {
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), (status, body.as_bytes().to_vec()));
     }
 
     fn asked(&self) -> Vec<String> {
@@ -107,7 +130,8 @@ impl Drop for Server {
 
 fn serve(
     mut stream: TcpStream,
-    answer: &Arc<Mutex<(u16, Vec<u8>)>>,
+    answer: &Arc<Mutex<Answer>>,
+    routes: &Arc<Mutex<HashMap<String, Answer>>>,
     asked: &Arc<Mutex<Vec<String>>>,
 ) {
     stream.set_nonblocking(false).unwrap();
@@ -124,7 +148,16 @@ fn serve(
     let mut words = head.split_whitespace();
     let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
     asked.lock().unwrap().push(format!("{method} {path}"));
-    let (status, body) = answer.lock().unwrap().clone();
+    let routed = routes.lock().unwrap().get(path).cloned();
+    let (status, body) = routed.unwrap_or_else(|| answer.lock().unwrap().clone());
+    if (300..400).contains(&status) {
+        let location = String::from_utf8_lossy(&body).into_owned();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     let reason = if status == 200 { "OK" } else { "Not Found" };
     let _ = write!(
         stream,
@@ -274,6 +307,15 @@ impl Fixture {
 
     /// `claude_on_path`: the client is already installed, where PATH shows it.
     fn start(claude_on_path: bool) -> Self {
+        Self::start_as(claude_on_path, false)
+    }
+
+    /// The core runs as root.
+    fn elevated() -> Self {
+        Self::start_as(false, true)
+    }
+
+    fn start_as(claude_on_path: bool, elevated: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
         let home = platform.paths.home().to_owned();
@@ -339,8 +381,12 @@ impl Fixture {
         environment.set("HOME", home.as_os_str());
         environment.set("PATH", bin.as_os_str());
         environment.set("ADE_TEST_KEEP", "1");
+        environment.set("SHELL", "/bin/bash");
         for name in REMOVED {
             environment.set(name, "synthetic-value");
+        }
+        if elevated {
+            machine.set_user(UserId::Uid(0));
         }
         let client_side = machine.another_instance();
         let mut core_side = platform;
@@ -492,7 +538,18 @@ fn the_missing_client_gets_a_plan_the_installed_one_does_not() {
     let mut fx = Fixture::new();
     let missing = fx.detected("claude_code");
     assert_eq!(missing["installed"], false);
+    if !linux() {
+        // No offer where the platform layer cannot run an installer yet (B2).
+        assert!(missing.get("install").is_none(), "{missing}");
+        let refused = fx.install("claude_code");
+        assert_eq!(refused["error"]["code"], "unsupported", "{refused}");
+        assert!(fx.server.asked().is_empty() && fx.runs().is_empty());
+        return;
+    }
     let plan = &missing["install"];
+    // Claude's script is passed on to the vendor's own download host, which the plan names.
+    assert_eq!(plan["other_hosts"], json!(["downloads.claude.ai"]));
+    assert_eq!(plan["profile_files"], json!([]));
     assert_eq!(
         plan["source_host"],
         plan["script_url"]
@@ -536,6 +593,9 @@ fn the_missing_client_gets_a_plan_the_installed_one_does_not() {
 
 #[test]
 fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
+    if !linux() {
+        return;
+    }
     let mut fx = Fixture::new();
     let op_id = Uuid::now_v7();
     let admitted = fx.call(
@@ -645,6 +705,9 @@ fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
 
 #[test]
 fn a_failing_script_shows_its_exit_code_and_output_and_can_be_run_again() {
+    if !linux() {
+        return;
+    }
     let mut fx = Fixture::new();
     fx.server.answer(200, FAILING);
     assert_eq!(fx.install("claude_code")["ok"], true);
@@ -668,6 +731,9 @@ fn a_failing_script_shows_its_exit_code_and_output_and_can_be_run_again() {
 
 #[test]
 fn a_script_that_exits_cleanly_but_installs_nothing_is_not_called_installed() {
+    if !linux() {
+        return;
+    }
     let mut fx = Fixture::new();
     fx.server.answer(200, SILENT);
     assert_eq!(fx.install("claude_code")["ok"], true);
@@ -681,6 +747,9 @@ fn a_script_that_exits_cleanly_but_installs_nothing_is_not_called_installed() {
 
 #[test]
 fn a_download_that_fails_runs_nothing() {
+    if !linux() {
+        return;
+    }
     let mut fx = Fixture::new();
     fx.server.answer(404, "no such script");
     assert_eq!(fx.install("claude_code")["ok"], true);
@@ -697,6 +766,9 @@ fn a_download_that_fails_runs_nothing() {
 
 #[test]
 fn a_second_install_of_the_same_client_is_refused_while_one_runs() {
+    if !linux() {
+        return;
+    }
     let mut fx = Fixture::new();
     fx.server.answer(200, SLOW);
     fx.release.store(false, Ordering::SeqCst);
@@ -736,4 +808,63 @@ fn a_second_install_of_the_same_client_is_refused_while_one_runs() {
         done["output"],
         "Downloading the fake client\nInstalled the fake client\n"
     );
+}
+
+#[test]
+fn a_redirect_off_the_vendors_hosts_is_refused_and_nothing_runs() {
+    if !linux() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    // `localhost` reaches the same fake server, but it is not the host the recipe allows.
+    let port = fx.server.origin.rsplit(':').next().unwrap().to_owned();
+    fx.server.route(
+        "/install.sh",
+        302,
+        &format!("http://localhost:{port}/other.sh"),
+    );
+    assert_eq!(fx.install("claude_code")["ok"], true);
+    let done = fx.wait_for("claude_code", &["succeeded", "failed"]);
+    assert_eq!(done["state"], "failed", "{done}");
+    assert_eq!(done["failure"], "download_failed");
+    assert_eq!(done["failure_detail"], "refused a redirect");
+    assert_eq!(done["script_sha256"], Value::Null);
+    // The refused hop was never fetched, and no script was saved or run.
+    assert_eq!(fx.server.asked(), ["GET /install.sh"]);
+    assert!(fx.runs().is_empty());
+    assert!(!fx.logs.join("install.log").exists());
+    assert!(left_behind(&fx.cache).is_empty());
+}
+
+#[test]
+fn a_redirect_inside_the_vendors_host_is_followed() {
+    if !linux() {
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.server.route("/install.sh", 302, "/moved/install.sh");
+    fx.server.route("/moved/install.sh", 200, GOOD);
+    assert_eq!(fx.install("claude_code")["ok"], true);
+    let done = fx.wait_for("claude_code", &["succeeded", "failed"]);
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(
+        fx.server.asked(),
+        ["GET /install.sh", "GET /moved/install.sh"]
+    );
+    assert_eq!(fx.runs()[0].script, GOOD);
+}
+
+#[test]
+fn a_core_running_as_root_refuses_to_install() {
+    if !linux() {
+        return;
+    }
+    let mut fx = Fixture::elevated();
+    let refused = fx.install("claude_code");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "conflict");
+    assert_eq!(refused["error"]["details"]["state"], "install_elevated");
+    // Nothing was fetched or run, and no install is on record.
+    assert!(fx.server.asked().is_empty() && fx.runs().is_empty());
+    assert_eq!(fx.latest("claude_code")["error"]["code"], "not_found");
 }

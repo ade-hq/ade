@@ -42,6 +42,8 @@ pub(crate) use recovery::{check_trees, survivor_evidence};
 pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
+/// How long shutdown waits for a stopped installer to finish its cleanup.
+const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Options {
@@ -597,12 +599,15 @@ pub fn run(platform: Platform, options: Options) -> Result<(), StartError> {
     run_with_limits(platform, options, ipc::default_limits())
 }
 
-/// Keep child hook binaries on the isolated endpoint used by the test service.
+/// Keep child hook binaries on the isolated endpoint used by the test service. `install_origin`
+/// names the origin client install scripts are fetched from instead of the vendors' hosts
+/// (accounts.md 2.7); a release build has no such entry point.
 #[cfg(feature = "test-loopback")]
 pub fn run_test_instance(
     platform: Platform,
     loopback: LoopbackOptions,
     suffix: String,
+    install_origin: Option<String>,
 ) -> Result<(), StartError> {
     let root = loopback.test_root.clone();
     run_service(
@@ -617,6 +622,14 @@ pub fn run_test_instance(
                 .hook_test_instance
                 .set((root, suffix))
                 .expect("new service");
+            if let Some(origin) = install_origin {
+                service
+                    .accounts
+                    .installs
+                    .origin
+                    .set(origin)
+                    .expect("new service");
+            }
         },
     )
 }
@@ -834,6 +847,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.lan.shutdown();
     let remote = service.remote.shutdown();
     service.pty.begin_stop();
+    // A running installer is stopped, and its staged script removed, before the process ends.
+    service.accounts.installs.begin_stop();
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();
         let notified = tokio::task::spawn_blocking(move || {
@@ -858,6 +873,15 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         tokio::task::spawn_blocking(move || stopping.pty.stop_all(&stopping))
             .await
             .map_err(|_| StartError::internal())?;
+        let installing = service.clone();
+        let idle = tokio::task::spawn_blocking(move || {
+            installing.accounts.installs.wait_idle(INSTALL_STOP_BOUND)
+        })
+        .await
+        .map_err(|_| StartError::internal())?;
+        if !idle {
+            service.trace("account.install.stop_timeout");
+        }
         service.hub.shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(1), async {
             while clients.join_next().await.is_some() {}

@@ -2150,6 +2150,7 @@ export type Common_AccountInstallPlan = {
   other_hosts: string[];
   files: string[];
   profile_edit: "none" | "shell_profile" | "user_path";
+  profile_files: string[];
   notes: Common_AccountInstallNote[];
 };
 
