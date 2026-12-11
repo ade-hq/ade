@@ -519,6 +519,43 @@ fn migration_foreign_key_failure_keeps_the_backup_and_old_schema() {
     assert_eq!(counts(&broken.db()), [1, 1, 1, 1, 1, 0]);
 }
 
+/// The backup a run made before leaving `version_before`: a file of that version that is not one
+/// of the snapshots the test planted. The planted ones are told apart by path, never by a piece
+/// of their name: a real name ends in nanoseconds, and any digits can appear there (ADE-130).
+fn backup_made_this_run(
+    files: &[PathBuf],
+    planted: &[PathBuf],
+    version_before: i64,
+) -> Option<PathBuf> {
+    let prefix = format!("ade-v{version_before}-");
+    files
+        .iter()
+        .find(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(&prefix) && !planted.contains(path)
+        })
+        .cloned()
+}
+
+#[test]
+fn a_backup_made_this_run_is_found_whatever_digits_its_nanoseconds_hold() {
+    // ADE-130: the lookup used to skip any name that contained "9999", meant for the planted
+    // year 9999, so a run whose clock read like ...T204235.299991234Z found no backup of its own.
+    let directory = PathBuf::from("backups");
+    let planted = (1..=6)
+        .map(|day| directory.join(format!("ade-v1-999901{day:02}T000000.000000000Z.sqlite3")))
+        .collect::<Vec<_>>();
+    let made = directory.join("ade-v1-20261211T204235.299991234Z.sqlite3");
+    let mut files = planted.clone();
+    files.push(made.clone());
+    assert_eq!(backup_made_this_run(&files, &planted, 1), Some(made));
+    // The planted snapshots alone are never taken for a backup of the run.
+    assert_eq!(backup_made_this_run(&planted, &planted, 1), None);
+    // A longer version number is not a prefix match: v10 is not v1.
+    let other = directory.join("ade-v10-20261211T204235.000000000Z.sqlite3");
+    assert_eq!(backup_made_this_run(&[other], &planted, 1), None);
+}
+
 #[test]
 fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     let fixture = Fixture::new();
@@ -539,15 +576,8 @@ fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     let mut expected = snapshots[1..].to_vec();
     let (_guard, _store) = fixture.open().unwrap();
     for version_before in 1..=7 {
-        let prefix = format!("ade-v{version_before}-");
-        let backup = fixture
-            .backup_files()
-            .into_iter()
-            .find(|path| {
-                let name = path.file_name().unwrap().to_str().unwrap();
-                name.starts_with(&prefix) && !name.contains("9999")
-            })
-            .unwrap();
+        let backup = backup_made_this_run(&fixture.backup_files(), &snapshots, version_before)
+            .unwrap_or_else(|| panic!("no backup made this run from version {version_before}"));
         assert_eq!(version(&backup), version_before);
         expected.push(backup);
     }

@@ -1860,8 +1860,13 @@
   // e2e_note and e2e_wait.
   async function lanAccess() {
     await openSettings("access");
+    // ADE-130: scripts/desktop-e2e.sh picks a port that is free when this run
+    // starts; a fixed one can be held by another program on a shared runner.
+    const lanPort = String(globalThis.ADE_E2E_LAN_PORT ?? "");
+    if (!/^\d+$/.test(lanPort) || Number(lanPort) < 1024)
+      throw new Error(`ADE_E2E_LAN_PORT is not a usable port: «${lanPort}»`);
     let url;
-    await check("turn on browser access on port 47188", async () => {
+    await check(`turn on browser access on port ${lanPort}`, async () => {
       const section = await until("the browser access block", () => {
         const found = lanSection();
         return found?.querySelector('input[role="switch"]:not(:disabled)')
@@ -1869,18 +1874,19 @@
           : null;
       });
       const port = section.querySelector(".lan-port input");
-      fill(port, "47188");
+      fill(port, lanPort);
       await press("Сохранить порт", section);
       // Saved once the core answered: the switch is enabled again and the
       // field shows the stored port.
-      await until("port 47188 saved", () =>
-        port.value === "47188" &&
+      await until(`port ${lanPort} saved`, () =>
+        port.value === lanPort &&
         button("Сохранить порт", section)?.disabled &&
         section.querySelector('input[role="switch"]:not(:disabled)')
           ? true
           : null,
       );
       section.querySelector('input[role="switch"]').click();
+      const listening = new RegExp(`^http://[0-9.]+:${lanPort}/$`);
       url = await until(
         "the listener's addresses",
         () => {
@@ -1888,8 +1894,7 @@
           if (state?.dataset.lan === "failed")
             throw new Error(`the listener failed: ${text(state)}`);
           const first = text(section.querySelector(".lan-url"));
-          return state?.dataset.lan === "listening" &&
-            /^http:\/\/[0-9.]+:47188\/$/.test(first)
+          return state?.dataset.lan === "listening" && listening.test(first)
             ? first
             : null;
         },

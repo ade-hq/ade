@@ -326,10 +326,34 @@ start_weston() {
 # The LAN run: the window's part is real-core.js with ADE_E2E_LAN, the browser's ui/e2e-lan. They
 # meet through notes in $out/lan, and each bounds its own waits.
 lan_script="$work/lan.js"
-{
-  printf '%s\n' 'globalThis.ADE_E2E_LAN = true;'
-  cat "$ADE_E2E_SCRIPT"
-} >"$lan_script"
+# ADE-130: the window turns browser access on at a port that is free when the LAN run starts, not
+# at a fixed one: a shared runner can hold any fixed port («Порт ... занят другой программой»).
+# The port is the one the kernel hands out for a bind to port 0 on every address, the listener's
+# own scope; it is asked for just before the LAN window, which gets it as ADE_E2E_LAN_PORT.
+free_lan_port() {
+  node -e '
+    const server = require("node:net").createServer();
+    server.on("error", (error) => { console.error(error.message); process.exit(1); });
+    server.listen(0, "0.0.0.0", () => {
+      const { port } = server.address();
+      server.close(() => console.log(port));
+    });
+  '
+}
+write_lan_script() {
+  local port
+  port=$(free_lan_port)
+  if [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
+    echo "No free port for the LAN run: '$port'" >&2
+    return 1
+  fi
+  echo "The LAN run uses port $port"
+  {
+    printf '%s\n' 'globalThis.ADE_E2E_LAN = true;'
+    printf 'globalThis.ADE_E2E_LAN_PORT = %s;\n' "$port"
+    cat "$ADE_E2E_SCRIPT"
+  } >"$lan_script"
+}
 
 start_browser() {
   mkdir -p "$out/lan"
@@ -413,6 +437,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
     echo "Skipping the LAN run after an earlier failure"
   elif start_weston 1440 900 ade-e2e-lan; then
     echo "Desktop e2e LAN run at 1440x900 under headless Weston"
+    write_lan_script
     ADE_E2E_SCRIPT="$lan_script" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
       window "$out/desktop-lan.log" \
       env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-lan GDK_BACKEND=wayland "$desktop"
@@ -445,6 +470,7 @@ else
       env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
   fi
   if ((status == 0)); then
+    write_lan_script
     ADE_E2E_SCRIPT="$lan_script" window "$out/desktop-xvfb-lan.log" \
       xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
       env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
