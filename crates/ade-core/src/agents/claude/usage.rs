@@ -37,6 +37,13 @@ pub struct Batch {
 }
 
 impl Generation {
+    /// Whether the Resume preflight, which looks under the generation's home, finds this file.
+    /// A Qwen session the CLI keeps elsewhere (a runtime directory ADE cannot see, adapters.md
+    /// 4.4) is still read for usage, but is not marked resumable.
+    pub fn resumes_from(&self, transcript: &Transcript) -> bool {
+        transcript.path.starts_with(self.home.join("projects"))
+    }
+
     pub fn transcript(&self) -> io::Result<Option<Transcript>> {
         let session = &self.binding.session;
         if session.verification != AdapterVerification::Verified {

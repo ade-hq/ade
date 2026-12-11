@@ -307,7 +307,9 @@ impl Store {
         });
         let (discovered, mut unreadable) = match state.transcript() {
             Ok(Some(main)) if cached.is_none_or(|path| *path == main.path) => {
-                state.binding.session.resumable = true;
+                // The mark says the Resume preflight will find the file, so it holds only for
+                // a file under the root the preflight looks in.
+                state.binding.session.resumable = state.resumes_from(&main);
                 let (mut paths, failed) = match main.subagents() {
                     Ok(paths) => (paths, false),
                     Err(_) => (Vec::new(), true),

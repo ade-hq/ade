@@ -666,14 +666,15 @@ fn only_the_subscriptions_quota_error_is_the_accounts_quota() {
     assert!(run.state.take_effects().is_empty());
 }
 
-/// The turn of `tool_approval` up to its `Stop` (index 8), with its session file in place or not.
-fn tool_turn(run: &mut Run, file_before_stop: bool) {
+/// The turn of `tool_approval` up to its `Stop` (index 8), with its session file `session` in
+/// place or not.
+fn tool_turn(run: &mut Run, session: Option<&str>) {
     let events = recorded("tool_approval");
     for (event, payload) in events.iter().take(8) {
         assert!(run.send(event, payload), "{event}");
     }
-    if file_before_stop {
-        run.put_session(SESSION_TOOL);
+    if let Some(session) = session {
+        run.put_session(session);
     }
     let (event, payload) = &events[8];
     assert_eq!(event, "Stop");
@@ -683,8 +684,15 @@ fn tool_turn(run: &mut Run, file_before_stop: bool) {
 /// Adapter review B6: a turn that the session file shows succeeded is reported once.
 #[test]
 fn a_stop_is_a_successful_turn_only_when_the_session_file_says_so() {
+    // The recorded file has the OpenAI-compatible provider's responses; the subscription's
+    // success is the same file with the auth type of its responses.
+    let subscription = SESSION_TOOL.replace(
+        "\"auth_type\":\"openai\"",
+        "\"auth_type\":\"qwen-subscription\"",
+    );
+    assert_ne!(subscription, SESSION_TOOL);
     let mut run = Run::new();
-    tool_turn(&mut run, true);
+    tool_turn(&mut run, Some(&subscription));
     assert_eq!(run.state.take_effects(), [QwenEffect::TurnSucceeded]);
     assert_eq!(run.state.binding.state, AdapterState::WaitingInput);
     let (event, payload) = recorded("tool_approval").remove(9);
@@ -693,11 +701,19 @@ fn a_stop_is_a_successful_turn_only_when_the_session_file_says_so() {
 
     // The record may land after the hook: the next report finds it.
     let mut run = Run::new();
-    tool_turn(&mut run, false);
+    tool_turn(&mut run, None);
     assert!(run.state.take_effects().is_empty());
-    run.put_session(SESSION_TOOL);
+    run.put_session(&subscription);
     assert!(run.send(&event, &payload));
     assert_eq!(run.state.take_effects(), [QwenEffect::TurnSucceeded]);
+
+    // Adapter review 2 B3: a turn of an API-key provider (the recorded responses, auth type
+    // `openai`) in the same session is no success of the subscription, now or at a later report.
+    let mut run = Run::new();
+    tool_turn(&mut run, Some(SESSION_TOOL));
+    assert!(run.state.take_effects().is_empty());
+    assert!(run.send(&event, &payload));
+    assert!(run.state.take_effects().is_empty());
 
     // A failed request of the prompt is not a success, even with a `Stop` after it.
     let mut run = Run::new();
@@ -1095,6 +1111,61 @@ fn a_custom_defaults_path_stays_when_adehq_writes_no_replacement() {
     );
 }
 
+/// Adapter review 2 B1: Qwen opens the two override paths as given, so a relative one means the
+/// role's working directory (the launch's `cwd`), not the core's.
+#[test]
+fn a_relative_override_path_is_read_from_the_roles_working_directory() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("rel")).unwrap();
+    fs::write(
+        root.path().join("rel/defaults.json"),
+        r#"{"model": {"name": "kept"}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "owner-stop"}]}]}}"#,
+    )
+    .unwrap();
+    let relative = |env: &mut Environment| {
+        env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", "rel/defaults.json");
+    };
+    let launch = plan_in(root.path(), Some("0.29.9"), None, None, relative).unwrap();
+    let settings = launch.settings.expect("hooks are on");
+    assert_eq!(
+        settings["model"]["name"], "kept",
+        "the owner's file was not found"
+    );
+    assert_eq!(settings["hooks"]["Stop"].as_array().unwrap().len(), 2);
+
+    // The defaults file next to a relative system settings override is found the same way.
+    fs::create_dir_all(root.path().join("rel2")).unwrap();
+    fs::write(
+        root.path().join("rel2/system-defaults.json"),
+        r#"{"model": {"name": "beside"}}"#,
+    )
+    .unwrap();
+    let beside = |env: &mut Environment| {
+        env.set("QWEN_CODE_SYSTEM_SETTINGS_PATH", "rel2/settings.json");
+        env.remove(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH"));
+    };
+    let launch = plan_in(root.path(), Some("0.29.9"), None, None, beside).unwrap();
+    assert_eq!(
+        launch.settings.expect("hooks are on")["model"]["name"],
+        "beside"
+    );
+
+    // A relative system override that turns the hooks off turns them off.
+    fs::write(
+        root.path().join("rel2/settings.json"),
+        r#"{"disableAllHooks": true}"#,
+    )
+    .unwrap();
+    let off = plan_in(root.path(), Some("0.29.9"), None, None, beside).unwrap();
+    assert!(off.settings.is_none());
+    assert!(
+        off.generation
+            .binding
+            .notes
+            .contains(&AdapterNote::HooksDisabled)
+    );
+}
+
 /// Adapter review B2: a defaults file that cannot be read is never replaced by an empty one.
 #[test]
 fn an_unreadable_owner_defaults_file_is_left_to_qwen_and_the_launch_goes_on_without_hooks() {
@@ -1148,6 +1219,8 @@ fn the_runtime_directory_setting_moves_the_session_file_and_the_binding_follows(
         .expect("the reported path is under the runtime directory")
         .expect("the file exists");
     assert_eq!(transcript.path, session_path(&runtime, &run.chosen));
+    // The setting is what the Resume preflight reads, so the session is resumable from there.
+    assert!(run.state.resumes_from(&transcript));
 
     // The setting's relative and home forms are resolved by the same rules (unit tests of
     // `runtime_dir` in the adapter); here a relative one lands under the working directory.
@@ -1178,13 +1251,17 @@ fn the_session_path_qwen_reports_counts_wherever_it_is() {
     let mut run = Run::from(root, launch).in_runtime(elsewhere.clone());
     run.play("tool_approval", 2);
     run.put_session(SESSION_TOOL);
-    assert_eq!(
-        run.state.transcript().unwrap().unwrap().path,
-        session_path(&elsewhere, &run.chosen)
-    );
+    let transcript = run.state.transcript().unwrap().unwrap();
+    assert_eq!(transcript.path, session_path(&elsewhere, &run.chosen));
     assert_eq!(
         run.state.binding.session.verification,
         AdapterVerification::Verified
+    );
+    // Adapter review 2 B2: usage reads it, but the Resume preflight looks under the runtime
+    // directory the settings name, which is not here, so the session is not marked resumable.
+    assert!(
+        !run.state.resumes_from(&transcript),
+        "a session outside the preflight's root was marked resumable"
     );
 
     // A path that is not a session file of that layout is refused.

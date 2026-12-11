@@ -62,8 +62,9 @@ pub enum Effect {
     /// The owner signed in again in the running session (`auth_success`): an `expired` mark of
     /// the adapter's own is lifted.
     SignedIn,
-    /// A turn of the session succeeded: a reached quota reading and an `expired` mark of the
-    /// adapter's own are lifted (accounts.md 4.1).
+    /// A turn of the session succeeded on the Qwen subscription (the success record's auth type
+    /// is `qwen-subscription`): a reached quota reading and an `expired` mark of the adapter's
+    /// own are lifted (accounts.md 4.1).
     TurnSucceeded,
 }
 
@@ -348,15 +349,17 @@ struct Sources {
 
 impl Sources {
     fn new(env: &Environment, cwd: &Path, global: &Path) -> Self {
+        // Qwen opens these two paths as given, so a relative one means its own working
+        // directory, which is the role's (`join` keeps an absolute path as it is).
         let system = env
             .get(OsStr::new("QWEN_CODE_SYSTEM_SETTINGS_PATH"))
             .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
+            .map(|path| cwd.join(path))
             .unwrap_or_else(default_system_settings);
         let defaults = env
             .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH"))
             .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
+            .map(|path| cwd.join(path))
             .unwrap_or_else(|| system.with_file_name("system-defaults.json"));
         Self {
             system,
@@ -617,10 +620,14 @@ impl Generation {
             }
         }
         if let Some(prompt) = self.success_prompt.clone()
-            && prompt_evidence(&transcript.path, &prompt).succeeded
+            && let Some(auth) = prompt_evidence(&transcript.path, &prompt).success_auth
         {
             self.success_prompt = None;
-            self.effects.push(Effect::TurnSucceeded);
+            // The reading and the sign-in mark are the subscription's: a turn of an API-key
+            // provider run in the same session says nothing about either.
+            if auth.as_deref() == Some(SUBSCRIPTION_AUTH) {
+                self.effects.push(Effect::TurnSucceeded);
+            }
         }
     }
 
@@ -655,11 +662,13 @@ impl ApiError {
 #[derive(Default)]
 struct PromptEvidence {
     error: Option<ApiError>,
-    succeeded: bool,
+    /// The auth type of the last `api_response` with status 200 that no error of the prompt
+    /// followed: `Some(None)` when that record names none.
+    success_auth: Option<Option<String>>,
 }
 
 /// What the file's tail holds of `prompt`: the last `qwen-code.api_error`, and whether a
-/// `qwen-code.api_response` with status 200 came after no error of it.
+/// `qwen-code.api_response` with status 200 came after no error of it, and its auth type.
 fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
     let mut evidence = PromptEvidence::default();
     let Ok(mut file) = File::open(path) else {
@@ -697,10 +706,10 @@ fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
                     auth_type: event["auth_type"].as_str().map(str::to_owned),
                     message: event["error_message"].as_str().map(str::to_owned),
                 });
-                evidence.succeeded = false;
+                evidence.success_auth = None;
             }
             Some("qwen-code.api_response") if event["status_code"].as_u64() == Some(200) => {
-                evidence.succeeded = true;
+                evidence.success_auth = Some(event["auth_type"].as_str().map(str::to_owned));
             }
             _ => {}
         }
