@@ -161,6 +161,12 @@ impl Store {
         Ok(value)
     }
 
+    /// The raw connection, for tests that seed rows the writers would make.
+    #[cfg(test)]
+    pub(crate) fn connection(&self) -> &rusqlite::Connection {
+        &self.connection
+    }
+
     /// Install the sink that hears of each commit of usage buckets.
     pub(crate) fn set_usage_sink(&mut self, sink: UsageSink) {
         self.usage_sink = Some(sink);

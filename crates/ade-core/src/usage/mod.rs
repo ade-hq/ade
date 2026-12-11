@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub(crate) mod events;
+#[cfg(test)]
+mod fixture;
 mod limits;
 pub(crate) mod rates;
 mod spend;

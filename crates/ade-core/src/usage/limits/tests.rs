@@ -1,1 +1,755 @@
-//! Tests of the limits module.
+//! `usage.limits` on synthetic readings and on a seeded store.
+
+use super::*;
+use crate::{
+    supervisor::now,
+    usage::fixture::{AccountSpec, BucketSpec, Fixture, reading, window},
+    wire::accounts::AccountSignIn,
+};
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = HOUR_MS;
+/// An hour boundary.
+const BASE: i64 = 1_800_000_000_000;
+const AS_OF: i64 = BASE + 20 * MINUTE;
+const FRESH: i64 = 300_000;
+
+fn raw(
+    name: &str,
+    used: Option<f64>,
+    resets_at: Option<i64>,
+    minutes: Option<u64>,
+    reached: bool,
+) -> AccountLimitWindow {
+    AccountLimitWindow {
+        name: name.into(),
+        used_percent: used.and_then(Number::from_f64),
+        resets_at: resets_at.map(timestamp),
+        window_minutes: minutes,
+        reached,
+    }
+}
+
+fn at(fixture: &Fixture, project: Option<&str>, as_of: i64) -> UsageLimitsResult {
+    fixture
+        .with(|store| compute(store, project, as_of, FRESH))
+        .expect("usage.limits")
+}
+
+fn find<'a>(result: &'a UsageLimitsResult, id: &str) -> &'a UsageLimitsAccount {
+    result
+        .accounts
+        .iter()
+        .find(|account| account.account_id == id)
+        .unwrap_or_else(|| panic!("no account {id}"))
+}
+
+fn order(result: &UsageLimitsResult) -> Vec<&str> {
+    result
+        .accounts
+        .iter()
+        .map(|account| account.account_id.as_str())
+        .collect()
+}
+
+fn body(account: &UsageLimitsAccount) -> &UsageReadingWindows {
+    match &account.reading {
+        UsageLimitsReading::Fresh(body) | UsageLimitsReading::Stale(body) => body,
+        other => panic!("no windows in {other:?}"),
+    }
+}
+
+#[test]
+fn a_window_class_comes_from_its_length() {
+    let class = |name, minutes| window_class(&raw(name, None, None, minutes, false));
+    assert_eq!(
+        class("codex.primary", Some(300)),
+        UsageWindowClass::FiveHour
+    );
+    assert_eq!(class("five_hour", None), UsageWindowClass::FiveHour);
+    assert_eq!(
+        class("codex.secondary", Some(10_080)),
+        UsageWindowClass::Week
+    );
+    assert_eq!(class("seven_day", None), UsageWindowClass::Week);
+    assert_eq!(class("seven_day_scoped.1", None), UsageWindowClass::Week);
+    assert_eq!(class("quota", None), UsageWindowClass::Other);
+    assert_eq!(class("spend_limit", None), UsageWindowClass::Other);
+    assert_eq!(class("five_hour", Some(60)), UsageWindowClass::Other);
+}
+
+#[test]
+fn a_window_resets_at_its_reset_and_ends_at_its_length() {
+    let read_at = AS_OF - 10 * MINUTE;
+    let by_length = raw("five_hour", Some(10.0), None, None, false);
+    let end = read_at + 300 * MINUTE;
+    let view = window_view(&by_length, Some(read_at), AS_OF);
+    assert_eq!(view.ends_by, UsageEndsBy::Length);
+    assert_eq!(view.ends_at, Some(timestamp(end)));
+    assert_eq!(view.state, UsageWindowState::Current);
+    assert_eq!(
+        window_view(&by_length, Some(read_at), end - 1).state,
+        UsageWindowState::Current
+    );
+    assert_eq!(
+        window_view(&by_length, Some(read_at), end).state,
+        UsageWindowState::Ended
+    );
+
+    let by_reset = raw("codex.primary", Some(80.0), Some(AS_OF), Some(300), false);
+    let view = window_view(&by_reset, Some(read_at), AS_OF);
+    assert_eq!(
+        (view.ends_by, view.state),
+        (UsageEndsBy::Reset, UsageWindowState::Reset)
+    );
+    assert_eq!(
+        window_view(&by_reset, Some(read_at), AS_OF - 1).state,
+        UsageWindowState::Current
+    );
+
+    let never = raw("quota", None, None, None, true);
+    let view = window_view(&never, Some(read_at), AS_OF + 1000 * HOUR);
+    assert_eq!(
+        (view.ends_at, view.ends_by, view.state),
+        (None, UsageEndsBy::None, UsageWindowState::Current)
+    );
+}
+
+fn views(windows: &[AccountLimitWindow]) -> Vec<UsageLimitWindow> {
+    windows
+        .iter()
+        .map(|window| window_view(window, Some(AS_OF - MINUTE), AS_OF))
+        .collect()
+}
+
+#[test]
+fn the_headline_prefers_a_reached_window_then_the_higher_percent_then_the_first() {
+    let far = Some(AS_OF + 3 * HOUR);
+    let headline_of = |windows: Vec<AccountLimitWindow>| headline(&views(&windows));
+    assert_eq!(
+        headline_of(vec![
+            raw("a", Some(50.0), far, None, false),
+            raw("b", Some(70.0), far, None, false)
+        ]),
+        Some("b".into())
+    );
+    // A tie goes to the window listed first.
+    assert_eq!(
+        headline_of(vec![
+            raw("a", Some(70.0), far, None, false),
+            raw("b", Some(70.0), far, None, false)
+        ]),
+        Some("a".into())
+    );
+    // A reached window without a percent outranks a window at 99%.
+    assert_eq!(
+        headline_of(vec![
+            raw("a", Some(99.0), far, None, false),
+            raw("quota", None, None, None, true)
+        ]),
+        Some("quota".into())
+    );
+    // A window with no percent that is not reached does not rank; a window that reset does not.
+    assert_eq!(headline_of(vec![raw("a", None, far, None, false)]), None);
+    assert_eq!(
+        headline_of(vec![
+            raw("old", Some(99.0), Some(AS_OF - HOUR), None, false),
+            raw("new", Some(10.0), far, None, false)
+        ]),
+        Some("new".into())
+    );
+}
+
+fn stored(verdict: LimitVerdict, windows: Vec<AccountLimitWindow>) -> AccountLimitReading {
+    reading(LimitSource::ClaudeStatusline, AS_OF, verdict, windows)
+}
+
+#[test]
+fn completeness_follows_the_verdict_the_reader_stored() {
+    let far = Some(AS_OF + HOUR);
+    let full = vec![raw("a", Some(10.0), far, None, false)];
+    assert_eq!(
+        completeness(&stored(LimitVerdict::Room, full.clone()), Some(AS_OF)),
+        UsageCompleteness::Complete
+    );
+    assert_eq!(
+        completeness(&stored(LimitVerdict::Unknown, full.clone()), Some(AS_OF)),
+        UsageCompleteness::Incomplete
+    );
+    // A reached window sets `full` before completeness is looked at: nothing is known.
+    assert_eq!(
+        completeness(&stored(LimitVerdict::Full, full), Some(AS_OF)),
+        UsageCompleteness::Unknown
+    );
+    let without_percent = vec![raw("a", None, far, None, false)];
+    assert_eq!(
+        completeness(&stored(LimitVerdict::Unknown, without_percent), Some(AS_OF)),
+        UsageCompleteness::Unknown
+    );
+    let reset_before = vec![raw("a", Some(10.0), Some(AS_OF - HOUR), None, false)];
+    assert_eq!(
+        completeness(&stored(LimitVerdict::Unknown, reset_before), Some(AS_OF)),
+        UsageCompleteness::Unknown
+    );
+}
+
+fn basis_of(
+    limit: Option<u8>,
+    gate: AccountLimitGate,
+    reading: Option<&AccountLimitReading>,
+) -> UsageLimitShare {
+    share_view(limit, gate, reading)
+}
+
+#[test]
+fn a_gate_percent_says_what_it_rests_on() {
+    let far = Some(AS_OF + 3 * HOUR);
+    let current = stored(
+        LimitVerdict::Room,
+        vec![raw("five_hour", Some(40.0), far, None, false)],
+    );
+    let gate = gate::ceiling(Some(90), Some(&current), AS_OF).unwrap();
+    let share = basis_of(Some(90), gate, Some(&current));
+    assert_eq!(share.basis, UsageBasis::Observed);
+    assert!(!share.inferred_end);
+
+    let zero = gate::ceiling(Some(0), Some(&current), AS_OF).unwrap();
+    assert_eq!(
+        basis_of(Some(0), zero, Some(&current)).basis,
+        UsageBasis::ZeroLimit
+    );
+
+    // The gates count a reached window as 100%, whatever percent it stored.
+    let reached = stored(
+        LimitVerdict::Full,
+        vec![raw("five_hour", Some(80.0), far, None, true)],
+    );
+    let gate = gate::ceiling(Some(90), Some(&reached), AS_OF).unwrap();
+    assert_eq!(gate.percent, Some(100));
+    assert_eq!(
+        basis_of(Some(90), gate, Some(&reached)).basis,
+        UsageBasis::Reached
+    );
+
+    // Every window reset: the gate counts 0% and has no window.
+    let reset = stored(
+        LimitVerdict::Room,
+        vec![raw(
+            "five_hour",
+            Some(40.0),
+            Some(AS_OF - HOUR),
+            None,
+            false,
+        )],
+    );
+    let gate = gate::ceiling(Some(90), Some(&reset), AS_OF).unwrap();
+    assert_eq!((gate.percent, gate.window.clone()), (Some(0), None));
+    assert_eq!(
+        basis_of(Some(90), gate, Some(&reset)).basis,
+        UsageBasis::NoCurrentWindow
+    );
+
+    let gate = gate::ceiling(Some(90), None, AS_OF).unwrap();
+    assert_eq!(basis_of(Some(90), gate, None).basis, UsageBasis::Unknown);
+
+    // A share without a limit keeps its percent and says it was observed.
+    let gate = gate::share(None, Some(&current), AS_OF, &mut |_, _| Ok((1, 1))).unwrap();
+    assert_eq!(gate.state, LimitGateState::None);
+    let share = basis_of(None, gate, Some(&current));
+    assert_eq!(
+        (share.limit_percent, share.basis),
+        (None, UsageBasis::Observed)
+    );
+}
+
+#[test]
+fn an_inferred_end_needs_a_length_and_no_reset() {
+    let by_length = stored(
+        LimitVerdict::Full,
+        vec![raw("codex.primary", Some(95.0), None, Some(300), false)],
+    );
+    let gate = gate::ceiling(Some(90), Some(&by_length), AS_OF).unwrap();
+    assert_eq!(gate.state, LimitGateState::At);
+    assert_eq!(gate.resets_at, Some(timestamp(AS_OF + 300 * MINUTE)));
+    assert!(basis_of(Some(90), gate, Some(&by_length)).inferred_end);
+
+    let by_reset = stored(
+        LimitVerdict::Full,
+        vec![raw(
+            "five_hour",
+            Some(95.0),
+            Some(AS_OF + HOUR),
+            None,
+            false,
+        )],
+    );
+    let gate = gate::ceiling(Some(90), Some(&by_reset), AS_OF).unwrap();
+    assert!(gate.resets_at.is_some());
+    assert!(!basis_of(Some(90), gate, Some(&by_reset)).inferred_end);
+
+    // Qwen Code's quota: no reset, no length, so the gate is `at` with no time.
+    let quota = reading(
+        LimitSource::QwenQuotaError,
+        AS_OF,
+        LimitVerdict::Full,
+        vec![raw("quota", None, None, None, true)],
+    );
+    let gate = gate::ceiling(Some(90), Some(&quota), AS_OF).unwrap();
+    assert_eq!(
+        (gate.state, gate.resets_at.clone()),
+        (LimitGateState::At, None)
+    );
+    let ceiling = basis_of(Some(90), gate, Some(&quota));
+    assert_eq!(
+        (ceiling.basis, ceiling.inferred_end),
+        (UsageBasis::Reached, false)
+    );
+    // Its share needs a window start it does not have.
+    let gate = gate::share(Some(50), Some(&quota), AS_OF, &mut |_, _| Ok((1, 1))).unwrap();
+    assert_eq!(gate.state, LimitGateState::Unknown);
+    assert_eq!(
+        basis_of(Some(50), gate, Some(&quota)).basis,
+        UsageBasis::Unknown
+    );
+    let gate = gate::share(None, Some(&quota), AS_OF, &mut |_, _| Ok((1, 1))).unwrap();
+    assert_eq!((gate.state, gate.percent), (LimitGateState::None, None));
+    assert_eq!(
+        basis_of(None, gate, Some(&quota)).basis,
+        UsageBasis::Unknown
+    );
+}
+
+fn claude(id: &'static str, created_at: i64) -> AccountSpec {
+    AccountSpec::new(id, AccountClient::ClaudeCode, created_at)
+}
+
+#[test]
+fn a_reading_is_fresh_at_exactly_the_limit_and_stale_one_millisecond_later() {
+    let fixture = Fixture::new();
+    let mut spec = claude("a1", 1);
+    spec.reading = Some(reading(
+        LimitSource::ClaudeStatusline,
+        AS_OF - FRESH,
+        LimitVerdict::Room,
+        vec![raw(
+            "five_hour",
+            Some(10.0),
+            Some(AS_OF + 5 * HOUR),
+            None,
+            false,
+        )],
+    ));
+    fixture.account(spec);
+
+    let result = at(&fixture, None, AS_OF);
+    assert!(matches!(
+        find(&result, "a1").reading,
+        UsageLimitsReading::Fresh(_)
+    ));
+    assert_eq!(result.next_change_at, Some(timestamp(AS_OF + 1)));
+    assert_eq!(result.fresh_ms, FRESH);
+
+    let result = at(&fixture, None, AS_OF + 1);
+    assert!(matches!(
+        find(&result, "a1").reading,
+        UsageLimitsReading::Stale(_)
+    ));
+    // Nothing is left to change but the window's end.
+    assert_eq!(result.next_change_at, Some(timestamp(AS_OF + 5 * HOUR)));
+}
+
+#[test]
+fn a_qwen_quota_error_stays_fresh_and_its_window_has_no_percent_and_no_end() {
+    let fixture = Fixture::new();
+    let mut spec = AccountSpec::new("q1", AccountClient::QwenCode, 1);
+    spec.reading = Some(reading(
+        LimitSource::QwenQuotaError,
+        AS_OF - 10 * 24 * HOUR,
+        LimitVerdict::Full,
+        vec![raw("quota", None, None, None, true)],
+    ));
+    fixture.account(spec);
+    let result = at(&fixture, None, AS_OF);
+    let account = find(&result, "q1");
+    assert!(matches!(account.reading, UsageLimitsReading::Fresh(_)));
+    let body = body(account);
+    assert_eq!(body.headline.as_deref(), Some("quota"));
+    let quota = &body.windows[0];
+    assert_eq!(
+        (
+            quota.used_percent.clone(),
+            quota.reached,
+            quota.ends_at.clone(),
+            quota.state
+        ),
+        (None, true, None, UsageWindowState::Current)
+    );
+    assert_eq!(result.next_change_at, None);
+}
+
+#[test]
+fn a_stored_reading_without_windows_is_empty() {
+    let fixture = Fixture::new();
+    let mut spec = AccountSpec::new("x1", AccountClient::Codex, 1);
+    spec.reading = Some(reading(
+        LimitSource::CodexAppServer,
+        AS_OF - HOUR,
+        LimitVerdict::Unknown,
+        Vec::new(),
+    ));
+    fixture.account(spec);
+    let result = at(&fixture, None, AS_OF);
+    assert_eq!(
+        find(&result, "x1").reading,
+        UsageLimitsReading::Empty {
+            source: LimitSource::CodexAppServer,
+            read_at: timestamp(AS_OF - HOUR),
+        }
+    );
+    assert_eq!(result.next_change_at, None);
+}
+
+#[test]
+fn every_reason_for_no_reading_in_its_precedence() {
+    let fixture = Fixture::new();
+    fixture.project("p1", 10, false);
+    let mut signed_out = claude("c-out", 1);
+    signed_out.sign_in.state = SignInState::SignedOut;
+    // A signed-out account is `signed_out` before it is anything else, also a Qwen one.
+    let mut qwen_out = AccountSpec::new("q-out", AccountClient::QwenCode, 2);
+    qwen_out.sign_in.state = SignInState::Expired;
+    let mut blocked = claude("c-blocked", 3);
+    blocked.is_default = true;
+    let mut ineligible = claude("c-ineligible", 4);
+    ineligible.sign_in.method = Some("api_key".into());
+    let mut live_blocked = claude("c-live", 5);
+    live_blocked.is_default = false;
+    let mut agy = AccountSpec::new("g-failed", AccountClient::Antigravity, 8);
+    agy.sign_in = AccountSignIn {
+        state: SignInState::Unknown,
+        checked_at: Some(timestamp(AS_OF - 3 * MINUTE)),
+        ..AccountSignIn::default()
+    };
+    let mut agy_unchecked = AccountSpec::new("g-new", AccountClient::Antigravity, 9);
+    agy_unchecked.sign_in.state = SignInState::Unknown;
+    for spec in [
+        signed_out,
+        qwen_out,
+        blocked,
+        ineligible,
+        live_blocked,
+        claude("c-plain", 6),
+        AccountSpec::new("q1", AccountClient::QwenCode, 7),
+        agy,
+        agy_unchecked,
+        AccountSpec::new("x1", AccountClient::Codex, 10),
+    ] {
+        fixture.account(spec);
+    }
+    fixture.block_probe("c-blocked");
+    fixture.block_probe("c-live");
+    // A live session is the reader's own test: the probe does not run, so nothing blocks it.
+    fixture.role("r1", "p1", "dev", "Developer", false);
+    fixture.tab(
+        "t1",
+        "p1",
+        Some("r1"),
+        "running",
+        1,
+        AccountClient::ClaudeCode,
+        Some("c-live"),
+        (0, None),
+    );
+
+    let result = at(&fixture, None, AS_OF);
+    let why = |id: &str| match &find(&result, id).reading {
+        UsageLimitsReading::None { why, checked_at } => (*why, checked_at.clone()),
+        other => panic!("{id}: {other:?}"),
+    };
+    assert_eq!(why("c-out").0, UsageNoneWhy::SignedOut);
+    assert_eq!(why("q-out").0, UsageNoneWhy::SignedOut);
+    assert_eq!(why("c-blocked").0, UsageNoneWhy::ProbeBlocked);
+    assert_eq!(why("c-ineligible").0, UsageNoneWhy::ProbeNotEligible);
+    assert_eq!(why("c-live").0, UsageNoneWhy::NoReading);
+    assert_eq!(why("c-plain").0, UsageNoneWhy::NoReading);
+    assert_eq!(why("q1").0, UsageNoneWhy::QuotaOnly);
+    assert_eq!(
+        why("g-failed"),
+        (
+            UsageNoneWhy::AgyNoWindows,
+            Some(timestamp(AS_OF - 3 * MINUTE))
+        )
+    );
+    assert_eq!(why("g-new"), (UsageNoneWhy::NoReading, None));
+    assert_eq!(why("x1"), (UsageNoneWhy::NoReading, None));
+}
+
+fn codex(id: &'static str, created_at: i64) -> AccountSpec {
+    AccountSpec::new(id, AccountClient::Codex, created_at)
+}
+
+fn seed_relations(fixture: &Fixture) {
+    fixture.project("p1", 10, false);
+    fixture.project("p2", 20, false);
+    fixture.project("p3", 30, true);
+    for (index, id) in ["ca", "cb", "cc", "cd", "ce", "cf", "cg", "ch", "ci"]
+        .into_iter()
+        .enumerate()
+    {
+        fixture.account(codex(id, index as i64 + 1));
+    }
+    fixture.allow("p1", "ce", 0);
+    fixture.allow("p1", "ca", 1);
+    fixture.allow("p1", "ci", 2);
+    for (role, terminal, state, account) in [
+        ("rb", "tb", "running", "cb"),
+        ("re", "te", "starting", "ce"),
+        ("rh", "th", "exited", "ch"),
+    ] {
+        fixture.role(role, "p1", role, role, false);
+        fixture.tab(
+            terminal,
+            "p1",
+            Some(role),
+            state,
+            1,
+            AccountClient::Codex,
+            Some(account),
+            (0, None),
+        );
+    }
+    fixture.role("rc", "p1", "rc", "rc", false);
+    fixture.role_account("rc", AccountClient::Codex, "cc");
+    fixture.role("re2", "p1", "re2", "re2", false);
+    fixture.role_account("re2", AccountClient::Codex, "ce");
+    fixture.role("rg", "p1", "rg", "rg", true);
+    fixture.role_account("rg", AccountClient::Codex, "cg");
+    let oldest = BASE - 719 * HOUR;
+    for (terminal, account, hour) in [
+        ("ub-cd", "cd", oldest),
+        ("ub-ce", "ce", BASE - HOUR),
+        ("ub-ci", "ci", oldest),
+    ] {
+        fixture.bucket(BucketSpec {
+            terminal,
+            client: AccountClient::Codex,
+            ..BucketSpec::new("p1", "rb", Some(account), "m", hour, [1, 0, 0, 1])
+        });
+    }
+}
+
+fn relations(account: &UsageLimitsAccount, project: &str) -> Vec<UsageRelation> {
+    account
+        .projects
+        .iter()
+        .find(|related| related.project_id == project)
+        .map(|related| related.relations.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn each_relation_alone_and_all_four_together_and_the_order_of_a_projects_accounts() {
+    let fixture = Fixture::new();
+    seed_relations(&fixture);
+    let result = at(&fixture, Some("p1"), AS_OF);
+    use UsageRelation::{Allowed, Bound, Saved, Used};
+    let rel = |id| relations(find(&result, id), "p1");
+    assert_eq!(rel("ca"), vec![Allowed]);
+    assert_eq!(rel("cb"), vec![Bound]);
+    assert_eq!(rel("cc"), vec![Saved]);
+    assert_eq!(rel("cd"), vec![Used]);
+    assert_eq!(rel("ce"), vec![Allowed, Bound, Saved, Used]);
+    // A removed role's saved account and an exited tab do not count.
+    assert_eq!(rel("cg"), vec![]);
+    assert_eq!(rel("ch"), vec![]);
+    assert_eq!(rel("cf"), vec![]);
+    assert_eq!(rel("ci"), vec![Allowed, Used]);
+    assert!(find(&result, "cf").projects.is_empty());
+
+    // The allowed list in its order, then bound, saved, used, then the rest in `account.list`
+    // order; the id settles a tie of creation time by the store's own order.
+    assert_eq!(
+        order(&result),
+        ["ce", "ca", "ci", "cb", "cc", "cd", "cf", "cg", "ch"]
+    );
+    let place = |id| find(&result, id).place;
+    assert_eq!(place("ce"), Some(UsagePlace::Allowed));
+    assert_eq!(place("cb"), Some(UsagePlace::Bound));
+    assert_eq!(place("cc"), Some(UsagePlace::Saved));
+    assert_eq!(place("cd"), Some(UsagePlace::Used));
+    assert_eq!(place("cg"), Some(UsagePlace::Other));
+
+    // The global view has no place and goes by client, then the list.
+    let global = at(&fixture, None, AS_OF);
+    assert!(
+        global
+            .accounts
+            .iter()
+            .all(|account| account.place.is_none())
+    );
+    assert_eq!(
+        order(&global),
+        ["ca", "cb", "cc", "cd", "ce", "cf", "cg", "ch", "ci"]
+    );
+    // A removed project is not listed.
+    assert!(
+        find(&global, "ce")
+            .projects
+            .iter()
+            .all(|project| project.project_id != "p3")
+    );
+}
+
+#[test]
+fn a_used_flag_lapses_at_its_next_change_alone_and_beside_allowed() {
+    let fixture = Fixture::new();
+    seed_relations(&fixture);
+    let first = at(&fixture, Some("p1"), AS_OF);
+    // The oldest bucket sits at H - 719 h; its span ends at H + 1 h.
+    assert_eq!(first.next_change_at, Some(timestamp(BASE + HOUR)));
+    assert_eq!(
+        relations(find(&first, "cd"), "p1"),
+        vec![UsageRelation::Used]
+    );
+
+    let later = at(&fixture, Some("p1"), BASE + HOUR + 5 * MINUTE);
+    assert_eq!(relations(find(&later, "cd"), "p1"), vec![]);
+    assert_eq!(find(&later, "cd").place, Some(UsagePlace::Other));
+    // Beside `allowed` the flag goes and the place stays.
+    assert_eq!(
+        relations(find(&later, "ci"), "p1"),
+        vec![UsageRelation::Allowed]
+    );
+    assert_eq!(find(&later, "ci").place, Some(UsagePlace::Allowed));
+    assert_eq!(
+        relations(find(&later, "ce"), "p1").last(),
+        Some(&UsageRelation::Used)
+    );
+}
+
+#[test]
+fn the_global_order_puts_each_clients_default_first_and_settles_ties_by_the_store_order() {
+    let fixture = Fixture::new();
+    let mut k2 = claude("k2", 2);
+    k2.is_default = false;
+    let mut k1 = claude("k1", 3);
+    k1.is_default = true;
+    let mut g1 = AccountSpec::new("g1", AccountClient::Antigravity, 4);
+    g1.is_default = true;
+    let q1 = AccountSpec::new("q1", AccountClient::QwenCode, 5);
+    let x1 = codex("x1", 6);
+    // Two accounts created at the same millisecond: the id decides.
+    for spec in [k2, k1, g1, q1, x1, claude("m2", 7), claude("m1", 7)] {
+        fixture.account(spec);
+    }
+    let result = at(&fixture, None, AS_OF);
+    assert_eq!(order(&result), ["k1", "k2", "m1", "m2", "x1", "q1", "g1"]);
+}
+
+#[test]
+fn an_unknown_or_removed_project_is_not_found() {
+    let fixture = Fixture::new();
+    fixture.project("p1", 10, true);
+    for id in ["p1", "nobody"] {
+        let error = fixture
+            .with(|store| compute(store, Some(id), AS_OF, FRESH))
+            .expect_err("not found");
+        assert!(matches!(error, Fail::NotFound("project", _)), "{id}");
+    }
+}
+
+fn windowed(read_at: i64, five: f64, week: f64) -> AccountLimitReading {
+    reading(
+        LimitSource::ClaudeStatusline,
+        read_at,
+        LimitVerdict::Room,
+        vec![
+            window("five_hour", Some(five), Some(read_at + 3 * HOUR)),
+            window("seven_day", Some(week), Some(read_at + 48 * HOUR)),
+        ],
+    )
+}
+
+#[test]
+fn ceilings_and_shares_equal_the_ones_account_list_and_account_project_get_return() {
+    let fixture = Fixture::new();
+    // Windows end at least an hour from the test clock, so both reads see the same state.
+    let clock = now();
+    let hour = clock.div_euclid(HOUR) * HOUR;
+    fixture.project("p1", 10, false);
+    fixture.project("p2", 20, false);
+    let mut account = claude("k1", 1);
+    account.ceiling = Some(90);
+    account.reading = Some(windowed(clock, 50.0, 30.0));
+    fixture.account(account);
+    fixture.share_limit("p1", Some(50));
+    fixture.allow("p1", "k1", 0);
+    for (terminal, project) in [("b1", "p1"), ("b2", "p2")] {
+        fixture.bucket(BucketSpec {
+            terminal,
+            ..BucketSpec::new(
+                project,
+                "r",
+                Some("k1"),
+                "m",
+                hour - 2 * HOUR,
+                [1000, 0, 0, 1000],
+            )
+        });
+    }
+
+    let result = at(&fixture, None, clock);
+    let account = find(&result, "k1");
+    let (listed, shares) = fixture.with(|store| {
+        (
+            fixture.service.list_accounts(store, None).unwrap(),
+            [
+                fixture.service.project_shares(store, "p1").unwrap(),
+                fixture.service.project_shares(store, "p2").unwrap(),
+            ],
+        )
+    });
+    let ceiling = account.ceiling.as_ref().expect("a ceiling");
+    assert_eq!(Some(&ceiling.gate), listed.accounts[0].ceiling.as_ref());
+    assert_eq!(ceiling.limit_percent, Some(90));
+    for (index, project) in ["p1", "p2"].into_iter().enumerate() {
+        let related = account
+            .projects
+            .iter()
+            .find(|related| related.project_id == project)
+            .expect("a related project");
+        let share = related.share.as_ref().expect("a subscription has shares");
+        let expected = &shares[index][0];
+        assert_eq!(expected.account_id, "k1");
+        assert_eq!(
+            (
+                share.gate.state,
+                share.gate.percent,
+                &share.gate.window,
+                &share.gate.resets_at
+            ),
+            (
+                expected.gate.state,
+                expected.gate.percent,
+                &expected.gate.window,
+                &expected.gate.resets_at
+            ),
+            "{project}"
+        );
+    }
+    // p1 has a limit and p2 has none: `none` with the share as its percent.
+    let share = |project| {
+        account
+            .projects
+            .iter()
+            .find(|related| related.project_id == project)
+            .unwrap()
+            .share
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(share("p1").limit_percent, Some(50));
+    assert_eq!(share("p2").limit_percent, None);
+    assert_eq!(share("p2").gate.state, LimitGateState::None);
+    assert_eq!(share("p2").basis, UsageBasis::Observed);
+}

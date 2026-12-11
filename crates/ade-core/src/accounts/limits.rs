@@ -19,6 +19,10 @@ use crate::{
     },
 };
 
+/// The CLI version the idle `/usage` probe is qualified for.
+#[cfg(test)]
+pub(crate) const CLAUDE_USAGE_VERSION: &str = claude_usage::VERSION;
+
 /// Whether the Claude `/usage` probe is blocked for the account's CLI version (usage.md 2.2).
 pub(crate) fn claude_probe_blocked(
     store: &crate::store::Store,
