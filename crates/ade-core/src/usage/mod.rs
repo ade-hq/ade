@@ -127,12 +127,31 @@ impl Service {
     }
 
     fn usage_committed(self: &Arc<Self>, commit: &UsageCommit) {
-        match self.usage.events.commit(commit, now()) {
-            events::Commit::Publish(data) => {
-                self.hub.publish(SubscriptionData::UsageChanged(data), None);
-            }
-            events::Commit::Held => self.ensure_usage_flusher(),
+        if self.usage_commit_at(commit, &now) {
+            self.ensure_usage_flusher();
         }
+    }
+
+    /// Decide and publish a commit's events under the delivery order, reading the clock once the
+    /// order is held. True when something is held for a later slot.
+    pub(crate) fn usage_commit_at(&self, commit: &UsageCommit, clock: &dyn Fn() -> i64) -> bool {
+        let _order = self.usage.events.ordered();
+        let outcome = self.usage.events.commit(commit, clock());
+        for data in outcome.publish {
+            self.hub.publish(SubscriptionData::UsageChanged(data), None);
+        }
+        outcome.held
+    }
+
+    /// Publish the held events whose slots have come, in the delivery order.
+    pub(crate) fn usage_flush_at(&self, clock: &dyn Fn() -> i64) -> bool {
+        let _order = self.usage.events.ordered();
+        let due = self.usage.events.take_due(clock());
+        let any = !due.is_empty();
+        for data in due {
+            self.hub.publish(SubscriptionData::UsageChanged(data), None);
+        }
+        any
     }
 
     /// Run the thread that publishes held events when their slots come.
@@ -147,21 +166,10 @@ impl Service {
             .name("ade-usage-events".into())
             .spawn(move || {
                 while worker.wait(now).is_some() {
-                    let due = worker.take_due(now());
-                    if due.is_empty() {
-                        if service.strong_count() == 0 {
-                            break;
-                        }
-                        continue;
-                    }
                     let Some(service) = service.upgrade() else {
                         break;
                     };
-                    for data in due {
-                        service
-                            .hub
-                            .publish(SubscriptionData::UsageChanged(data), None);
-                    }
+                    service.usage_flush_at(&now);
                 }
             });
         if spawned.is_err() {

@@ -11,6 +11,9 @@ use tokio::io::AsyncReadExt;
 
 use super::*;
 
+#[path = "usage_view.rs"]
+mod usage_view;
+
 /// The session file of the recorded subscription 402 (`README.md`): it holds the `api_error` of
 /// the prompt below.
 const RECORD: &str = include_str!("session-quota-subscription.jsonl");

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::{Row, params};
+use rusqlite::{Row, ToSql, params, params_from_iter};
 
 use super::{
     Millis, Store, StoreError,
@@ -94,6 +94,49 @@ pub(crate) struct RoleName {
 }
 
 const MAX_BUCKETS: usize = 10_000;
+
+/// The ledger read of a period. A project's read is its own statement, so that it searches
+/// `usage_buckets_project_hour` (usage.md 5.9); an optional `project_id` predicate would scan.
+/// Parameters: from, to, role, client, account mode, account, and the project for its read.
+pub(crate) fn ledger_sql(project: bool) -> String {
+    format!(
+        "SELECT * FROM usage_buckets WHERE hour >= ?1 AND hour < ?2{}
+         AND (?3 IS NULL OR role_id = ?3) AND (?4 IS NULL OR client = ?4)
+         AND (?5 = 0 OR (?5 = 1 AND account_id IS NULL) OR (?5 = 2 AND account_id = ?6))",
+        if project { " AND project_id = ?7" } else { "" }
+    )
+}
+
+/// The launch read, split the same way: a project's launches are found through its terminals.
+pub(crate) fn launches_sql(project: bool) -> String {
+    format!(
+        "SELECT g.terminal_id, g.n, json_extract(g.launch, '$.client') AS client
+         FROM terminals t JOIN generations g ON g.terminal_id = t.id
+         WHERE t.role_id IS NOT NULL AND g.launch IS NOT NULL{}
+           AND g.started_at < ?2 AND (g.ended_at IS NULL OR g.ended_at >= ?1)
+           AND (?3 IS NULL OR t.role_id = ?3)
+           AND (?4 IS NULL OR json_extract(g.launch, '$.client') = ?4)
+           AND (?5 = 0 OR (?5 = 1 AND json_extract(g.launch, '$.account_id') IS NULL)
+                OR (?5 = 2 AND json_extract(g.launch, '$.account_id') = ?6))",
+        if project {
+            " AND t.project_id = ?7"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Token sums of one account, project and bucket hour, for the share gates.
+#[derive(Debug, Clone)]
+pub(crate) struct WeightRow {
+    pub(crate) account_id: String,
+    pub(crate) project_id: String,
+    pub(crate) hour: Millis,
+    pub(crate) input: i64,
+    pub(crate) cache_write: i64,
+    pub(crate) cache_read: i64,
+    pub(crate) output: i64,
+}
 
 impl Store {
     pub(crate) fn usage(
@@ -191,22 +234,16 @@ impl Store {
             AccountScope::One(id) => (2, Some(id)),
         };
         let client = filter.client.map(enum_text).transpose()?;
-        let mut statement = self.connection.prepare(
-            "SELECT * FROM usage_buckets WHERE hour >= ?1 AND hour < ?2
-             AND (?3 IS NULL OR project_id = ?3) AND (?4 IS NULL OR role_id = ?4)
-             AND (?5 IS NULL OR client = ?5)
-             AND (?6 = 0 OR (?6 = 1 AND account_id IS NULL) OR (?6 = 2 AND account_id = ?7))",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare(&ledger_sql(filter.project_id.is_some()))?;
+        let mut bound: Vec<&dyn ToSql> =
+            vec![&from, &to, &filter.role_id, &client, &mode, &account];
+        if filter.project_id.is_some() {
+            bound.push(&filter.project_id);
+        }
         let rows = statement.query_and_then(
-            params![
-                from,
-                to,
-                filter.project_id,
-                filter.role_id,
-                client,
-                mode,
-                account
-            ],
+            params_from_iter(bound),
             |row| -> Result<LedgerRow, StoreError> {
                 Ok(LedgerRow {
                     hour: row.get("hour")?,
@@ -239,26 +276,16 @@ impl Store {
             AccountScope::One(id) => (2, Some(id)),
         };
         let client = filter.client.map(enum_text).transpose()?;
-        let mut statement = self.connection.prepare(
-            "SELECT g.terminal_id, g.n, json_extract(g.launch, '$.client') AS client
-             FROM generations g JOIN terminals t ON t.id = g.terminal_id
-             WHERE t.role_id IS NOT NULL AND g.launch IS NOT NULL
-               AND g.started_at < ?2 AND (g.ended_at IS NULL OR g.ended_at >= ?1)
-               AND (?3 IS NULL OR t.project_id = ?3) AND (?4 IS NULL OR t.role_id = ?4)
-               AND (?5 IS NULL OR json_extract(g.launch, '$.client') = ?5)
-               AND (?6 = 0 OR (?6 = 1 AND json_extract(g.launch, '$.account_id') IS NULL)
-                    OR (?6 = 2 AND json_extract(g.launch, '$.account_id') = ?7))",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare(&launches_sql(filter.project_id.is_some()))?;
+        let mut bound: Vec<&dyn ToSql> =
+            vec![&from, &to, &filter.role_id, &client, &mode, &account];
+        if filter.project_id.is_some() {
+            bound.push(&filter.project_id);
+        }
         let rows = statement.query_and_then(
-            params![
-                from,
-                to,
-                filter.project_id,
-                filter.role_id,
-                client,
-                mode,
-                account
-            ],
+            params_from_iter(bound),
             |row| -> Result<Option<LaunchRow>, StoreError> {
                 let Some(client) = row.get::<_, Option<String>>("client")? else {
                     return Ok(None);
@@ -271,6 +298,31 @@ impl Store {
             },
         )?;
         rows.filter_map(Result::transpose).collect()
+    }
+
+    /// The sums behind every account's share gate from bucket hour `from` on, in one scan of the
+    /// ledger (accounts.md 4.4 weights them; `usage.limits` does that in memory).
+    pub(crate) fn usage_weight_rows(&self, from: Millis) -> Result<Vec<WeightRow>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT account_id, project_id, hour, sum(input_tokens) AS input,
+                    sum(cache_write_tokens) AS cache_write, sum(cache_read_tokens) AS cache_read,
+                    sum(output_tokens) AS output
+             FROM usage_buckets WHERE account_id IS NOT NULL AND hour >= ?1
+             GROUP BY account_id, project_id, hour",
+            [from],
+            |row| {
+                Ok(WeightRow {
+                    account_id: row.get("account_id")?,
+                    project_id: row.get("project_id")?,
+                    hour: row.get("hour")?,
+                    input: row.get("input")?,
+                    cache_write: row.get("cache_write")?,
+                    cache_read: row.get("cache_read")?,
+                    output: row.get("output")?,
+                })
+            },
+        )
     }
 
     /// Every account, removed ones included, for the labels of rows.

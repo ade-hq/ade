@@ -344,7 +344,7 @@ pub(crate) fn share(
 
 /// Output tokens weigh 5 input tokens for Claude Code and 8 for Codex and
 /// other clients, scaled by 20 like the store's other weights.
-fn output_weight(client: AccountClient) -> i64 {
+pub(crate) fn output_weight(client: AccountClient) -> i64 {
     match client {
         AccountClient::ClaudeCode => 100,
         _ => 160,

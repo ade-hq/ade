@@ -31,17 +31,23 @@ fn data(project: &str, first: i64, last: i64, accounts: &[&str]) -> UsageChanged
     }
 }
 
+/// What a commit decided: the events to publish, and whether something is held.
+fn decided(events: &Coalescer, commit: &UsageCommit, now: i64) -> (Vec<UsageChangedData>, bool) {
+    let outcome = events.commit(commit, now);
+    (outcome.publish, outcome.held)
+}
+
 #[test]
 fn batches_three_seconds_apart_give_exactly_two_events_with_their_own_payloads() {
     let events = Coalescer::new(INTERVAL);
     let (h1, h2) = (T0 - 5 * HOUR, T0 - 2 * HOUR);
     assert_eq!(
-        events.commit(&commit("p", h1, h1, Some("a1")), T0),
-        Commit::Publish(data("p", h1, h1, &["a1"]))
+        decided(&events, &commit("p", h1, h1, Some("a1")), T0),
+        (vec![data("p", h1, h1, &["a1"])], false)
     );
     assert_eq!(
-        events.commit(&commit("p", h2, h2, Some("a2")), T0 + 3_000),
-        Commit::Held
+        decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000),
+        (vec![], true)
     );
     assert!(events.take_due(T0 + INTERVAL - 1).is_empty());
     assert_eq!(events.next_due(), Some(T0 + INTERVAL));
@@ -57,70 +63,115 @@ fn batches_three_seconds_apart_give_exactly_two_events_with_their_own_payloads()
 fn commits_held_at_three_and_six_seconds_go_out_as_one_event_with_their_union() {
     let events = Coalescer::new(INTERVAL);
     let (h1, h2, h3) = (T0 - 9 * HOUR, T0 - 4 * HOUR, T0 - 6 * HOUR);
-    assert!(matches!(
-        events.commit(&commit("p", h1, h1, Some("a1")), T0),
-        Commit::Publish(_)
-    ));
     assert_eq!(
-        events.commit(&commit("p", h2, h2, Some("a2")), T0 + 3_000),
-        Commit::Held
+        decided(&events, &commit("p", h1, h1, Some("a1")), T0).0,
+        vec![data("p", h1, h1, &["a1"])]
     );
     assert_eq!(
-        events.commit(&commit("p", h3, h3, Some("a3")), T0 + 6_000),
-        Commit::Held
+        decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000),
+        (vec![], true)
+    );
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 6_000),
+        (vec![], true)
     );
     assert_eq!(
         events.take_due(T0 + INTERVAL),
         vec![data("p", h3, h2, &["a2", "a3"])]
     );
+    assert_eq!(events.next_due(), None);
 }
 
 #[test]
-fn a_batch_twelve_seconds_after_the_first_event_goes_out_two_intervals_after_it() {
+fn a_batch_twelve_seconds_after_the_first_goes_out_two_intervals_after_it() {
     let events = Coalescer::new(INTERVAL);
-    let hour = T0 - HOUR;
-    assert!(matches!(
-        events.commit(&commit("p", hour, hour, Some("a1")), T0),
-        Commit::Publish(_)
-    ));
+    let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
     assert_eq!(
-        events.commit(&commit("p", hour, hour, Some("a2")), T0 + 3_000),
-        Commit::Held
+        decided(&events, &commit("p", h1, h1, Some("a1")), T0).0,
+        vec![data("p", h1, h1, &["a1"])]
     );
-    assert_eq!(events.take_due(T0 + INTERVAL).len(), 1);
-    // The second event took its slot, T0 + INTERVAL, as the project's last.
     assert_eq!(
-        events.commit(&commit("p", hour, hour, Some("a3")), T0 + 12_000),
-        Commit::Held
+        decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000),
+        (vec![], true)
+    );
+    // The flusher runs at the slot, so the second event goes out at T0 + INTERVAL.
+    assert_eq!(
+        events.take_due(T0 + INTERVAL),
+        vec![data("p", h2, h2, &["a2"])]
+    );
+    // The third commit is 2 s after that event: it waits for the next slot.
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 12_000),
+        (vec![], true)
     );
     assert_eq!(events.next_due(), Some(T0 + 2 * INTERVAL));
     assert!(events.take_due(T0 + 2 * INTERVAL - 1).is_empty());
     assert_eq!(
         events.take_due(T0 + 2 * INTERVAL),
-        vec![data("p", hour, hour, &["a3"])]
+        vec![data("p", h3, h3, &["a3"])]
     );
     // After a quiet interval a commit publishes at once again.
-    assert!(matches!(
-        events.commit(&commit("p", hour, hour, None), T0 + 3 * INTERVAL),
-        Commit::Publish(event) if event.account_ids.is_empty()
-    ));
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, None), T0 + 3 * INTERVAL),
+        (vec![data("p", h3, h3, &[])], false)
+    );
+}
+
+#[test]
+fn a_commit_that_beats_a_late_flusher_does_not_fold_into_the_batch_of_the_slot_before() {
+    let events = Coalescer::new(INTERVAL);
+    let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
+    decided(&events, &commit("p", h1, h1, Some("a1")), T0);
+    decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000);
+    // No flush ran at T0 + INTERVAL. The third commit comes 2 s after that slot, takes the
+    // lock first, and still finds the second batch's slot passed: that batch goes out as
+    // its own event, and the third commit waits for T0 + 2 * INTERVAL.
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 12_000),
+        (vec![data("p", h2, h2, &["a2"])], true)
+    );
+    assert_eq!(events.next_due(), Some(T0 + 2 * INTERVAL));
+    assert_eq!(
+        events.take_due(T0 + 2 * INTERVAL),
+        vec![data("p", h3, h3, &["a3"])]
+    );
+    assert_eq!(events.next_due(), None);
+}
+
+#[test]
+fn a_commit_long_after_a_missed_slot_sends_the_held_batch_first_and_then_its_own_event() {
+    let events = Coalescer::new(INTERVAL);
+    let (h1, h2, h3) = (T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
+    decided(&events, &commit("p", h1, h1, Some("a1")), T0);
+    decided(&events, &commit("p", h2, h2, Some("a2")), T0 + 3_000);
+    // 25 s on: the held batch's slot (T0 + 10 s) and the next one are both past.
+    assert_eq!(
+        decided(&events, &commit("p", h3, h3, Some("a3")), T0 + 25_000),
+        (
+            vec![data("p", h2, h2, &["a2"]), data("p", h3, h3, &["a3"])],
+            false
+        )
+    );
+    assert_eq!(events.next_due(), None);
 }
 
 #[test]
 fn projects_are_coalesced_apart() {
     let events = Coalescer::new(INTERVAL);
     let hour = T0 - HOUR;
-    assert!(matches!(
-        events.commit(&commit("p", hour, hour, Some("a")), T0),
-        Commit::Publish(_)
-    ));
-    assert!(matches!(
-        events.commit(&commit("q", hour, hour, Some("a")), T0 + 1_000),
-        Commit::Publish(_)
-    ));
+    assert!(
+        !decided(&events, &commit("p", hour, hour, Some("a")), T0)
+            .0
+            .is_empty()
+    );
+    assert!(
+        !decided(&events, &commit("q", hour, hour, Some("a")), T0 + 1_000)
+            .0
+            .is_empty()
+    );
     assert_eq!(
-        events.commit(&commit("p", hour, hour, Some("a")), T0 + 2_000),
-        Commit::Held
+        decided(&events, &commit("p", hour, hour, Some("a")), T0 + 2_000),
+        (vec![], true)
     );
 }
 
@@ -169,4 +220,55 @@ fn a_subscription_with_a_project_receives_only_its_events_and_one_without_receiv
         next(&hub, all).expect("every project")["data"]["project_id"],
         "p1"
     );
+}
+
+fn seen(hub: &Hub, connection: crate::events::ConnectionId) -> Vec<(String, String, Vec<String>)> {
+    let mut seen = Vec::new();
+    while let Some(event) = next(hub, connection) {
+        assert_eq!(event["name"], "usage.changed");
+        let data = &event["data"];
+        seen.push((
+            data["first_hour"].as_str().unwrap().to_owned(),
+            data["last_hour"].as_str().unwrap().to_owned(),
+            serde_json::from_value(data["account_ids"].clone()).unwrap(),
+        ));
+    }
+    seen
+}
+
+#[test]
+fn the_service_delivers_in_the_order_it_decides_whether_or_not_the_flusher_is_late() {
+    let service = crate::usage::fixture::Fixture::new().service;
+    let hub = &service.hub;
+    let all = subscribe(hub, None);
+    let (h1, h2, h3, h4) = (T0 - 9 * HOUR, T0 - 7 * HOUR, T0 - 5 * HOUR, T0 - 3 * HOUR);
+    let at = |millis: i64| move || millis;
+    let own = |hour: i64, accounts: &[&str]| {
+        (
+            timestamp(hour),
+            timestamp(hour),
+            accounts
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let send = |hour: i64, account: &str, millis: i64| {
+        service.usage_commit_at(&commit("p", hour, hour, Some(account)), &at(millis))
+    };
+
+    assert!(!send(h1, "a1", T0));
+    assert!(send(h2, "a2", T0 + 3_000));
+    assert_eq!(seen(hub, all), [own(h1, &["a1"])]);
+    // The flusher is late: the third commit decides first, and the second batch still goes
+    // out before it, as its own event.
+    assert!(send(h3, "a3", T0 + 12_000));
+    assert_eq!(seen(hub, all), [own(h2, &["a2"])]);
+    // The flusher then runs at the third batch's slot.
+    assert!(!service.usage_flush_at(&at(T0 + 2 * INTERVAL - 1)));
+    assert!(service.usage_flush_at(&at(T0 + 2 * INTERVAL)));
+    assert_eq!(seen(hub, all), [own(h3, &["a3"])]);
+    // A commit after a quiet interval publishes at once.
+    assert!(!send(h4, "a4", T0 + 4 * INTERVAL));
+    assert_eq!(seen(hub, all), [own(h4, &["a4"])]);
 }

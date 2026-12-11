@@ -31,7 +31,11 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
-pub(crate) use usage::{AccountScope, LaunchRow, LedgerFilter, LedgerRow, UsageCommit, UsageSink};
+pub(crate) use usage::{
+    AccountScope, LaunchRow, LedgerFilter, LedgerRow, UsageCommit, UsageSink, WeightRow,
+};
+#[cfg(test)]
+pub(crate) use usage::{launches_sql, ledger_sql};
 
 use crate::NotImplemented;
 use crate::lan::Fence;

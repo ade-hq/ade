@@ -4,6 +4,11 @@
 //! `usage_event_ms` before t. Otherwise it is held, and every commit held for
 //! the project goes out as one event at the previous event's time plus
 //! `usage_event_ms`. A project's events are thus at least that far apart.
+//!
+//! A held batch belongs to its slot, whether or not the flusher has run by then: a commit that
+//! comes after the slot's time first sends the held batch (as the slot's event) and then starts
+//! its own. Events are delivered in the order the coalescer decided them: the caller holds
+//! [`Coalescer::ordered`] from the decision to the publish.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -41,16 +46,19 @@ struct State {
 pub(crate) struct Coalescer {
     interval_ms: AtomicI64,
     state: Mutex<State>,
+    /// Held from a decision to its publish, so events leave in the order they were decided.
+    delivery: Mutex<()>,
     wake: Condvar,
 }
 
 /// What a commit led to.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Commit {
-    /// Publish this event now.
-    Publish(UsageChangedData),
-    /// Held until the project's next slot, `next_due`.
-    Held,
+pub(crate) struct Commit {
+    /// Publish these events now, in this order: a held batch whose slot had come, then the
+    /// commit's own event when it needs no slot.
+    pub(crate) publish: Vec<UsageChangedData>,
+    /// Something is held for the project's next slot.
+    pub(crate) held: bool,
 }
 
 fn event(project: &str, held: Held) -> UsageChangedData {
@@ -73,6 +81,7 @@ impl Coalescer {
         Self {
             interval_ms: AtomicI64::new(interval_ms),
             state: Mutex::default(),
+            delivery: Mutex::new(()),
             wake: Condvar::new(),
         }
     }
@@ -83,6 +92,12 @@ impl Coalescer {
 
     fn interval(&self) -> i64 {
         self.interval_ms.load(Ordering::Relaxed)
+    }
+
+    /// The order of delivery: hold it from calling [`Self::commit`] or [`Self::take_due`] until
+    /// the events they return are published.
+    pub(crate) fn ordered(&self) -> MutexGuard<'_, ()> {
+        self.delivery.lock().expect("usage delivery poisoned")
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -99,23 +114,44 @@ impl Coalescer {
             last_hour: commit.last_hour,
             accounts: commit.account_id.iter().cloned().collect(),
         };
+        let mut publish = Vec::new();
+        // The slot of a held batch has come: the batch goes out at that slot, and this commit
+        // is judged against it, not merged into it.
+        if let Some(last) = project.last_event_at
+            && project.held.is_some()
+            && last + interval <= now
+        {
+            let held = project.held.take().expect("checked above");
+            project.last_event_at = Some(last + interval);
+            publish.push(event(&commit.project_id, held));
+        }
         if let Some(held) = &mut project.held {
             held.first_hour = held.first_hour.min(incoming.first_hour);
             held.last_hour = held.last_hour.max(incoming.last_hour);
             held.accounts.extend(incoming.accounts);
-            return Commit::Held;
+            return Commit {
+                publish,
+                held: true,
+            };
         }
         if project
             .last_event_at
             .is_none_or(|last| now.saturating_sub(last) >= interval)
         {
             project.last_event_at = Some(now);
-            return Commit::Publish(event(&commit.project_id, incoming));
+            publish.push(event(&commit.project_id, incoming));
+            return Commit {
+                publish,
+                held: false,
+            };
         }
         project.held = Some(incoming);
         drop(state);
         self.wake.notify_all();
-        Commit::Held
+        Commit {
+            publish,
+            held: true,
+        }
     }
 
     /// The held events whose slot has come at `now`. Each takes its slot's time as the project's

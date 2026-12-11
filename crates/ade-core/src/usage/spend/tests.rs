@@ -1127,3 +1127,75 @@ fn models_of_one_project_leave_the_others_out() {
         (47, 45)
     );
 }
+
+/// What SQLite says it will do for `sql` (usage.md 5.9): its plan lines, joined.
+fn plan(fixture: &Fixture, sql: &str, project: bool) -> String {
+    use rusqlite::types::Value;
+    let mut bound = vec![
+        Value::Integer(FROM),
+        Value::Integer(TO),
+        Value::Null,
+        Value::Null,
+        Value::Integer(0),
+        Value::Null,
+    ];
+    if project {
+        bound.push(Value::Text("p1".into()));
+    }
+    fixture.with(|store| {
+        let mut statement = store
+            .connection()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        statement
+            .query_map(rusqlite::params_from_iter(bound), |row| {
+                row.get::<_, String>("detail")
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+#[test]
+fn a_projects_reads_search_its_index_and_the_global_reads_scan() {
+    let fixture = Fixture::new();
+    let project = plan(&fixture, &crate::store::ledger_sql(true), true);
+    assert!(
+        project.contains(
+            "USING INDEX usage_buckets_project_hour (project_id=? AND hour>? AND hour<?)"
+        ),
+        "{project}"
+    );
+    let global = plan(&fixture, &crate::store::ledger_sql(false), false);
+    assert!(global.contains("SCAN usage_buckets"), "{global}");
+    assert!(!global.contains("usage_buckets_project_hour"), "{global}");
+    // The launches of a project start from its terminals, not from every generation.
+    let launches = plan(&fixture, &crate::store::launches_sql(true), true);
+    assert!(launches.contains("terminals_project"), "{launches}");
+    assert!(
+        !launches.contains("SCAN g") && !launches.contains("SCAN generations"),
+        "{launches}"
+    );
+}
+
+#[test]
+fn a_project_filter_gives_the_same_rows_as_the_global_read_narrowed_by_hand() {
+    let fixture = base();
+    let table = empty_table();
+    let one = run(
+        &fixture,
+        &table,
+        &filtered(
+            UsageDimension::Role,
+            UsageSpendFilter {
+                project_id: Some("p2".into()),
+                ..UsageSpendFilter::default()
+            },
+        ),
+    );
+    assert_eq!(one.total.counted_tokens, 90);
+    assert_eq!(one.rows.len(), 1);
+    assert!(matches!(&one.rows[0].key, UsageSpendKey::Role { id, .. } if id == "r3"));
+}

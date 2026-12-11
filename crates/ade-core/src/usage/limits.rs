@@ -1,13 +1,16 @@
 //! `usage.limits` (usage.md 2): the reading state, windows, relations, shares and the next change.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use serde_json::Number;
 
 use super::{Fail, client_rank};
 use crate::{
     accounts::{gate, limits as account_limits},
-    store::{AccountRecord, Store},
+    store::{AccountRecord, Store, StoreError, WeightRow},
     supervisor::timestamp,
     wire::{
         accounts::{
@@ -26,6 +29,89 @@ use crate::{
 const HOUR_MS: i64 = 3_600_000;
 /// The 720 bucket hours of the `30d` period: the span of the `used` relation (usage.md 2.4).
 const USED_HOURS: i64 = 720;
+
+/// The weighted tokens behind the share gates, read from the ledger once per request.
+///
+/// `gate::project_share` asks the store for each window of each account and project, and each
+/// ask scans the ledger. Here the one scan comes at the first ask, from the earliest bucket hour
+/// any account's windows need, and every ask is answered from memory with the same weights and
+/// sums, so the gates equal those of `account.list` and `account.project.get`.
+struct ShareWeights {
+    /// The earliest bucket hour any share needs; none when no share asks the ledger.
+    from: Option<i64>,
+    rows: OnceCell<HashMap<String, Vec<WeightRow>>>,
+}
+
+impl ShareWeights {
+    fn new(accounts: &[AccountRecord], as_of: i64) -> Self {
+        let mut from: Option<i64> = None;
+        for row in accounts {
+            // The windows decide which hours are asked, not the limit; a dry run finds them.
+            let asked = gate::share(
+                Some(1),
+                row.account.limits.as_ref(),
+                as_of,
+                &mut |hour, _| {
+                    from = Some(from.map_or(hour, |held| held.min(hour)));
+                    Ok((0, 0))
+                },
+            );
+            debug_assert!(asked.is_ok());
+        }
+        Self {
+            from,
+            rows: OnceCell::new(),
+        }
+    }
+
+    fn share(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        project: &str,
+        limit: Option<u8>,
+        at: i64,
+    ) -> Result<AccountLimitGate, StoreError> {
+        let weight = gate::output_weight(row.account.client);
+        gate::share(
+            limit,
+            row.account.limits.as_ref(),
+            at,
+            &mut |from, others_from| {
+                let all = match self.rows.get() {
+                    Some(all) => all,
+                    None => {
+                        let mut by_account: HashMap<String, Vec<WeightRow>> = HashMap::new();
+                        if let Some(earliest) = self.from {
+                            for entry in store.usage_weight_rows(earliest)? {
+                                by_account
+                                    .entry(entry.account_id.clone())
+                                    .or_default()
+                                    .push(entry);
+                            }
+                        }
+                        self.rows.get_or_init(|| by_account)
+                    }
+                };
+                let (mut own, mut others) = (0_i64, 0_i64);
+                for entry in all.get(&row.account.id).map_or(&[][..], Vec::as_slice) {
+                    let weighted = 20 * entry.input
+                        + 25 * entry.cache_write
+                        + 2 * entry.cache_read
+                        + weight * entry.output;
+                    if entry.project_id == project {
+                        if entry.hour >= from {
+                            own += weighted;
+                        }
+                    } else if entry.hour >= others_from {
+                        others += weighted;
+                    }
+                }
+                Ok((own, others))
+            },
+        )
+    }
+}
 
 /// The class of a window by its length (usage.md 2.3).
 pub(super) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
@@ -318,6 +404,7 @@ pub(super) fn compute(
         .map(|(project, account, newest)| ((project, account), newest))
         .collect();
 
+    let weights = ShareWeights::new(&accounts, as_of);
     let mut changes = Vec::new();
     let mut rows: Vec<(SortKey, UsageLimitsAccount)> = Vec::new();
     for (index, row) in accounts.iter().enumerate() {
@@ -360,7 +447,7 @@ pub(super) fn compute(
             }
             let share = if subscription {
                 let limit = share_limits.get(project_row.id.as_str()).copied().flatten();
-                let gate = gate::project_share(store, row, &project_row.id, limit, as_of)?;
+                let gate = weights.share(store, row, &project_row.id, limit, as_of)?;
                 Some(share_view(limit, gate, reading))
             } else {
                 None

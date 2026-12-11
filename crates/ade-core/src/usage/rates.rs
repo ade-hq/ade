@@ -53,7 +53,9 @@ pub(crate) enum RateError {
     ReadOnInFuture {
         id: String,
     },
-    FromAfterReadOn {
+    /// `from` is none of the three dates 5.11 rule 3 allows: the effective date the evidence
+    /// states, `archived_on` of the archive, or `read_on`.
+    FromUnsupported {
         id: String,
     },
     NotHttps {
@@ -79,6 +81,23 @@ fn date(value: &str) -> Option<NaiveDate> {
     // The wire pattern is exactly YYYY-MM-DD.
     (value.len() == 10).then_some(())?;
     NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+}
+
+/// Whether `evidence` quotes `day`, as `2026-12-01` or in English words (`December 1, 2026`,
+/// `1 Dec 2026`). The check cannot read the page; S4-L2's review compares the quote with it.
+fn evidence_states(evidence: &str, day: NaiveDate) -> bool {
+    let text = evidence.to_ascii_lowercase();
+    [
+        "%Y-%m-%d",
+        "%B %-d, %Y",
+        "%B %-d %Y",
+        "%b %-d, %Y",
+        "%b %-d %Y",
+        "%-d %B %Y",
+        "%-d %b %Y",
+    ]
+    .iter()
+    .any(|pattern| text.contains(&day.format(pattern).to_string().to_ascii_lowercase()))
 }
 
 fn id_pattern(id: &str) -> bool {
@@ -162,13 +181,21 @@ pub(crate) fn check_on(file: &RateFile, today: NaiveDate) -> Result<(), Vec<Rate
         if read_on.is_some_and(|read_on| read_on > today) {
             errors.push(RateError::ReadOnInFuture { id: id.clone() });
         }
-        // `from` is the page's effective date, the capture's date or `read_on`:
-        // never a date after the page was read.
-        if from
-            .zip(read_on)
-            .is_some_and(|(from, read_on)| from > read_on)
-        {
-            errors.push(RateError::FromAfterReadOn { id: id.clone() });
+        // `from` is the effective date the page states (quoted in `evidence`), else the archive
+        // capture's date, else `read_on` (5.11 rule 3). A later date than `read_on` is allowed
+        // only as a stated effective date; an earlier one only with its evidence or archive.
+        if let (Some(from), Some(read_on)) = (from, read_on) {
+            let archived = rate
+                .archive
+                .is_some()
+                .then_some(archived_on)
+                .flatten()
+                .flatten();
+            let supported =
+                from == read_on || archived == Some(from) || evidence_states(&rate.evidence, from);
+            if !supported {
+                errors.push(RateError::FromUnsupported { id: id.clone() });
+            }
         }
         for (field, value) in [
             ("source", Some(&rate.source)),

@@ -2,8 +2,8 @@
 //! 5.2 and the readings of 2.2).
 //!
 //! Driven through the real readers: the Codex app-server double, the Claude status-line
-//! reports and the fake `agy`. Seeded instead, in `src/usage/limits/tests.rs`: Qwen Code's
-//! quota error, which has its own double in `qwen_adapter.rs` that this fixture lacks.
+//! reports and the fake `agy`. Qwen Code's quota error is driven through its own double in
+//! `tests/fixtures/qwen/usage_view.rs`, which needs that harness.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -16,7 +16,7 @@ fn entry(id: &str, client: AccountClient, model: &str, from: &str) -> UsageRate 
         from: from.into(),
         currency: UsageCurrency::Usd,
         source: "https://example.invalid/pricing".into(),
-        read_on: "2026-12-12".into(),
+        read_on: from.into(),
         evidence: "Example Model: input $3 / MTok".into(),
         id_source: None,
         archive: None,
@@ -181,7 +181,7 @@ fn the_other_rules_of_the_check_each_refuse_their_entry() {
     assert!(errors(vec![future]).contains(&RateError::ReadOnInFuture { id: "a".into() }));
     let mut late = base();
     late.from = "2026-12-13".into();
-    assert!(errors(vec![late]).contains(&RateError::FromAfterReadOn { id: "a".into() }));
+    assert!(errors(vec![late]).contains(&RateError::FromUnsupported { id: "a".into() }));
     let mut bound = base();
     bound.lower_bound = true;
     assert!(errors(vec![bound]).contains(&RateError::LowerBoundWithoutNote { id: "a".into() }));
@@ -267,4 +267,54 @@ fn lookup_takes_the_latest_entry_in_force_and_prices_exact_ids_only() {
         Some("gem".into())
     );
     assert_eq!(id(claude, "", "2026-12-12T00:00:00Z"), None);
+}
+
+#[test]
+fn from_is_the_stated_effective_date_else_the_archive_date_else_read_on() {
+    let base = || {
+        entry(
+            "a",
+            AccountClient::ClaudeCode,
+            "claude-example-1",
+            "2026-12-12",
+        )
+    };
+    // Backdated with neither a stated effective date nor an archive: refused.
+    let mut backdated = base();
+    backdated.from = "2026-12-01".into();
+    assert!(
+        errors(vec![backdated.clone()]).contains(&RateError::FromUnsupported { id: "a".into() })
+    );
+    // The page states the date: ISO or in words, in any case.
+    for quote in [
+        "Input $3 / MTok, effective 2026-12-01",
+        "Prices apply from December 1, 2026.",
+        "As of DEC 1 2026 input costs $3",
+        "Effective 1 December 2026: input $3",
+    ] {
+        backdated.evidence = quote.into();
+        check_on(&file(vec![backdated.clone()]), TODAY)
+            .unwrap_or_else(|found| panic!("{quote}: {found:?}"));
+    }
+    // A different date in the evidence does not support this `from`.
+    backdated.evidence = "Effective 2026-12-02: input $3".into();
+    assert!(
+        errors(vec![backdated.clone()]).contains(&RateError::FromUnsupported { id: "a".into() })
+    );
+    // The earliest capture's date supports it, when the archive comes with it.
+    backdated.evidence = "Example Model: input $3 / MTok".into();
+    backdated.archive = Some("https://archive.example.invalid/pricing".into());
+    backdated.archived_on = Some("2026-12-01".into());
+    check_on(&file(vec![backdated.clone()]), TODAY).unwrap();
+    // But not a date that is neither the capture's nor stated.
+    backdated.from = "2026-11-20".into();
+    assert!(errors(vec![backdated]).contains(&RateError::FromUnsupported { id: "a".into() }));
+    // A future effective date that the page states is allowed on a page read before it.
+    let mut future = base();
+    future.from = "2026-12-20".into();
+    assert!(errors(vec![future.clone()]).contains(&RateError::FromUnsupported { id: "a".into() }));
+    future.evidence = "New prices take effect on December 20, 2026: input $3".into();
+    check_on(&file(vec![future]), TODAY).unwrap();
+    // `from` equal to `read_on` needs nothing.
+    check_on(&file(vec![base()]), TODAY).unwrap();
 }
