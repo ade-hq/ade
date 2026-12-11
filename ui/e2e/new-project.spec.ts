@@ -908,8 +908,11 @@ function horizontalOverflow(page: Page): Promise<string[]> {
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
+  // A full-page shot of a scrolled page draws the sticky top bar where the
+  // view was; from the top it stays the top.
   await page.evaluate(async () => {
     await document.fonts.ready;
+    document.scrollingElement?.scrollTo(0, 0);
   });
   const width = page.viewportSize()?.width ?? 0;
   expect

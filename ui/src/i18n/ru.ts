@@ -799,7 +799,7 @@ export const ru = {
         empty: "Работающих ролей нет",
         emptyText: "Запустите агента выше: его роль появится в этом списке.",
         waiting: "Ждёт запуска",
-        launchOrder: "аккаунт по порядку запуска",
+        launchOrder: "по порядку запуска",
         start: (title: string) => `Запустить «${title}»`,
         startShort: "Запустить",
         remove: (title: string) => `Убрать роль «${title}»`,

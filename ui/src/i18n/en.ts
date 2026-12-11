@@ -806,7 +806,7 @@ export const en = {
         empty: "No roles are running",
         emptyText: "Start an agent above: its role will appear in this list.",
         waiting: "Waiting to start",
-        launchOrder: "account by launch order",
+        launchOrder: "by launch order",
         start: (title: string) => `Start “${title}”`,
         startShort: "Start",
         remove: (title: string) => `Remove the “${title}” role`,
