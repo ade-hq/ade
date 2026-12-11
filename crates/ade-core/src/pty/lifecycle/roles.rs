@@ -1004,6 +1004,16 @@ pub(super) fn plan_role(
             &account,
             &row,
         );
+        attach_catalogue(
+            service,
+            &mut plan,
+            &role.project_id,
+            &forwarder,
+            cwd,
+            owner_home,
+            &account,
+            &row,
+        );
     }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
@@ -1070,6 +1080,57 @@ fn attach_memory(
         .platform
         .trace
         .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
+}
+
+/// The catalogue MCP servers of the project (homes.md 2.5): the launch set of its switches, passed
+/// as the client takes it, and the set's hash recorded with the generation. A problem is traced and
+/// the launch goes on without the catalogue servers.
+#[allow(clippy::too_many_arguments)]
+fn attach_catalogue(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    project_id: &str,
+    forwarder: &Path,
+    cwd: &Path,
+    owner_home: &Path,
+    account: &LaunchAccount,
+    row: &TerminalRecord,
+) {
+    use crate::agents::{
+        mcp::{McpAttach, StoreVariables, attach_for_project},
+        memory::HomeFacts,
+    };
+    let data_dir = &service.platform.paths.dirs().data;
+    // A Codex home's key runs `<data>/bin/ade-mcp` whatever the project's set is, so the link
+    // exists before any launch.
+    let mut reason = crate::ade_mcp::install_launcher(data_dir, forwarder)
+        .err()
+        .map(|_| "mcp.launcher_failed");
+    let home = HomeFacts {
+        cwd,
+        owner_home,
+        account_home: account.home.as_deref(),
+    };
+    let attached = attach_for_project(
+        plan,
+        data_dir,
+        project_id,
+        &home,
+        &generation_directory(service, row),
+        &StoreVariables(service.platform.secrets.as_ref()),
+    );
+    reason = reason.or(match attached {
+        McpAttach::Attached { missing, .. } if !missing.is_empty() => Some("mcp.variables_missing"),
+        McpAttach::NoDefaultsFile => Some("mcp.no_defaults_file"),
+        // Antigravity waits for S11-c's recording of the workspace plugin, as memory does.
+        McpAttach::Attached { .. } | McpAttach::Nothing | McpAttach::NotYet => None,
+    });
+    if let Some(reason) = reason {
+        service
+            .platform
+            .trace
+            .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
+    }
 }
 
 pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {

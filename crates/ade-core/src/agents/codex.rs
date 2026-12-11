@@ -168,3 +168,10 @@ fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| owner_home.join(".codex"))
 }
+
+impl LaunchPlan {
+    /// A Codex launch (adapters.md 4.3).
+    pub fn build_codex(request: LaunchRequest<'_>, env: Environment, at: i64) -> io::Result<Self> {
+        launch(request, env, at)
+    }
+}

@@ -232,9 +232,15 @@ pub fn data_dir_of_launcher(argv0: &Path) -> Option<PathBuf> {
 /// Make `<data>/bin/ade-memory` (`ade-memory.exe` on Windows) a link to the core binary, so an
 /// entry can name one path.
 pub fn install_launcher(data_dir: &Path, core: &Path) -> io::Result<PathBuf> {
+    install_link(data_dir, core, &launcher_file_name())
+}
+
+/// Make `<data>/bin/<file_name>` a link to the core binary: the one way every per-launch program of
+/// ADE (`ade-memory`, `ade-mcp`) gets a path an entry can name.
+pub fn install_link(data_dir: &Path, core: &Path, file_name: &str) -> io::Result<PathBuf> {
     let bin = data_dir.join("bin");
     std::fs::create_dir_all(&bin)?;
-    let link = bin.join(launcher_file_name());
+    let link = bin.join(file_name);
     if std::fs::read_link(&link).is_ok_and(|target| target == core) {
         return Ok(link);
     }
@@ -320,7 +326,16 @@ fn start(spawn: Spawn) -> ExitCode {
 
 /// An MCP server over stdio with no tools: newline-delimited JSON-RPC, `initialize`, `ping` and
 /// `tools/list` answered, notifications ignored, anything else an error. It ends at end of input.
-pub fn serve_no_tools(reader: impl BufRead, mut writer: impl Write) -> io::Result<()> {
+pub fn serve_no_tools(reader: impl BufRead, writer: impl Write) -> io::Result<()> {
+    serve_no_tools_as("ade-memory", reader, writer)
+}
+
+/// [`serve_no_tools`] under another server name (`ade-mcp` answers as the server it stands for).
+pub fn serve_no_tools_as(
+    name: &str,
+    reader: impl BufRead,
+    mut writer: impl Write,
+) -> io::Result<()> {
     for line in reader.lines() {
         let line = line?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -337,7 +352,7 @@ pub fn serve_no_tools(reader: impl BufRead, mut writer: impl Write) -> io::Resul
                 "protocolVersion": message["params"]["protocolVersion"]
                     .as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "ade-memory", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": name, "version": env!("CARGO_PKG_VERSION")},
             }}),
             "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": []}}),

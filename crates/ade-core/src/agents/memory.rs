@@ -12,7 +12,7 @@ use ade_memory::{
     launcher::install_launcher,
     project::launch_for_project,
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use super::claude::LaunchPlan;
 use crate::wire::agents::AccountClient;
@@ -56,8 +56,14 @@ pub fn attach_for_project(
         return Ok(MemoryAttach::Off);
     };
     install_launcher(data_dir, forwarder)?;
-    let client = plan.generation.binding.client;
-    let names = match client {
+    let names = owner_names(plan.generation.binding.client, home);
+    let qwen_defaults = qwen_owner_defaults(plan, home);
+    plan.attach_memory(&memory, &names, generation_dir, qwen_defaults)
+}
+
+/// The names in the home's own MCP map, for the name rule of 2.5: the owner's server wins.
+pub(super) fn owner_names(client: AccountClient, home: &HomeFacts<'_>) -> Vec<String> {
+    match client {
         AccountClient::ClaudeCode => owner_server_names(
             &home
                 .account_home
@@ -69,8 +75,12 @@ pub fn attach_for_project(
             home.account_home,
         )),
         _ => Vec::new(),
-    };
-    let qwen_defaults = (client == AccountClient::QwenCode)
+    }
+}
+
+/// The owner's own Qwen defaults file, for a launch whose hooks are off (see `attach_memory`).
+pub(super) fn qwen_owner_defaults(plan: &LaunchPlan, home: &HomeFacts<'_>) -> Option<Value> {
+    (plan.generation.binding.client == AccountClient::QwenCode)
         .then(|| {
             super::qwen::owner_defaults(
                 &plan.spec.env,
@@ -79,8 +89,7 @@ pub fn attach_for_project(
                 home.account_home,
             )
         })
-        .flatten();
-    plan.attach_memory(&memory, &names, generation_dir, qwen_defaults)
+        .flatten()
 }
 
 impl LaunchPlan {
@@ -103,59 +112,15 @@ impl LaunchPlan {
         }
         match self.generation.binding.client {
             AccountClient::ClaudeCode => {
-                let path = generation_dir.join(CLAUDE_MCP_FILE);
-                let option = [
-                    OsString::from("--mcp-config"),
-                    path.clone().into_os_string(),
-                ];
-                // Before the prompt separator, so the prompt stays the last argument.
-                let at = self
-                    .spec
-                    .args
-                    .iter()
-                    .position(|arg| arg == "--")
-                    .unwrap_or(self.spec.args.len());
-                for (offset, arg) in option.iter().enumerate() {
-                    self.spec.args.insert(at + offset, arg.clone());
-                }
-                if let Some(recorded) = self.recorded["args"].as_array_mut() {
-                    let at = recorded
-                        .iter()
-                        .position(|arg| arg == "--")
-                        .unwrap_or(recorded.len());
-                    recorded.insert(at, Value::String(path.to_string_lossy().into_owned()));
-                    recorded.insert(at, Value::String("--mcp-config".to_owned()));
-                }
-                self.files
-                    .push((CLAUDE_MCP_FILE.into(), memory.claude_mcp_config()));
+                self.claude_servers(generation_dir)
+                    .insert(SERVER_NAME.to_owned(), memory.qwen_server());
                 Ok(MemoryAttach::Attached)
             }
             AccountClient::QwenCode => {
-                if let Some(settings) = self.settings.as_mut() {
-                    // Hooks on: the defaults file is ADE's and carries the entry with the hooks.
-                    return Ok(if put_server(settings, memory) {
-                        MemoryAttach::Attached
-                    } else {
-                        MemoryAttach::NoDefaultsFile
-                    });
-                }
-                // Hooks off: a defaults file with the owner's own content and the memory entry,
-                // and no hook. The hooks switch and the memory switch are separate.
-                let Some(mut defaults) = qwen_defaults else {
+                let Some(servers) = self.qwen_servers(generation_dir, qwen_defaults) else {
                     return Ok(MemoryAttach::NoDefaultsFile);
                 };
-                if !put_server(&mut defaults, memory) {
-                    return Ok(MemoryAttach::NoDefaultsFile);
-                }
-                let file = super::qwen::SETTINGS_FILE;
-                self.files.push((file.into(), defaults));
-                self.spec.env.set(
-                    "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
-                    generation_dir.join(file).as_os_str(),
-                );
-                if let Some(recorded) = self.recorded["env_names"].as_array_mut() {
-                    recorded.push(Value::String("QWEN_CODE_SYSTEM_DEFAULTS_PATH".into()));
-                }
+                servers.insert(SERVER_NAME.to_owned(), memory.qwen_server());
                 Ok(MemoryAttach::Attached)
             }
             AccountClient::Codex => {
@@ -174,17 +139,94 @@ impl LaunchPlan {
     }
 }
 
-/// `mcpServers.ade-memory` in a settings object. False when the file's shape has no room for it.
-fn put_server(settings: &mut Value, memory: &MemoryLaunch) -> bool {
-    let Some(root) = settings.as_object_mut() else {
-        return false;
-    };
-    let servers = root
-        .entry("mcpServers")
-        .or_insert_with(|| Value::Object(Default::default()));
-    let Some(servers) = servers.as_object_mut() else {
-        return false;
-    };
-    servers.insert(SERVER_NAME.to_owned(), memory.qwen_server());
-    true
+impl LaunchPlan {
+    /// The `mcpServers` map of the launch's one Claude Code file, `claude-mcp.json` of the
+    /// generation directory. The first caller adds the file and its `--mcp-config` option (before
+    /// the prompt separator, so the prompt stays the last argument); later callers add to the same
+    /// file. ADE writes no second file.
+    pub(super) fn claude_servers(&mut self, generation_dir: &Path) -> &mut Map<String, Value> {
+        let index = match self
+            .files
+            .iter()
+            .position(|(name, _)| name == Path::new(CLAUDE_MCP_FILE))
+        {
+            Some(index) => index,
+            None => {
+                let path = generation_dir.join(CLAUDE_MCP_FILE);
+                let at = self
+                    .spec
+                    .args
+                    .iter()
+                    .position(|arg| arg == "--")
+                    .unwrap_or(self.spec.args.len());
+                self.spec.args.insert(at, path.clone().into_os_string());
+                self.spec.args.insert(at, OsString::from("--mcp-config"));
+                if let Some(recorded) = self.recorded["args"].as_array_mut() {
+                    let at = recorded
+                        .iter()
+                        .position(|arg| arg == "--")
+                        .unwrap_or(recorded.len());
+                    recorded.insert(at, Value::String(path.to_string_lossy().into_owned()));
+                    recorded.insert(at, Value::String("--mcp-config".to_owned()));
+                }
+                self.files
+                    .push((CLAUDE_MCP_FILE.into(), json!({"mcpServers": {}})));
+                self.files.len() - 1
+            }
+        };
+        let root = self.files[index].1.as_object_mut();
+        // The file is ADE's own and always has this shape.
+        let servers = root
+            .and_then(|root| root.get_mut("mcpServers"))
+            .and_then(Value::as_object_mut);
+        servers.expect("claude-mcp.json is ADE's own file with an mcpServers map")
+    }
+
+    /// The `mcpServers` map of the launch's Qwen Code defaults file, or `None` when there is
+    /// nowhere to put it (hooks off or an unsupported version, and the owner's own defaults file
+    /// cannot be carried). With hooks on the file is ADE's `settings` with the hooks; with hooks
+    /// off it is a file of the generation directory that carries the owner's own content and no
+    /// hook, made by the first caller and used by the later ones. `owner_defaults` is the owner's
+    /// own defaults file (an empty object when he has none).
+    pub(super) fn qwen_servers(
+        &mut self,
+        generation_dir: &Path,
+        owner_defaults: Option<Value>,
+    ) -> Option<&mut Map<String, Value>> {
+        let file = super::qwen::SETTINGS_FILE;
+        let target = if self.settings.is_some() {
+            self.settings.as_mut()
+        } else if self.files.iter().any(|(name, _)| name == Path::new(file)) {
+            self.files
+                .iter_mut()
+                .find(|(name, _)| name == Path::new(file))
+                .map(|(_, value)| value)
+        } else {
+            let defaults = owner_defaults.filter(has_room_for_servers)?;
+            self.files.push((file.into(), defaults));
+            self.spec.env.set(
+                "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
+                generation_dir.join(file).as_os_str(),
+            );
+            if let Some(recorded) = self.recorded["env_names"].as_array_mut() {
+                recorded.push(Value::String("QWEN_CODE_SYSTEM_DEFAULTS_PATH".into()));
+            }
+            self.files.last_mut().map(|(_, value)| value)
+        }?;
+        if !has_room_for_servers(target) {
+            return None;
+        }
+        target
+            .as_object_mut()?
+            .entry("mcpServers")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+    }
+}
+
+/// A settings object whose `mcpServers`, when it has one, is a map.
+fn has_room_for_servers(settings: &Value) -> bool {
+    settings
+        .as_object()
+        .is_some_and(|root| root.get("mcpServers").is_none_or(Value::is_object))
 }

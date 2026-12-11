@@ -22,6 +22,10 @@ pub const CONFIG: &str = "{\n  \"delete\": false,\n  \"preserveUnmanagedRuleCont
 /// The catalogue servers set to «По проектам»: a file of the source outside `.rulesync/`.
 pub const CATALOGUE_MCP: &str = "catalogue/mcp.jsonc";
 
+/// What ADE keeps about each catalogue MCP server beyond its definition (S11-j): a file of the
+/// source outside `.rulesync/`, never generated.
+pub const CATALOGUE_RECORD: &str = "catalogue/record.json";
+
 pub(super) const TEXT_LIMIT: usize = 1024 * 1024;
 pub(super) const SKILL_FILE_LIMIT: usize = 8 * 1024 * 1024;
 const IDENTITY: [&str; 4] = [
@@ -163,6 +167,9 @@ pub fn check_item(rel: &str, bytes: &[u8]) -> Vec<RefusedItem> {
     // «По проектам» servers (2.5): beside `.rulesync/`, outside every input root, never generated.
     if rel == CATALOGUE_MCP {
         return check_mcp(rel, bytes);
+    }
+    if rel == CATALOGUE_RECORD {
+        return super::mcp_record::check_record(rel, bytes);
     }
     let Some(item) = rel
         .strip_prefix(".rulesync/")
@@ -497,7 +504,7 @@ pub fn is_revision(text: &str) -> bool {
 
 /// Whether a path to remove is one of the four trees of the source.
 fn is_source_path(rel: &str) -> bool {
-    if rel == CATALOGUE_MCP {
+    if rel == CATALOGUE_MCP || rel == CATALOGUE_RECORD {
         return true;
     }
     let Some(item) = rel

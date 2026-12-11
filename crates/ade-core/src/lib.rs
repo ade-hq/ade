@@ -1,4 +1,5 @@
 mod accounts;
+pub mod ade_mcp;
 mod agents;
 mod ci;
 mod dialogue;
@@ -30,3 +31,4 @@ mod notifications;
 pub use accounts::{codex, scan};
 pub use agents::claude;
 pub use agents::hook_main;
+pub use agents::mcp;

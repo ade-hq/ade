@@ -14,6 +14,7 @@ pub mod import;
 pub mod jsonc;
 pub mod layer;
 pub mod manifest;
+pub mod mcp_record;
 pub mod plan;
 pub mod project;
 pub mod provision;

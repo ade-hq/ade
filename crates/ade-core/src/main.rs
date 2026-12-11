@@ -20,6 +20,20 @@ fn main() -> ExitCode {
             return ade_memory::launcher::launcher_main(argv0, args);
         }
     }
+    // The program of a Codex home's catalogue key (homes.md 2.5): started as `<data>/bin/ade-mcp
+    // <name>`, or as `ade-core --ade-mcp <data dir> <name>`.
+    if let Some(argv0) = argv0.as_deref() {
+        let by_name = argv0
+            .file_stem()
+            .is_some_and(|stem| stem == ade_core::ade_mcp::LAUNCHER_NAME);
+        let by_flag = env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == ade_core::ade_mcp::LAUNCHER_FLAG);
+        if by_name || by_flag {
+            let args = env::args_os().skip(if by_flag { 2 } else { 1 });
+            return ade_core::ade_mcp::launcher_main(argv0, args);
+        }
+    }
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
