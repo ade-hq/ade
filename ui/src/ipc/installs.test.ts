@@ -11,6 +11,9 @@ const first = "01a254bc-f780-7006-8006-82000000006a";
 const second = "01a254bc-f780-7006-8006-82000000007b";
 const epoch = fixtureWelcome.core.instance_id;
 
+// A write to a Solid signal is visible to readers once the batch is flushed.
+const settled = () => new Promise<void>((done) => setTimeout(done, 0));
+
 function install(patch: Partial<Common_AccountInstall>): Common_AccountInstall {
   return {
     install_id: first,
@@ -77,6 +80,7 @@ it("drops cached installs when a new core instance starts the picture over", asy
       1,
     );
   await store.connect(client);
+  await settled();
   const startedWith = store.installsEpoch();
 
   // An event shows the install running, then a read brings its end that no event carried.
@@ -93,9 +97,11 @@ it("drops cached installs when a new core instance starts the picture over", asy
   store.rememberInstall(
     install({ state: "failed", failure: "exit_nonzero", exit_code: 1 }),
   );
+  await settled();
   expect(store.installs().get("qwen_code")?.state).toBe("failed");
   // An older answer does not bring the running state back.
   store.rememberInstall(install({ state: "running" }));
+  await settled();
   expect(store.installs().get("qwen_code")?.state).toBe("failed");
 
   // The core restarted: another instance, a snapshot, and no install is remembered.
@@ -120,12 +126,16 @@ it("drops cached installs when a new core instance starts the picture over", asy
       1,
     );
   await store.connect(next);
+  await settled();
   expect(store.installs().size).toBe(0);
   expect(store.installsEpoch()).toBeGreaterThan(startedWith);
 
   // A read that finds nothing forgets what a view still held.
   store.rememberInstall(install({ state: "running" }));
+  await settled();
+  expect(store.installs().has("qwen_code")).toBe(true);
   store.forgetInstall("qwen_code");
+  await settled();
   expect(store.installs().has("qwen_code")).toBe(false);
   store.disconnect();
   next.close();
