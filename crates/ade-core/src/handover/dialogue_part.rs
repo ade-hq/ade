@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-use super::{cut_bytes, filter};
+use super::{FILE_LIMIT, filter};
 
 fn read_page(
     generation: &Generation,
@@ -183,38 +183,44 @@ pub(super) fn excerpt(
         }
     }
     let results = turns.iter().map(|turn| turn.tool_results_left_out).sum();
-    let mut detail = Detail {
-        turns: turns.len() as u64,
-        items: 0,
+    let count: usize = turns.iter().map(|turn| turn.items.len()).sum();
+    let mut cut = turns.iter().any(|turn| turn.cut);
+    let mut lines: VecDeque<_> = turns
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, turn)| turn.items.into_iter().rev().map(move |line| (index, line)))
+        .skip(count.saturating_sub(40))
+        .collect();
+    let interruption = if interrupted {
+        "The stop interrupted this turn here.\n"
+    } else {
+        ""
+    };
+    let mut bytes = lines.iter().map(|(_, line)| line.len()).sum::<usize>() + interruption.len();
+    let mut omitted = 0;
+    let mut marker = String::new();
+    while bytes + marker.len() > FILE_LIMIT {
+        let Some((_, line)) = lines.pop_front() else {
+            break;
+        };
+        bytes -= line.len();
+        omitted += line.len();
+        marker = format!("[cut by adehq: {omitted} more bytes]");
+        cut = true;
+    }
+    let detail = Detail {
+        turns: lines
+            .front()
+            .zip(lines.back())
+            .map_or(0, |((first, _), (last, _))| (last - first + 1) as u64),
+        items: lines.len() as u64,
         tool_results_left_out: results,
     };
-    let mut text = String::new();
-    let mut cut = turns.iter().any(|turn| turn.cut);
-    let count: usize = turns.iter().map(|turn| turn.items.len()).sum();
-    for line in turns
-        .into_iter()
-        .flat_map(|turn| turn.items.into_iter().rev())
-        .skip(count.saturating_sub(40))
-    {
-        detail.items += 1;
+    let mut text = String::with_capacity(bytes + marker.len());
+    for (_, line) in lines {
         text.push_str(&line);
     }
-    if interrupted {
-        text.push_str("The stop interrupted this turn here.\n");
-    }
-    if text.len() > super::FILE_LIMIT {
-        // Keep the newest context. The cut marker still ends the file.
-        let mut start = text.len() - super::FILE_LIMIT;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        if let Some(end) = text[start..].find('\n') {
-            start += end + 1;
-        }
-        let original = text.len() as u64;
-        let (trimmed, _) = cut_bytes(&text[start..], original, super::FILE_LIMIT);
-        cut = true;
-        text = trimmed;
-    }
+    text.push_str(interruption);
+    text.push_str(&marker);
     Ok((text, detail, cut))
 }

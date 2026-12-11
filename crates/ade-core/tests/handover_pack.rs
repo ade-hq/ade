@@ -382,6 +382,17 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     let ordinary = include_str!("fixtures/claude/recorded-dialogue.jsonl");
     let first = user(format!("First task with {secret}"));
     let boundary = |size: usize| format!("{} {secret}", "a".repeat(size));
+    let key = |size: usize| {
+        [
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\n",
+            &"z".repeat(size),
+            "\n-----END RSA ",
+            "PRIVATE KEY-----",
+        ]
+        .concat()
+    };
+
     let failed = |body: String| {
         user(
             json!([{"type": "tool_result", "tool_use_id": "fixture", "is_error": true, "content": body}]),
@@ -395,10 +406,12 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     ])));
     recording.push_str(&failed(format!("Failed with {secret}")));
     recording.push_str(&failed(boundary(1_985)));
+    recording.push_str(&failed(format!("Failed key: {}", key(2_100))));
     recording.push_str(&failed(boundary(462)));
     recording.push_str(&assistant(json!([
         {"type":"text", "text": boundary(7_984)},
-        {"type":"text", "text": boundary(3_950)}
+        {"type":"text", "text": boundary(3_950)},
+        {"type":"text", "text": format!("Message key: {}", key(8_100))}
     ])));
     recording.push_str(&user("[adehq handover fixture] summarize"));
     recording.push_str(&assistant(
@@ -418,6 +431,10 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     );
     assert!(excerpt.contains("Ordinary message with [secret removed by adehq]"));
     assert!(excerpt.contains(&format!("Failed with {REDACTED}")));
+    assert!(excerpt.contains("Failed key: [private key removed by adehq]"));
+    assert!(excerpt.contains("Message key: [private key removed by adehq]"));
+    assert!(!excerpt.contains("-----BEGIN"));
+
     assert!(excerpt.contains(&format!("{} {REDACTED}", "a".repeat(3_950))));
     assert!(excerpt.contains(&format!("{} {REDACTED}", "a".repeat(462))));
     assert!(!excerpt.contains("Tool result:"));
@@ -434,22 +451,39 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
         fs::read_to_string(paths.pack.join("transcript.md")).unwrap(),
         excerpt
     );
-    let dialogue = serde_json::to_string(
-        &dialogue::read(
-            &generation,
-            &DialogueReadArgs {
-                terminal_id: Uuid::now_v7().to_string(),
-                before: None,
-                after: None,
-                limit: Some(100),
-            },
-        )
-        .unwrap(),
+    use ade_core::wire::agents::DialogueItem;
+    let dialogue = dialogue::read(
+        &generation,
+        &DialogueReadArgs {
+            terminal_id: Uuid::now_v7().to_string(),
+            before: None,
+            after: None,
+            limit: Some(100),
+        },
     )
+    .unwrap()
+    .items
     .unwrap();
-    assert!(dialogue.contains(&secret));
-    assert!(dialogue.contains(&secret[..10]));
-    assert!(!dialogue.contains(REDACTED));
+    assert!(
+        dialogue
+            .iter()
+            .any(|item| matches!(item, DialogueItem::Message { text, .. }
+        if text == &format!("Ordinary message with {secret}")))
+    );
+    assert!(
+        dialogue
+            .iter()
+            .any(|item| matches!(item, DialogueItem::ToolCall { summary, .. }
+        if summary == &format!("{} {}", "a".repeat(147), &secret[..12])))
+    );
+    assert!(dialogue.iter().any(
+        |item| matches!(item, DialogueItem::ToolResult { text, truncated: true, .. }
+        if text.starts_with("Failed key: ") && text.len() == 2_000 && !text.contains("-----END"))
+    ));
+    assert!(dialogue.iter().any(
+        |item| matches!(item, DialogueItem::Message { text, truncated: true, .. }
+        if text.starts_with("Message key: ") && text.len() == 8_000 && !text.contains("-----END"))
+    ));
 }
 
 #[test]
