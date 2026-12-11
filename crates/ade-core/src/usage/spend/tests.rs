@@ -480,7 +480,7 @@ fn a_limit_folds_the_rows_beyond_it_into_one_rest_row() {
     assert_eq!(result.rows[2].key, UsageSpendKey::Rest { rows: 3 });
     assert_eq!(
         result.rows[2].totals.tokens,
-        tokens(700 + 600 + 500, 0, 0, 0)
+        tokens(800 + 700 + 600, 0, 0, 0)
     );
     assert_eq!(result.total.counted_tokens, 1000 + 900 + 800 + 700 + 600);
     let shown: u64 = result
