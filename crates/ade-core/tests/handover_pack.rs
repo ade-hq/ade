@@ -452,7 +452,7 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
         excerpt
     );
     use ade_core::wire::agents::DialogueItem;
-    let dialogue = dialogue::read(
+    let Ok(result) = dialogue::read(
         &generation,
         &DialogueReadArgs {
             terminal_id: Uuid::now_v7().to_string(),
@@ -460,10 +460,10 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
             after: None,
             limit: Some(100),
         },
-    )
-    .unwrap()
-    .items
-    .unwrap();
+    ) else {
+        panic!("read raw dialogue");
+    };
+    let dialogue = result.items.unwrap();
     assert!(
         dialogue
             .iter()
@@ -635,10 +635,12 @@ fn assert_digest(snapshot: &HandoverReadResult) {
         hash.update([0]);
         hash.update(file.text.as_bytes());
     }
-    assert_eq!(
-        snapshot.pack_sha256.as_deref(),
-        Some(format!("{:x}", hash.finalize()).as_str())
-    );
+    let expected: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(snapshot.pack_sha256.as_deref(), Some(expected.as_str()));
 }
 
 #[test]

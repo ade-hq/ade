@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     time::Instant,
@@ -42,7 +42,10 @@ pub(crate) fn digest(files: &Files) -> String {
         hash.update([0]);
         hash.update(text);
     }
-    format!("{:x}", hash.finalize())
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(super) fn directory(path: &Path) -> io::Result<()> {

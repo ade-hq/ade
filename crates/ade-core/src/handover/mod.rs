@@ -21,8 +21,8 @@ use crate::{
         AdapterHandoverPart as Part, AdapterHandoverPartState as State,
         AdapterHandoverPlainPart as Plain, AdapterHandoverSessionsDetail,
         AdapterHandoverTaskDetail, AdapterHandoverTaskPart,
-        AdapterHandoverTaskSource as TaskSource, AdapterHandoverUnavailable as Unavailable,
-        AdapterRole,
+        AdapterHandoverTaskSource as TaskSource, AdapterHandoverTranscriptDetail,
+        AdapterHandoverUnavailable as Unavailable, AdapterRole,
     },
 };
 
@@ -439,12 +439,12 @@ impl Build<'_> {
             self.role.title,
             self.project_name,
             self.root.display(),
-            self.from.client.storage_name(),
+            wire_name(self.from.client),
             self.from.model.as_deref().unwrap_or("default"),
             self.from.effort.as_deref().unwrap_or("default"),
             self.from_label.unwrap_or("default"),
             self.from.session_id.as_deref().unwrap_or("none"),
-            self.to.client.storage_name(),
+            wire_name(self.to.client),
             self.to.model.as_deref().unwrap_or("default"),
             self.to.effort.as_deref().unwrap_or("default"),
             self.to_label.unwrap_or("default"),
@@ -517,7 +517,7 @@ impl Build<'_> {
     fn sessions(&self) -> (String, AdapterHandoverSessionsDetail) {
         let mut text = String::new();
         if let Some(id) = &self.from.session_id {
-            let _ = writeln!(text, "Outgoing: {} {id}", self.from.client.storage_name());
+            let _ = writeln!(text, "Outgoing: {} {id}", wire_name(self.from.client));
         }
         let earlier = self
             .role
@@ -540,7 +540,7 @@ impl Build<'_> {
         };
         for (client, id) in earlier {
             detail.earlier += 1;
-            let _ = writeln!(text, "Earlier: {} {id}", client.storage_name());
+            let _ = writeln!(text, "Earlier: {} {id}", wire_name(client));
         }
         if self.from.client == self.to.client
             && let Some(path) = self
@@ -561,7 +561,7 @@ impl Build<'_> {
         let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
         let title = dynamic(&self.role.title);
         let model = dynamic(self.from.model.as_deref().unwrap_or("default"));
-        let client = self.from.client.storage_name();
+        let client = wire_name(self.from.client);
         let id = self.id;
         let context = if has_note {
             "the previous agent's note"

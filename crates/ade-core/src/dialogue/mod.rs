@@ -83,7 +83,6 @@ pub(crate) fn source(client: AccountClient) -> Option<&'static dyn Source> {
     }
 }
 
-#[derive(Debug)]
 pub enum ReadError {
     /// `before` or `after` lies beyond the file: it was replaced or shortened.
     Expired,
