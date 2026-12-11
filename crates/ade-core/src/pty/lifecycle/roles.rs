@@ -39,6 +39,7 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    pub(super) handover: Option<crate::store::HandoverRecord>,
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -51,9 +52,6 @@ pub(super) struct LaunchOptions<'a> {
     pub(super) gated: bool,
 }
 
-/// The refusals of handover.md 1.1 that need nothing but the request, before admission. Everything
-/// else a handover does comes with the flow of S3-H3; until then a valid one is refused as unsupported
-/// instead of being run as a plain relaunch, which would drop the pack the owner asked for.
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
     if args.handover.is_none() {
         return Ok(());
@@ -72,12 +70,7 @@ fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
     if args.prompt.is_some() {
         return Err(refuse("prompt_with_handover"));
     }
-    Err(error(
-        ErrorCode::Unsupported,
-        "Handover is not available yet",
-        false,
-        json!({"what": "handover"}),
-    ))
+    Ok(())
 }
 
 impl Manager {
@@ -115,6 +108,9 @@ impl Manager {
                 .map_err(store_failure)?
                 .into_iter()
                 .find(|role| role.key == args.role.key);
+            if let Some(role) = &existing {
+                super::handovers::refuse(&store, &role.id)?;
+            }
             let previous = existing
                 .as_ref()
                 .filter(|role| role.terminal_id.is_some())
@@ -235,6 +231,9 @@ impl Manager {
         args: &RelaunchArgs,
     ) -> Result<JsonObject> {
         refuse_handover_arguments(args)?;
+        if let Some(request) = &args.handover {
+            return self.relaunch_handover(service, store, receipt, args, request);
+        }
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
@@ -244,6 +243,7 @@ impl Manager {
                 return Ok(result);
             }
             let role = live_role(&store, &args.role_id)?;
+            super::handovers::refuse(&store, &role.id)?;
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, Some(args.expect_generation))?;
             let resume = if args.session == AdapterSessionMode::Resume {
@@ -396,6 +396,7 @@ impl Manager {
             if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(result);
             }
+            super::handovers::interrupt(service, &mut store, &role)?;
             publish_receipt(service, &store, &receipt)?;
             receipt
         };
@@ -466,6 +467,7 @@ impl Manager {
             session
                 .lock_streams()
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
+            super::handovers::remove_role_packs(service, &mut store, id);
             self.sessions
                 .lock()
                 .expect("PTY manager poisoned")
@@ -538,11 +540,13 @@ impl Manager {
             gated,
             rollback,
             non_metered,
+            mut handover,
         } = launch;
         pty_size(row.size)?;
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
-        let progress = progress("spawning");
+        let mut progress = progress("spawning");
+        let prepared;
         {
             let mut store = store.lock().expect("store poisoned");
             if !admitted
@@ -587,7 +591,7 @@ impl Manager {
                     check_lease(&store, &role, &current, binding, false)?;
                 }
             }
-            let prepared = store
+            prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
             role.worktree_id.clone_from(&row.worktree_id);
@@ -600,23 +604,32 @@ impl Manager {
                 role.worktree_id = None;
             }
             let mut changes = vec![
-                Change::PutRole(&role, row.updated_at),
                 Change::PutTerminal(&row),
-                Change::LinkRole {
-                    terminal: &row.id,
-                    role: &role.id,
-                },
                 Change::PutGeneration(&generation),
-                Change::PutClaudeLaunch(&prepared),
             ];
-            if let Some(account) = &account
-                && saves_account
-                && account.resolved_by == ResolvedBy::Explicit
-            {
-                changes.push(Change::PutRoleAccount {
-                    role: &role.id,
-                    binding: account,
-                });
+            if let Some(handover) = &mut handover {
+                handover.to_generation = Some(row.generation);
+                progress = super::handovers::handover_progress(handover);
+                progress.phase = Some("spawning".into());
+                changes.push(Change::PutHandover(handover));
+            } else {
+                changes.extend([
+                    Change::PutRole(&role, row.updated_at),
+                    Change::LinkRole {
+                        terminal: &row.id,
+                        role: &role.id,
+                    },
+                    Change::PutClaudeLaunch(&prepared),
+                ]);
+                if let Some(account) = &account
+                    && saves_account
+                    && account.resolved_by == ResolvedBy::Explicit
+                {
+                    changes.push(Change::PutRoleAccount {
+                        role: &role.id,
+                        binding: account,
+                    });
+                }
             }
             match &receipt {
                 None => store.apply(&changes).map_err(store_failure)?,
@@ -630,7 +643,8 @@ impl Manager {
                 }
             }
             let view = self.load_view(service, &store, row.clone())?;
-            let updated = live_role(&store, &role.id)?;
+            let mut updated = live_role(&store, &role.id)?;
+            self.live_handover(&mut updated);
             if row.generation == 1 {
                 service.hub.publish(
                     SubscriptionData::TerminalAdded { terminal: view },
@@ -667,6 +681,7 @@ impl Manager {
             lock.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
+        let is_handover = handover.is_some();
         let result = self.spawn(
             service,
             store,
@@ -678,10 +693,18 @@ impl Manager {
                 spec,
                 role: Some(plan),
                 sign_in_account: None,
+                handover: handover.map(|row| super::handovers::SpawnCommit {
+                    row,
+                    role,
+                    prepared,
+                    account: account.filter(|_| saves_account),
+                }),
             },
         );
         match &receipt {
-            Some(receipt) => finish_role_failure(service, store, receipt, &progress, result),
+            Some(receipt) if !is_handover => {
+                finish_role_failure(service, store, receipt, &progress, result)
+            }
             None => result,
         }
     }
@@ -891,7 +914,7 @@ fn new_tab(
     })
 }
 
-fn select_client(
+pub(super) fn select_client(
     role: &mut AdapterRole,
     client: AccountClient,
     model: Option<String>,
@@ -1090,6 +1113,7 @@ pub(super) fn plan_role(
         gated: options.gated,
         rollback: false,
         non_metered: false,
+        handover: None,
     })
 }
 
@@ -1360,7 +1384,7 @@ fn remove_waiting_role(
     Ok(Some(result))
 }
 
-fn role_receipt(
+pub(super) fn role_receipt(
     receipt: &Receipt,
     row: &TerminalRecord,
     role: &AdapterRole,

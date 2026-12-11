@@ -67,6 +67,17 @@ impl Store {
         now: Millis,
         changes: &[Change<'_>],
     ) -> Result<Admission, StoreError> {
+        self.admit_operation(request, progress, now, changes, None)
+    }
+
+    pub(crate) fn admit_operation(
+        &mut self,
+        request: &OperationRequest,
+        progress: &OperationProgress,
+        now: Millis,
+        changes: &[Change<'_>],
+        completion: Option<&Completion>,
+    ) -> Result<Admission, StoreError> {
         // Held through the commit, so a revoke either waits for this admission or refuses it.
         let fence = self.fence.clone();
         let _pass = match fence.as_deref().map(|fence| fence.pass(&request.principal)) {
@@ -118,6 +129,9 @@ impl Store {
             ],
         )?;
         apply_changes(&transaction, changes)?;
+        if let Some(completion) = completion {
+            write_progress(&transaction, request.op_id, progress, Some(completion), now)?;
+        }
         transaction.commit()?;
         Ok(Admission::Admitted)
     }
@@ -133,43 +147,42 @@ impl Store {
         now: Millis,
         changes: &[Change<'_>],
     ) -> Result<(), StoreError> {
-        let (state, result, error) = match completion {
-            None => ("running", None, None),
-            Some(Completion::Succeeded(result)) => ("succeeded", Some(to_json(result)?), None),
-            Some(Completion::Failed(error)) if error.admitted => {
-                ("failed", None, Some(to_json(error)?))
-            }
-            Some(Completion::Failed(_)) => {
-                return Err(StoreError::InvalidData(
-                    "an operation receipt must carry an admitted error",
-                ));
-            }
-        };
         let transaction = self.connection.transaction()?;
-        let updated = transaction.execute(
-            "UPDATE operations SET phase = ?2, plan = ?3, trees = ?4, unit_kind = ?5, survivors = ?6,
-                state = ?7, result = ?8, error = ?9, updated_at = max(updated_at, ?10),
-                finished_at = CASE WHEN ?7 <> 'running' THEN max(updated_at, ?10) END
-             WHERE op_id = ?1 AND state = 'running'",
-            params![
-                op_id.to_string(),
-                progress.phase,
-                to_optional_json(progress.plan.as_ref())?,
-                to_json(&progress.trees)?,
-                optional_enum_text(progress.unit_kind)?,
-                enum_text(progress.survivors)?,
-                state,
-                result,
-                error,
-                now,
-            ],
-        )?;
-        if updated == 0 {
-            return Err(StoreError::OperationNotRunning(op_id));
-        }
+        write_progress(&transaction, op_id, progress, completion, now)?;
         apply_changes(&transaction, changes)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Build the replayable response from the entity changes before committing them.
+    pub(crate) fn complete_operation<E>(
+        &self,
+        op_id: Uuid,
+        progress: &OperationProgress,
+        now: Millis,
+        changes: &[Change<'_>],
+        result: impl FnOnce(&Self) -> Result<crate::wire::JsonObject, E>,
+    ) -> Result<crate::wire::JsonObject, E>
+    where
+        E: From<StoreError>,
+    {
+        // A Store is single-connection and its caller holds the mutex. Read methods on
+        // this same connection see the transaction's writes before commit.
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        apply_changes(&transaction, changes)?;
+        let result = result(self)?;
+        write_progress(
+            &transaction,
+            op_id,
+            progress,
+            Some(&Completion::Succeeded(result.clone())),
+            now,
+        )?;
+        transaction.commit().map_err(StoreError::from)?;
+        Ok(result)
     }
 
     /// Clear a proven-ended Git survivor flag and atomically reconcile its
@@ -238,6 +251,49 @@ impl Store {
             terminals,
         })
     }
+}
+
+fn write_progress(
+    connection: &Connection,
+    op_id: Uuid,
+    progress: &OperationProgress,
+    completion: Option<&Completion>,
+    now: Millis,
+) -> Result<(), StoreError> {
+    let (state, result, error) = match completion {
+        None => ("running", None, None),
+        Some(Completion::Succeeded(result)) => ("succeeded", Some(to_json(result)?), None),
+        Some(Completion::Failed(error)) if error.admitted => {
+            ("failed", None, Some(to_json(error)?))
+        }
+        Some(Completion::Failed(_)) => {
+            return Err(StoreError::InvalidData(
+                "an operation receipt must carry an admitted error",
+            ));
+        }
+    };
+    let updated = connection.execute(
+        "UPDATE operations SET phase = ?2, plan = ?3, trees = ?4, unit_kind = ?5, survivors = ?6,
+                state = ?7, result = ?8, error = ?9, updated_at = max(updated_at, ?10),
+                finished_at = CASE WHEN ?7 <> 'running' THEN max(updated_at, ?10) END
+             WHERE op_id = ?1 AND state = 'running'",
+        params![
+            op_id.to_string(),
+            progress.phase,
+            to_optional_json(progress.plan.as_ref())?,
+            to_json(&progress.trees)?,
+            optional_enum_text(progress.unit_kind)?,
+            enum_text(progress.survivors)?,
+            state,
+            result,
+            error,
+            now,
+        ],
+    )?;
+    if updated == 0 {
+        return Err(StoreError::OperationNotRunning(op_id));
+    }
+    Ok(())
 }
 
 fn lookup(

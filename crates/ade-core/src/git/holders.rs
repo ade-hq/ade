@@ -24,12 +24,13 @@ pub(super) fn collect_holders(
     context: &GitContext<'_>,
     rows: &[WorktreeRecord],
 ) -> Result<BTreeMap<String, Vec<Holder>>, Error> {
-    let (terminals, generations, operations) = {
+    let (terminals, generations, operations, handovers) = {
         let store = context.store()?;
         (
             store.terminals(None, false).map_err(store_error)?,
             store.generations(None).map_err(store_error)?,
             store.operations_for_recovery().map_err(store_error)?,
+            store.handover_terminals().map_err(store_error)?,
         )
     };
     let paths = context.runner.platform.paths.as_ref();
@@ -41,6 +42,7 @@ pub(super) fn collect_holders(
                 let state = match terminal.state {
                     State::Starting => HolderState::Starting,
                     State::Running => HolderState::Running,
+                    _ if handovers.contains(&terminal.id) => HolderState::Starting,
                     _ => continue,
                 };
                 if paths.is_within(path, &terminal.cwd_canonical) {

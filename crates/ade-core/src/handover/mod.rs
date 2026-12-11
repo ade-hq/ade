@@ -26,13 +26,16 @@ use crate::{
     },
 };
 
+pub(crate) use files::read_text;
 pub use files::{FILE_LIMIT, PACK_LIMIT, PackPaths, prune_packs, read_pack, remove_pack};
 pub(crate) use filter::FILTER_MARKERS;
 pub use filter::filter;
-pub(crate) use preview::{ConfirmDefault, note_preview};
+pub(crate) use preview::{ConfirmDefault, Snapshot, note_preview};
 
 use files::{Files, digest};
 use git_part::ReadGit;
+
+pub(crate) const NOTE_LIMIT: usize = 24 * 1024;
 
 const SMALL: usize = 2 * 1024;
 
@@ -300,7 +303,16 @@ impl Build<'_> {
                 Err(reason) => unavailable("worktree.md", reason),
             },
         ));
-        let (note, note_state) = bounded(&filter(self.note.unwrap_or_default()), 24 * 1024);
+        let (note, mut note_state) = bounded(&filter(self.note.unwrap_or_default()), NOTE_LIMIT);
+        if note_state == State::Included
+            && note.lines().last().is_some_and(|line| {
+                line.strip_prefix("[cut by adehq: ")
+                    .and_then(|tail| tail.strip_suffix(" more bytes]"))
+                    .is_some_and(|bytes| bytes.parse::<u64>().is_ok())
+            })
+        {
+            note_state = State::Cut;
+        }
         parts.push(Part::Note(plain(
             "note.md",
             note_state,
@@ -558,20 +570,23 @@ impl Build<'_> {
     }
 
     fn prompt(&self, has_note: bool) -> String {
-        let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
-        let title = dynamic(&self.role.title);
-        let model = dynamic(self.from.model.as_deref().unwrap_or("default"));
-        let client = wire_name(self.from.client);
-        let id = self.id;
-        let context = if has_note {
-            "the previous agent's note"
-        } else {
-            "the end of the previous conversation"
-        };
-        filter(&format!(
-            "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}). Your context is in .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context} and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
-        ))
+        first_prompt(&self.role.title, self.from, self.id, has_note)
     }
+}
+
+pub(crate) fn first_prompt(title: &str, from: &HandoverSide, id: Uuid, has_note: bool) -> String {
+    let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
+    let title = dynamic(title);
+    let model = dynamic(from.model.as_deref().unwrap_or("default"));
+    let client = wire_name(from.client);
+    let context = if has_note {
+        "the previous agent's note"
+    } else {
+        "the end of the previous conversation"
+    };
+    filter(&format!(
+        "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}). Your context is in .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context} and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
+    ))
 }
 
 fn wire_name(value: impl serde::Serialize) -> String {

@@ -63,6 +63,22 @@ impl Receipt {
         self.admit_to(store, progress, changes)
     }
 
+    pub(crate) fn admit_completed(
+        &self,
+        store: &mut Store,
+        progress: &OperationProgress,
+        changes: &[Change<'_>],
+        completion: &Completion,
+    ) -> Result<Option<JsonObject>, Error<ErrorCode>> {
+        self.admission(store.admit_operation(
+            &self.request,
+            progress,
+            now(),
+            changes,
+            Some(completion),
+        ))
+    }
+
     pub(crate) fn check(
         &self,
         store: &dyn ReceiptStore,
@@ -81,10 +97,14 @@ impl Receipt {
         progress: &OperationProgress,
         changes: &[Change<'_>],
     ) -> Result<Option<JsonObject>, Error<ErrorCode>> {
-        match store
-            .admit(&self.request, progress, changes)
-            .map_err(|_| internal())?
-        {
+        self.admission(store.admit(&self.request, progress, changes))
+    }
+
+    fn admission(
+        &self,
+        admission: Result<Admission, StoreError>,
+    ) -> Result<Option<JsonObject>, Error<ErrorCode>> {
+        match admission.map_err(|_| internal())? {
             Admission::Admitted => Ok(None),
             Admission::Replay(row) => self.replay(&row).map(Some),
             Admission::Conflict => Err(self.conflict()),

@@ -48,6 +48,8 @@ pub struct HandoverRequestRecord {
     pub note_timeout_ms: u32,
     pub confirm: bool,
     pub owner_note_set: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_account: bool,
 }
 
 impl HandoverRequestRecord {
@@ -67,6 +69,7 @@ impl HandoverRequestRecord {
             note_timeout_ms: request.note_timeout_ms.unwrap_or(DEFAULT_NOTE_TIMEOUT_MS),
             confirm: request.confirm.unwrap_or(confirm),
             owner_note_set: request.owner_note.is_some(),
+            explicit_account: false,
         }
     }
 }
@@ -221,6 +224,27 @@ impl Store {
             [],
             record,
         )
+    }
+
+    pub(crate) fn all_handovers(&self) -> Result<Vec<HandoverRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM role_handovers ORDER BY created_at, id",
+            [],
+            record,
+        )
+    }
+
+    pub(crate) fn handover_terminals(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StoreError> {
+        let rows = read_many(
+            &self.connection,
+            "SELECT terminal_id FROM role_handovers WHERE phase NOT IN ('done', 'failed', 'cancelled')",
+            [],
+            |row| Ok(row.get(0)?),
+        )?;
+        Ok(rows.into_iter().collect())
     }
 
     /// A role's handovers, oldest first.

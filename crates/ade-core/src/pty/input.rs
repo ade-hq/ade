@@ -40,6 +40,7 @@ struct Queue {
     bytes: usize,
     end: Option<Failure>,
     unsettled: bool,
+    handover_hold: bool,
 }
 
 /// Capacity reserved in the input queue for one request.
@@ -48,6 +49,7 @@ pub(super) struct Reservation<'a> {
     writer: &'a Writer,
     len: usize,
     spent: bool,
+    handover: bool,
 }
 
 impl Reservation<'_> {
@@ -60,6 +62,10 @@ impl Reservation<'_> {
             if let Some(error) = queue.end.clone() {
                 queue.bytes -= self.len;
                 return Err(error);
+            }
+            if queue.handover_hold && !self.handover {
+                queue.bytes -= self.len;
+                return Err(handover_conflict());
             }
             queue.input.push_back(Item {
                 data,
@@ -105,13 +111,50 @@ impl Writer {
     /// Reserves queue capacity for `len` bytes of input. The bytes are queued with
     /// `Reservation::submit`; a reservation dropped instead gives the capacity back.
     pub fn reserve_input(&self, len: usize) -> std::result::Result<Reservation<'_>, Failure> {
+        self.reserve_item(len, false)
+    }
+
+    fn reserve_item(
+        &self,
+        len: usize,
+        handover: bool,
+    ) -> std::result::Result<Reservation<'_>, Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.handover_hold && !handover {
+            return Err(handover_conflict());
+        }
         self.reserve(&mut queue, len)?;
         Ok(Reservation {
             writer: self,
             len,
             spent: false,
+            handover,
         })
+    }
+
+    pub fn handover_input(&self, data: Vec<u8>) -> std::result::Result<InputCompletion, Failure> {
+        self.reserve_item(data.len(), true)?.submit(data)
+    }
+
+    pub fn handover_held(&self) -> bool {
+        self.state.lock().expect("PTY input poisoned").handover_hold
+    }
+
+    pub fn check_handover_idle(&self, last_write: Option<i64>, hold: bool) -> bool {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.end.is_some()
+            || queue.bytes != 0
+            || queue.unsettled
+            || self.last_write() != last_write
+        {
+            return false;
+        }
+        queue.handover_hold |= hold;
+        true
+    }
+
+    pub fn hold_for_handover(&self) {
+        self.state.lock().expect("PTY input poisoned").handover_hold = true;
     }
 
     fn release(&self, len: usize) {
@@ -232,6 +275,15 @@ impl Writer {
             }
         }
     }
+}
+
+pub(super) fn handover_conflict() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The role is handing over",
+        true,
+        json!({"state": "handing_over"}),
+    )
 }
 
 fn write(input: &mut dyn PtyInput, data: &[u8], last_write: &AtomicI64) -> Result {

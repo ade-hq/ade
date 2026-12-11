@@ -1,0 +1,680 @@
+//! IPC and SQLite coverage with fake agent processes and a real fixture repository.
+#![cfg(target_os = "linux")]
+
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ade_platform::{
+    BaseEnvironment, Environment, IpcStream, Platform, PlatformError, ShellInfo, Shells,
+    fake::{self, Event, FakeConfig, FakeHandle, ProcCtx},
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+mod service_helpers;
+use service_helpers::{Core, hello};
+
+const BOUND: Duration = Duration::from_secs(3);
+
+struct ShellPath {
+    inner: Arc<dyn Shells>,
+    bin: PathBuf,
+}
+
+impl Shells for ShellPath {
+    fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        let mut base = self.inner.base_environment(refresh)?;
+        base.env.set("PATH", &self.bin);
+        Ok(base)
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        self.inner.resolve_program(name, env)
+    }
+
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        self.inner.default_shell()
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        self.inner.available()
+    }
+}
+
+struct Launch {
+    generation: u64,
+    client: &'static str,
+    args: Vec<String>,
+    input: mpsc::Receiver<(Instant, Vec<u8>)>,
+}
+
+struct Fixture {
+    core: Core,
+    stream: Box<dyn IpcStream>,
+    machine: FakeHandle,
+    bin: PathBuf,
+    root: PathBuf,
+    state: PathBuf,
+    db: Connection,
+    launch: mpsc::Receiver<Launch>,
+    project: Value,
+    _temp: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let (platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
+        let root = platform.paths.home().join("project/handover");
+        let state = platform.paths.dirs().state.clone();
+        fs::create_dir_all(&root).unwrap();
+        assert!(git(&root, &["init", "-b", "main"]).status.success());
+        assert!(
+            git(&root, &["commit", "--allow-empty", "-m", "fixture"])
+                .status
+                .success()
+        );
+        let bin = temp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let git_root = root.clone();
+        machine.register_program(
+            bin.join("git"),
+            Arc::new(move |ctx, args| {
+                let output = git(
+                    &git_root,
+                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
+                let _ = ctx.write_out(&output.stdout);
+                ctx.exit(output.status.code().unwrap_or(1) as u32);
+            }),
+        );
+        let (send, launch) = mpsc::channel();
+        for name in ["claude", "codex"] {
+            let executable = bin.join(name);
+            fs::write(&executable, b"").unwrap();
+            let send = send.clone();
+            machine.register_program(
+                executable,
+                Arc::new(move |ctx, args| {
+                    if args == ["--version"] {
+                        let version = if name == "claude" {
+                            "2.1.341 (Claude Code)\n"
+                        } else {
+                            "codex-cli 0.175.0\n"
+                        };
+                        ctx.write_out(version.as_bytes()).unwrap();
+                    } else if args == ["auth", "status"] {
+                        let home = ctx
+                            .environment()
+                            .get(OsStr::new("CLAUDE_CONFIG_DIR"))
+                            .map(Path::new);
+                        let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    } else if args == ["app-server"] {
+                        codex_account(&ctx);
+                    } else {
+                        record_launch(&ctx, name, args, &send);
+                    }
+                }),
+            );
+        }
+        let config = platform.paths.dirs().config.clone();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.toml"),
+            "config_version = 1\nnote_submit_ms = 700\n",
+        )
+        .unwrap();
+        let (core, stream) = open(platform, &machine, &bin);
+        let db = Connection::open(state.join("ade.sqlite3")).unwrap();
+        db.busy_timeout(BOUND).unwrap();
+        let mut fixture = Self {
+            core,
+            stream,
+            machine,
+            bin,
+            root,
+            state,
+            db,
+            launch,
+            project: Value::Null,
+            _temp: temp,
+        };
+        let registration = fixture.write("project.register", json!({"path": fixture.root}));
+        fixture.project = ok(&registration)["project"]["id"].clone();
+        fixture
+    }
+
+    fn restart(&mut self) {
+        self.core.stop(&mut *self.stream);
+        (self.core, self.stream) = open(self.machine.another_instance(), &self.machine, &self.bin);
+    }
+
+    fn write(&mut self, op: &str, args: Value) -> Value {
+        write(&self.core, &mut *self.stream, op, args, Uuid::now_v7())
+    }
+
+    fn read(&mut self, op: &str, args: Value) -> Value {
+        self.core.request(&mut *self.stream, 10, op, args)
+    }
+
+    fn account(&mut self, client: &str) -> Value {
+        let home = self._temp.path().join(format!("{client}-home"));
+        fs::create_dir_all(&home).unwrap();
+        let registered = self.write(
+            "account.register",
+            json!({"client": client, "kind": "subscription", "path": home}),
+        );
+        ok(&registered)["account"]["id"].clone()
+    }
+
+    fn start(&mut self, client: &str) -> Value {
+        let account = self.account(client);
+        let reply = self.write(
+            "agent.start",
+            json!({
+                "project_id": self.project, "role": {"key": "agent", "title": "Agent"},
+                "client": client, "account_id": account, "model": "initial-model"
+            }),
+        );
+        ok(&reply).clone()
+    }
+
+    fn role(&mut self) -> Value {
+        let reply = self.read("role.list", json!({"project_id": self.project}));
+        ok(&reply)["roles"][0].clone()
+    }
+
+    fn until_role(&mut self, condition: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            let role = self.role();
+            if condition(&role) {
+                return role;
+            }
+            assert!(Instant::now() < deadline, "{role}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn report(&mut self, terminal: &Value, event: &str, payload: Value) {
+        let payload_bytes = payload.to_string().len();
+        self.core.write(&mut *self.stream, &json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"], "source": "claude_hook",
+            "event": event, "payload": payload, "truncated": false, "payload_bytes": payload_bytes
+        }}));
+        // The notification and the next request go through the same connection.
+        self.read("role.list", json!({"project_id": self.project}));
+    }
+
+    fn bind(&mut self, terminal: &Value, launch: &Launch) -> String {
+        let session = launch
+            .args
+            .windows(2)
+            .find(|arg| arg[0] == "--session-id")
+            .unwrap()[1]
+            .clone();
+        let mut payload = recorded("SessionStart");
+        payload["session_id"] = json!(session);
+        payload["transcript_path"] = json!(self._temp.path().join("outgoing.jsonl"));
+        self.report(terminal, "SessionStart", payload);
+        self.until_role(|role| role["session"]["verification"] == "verified");
+        session
+    }
+
+    fn start_confirmation(&mut self, source: &Value, to: &str, account: &Value) -> Value {
+        let reply = self.write("agent.relaunch", json!({
+            "role_id": source["role"]["id"], "expect_generation": source["terminal"]["generation"],
+            "session": "new", "client": to, "account_id": account,
+            "model": "replacement-model", "handover": {"confirm": true, "note": "skip", "owner_note": "Continue here"}
+        }));
+        let result = ok(&reply).clone();
+        assert_eq!(result["handover"]["phase"], "confirming", "{result}");
+        assert_eq!(result["terminal"]["state"], "exited", "{result}");
+        result
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn open(mut platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<dyn IpcStream>) {
+    platform.shells = Arc::new(ShellPath {
+        inner: platform.shells,
+        bin: bin.to_owned(),
+    });
+    let core = Core::start(platform, machine.another_instance());
+    let mut stream = connect(&core);
+    assert_eq!(
+        core.wait_initialized(&mut *stream)["result"]["core"]["state"],
+        "ready"
+    );
+    (core, stream)
+}
+
+fn connect(core: &Core) -> Box<dyn IpcStream> {
+    let mut stream = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    core.write(&mut *stream, &greeting);
+    assert_eq!(core.read(&mut *stream)["features"], greeting["features"]);
+    stream
+}
+
+fn write(core: &Core, stream: &mut dyn IpcStream, op: &str, args: Value, id: Uuid) -> Value {
+    core.write(
+        stream,
+        &json!({"t": "req", "id": 20, "op": op, "args": args, "op_id": id}),
+    );
+    core.read(stream)
+}
+
+fn ok(value: &Value) -> &Value {
+    assert_eq!(value["ok"], true, "{value}");
+    &value["result"]
+}
+
+fn codex_account(ctx: &ProcCtx) {
+    let mut pending = Vec::new();
+    let deadline = Instant::now() + BOUND;
+    while Instant::now() < deadline {
+        if let Ok(Event::Input(bytes)) = ctx.next_event(true, Duration::from_millis(50)) {
+            pending.extend(bytes);
+            while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
+                let request: Value = serde_json::from_slice(&pending[..newline]).unwrap();
+                pending.drain(..=newline);
+                match request["method"].as_str() {
+                    Some("initialize") => ctx
+                        .write_out(b"{\"id\":0,\"result\":{\"userAgent\":\"fixture\"}}\n")
+                        .unwrap(),
+                    Some("account/read") => {
+                        let _ = ctx.write_out(b"{\"id\":1,\"result\":{\"requiresOpenaiAuth\":true,\"account\":{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}\n");
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn record_launch(
+    ctx: &ProcCtx,
+    client: &'static str,
+    args: Vec<String>,
+    send: &mpsc::Sender<Launch>,
+) {
+    let (input, read) = mpsc::channel();
+    let generation = ctx
+        .environment()
+        .get(OsStr::new("ADE_GENERATION"))
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    if send
+        .send(Launch {
+            generation,
+            client,
+            args,
+            input: read,
+        })
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        match ctx.next_event(true, BOUND) {
+            Ok(Event::Input(bytes)) => {
+                let _ = input.send((Instant::now(), bytes));
+            }
+            Ok(Event::Eof) | Err(_) => return,
+            _ => {}
+        }
+    }
+}
+
+fn recorded(name: &str) -> Value {
+    serde_json::from_str::<Value>(include_str!("fixtures/claude/recorded.json")).unwrap()[name]
+        .clone()
+}
+
+fn confirm_args(handover: &Value, action: &str) -> Value {
+    let mut args = json!({"role_id": handover["role"]["id"], "handover_id": handover["handover"]["id"], "action": action});
+    if action == "start" {
+        args["pack_sha256"] = handover["handover"]["pack_sha256"].clone();
+    }
+    args
+}
+
+#[test]
+fn replacements_commit_the_same_tab_and_keep_a_confirming_pack_across_restart() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let claude = fixture.launch.recv_timeout(BOUND).unwrap();
+    let original = fixture.bind(&source["terminal"], &claude);
+    let codex = fixture.account("codex");
+    let pending = fixture.start_confirmation(&source, "codex", &codex);
+    assert_eq!(pending["role"]["session"]["id"], original);
+    assert_eq!(pending["role"]["model"], "initial-model");
+    let remove = fixture.write("project.remove", json!({"project_id": fixture.project}));
+    assert_eq!(
+        remove["error"]["code"], "project_has_live_terminals",
+        "{remove}"
+    );
+
+    fixture.restart();
+    assert_eq!(fixture.role()["handover"]["phase"], "confirming");
+    let pack = fixture
+        .root
+        .join(".adehq/handover")
+        .join(pending["handover"]["id"].as_str().unwrap());
+    fs::write(pack.join("handover.md"), "changed after the owner's read").unwrap();
+    let read = fixture.read(
+        "agent.handover_pack",
+        json!({
+            "role_id": pending["role"]["id"], "handover_id": pending["handover"]["id"], "text": true
+        }),
+    );
+    assert_eq!(ok(&read)["changed"], true);
+    let failed = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+    assert_eq!(
+        failed["error"]["details"]["reason"], "pack_changed",
+        "{failed}"
+    );
+    assert_eq!(failed["error"]["admitted"], true);
+    assert_eq!(fixture.role()["handover"]["phase"], "confirming");
+    let rebuilt = fixture.write("agent.handover_confirm", confirm_args(&pending, "rebuild"));
+    let rebuilt = ok(&rebuilt);
+    let start = Uuid::now_v7();
+    let args = confirm_args(rebuilt, "start");
+    let started = write(
+        &fixture.core,
+        &mut *fixture.stream,
+        "agent.handover_confirm",
+        args.clone(),
+        start,
+    );
+    let started = ok(&started);
+    assert_eq!(started["role"]["client"], "codex");
+    assert_eq!(started["role"]["history"][0]["id"], original);
+    assert_eq!(started["handover"]["to"]["generation"], 2);
+    let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+    assert_eq!((incoming.client, incoming.generation), ("codex", 2));
+    assert!(incoming.args.last().unwrap().contains("/handover.md"));
+    let replay = write(
+        &fixture.core,
+        &mut *fixture.stream,
+        "agent.handover_confirm",
+        args,
+        start,
+    );
+    assert_eq!(ok(&replay), started);
+    let stored: (i64, i64, String, String, String, i64, i64) = fixture.db.query_row(
+        "SELECT t.position, t.generation, r.client, r.model, h.phase, h.to_generation,
+                (SELECT count(*) FROM operations WHERE op_id = ?1 AND state = 'succeeded' AND phase = 'done')
+         FROM terminals t JOIN roles r ON r.id = t.role_id JOIN role_handovers h ON h.role_id = r.id
+         WHERE t.id = ?2", params![start.to_string(), source["terminal"]["id"].as_str().unwrap()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+    ).unwrap();
+    assert_eq!(
+        stored,
+        (
+            source["terminal"]["position"].as_i64().unwrap(),
+            2,
+            "codex".into(),
+            "replacement-model".into(),
+            "done".into(),
+            2,
+            1
+        )
+    );
+
+    let claude_account = source["terminal"]["accounts"][0]["account_id"].clone();
+    let reply = fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id": source["role"]["id"], "expect_generation": 2, "session": "new",
+            "client": "claude_code", "account_id": claude_account,
+            "handover": {"confirm": false, "note": "skip"}
+        }),
+    );
+    let back = ok(&reply);
+    assert_eq!(back["terminal"]["id"], source["terminal"]["id"]);
+    assert_eq!(back["terminal"]["position"], source["terminal"]["position"]);
+    assert_eq!(back["terminal"]["generation"], 3);
+    assert_eq!(back["role"]["client"], "claude_code");
+    assert_eq!(back["handover"]["phase"], "done");
+    assert!(
+        back["handover"]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["kind"] == "task" && part["state"] == "empty")
+    );
+    let incoming = fixture.launch.recv_timeout(BOUND).unwrap();
+    fixture.bind(&back["terminal"], &incoming);
+    let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+    assert_eq!(ok(&tabs)["terminals"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn waiting_idle_and_cancelling_leave_the_original_preferences() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let original = fixture.bind(&source["terminal"], &launch);
+    let reply = fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id": source["role"]["id"], "expect_generation": 1, "session": "new",
+            "wait_ms": 100, "handover": {"confirm": true}
+        }),
+    );
+    assert_eq!(reply["error"]["code"], "not_idle", "{reply}");
+    assert_eq!(reply["error"]["admitted"], true);
+    assert_eq!(fixture.role()["handover"]["running"], "outgoing");
+    let account = source["terminal"]["accounts"][0]["account_id"].clone();
+    let pending = fixture.start_confirmation(&source, "claude_code", &account);
+    let id = pending["handover"]["id"].as_str().unwrap();
+    let cancel = fixture.write("agent.handover_confirm", confirm_args(&pending, "cancel"));
+    assert_eq!(ok(&cancel)["handover"]["phase"], "cancelled");
+    assert_eq!(ok(&cancel)["role"]["session"]["id"], original);
+    assert_eq!(ok(&cancel)["role"]["model"], "initial-model");
+    assert!(!fixture.root.join(".adehq/handover").join(id).exists());
+    assert!(!fixture.state.join("handovers").join(id).exists());
+}
+
+fn begin_note(fixture: &mut Fixture, source: &Value, session: &str) -> Box<dyn IpcStream> {
+    fixture.report(
+        &source["terminal"],
+        "Notification",
+        json!({
+            "session_id": session, "notification_type": "idle_prompt"
+        }),
+    );
+    let mut relaunch = connect(&fixture.core);
+    fixture.core.write(
+        &mut *relaunch,
+        &json!({
+            "t": "req", "id": 20, "op": "agent.relaunch", "op_id": Uuid::now_v7(), "args": {
+                "role_id": source["role"]["id"], "expect_generation": 1,
+                "session": "new", "handover": {"confirm": true}
+            }
+        }),
+    );
+    relaunch
+}
+
+fn request_bytes(launch: &Launch) -> (Instant, String) {
+    let (typed_at, text) = launch.input.recv_timeout(BOUND).unwrap();
+    let prompt = String::from_utf8(text).unwrap();
+    assert!(prompt.starts_with("[adehq handover "), "{prompt}");
+    assert!(prompt.len() <= 1024 && !prompt.contains(['\r', '\n']));
+    (typed_at, prompt)
+}
+
+fn submit_note(
+    fixture: &mut Fixture,
+    terminal: &Value,
+    session: &str,
+    launch: &Launch,
+    typed_at: Instant,
+    prompt: String,
+) {
+    let (submitted_at, carriage) = launch.input.recv_timeout(BOUND).unwrap();
+    assert_eq!(carriage, b"\r");
+    assert!(submitted_at.duration_since(typed_at) >= Duration::from_millis(250));
+    let mut payload = recorded("UserPromptSubmit");
+    payload["session_id"] = json!(session);
+    payload["prompt"] = json!(prompt);
+    fixture.report(terminal, "UserPromptSubmit", payload);
+}
+
+#[test]
+fn note_uses_the_final_stop_and_survives_generation_directory_cleanup() {
+    for continuation in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let terminal = &source["terminal"];
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        let session = fixture.bind(terminal, &launch);
+        let mut relaunch = begin_note(&mut fixture, &source, &session);
+        let (typed_at, prompt) = request_bytes(&launch);
+        let marker = prompt
+            .strip_prefix("[adehq handover ")
+            .unwrap()
+            .split(']')
+            .next()
+            .unwrap()
+            .to_owned();
+        let held = fixture.role();
+        assert_eq!(held["handover"]["phase"], "requesting_note");
+        assert_eq!(held["handover"]["input_held"], true);
+        assert_eq!(held["handover"]["running"], "outgoing");
+        submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
+
+        let mut stop = recorded("Stop");
+        stop["session_id"] = json!(session);
+        stop["last_assistant_message"] = json!(format!(
+            "\n[adehq note {marker}]\nContinue from the fixture."
+        ));
+        fixture.report(terminal, "Stop", stop.clone());
+        if continuation {
+            stop["last_assistant_message"] = json!("The continuation did not produce a note.");
+            fixture.report(terminal, "Stop", stop);
+        }
+        // The adapter requires five seconds of quiet input before idle_prompt counts.
+        thread::sleep(Duration::from_millis(5100));
+        fixture.report(
+            terminal,
+            "Notification",
+            json!({
+                "session_id": session, "notification_type": "idle_prompt"
+            }),
+        );
+        let reply = fixture.core.read(&mut *relaunch);
+        let result = ok(&reply);
+        assert_eq!(result["handover"]["phase"], "confirming");
+        assert_eq!(result["handover"]["input_held"], false);
+        let pack = fixture.root.join(".adehq/handover").join(&marker);
+        if continuation {
+            assert_eq!(result["handover"]["note"]["reason"], "no_marker");
+            assert!(!pack.join("note.md").exists());
+        } else {
+            assert_eq!(result["handover"]["note"]["state"], "received");
+            assert_eq!(
+                fs::read_to_string(pack.join("note.md")).unwrap(),
+                "Continue from the fixture."
+            );
+            assert_eq!(
+                fs::read_to_string(fixture.state.join("handovers").join(marker).join("note.md"))
+                    .unwrap(),
+                "Continue from the fixture."
+            );
+        }
+        let directory = fixture
+            .state
+            .join("agents")
+            .join(terminal["id"].as_str().unwrap())
+            .join("1");
+        assert!(!directory.join("handover-note.md").exists());
+    }
+}
+
+#[test]
+fn missing_submission_and_permission_requests_fall_back_without_blocking_the_handover() {
+    for permission in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let terminal = &source["terminal"];
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        let session = fixture.bind(terminal, &launch);
+        let mut relaunch = begin_note(&mut fixture, &source, &session);
+        request_bytes(&launch);
+        if permission {
+            let mut payload = recorded("PermissionRequest");
+            payload["session_id"] = json!(session);
+            fixture.report(terminal, "PermissionRequest", payload);
+        }
+        let reply = fixture.core.read(&mut *relaunch);
+        let result = ok(&reply);
+        assert_eq!(result["handover"]["phase"], "confirming");
+        assert_eq!(result["handover"]["note"]["state"], "failed");
+        assert_eq!(
+            result["handover"]["note"]["reason"],
+            if permission {
+                "tool_requested"
+            } else {
+                "not_submitted"
+            }
+        );
+    }
+}
+
+#[test]
+fn owner_stop_interrupts_a_pending_note() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(&source["terminal"], &launch);
+    let mut relaunch = begin_note(&mut fixture, &source, &session);
+    request_bytes(&launch);
+    let stop = fixture.write(
+        "agent.stop",
+        json!({
+            "role_id": source["role"]["id"], "expect_generation": 1
+        }),
+    );
+    assert_eq!(ok(&stop)["terminal"]["state"], "exited");
+    let reply = fixture.core.read(&mut *relaunch);
+    assert_eq!(reply["error"]["code"], "interrupted", "{reply}");
+    assert_eq!(reply["error"]["admitted"], true);
+    assert_eq!(fixture.role()["handover"]["phase"], "failed");
+    assert!(fixture.launch.try_recv().is_err());
+}

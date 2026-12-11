@@ -9,7 +9,7 @@ use crate::{
     accounts::{self, gate},
     claude::{Generation, Transcript, carry},
     ipc::{internal, not_found},
-    store::{AccountRecord, HandoverSide, Store, TerminalRecord},
+    store::{AccountRecord, HandoverRecord, HandoverSide, Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{HomeState, LimitGateState, LimitVerdict, ResolveArgs, SignInState},
@@ -46,7 +46,7 @@ impl ConfirmDefault {
         }
     }
 
-    fn confirm(self, from: AccountClient, to: AccountClient) -> bool {
+    pub(crate) fn confirm(self, from: AccountClient, to: AccountClient) -> bool {
         match self {
             Self::OtherClient => from != to,
             Self::Always => true,
@@ -57,14 +57,14 @@ impl ConfirmDefault {
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     role: AdapterRole,
     mode: AdapterAgentMode,
     project_name: String,
     root: PathBuf,
     default_branch: Option<String>,
-    from: HandoverSide,
-    to: HandoverSide,
+    pub from: HandoverSide,
+    pub to: HandoverSide,
     from_account: Option<AccountRecord>,
     to_account: Option<AccountRecord>,
     role_brief: Option<String>,
@@ -104,7 +104,9 @@ impl Service {
         let snapshot = {
             let store = self.store_handle().ok_or_else(internal)?;
             let store = store.lock().expect("store poisoned");
-            Snapshot::read(self, &store, args)?
+            let mut snapshot = Snapshot::read(&store, &args.role_id, &args.target, None)?;
+            snapshot.read_resume(self, &store)?;
+            snapshot
         };
         let note = self
             .pty
@@ -128,7 +130,24 @@ impl Service {
         if args.target.session == AdapterSessionMode::Resume {
             return Ok(result);
         }
-        let previous_task = snapshot
+        let pack = snapshot.pack(self, Uuid::now_v7(), None, None, false, deadline);
+        result.files = (args.text == Some(true)).then(|| files::wire_files(pack.files));
+        result.parts = pack.parts;
+        Ok(result)
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn pack(
+        &self,
+        service: &Service,
+        id: Uuid,
+        owner_note: Option<&str>,
+        note: Option<&str>,
+        interrupted: bool,
+        deadline: Instant,
+    ) -> super::Pack {
+        let previous_task = self
             .previous_pack
             .as_ref()
             .map(|row| read_pack(row, true))
@@ -136,52 +155,49 @@ impl Service {
             .and_then(|snapshot| snapshot.files)
             .and_then(|files| files.into_iter().find(|file| file.name == "task.md"))
             .map(|file| file.text);
-        let claude_version = self.observed_client_version(AccountClient::ClaudeCode);
+        let claude_version = service.observed_client_version(AccountClient::ClaudeCode);
         let version = |client| {
             (client == AccountClient::ClaudeCode)
                 .then_some(claude_version.as_deref())
                 .flatten()
         };
-        let pack = Build {
-            id: Uuid::now_v7(),
+        Build {
+            id,
             at: &timestamp(now()),
-            role: &snapshot.role,
-            mode: snapshot.mode,
-            project_name: &snapshot.project_name,
-            root: &snapshot.root,
-            home: self.platform.paths.home(),
-            default_branch: snapshot.default_branch.as_deref(),
-            from: &snapshot.from,
-            to: &snapshot.to,
-            from_label: snapshot
+            role: &self.role,
+            mode: self.mode,
+            project_name: &self.project_name,
+            root: &self.root,
+            home: service.platform.paths.home(),
+            default_branch: self.default_branch.as_deref(),
+            from: &self.from,
+            to: &self.to,
+            from_label: self
                 .from_account
                 .as_ref()
                 .map(|row| row.account.label.as_str()),
-            to_label: snapshot
+            to_label: self
                 .to_account
                 .as_ref()
                 .map(|row| row.account.label.as_str()),
-            from_version: snapshot
+            from_version: self
                 .generation
                 .as_ref()
                 .and_then(|generation| generation.client_version.as_deref())
-                .or_else(|| version(snapshot.from.client)),
-            to_version: version(snapshot.to.client),
-            owner_note: None,
-            note: None,
-            role_brief: snapshot.role_brief.as_deref(),
+                .or_else(|| version(self.from.client)),
+            to_version: version(self.to.client),
+            owner_note,
+            note,
+            role_brief: self.role_brief.as_deref(),
             previous_task: previous_task.as_deref(),
-            generation: snapshot.generation.as_ref(),
-            interrupted: false,
-            runner: &self.git,
+            generation: self.generation.as_ref(),
+            interrupted,
+            runner: &service.git,
             deadline,
             tasks: &MissingSources,
             messages: &MissingSources,
         }
-        .pack();
-        result.files = (args.text == Some(true)).then(|| files::wire_files(pack.files));
-        result.parts = pack.parts;
-        Ok(result)
+        .pack()
     }
 }
 
@@ -193,8 +209,13 @@ fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
 }
 
 impl Snapshot {
-    fn read(service: &Service, store: &Store, args: &HandoverPreviewArgs) -> Result<Self> {
-        let role = live_role(store, &args.role_id)?;
+    pub(crate) fn read(
+        store: &Store,
+        role_id: &str,
+        requested: &AdapterHandoverTarget,
+        fixed: Option<&HandoverRecord>,
+    ) -> Result<Self> {
+        let role = live_role(store, role_id)?;
         let project = store
             .project(&role.project_id)
             .map_err(|_| internal())?
@@ -247,7 +268,12 @@ impl Snapshot {
                 .or(role.session.as_ref())
                 .and_then(|session| session.id.clone()),
         };
-        let to = target(store, &role, &from, &args.target);
+        let (from, to) = if let Some(row) = fixed {
+            (row.request.from.clone(), row.request.to.clone())
+        } else {
+            let to = target(store, &role, &from, requested);
+            (from, to)
+        };
         let (from_account, to_account) = (account_row(store, &from)?, account_row(store, &to)?);
         let previous_pack = if let Some(row) = &terminal {
             store
@@ -264,7 +290,7 @@ impl Snapshot {
         } else {
             None
         };
-        let mut snapshot = Self {
+        Ok(Self {
             resume: Resume {
                 available: false,
                 via: Some(Via::Relaunch),
@@ -288,9 +314,7 @@ impl Snapshot {
             previous_pack,
             generation,
             terminal,
-        };
-        snapshot.read_resume(service, store)?;
-        Ok(snapshot)
+        })
     }
 
     fn read_resume(&mut self, service: &Service, store: &Store) -> Result<()> {

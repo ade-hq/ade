@@ -277,12 +277,17 @@ fn check_clean(status: &GitStatus) -> Result<(), Error> {
 }
 
 fn check_ignored(status: &GitStatus, confirmed: Option<&str>) -> Result<(), Error> {
-    if status.ignored.is_empty() {
+    let ignored = status
+        .ignored
+        .iter()
+        .filter(|path| path.as_slice() != b".adehq" && !path.starts_with(b".adehq/"));
+    let count = ignored.clone().count();
+    if count == 0 {
         return Ok(());
     }
     let mut hasher = Sha256::new();
     let mut counts = BTreeMap::<&[u8], u64>::new();
-    for path in &status.ignored {
+    for path in ignored {
         hasher.update(path);
         hasher.update([0]);
         let group = path.split(|byte| *byte == b'/').next().unwrap_or(path);
@@ -302,7 +307,7 @@ fn check_ignored(status: &GitStatus, confirmed: Option<&str>) -> Result<(), Erro
         "worktree_has_ignored",
         "Ignored files need removal confirmation",
         json!({
-            "count": status.ignored.len(), "digest": digest, "groups": groups, "truncated": counts.len() > 100,
+            "count": count, "digest": digest, "groups": groups, "truncated": counts.len() > 100,
         }),
     ))
 }

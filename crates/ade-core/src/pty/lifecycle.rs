@@ -2,10 +2,14 @@
 //! after fencing its output and recording the platform's survivor evidence.
 
 mod gates;
+mod handovers;
 mod moves;
 mod roles;
 
 pub(crate) use gates::{GateClock, GateScope};
+pub(crate) use handovers::{
+    cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
+};
 
 use std::{
     collections::HashSet,
@@ -93,6 +97,7 @@ struct Spawn {
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
     sign_in_account: Option<String>,
+    handover: Option<handovers::SpawnCommit>,
 }
 
 impl Manager {
@@ -415,6 +420,7 @@ impl Manager {
                 spec,
                 role: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
+                handover: None,
             },
         )
     }
@@ -432,6 +438,7 @@ impl Manager {
             mut spec,
             role,
             sign_in_account,
+            mut handover,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
@@ -444,7 +451,14 @@ impl Manager {
             })
             .map(|plan| plan.recorded["account_id"].as_str().map(str::to_owned));
         let launched_program = spec.program.clone();
-        let progress = progress("spawning");
+        let progress = handover.as_ref().map_or_else(
+            || progress("spawning"),
+            |commit| {
+                let mut progress = handovers::handover_progress(&commit.row);
+                progress.phase = Some("spawning".into());
+                progress
+            },
+        );
         // Attachments outlive a generation, and the owner may have changed
         // while no process ran: the new generation starts at the size the
         // elected owner wants, not at the one the departed owner left.
@@ -565,10 +579,19 @@ impl Manager {
                         &adapter.binding.role_id,
                     );
                 }
-                let changes = [
+                let mut changes = vec![
                     Change::PutTerminal(&row),
                     Change::PutGeneration(&generation),
                 ];
+                if let Some(commit) = &mut handover {
+                    store.clean_claude_directory(
+                        &service.platform.paths.dirs().state,
+                        &row.id,
+                        row.generation,
+                    );
+                    handovers::fail(&mut commit.row, &failure);
+                    changes.push(Change::PutHandover(&commit.row));
+                }
                 if let Some(receipt) = receipt {
                     settle(
                         &mut store,
@@ -579,6 +602,14 @@ impl Manager {
                     )?;
                 } else {
                     store.apply(&changes).map_err(store_failure)?;
+                }
+                if let Some(commit) = &handover {
+                    publish_role(
+                        service,
+                        &store,
+                        row.project_id.as_deref(),
+                        &commit.row.role_id,
+                    );
                 }
                 self.publish_updated(service, &store, row)?;
                 if let Some(receipt) = receipt {
@@ -620,6 +651,7 @@ impl Manager {
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             turn_end: Mutex::new(None),
+            handover_note: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -628,46 +660,54 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
-            let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
-            let result = if signing_in {
-                object(SignInResult {
-                    terminal_id: row.id.clone(),
-                })
-            } else if let Some(agent) = &view.agent {
-                let role = store
-                    .role(&agent.role_id)
-                    .map_err(store_failure)?
-                    .ok_or_else(internal)?;
-                object(LaunchResult {
-                    role,
-                    terminal: view,
-                    handover: None,
-                    r#move: None,
-                })
+            let settled = if let Some(commit) = &mut handover {
+                self.record_handover(service, &store, receipt, &row, &generation, commit)
             } else {
-                object(TerminalResult { terminal: view })
+                let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+                let result = if signing_in {
+                    object(SignInResult {
+                        terminal_id: row.id.clone(),
+                    })
+                } else if let Some(agent) = &view.agent {
+                    let role = store
+                        .role(&agent.role_id)
+                        .map_err(store_failure)?
+                        .ok_or_else(internal)?;
+                    object(LaunchResult {
+                        role,
+                        terminal: view,
+                        handover: None,
+                        r#move: None,
+                    })
+                } else {
+                    object(TerminalResult { terminal: view })
+                };
+                let changes = [
+                    Change::PutGeneration(&generation),
+                    Change::PutTerminal(&row),
+                ];
+                match receipt {
+                    Some(receipt) => settle(
+                        &mut store,
+                        receipt,
+                        &progress,
+                        &Completion::Succeeded(result.clone()),
+                        &changes,
+                    ),
+                    None => store.apply(&changes).map_err(store_failure),
+                }
+                .map(|()| result)
             };
-            let changes = [
-                Change::PutGeneration(&generation),
-                Change::PutTerminal(&row),
-            ];
-            let settled = match receipt {
-                Some(receipt) => settle(
-                    &mut store,
-                    receipt,
-                    &progress,
-                    &Completion::Succeeded(result.clone()),
-                    &changes,
-                ),
-                None => store.apply(&changes).map_err(store_failure),
+            let result = match settled {
+                Ok(result) => result,
+                Err(cause) => {
+                    drop(store);
+                    process.writer.stop();
+                    let _ = process.control.close(Duration::ZERO);
+                    process.control.detach_output();
+                    return Err(cause);
+                }
             };
-            if let Err(cause) = settled {
-                drop(store);
-                process.writer.stop();
-                let _ = process.control.close(Duration::ZERO);
-                process.control.detach_output();
-                return Err(cause);
-            }
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
             if let Some(account_id) = codex_account.clone() {
                 record_codex(
@@ -680,6 +720,14 @@ impl Manager {
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
+            if let Some(commit) = &handover {
+                publish_role(
+                    service,
+                    &store,
+                    row.project_id.as_deref(),
+                    &commit.row.role_id,
+                );
+            }
             publish_project(service, &store, row.project_id.as_deref());
             if let Some(receipt) = receipt {
                 publish_receipt(service, &store, receipt)?;
@@ -692,6 +740,58 @@ impl Manager {
         watch(service.clone(), store.clone(), session.clone(), process);
         self.watch_gates(service, &row.id, generation.n);
         Ok(result)
+    }
+
+    fn record_handover(
+        &self,
+        service: &Service,
+        store: &Store,
+        receipt: Option<&Receipt>,
+        row: &TerminalRecord,
+        generation: &GenerationRecord,
+        commit: &mut handovers::SpawnCommit,
+    ) -> Result<JsonObject> {
+        use crate::wire::agents::{AdapterHandoverPhase, HandoverConfirmResult};
+        let receipt = receipt.ok_or_else(internal)?;
+        handovers::end(&mut commit.row, AdapterHandoverPhase::Done);
+        let mut changes = vec![
+            Change::PutGeneration(generation),
+            Change::PutTerminal(row),
+            Change::PutRole(&commit.role, row.updated_at),
+            Change::PutClaudeLaunch(&commit.prepared),
+            Change::PutHandover(&commit.row),
+        ];
+        if let Some(account) = &commit.account {
+            changes.push(Change::PutRoleAccount {
+                role: &commit.role.id,
+                binding: account,
+            });
+        }
+        store
+            .complete_operation(
+                receipt.request.op_id,
+                &handovers::handover_progress(&commit.row),
+                now(),
+                &changes,
+                |store| {
+                    let role = store.role(&commit.role.id)?.ok_or(
+                        crate::store::StoreError::InvalidData("handover role is missing"),
+                    )?;
+                    let handover = commit.row.stored_view();
+                    if commit.row.confirm_op_id.is_some() {
+                        return Ok(object(HandoverConfirmResult { role, handover }));
+                    }
+                    let generations = store.generations(Some(&row.id))?;
+                    let terminal = self.view(service, store, row.clone(), &generations)?;
+                    Ok(object(LaunchResult {
+                        role,
+                        terminal,
+                        handover: Some(handover),
+                        r#move: None,
+                    }))
+                },
+            )
+            .map_err(store_failure)
     }
 
     pub(crate) fn close(
@@ -875,6 +975,7 @@ impl Manager {
             return Ok(None);
         }
         let at = now();
+        let mut captured = None;
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
@@ -895,6 +996,7 @@ impl Manager {
                     adapter.binding.notes.push(AdapterNote::UsageUnreadable);
                 }
             }
+            captured = handovers::capture(service, &store, &row, &adapter)?;
             adapter.end(at);
             store
                 .save_claude(&row.id, &adapter)
@@ -914,10 +1016,13 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        let changes = [
+        let mut changes = vec![
             Change::PutGeneration(&generation),
             Change::PutTerminal(&row),
         ];
+        if let Some(handover) = &captured {
+            changes.push(Change::PutHandover(handover));
+        }
         let result = if let Some((receipt, progress)) = stop_receipt {
             let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
             let agent = view.agent.as_ref().ok_or_else(internal)?;
@@ -1084,7 +1189,8 @@ fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
 }
 
 fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
-    if let Ok(Some(role)) = store.role(role_id) {
+    if let Ok(Some(mut role)) = store.role(role_id) {
+        service.pty.live_handover(&mut role);
         service.hub.publish(
             SubscriptionData::RoleUpdated { role },
             project.map(str::to_owned),

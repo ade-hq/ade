@@ -1,7 +1,9 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod handover_note;
 mod input;
 mod lifecycle;
+pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod screen;
 
@@ -102,6 +104,7 @@ struct Running {
     /// Codex: the tab's last input when the latest turn completion came,
     /// `None` before any (accounts.md 4.4).
     turn_end: Mutex<Option<Option<i64>>>,
+    handover_note: Mutex<Option<handover_note::NoteTurn>>,
 }
 
 impl Running {
@@ -330,6 +333,18 @@ impl Manager {
         let at = now();
         let accepted = state.report(report, at);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        if before.binding.session.verification == AdapterVerification::Verified
+            && let Some(turn) = process
+                .handover_note
+                .lock()
+                .expect("handover note poisoned")
+                .as_mut()
+        {
+            turn.observe(
+                report,
+                accepted && verified && state.confirmed_idle(process.writer.last_write()),
+            );
+        }
         let effects = state.take_effects();
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
@@ -406,6 +421,22 @@ impl Manager {
             move_threads: Mutex::default(),
             gate_clock: Arc::default(),
         }
+    }
+
+    pub(crate) fn live_handover(&self, role: &mut crate::wire::agents::AdapterRole) {
+        use crate::wire::agents::AdapterHandoverRunning;
+        let (Some(view), Some(id)) = (&mut role.handover, &role.terminal_id) else {
+            return;
+        };
+        let process = self.get(id).and_then(|session| session.running());
+        view.running = match process.as_ref().map(|process| process.generation) {
+            Some(n) if n == view.from.generation => AdapterHandoverRunning::Outgoing,
+            Some(n) if Some(n) == view.to.generation => AdapterHandoverRunning::Incoming,
+            _ => AdapterHandoverRunning::None,
+        };
+        view.input_held = process.is_some_and(|process| {
+            process.generation == view.from.generation && process.writer.handover_held()
+        });
     }
 
     pub(crate) fn handover_note_preview(

@@ -178,9 +178,35 @@ impl PackPaths {
     }
 
     /// Delete the state texts at settlement. The retained pack is independent.
+    pub(crate) fn reset(&self) -> io::Result<()> {
+        remove_pack(&self.pack)?;
+        let parent = self
+            .pack
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid pack path"))?;
+        let root = parent
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid pack root"))?;
+        ensure_directory(root)?;
+        ensure_directory(parent)?;
+        fs::create_dir(&self.pack)
+    }
+
     pub fn remove_state(&self) -> io::Result<()> {
         remove_pack(&self.state)
     }
+}
+
+pub(crate) fn read_text(dir: &Path, name: &str, limit: usize) -> io::Result<String> {
+    directory(dir)?;
+    let mut text = String::new();
+    regular(dir, Path::new(name))?
+        .take(limit as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(io::Error::other("handover text exceeds its bound"));
+    }
+    Ok(text)
 }
 
 fn create_file(path: &Path, text: &str) -> io::Result<()> {

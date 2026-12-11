@@ -26,6 +26,7 @@ mod usage;
 
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
+pub(crate) use claude::PreparedLaunch;
 pub use creations::{CreationRecord, Journal, Substep};
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};

@@ -140,6 +140,8 @@ pub(crate) struct Service {
     pub(crate) remote: crate::remote::Remote,
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) accounts: crate::accounts::Registry,
+    pub(crate) note_submit: Duration,
+    pub(crate) handover_build: Duration,
     pub(crate) handover_confirm_default: crate::handover::ConfirmDefault,
     /// The owner's own client icons, read once at start (core-ipc 14).
     pub(crate) client_icons: Vec<crate::wire::accounts::ClientIcon>,
@@ -242,6 +244,8 @@ impl Service {
             notifications,
             accounts: crate::accounts::Registry::default(),
             handover_confirm_default: Default::default(),
+            note_submit: Duration::from_secs(15),
+            handover_build: Duration::from_secs(30),
             client_icons,
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
@@ -469,6 +473,8 @@ struct Config {
     move_turn_wait_ms: i64,
     move_confirm_ms: i64,
     handover_confirm: crate::handover::ConfirmDefault,
+    note_submit: Duration,
+    handover_build: Duration,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -485,6 +491,8 @@ const CONFIG_KEYS: &[&str] = &[
     "move_turn_wait_ms",
     "move_confirm_ms",
     "handover_confirm",
+    "note_submit_ms",
+    "handover_build_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -609,6 +617,10 @@ impl Config {
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
+            note_submit: Duration::from_millis(number("note_submit_ms", 15_000, 1, 900_000)? as u64),
+            handover_build: Duration::from_millis(
+                number("handover_build_ms", 30_000, 1, 900_000)? as u64
+            ),
             handover_confirm: crate::handover::ConfirmDefault::parse(text(
                 "handover_confirm",
                 "other_client",
@@ -750,6 +762,8 @@ pub(crate) fn run_service(
     service.accounts.moves.turn_wait = Duration::from_millis(config.move_turn_wait_ms as u64);
     service.accounts.moves.confirm = Duration::from_millis(config.move_confirm_ms as u64);
     service.handover_confirm_default = config.handover_confirm;
+    service.note_submit = config.note_submit;
+    service.handover_build = config.handover_build;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {

@@ -90,6 +90,7 @@ impl Call {
                 | Request::SandboxCreate(_)
                 | Request::SandboxRemove(_)
                 | Request::AgentHandoverPack(_)
+                | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
@@ -523,12 +524,15 @@ impl Service {
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
-                let roles = store
+                let mut roles = store
                     .roles(
                         call.args.project_id.as_deref(),
                         call.args.include_removed.unwrap_or(false),
                     )
                     .map_err(|_| internal())?;
+                for role in &mut roles {
+                    self.pty.live_handover(role);
+                }
                 object(RoleListResult { roles })
             }
             Request::AgentUsage(call) => {
@@ -877,8 +881,11 @@ fn dispatch_module(
                 .pty
                 .stop_role(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
-        // The steps of a handover and its confirmation come with S3-H3.
-        Request::AgentHandoverConfirm(_) => Err(unsupported_handover()),
+        Request::AgentHandoverConfirm(call) => {
+            service
+                .pty
+                .confirm_handover(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
         Request::RoleRemove(call) => service.pty.remove_role(
             service,
             store,
@@ -925,15 +932,6 @@ fn dispatch_module(
             .map(object),
         _ => Err(internal()),
     }
-}
-
-fn unsupported_handover() -> Error<ErrorCode> {
-    error(
-        ErrorCode::Unsupported,
-        "Handover is not available yet",
-        false,
-        json!({"what": "handover"}),
-    )
 }
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {

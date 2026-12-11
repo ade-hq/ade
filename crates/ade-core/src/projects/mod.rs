@@ -304,13 +304,14 @@ fn remove_with(
         let mut terminals = store
             .terminals(Some(&project_id), false)
             .map_err(store_error)?;
+        let handovers = store.handover_terminals().map_err(store_error)?;
         let live: Vec<_> = terminals
             .iter()
             .filter(|row| {
                 matches!(
                     row.state,
                     terminals::State::Starting | terminals::State::Running
-                )
+                ) || handovers.contains(&row.id)
             })
             .map(|row| &row.id)
             .collect();

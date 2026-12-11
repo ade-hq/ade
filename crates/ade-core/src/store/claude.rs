@@ -627,6 +627,7 @@ impl Store {
         let parent = root.join("agents").join(terminal);
         let dir = parent.join(generation.to_string());
         let _ = std::fs::remove_file(dir.join("claude-settings.json"));
+        let _ = std::fs::remove_file(dir.join("handover-note.md"));
         for file in crate::agents::antigravity::generated_files() {
             let _ = std::fs::remove_file(dir.join(file));
         }

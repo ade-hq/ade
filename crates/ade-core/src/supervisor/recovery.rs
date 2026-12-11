@@ -14,6 +14,7 @@ use crate::{
         OperationRecord, Store, StoreError, UnitKind,
     },
     wire::{
+        agents::AdapterHandoverPhase as Phase,
         common::Error,
         terminals::{CloseOutcome, CloseResult, State, Survivors},
     },
@@ -24,6 +25,7 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
         let mut store = store.lock().expect("store poisoned");
         recover_processes(service, &mut store)?;
         store.recover_claude()?;
+        recover_handover_files(service, &mut store)?;
         // A move the crash left running is settled before the tabs are
         // looked at again (accounts.md 5.4).
         for moved in store.interrupt_moves(now())? {
@@ -100,16 +102,32 @@ fn recover_processes(service: &Service, store: &mut Store) -> Result<(), StoreEr
         .cloned()
         .collect();
     let evidence = check_trees(processes, &trees);
-    recover_generations(&evidence, &boot, store, generations)?;
+    recover_generations(service, &evidence, &boot, store, generations)?;
     recover_operation_trees(&evidence, &boot, store, &operations)
 }
 
 fn recover_generations(
+    service: &Service,
     evidence: &HashMap<String, bool>,
     boot: &BootId,
     store: &mut Store,
     generations: Vec<GenerationRecord>,
 ) -> Result<(), StoreError> {
+    let handovers = store.unfinished_handovers()?;
+    let mut reserved = HashMap::new();
+    for row in &handovers {
+        let generation = match row.phase {
+            Phase::WaitingIdle | Phase::RequestingNote | Phase::Stopping => {
+                Some(row.from_generation)
+            }
+            Phase::Starting => row.to_generation,
+            _ => None,
+        };
+        if let Some(n) = generation {
+            reserved.insert((row.terminal_id.clone(), n), row.id.clone());
+        }
+    }
+    let mut handover_ends = HashMap::new();
     for mut generation in generations {
         let active = generation.ended_at.is_none();
         let rebooted = boot.proves_reboot_since(&generation.boot);
@@ -140,11 +158,83 @@ fn recover_generations(
                 terminal.updated_at = ended_at;
             }
         }
+        if active && let Some(id) = reserved.get(&(generation.terminal_id.clone(), generation.n)) {
+            handover_ends.insert(id.clone(), (generation, terminal));
+            continue;
+        }
         let mut changes = vec![Change::PutGeneration(&generation)];
         if let Some(terminal) = &terminal {
             changes.push(Change::PutTerminal(terminal));
         }
         store.apply(&changes)?;
+    }
+    for row in handovers
+        .into_iter()
+        .filter(|row| row.phase != Phase::Confirming)
+    {
+        let op = row.confirm_op_id.as_ref().unwrap_or(&row.op_id);
+        let op_id = uuid::Uuid::parse_str(op)
+            .map_err(|_| StoreError::InvalidData("invalid handover receipt id"))?;
+        let name = match row.phase {
+            Phase::WaitingIdle => "waiting_idle",
+            Phase::RequestingNote => "requesting_note",
+            Phase::Stopping => "stopping",
+            Phase::Building => "building",
+            Phase::Starting if row.to_generation.is_some() => "spawning",
+            Phase::Starting => "starting",
+            _ => return Err(StoreError::InvalidData("unexpected handover phase")),
+        };
+        let (failed, completion) = crate::pty::recovered_handover_failure(&row, name);
+        let ended = handover_ends.remove(&row.id);
+        let mut changes = vec![Change::PutHandover(&failed)];
+        if let Some((generation, terminal)) = &ended {
+            changes.push(Change::PutGeneration(generation));
+            if let Some(terminal) = terminal {
+                changes.push(Change::PutTerminal(terminal));
+            }
+        }
+        if let Some(operation) = store
+            .operation_row(op_id)?
+            .filter(|operation| operation.finished.is_none())
+        {
+            let mut progress = operation.progress;
+            progress.phase = Some(name.into());
+            store.update_operation(op_id, &progress, Some(&completion), now(), &changes)?;
+        } else {
+            store.apply(&changes)?;
+        }
+        crate::pty::cleanup_handover(service, &failed);
+    }
+    Ok(())
+}
+
+fn recover_handover_files(service: &Service, store: &mut Store) -> Result<(), StoreError> {
+    for (role, rows) in store.all_handovers()?.into_iter().fold(
+        std::collections::BTreeMap::<String, Vec<_>>::new(),
+        |mut roles, row| {
+            roles.entry(row.role_id.clone()).or_default().push(row);
+            roles
+        },
+    ) {
+        for row in rows.iter().filter(|row| !row.unfinished()) {
+            crate::pty::cleanup_handover(service, row);
+        }
+        if store.role(&role)?.is_some() {
+            if let Ok(pruned) = crate::handover::prune_packs(&rows) {
+                for row in pruned {
+                    let mut row = row.clone();
+                    row.pack_kept = false;
+                    store.apply(&[Change::PutHandover(&row)])?;
+                }
+            }
+        } else {
+            for mut row in rows.into_iter().filter(|row| row.pack_kept) {
+                if crate::handover::remove_pack(std::path::Path::new(&row.pack_dir)).is_ok() {
+                    row.pack_kept = false;
+                    store.apply(&[Change::PutHandover(&row)])?;
+                }
+            }
+        }
     }
     Ok(())
 }

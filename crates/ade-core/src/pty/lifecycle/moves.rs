@@ -206,6 +206,7 @@ impl Manager {
                 return Err(unsupported("no_session_id"));
             };
             let role = live_role(&store, &role_id)?;
+            super::handovers::refuse(&store, &role.id)?;
             let project = role_project_record(&store, &role.project_id)?;
             match role.client {
                 AccountClient::ClaudeCode | AccountClient::QwenCode => {}
@@ -290,6 +291,7 @@ impl Manager {
             // The tab can change while the target is read: look again, now
             // that no other role operation or step can run.
             let current = terminal(&store, &row.id)?;
+            super::handovers::refuse(&store, &role.id)?;
             expect_generation(current.generation, Some(args.expect_generation))?;
             if let Some(running) = store.running_move(&role.id).map_err(store_failure)? {
                 return Err(error(

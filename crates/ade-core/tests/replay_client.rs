@@ -683,10 +683,13 @@ fn a_handover_with_a_resume_or_a_prompt_is_refused_before_admission() {
         assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
         assert_eq!(refused["error"]["admitted"], false, "{refused}");
     }
-    // A valid handover is not run as a plain relaunch before its flow exists.
-    let unsupported = relaunch(&mut run, 13, json!({"session": "new"}));
-    assert_eq!(unsupported["error"]["code"], "unsupported", "{unsupported}");
-    assert_eq!(unsupported["error"]["admitted"], false, "{unsupported}");
+    let stale = relaunch(
+        &mut run,
+        13,
+        json!({"session": "new", "expect_generation": 2}),
+    );
+    assert_eq!(stale["error"]["code"], "generation_mismatch", "{stale}");
+    assert_eq!(stale["error"]["admitted"], false, "{stale}");
 
     let handover = Uuid::now_v7().to_string();
     let preview = run.core.request(
@@ -713,7 +716,7 @@ fn a_handover_with_a_resume_or_a_prompt_is_refused_before_admission() {
         }}),
     );
     let confirm = run.core.read(&mut *run.stream);
-    assert_eq!(confirm["error"]["code"], "unsupported", "{confirm}");
+    assert_eq!(confirm["error"]["code"], "not_found", "{confirm}");
 
     // Nothing was admitted or stored, and the agent still runs its first generation.
     let count =
