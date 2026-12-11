@@ -33,6 +33,8 @@ import type {
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 
+test.use({ trace: "retain-on-failure" });
+
 const at = "2026-12-11T09:00:00.000Z";
 const epoch = "01a254bc-f780-7000-8000-5eed00000000";
 const work = "01a254c3-1000-7003-8003-5eed00000a01";
@@ -1655,7 +1657,15 @@ test("the browser's back and a lost connection keep the approved creation", asyn
 
 test("a creation opened from the Projects row learns its end from the core once its journal has moved on", async ({
   page,
-}) => {
+}, info) => {
+  const diagnostics: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("ADE-114 reconnect"))
+      diagnostics.push(message.text());
+  });
+  page.on("pageerror", (error) =>
+    diagnostics.push(error.stack ?? error.message),
+  );
   await openCore(page, 1440, { holdAt: { step: "register", run: 1 } });
   await start(page);
   await answer(page, { title: "Ряд" });
@@ -1688,7 +1698,19 @@ test("a creation opened from the Projects row learns its end from the core once 
   await expect.poll(() => outcome(page, create?.op_id ?? "")).toBe("succeeded");
   await expire(page);
   await offline(page, false);
-  await teamCreated(page);
+  try {
+    await teamCreated(page);
+  } catch (error) {
+    await info.attach("reconnect", {
+      body: JSON.stringify(
+        { url: page.url(), diagnostics, requests: await requests(page) },
+        null,
+        2,
+      ),
+      contentType: "application/json",
+    });
+    throw error;
+  }
   const asked = await sent(page, "operation.get");
   expect(asked.map((request) => request.args)).toContainEqual({
     op_id: create?.op_id,

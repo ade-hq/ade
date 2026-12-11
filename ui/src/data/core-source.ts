@@ -247,15 +247,30 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         connected = await options.connect();
         client = connected;
         const lost = new Promise<Error>((resolve) => {
-          connected?.onClose(resolve);
+          connected?.onClose((error) => {
+            if ("ADE_REQUESTS" in globalThis)
+              console.debug(
+                "ADE-114 reconnect close",
+                error.name,
+                error.message,
+              );
+            resolve(error);
+          });
         });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         const status = await ready(connected);
         setRoot(status.projects_root);
         await store.connect(connected);
-        if (store.status() !== "live")
+        if (store.status() !== "live") {
+          if ("ADE_REQUESTS" in globalThis)
+            console.debug(
+              "ADE-114 reconnect subscription",
+              store.status(),
+              String(store.error()),
+            );
           throw store.error() ?? new Error("The core subscription failed");
+        }
         attempt = 0;
         everLive = true;
         setSnapshotKnown(true);
