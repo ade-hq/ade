@@ -26,6 +26,7 @@ import { ErrorMessage, Progress, createAction, useCore } from "../core/parts";
 import { strings } from "../strings";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { createInstallClient } from "./InstallClient";
 import { accountClients, clientAccounts, clientFacts, inHome } from "./clients";
 import { accountErrorText, homeMissing, installFix } from "./errors";
 import { ceilingText } from "./gates";
@@ -190,6 +191,16 @@ function ClientAccounts(props: {
     single,
     onChanged: () => props.onChanged(),
   });
+  const install = createInstallClient({
+    core: props.core,
+    actions: props.actions,
+    client: props.client,
+    name: text.clients[props.client],
+    get info() {
+      return props.info;
+    },
+    onChanged: () => props.onChanged(),
+  });
 
   return (
     <section
@@ -217,6 +228,7 @@ function ClientAccounts(props: {
                   >
                     {text.install}
                   </a>
+                  {install.button()}
                 </span>
               }
             >
@@ -228,6 +240,7 @@ function ClientAccounts(props: {
         </Show>
         {add.menu()}
       </div>
+      {install.panel()}
 
       <Show
         when={accounts().length > 0 && !accounts().some((a) => a.is_default)}

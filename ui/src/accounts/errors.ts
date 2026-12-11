@@ -12,6 +12,10 @@ export const accountErrorText: ErrorTexts = (code, details) => {
     return text.errors.home_fixed;
   if (code === "conflict" && details.state === "in_use")
     return text.errors.in_use;
+  if (code === "conflict" && details.state === "install_running")
+    return text.errors.install_running;
+  if (code === "conflict" && details.state === "client_installed")
+    return text.errors.client_installed;
   return text.errors[code];
 };
 

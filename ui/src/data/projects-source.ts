@@ -9,6 +9,7 @@ import type { Args, Result } from "../ipc/wire";
 import type {
   Common_Account,
   Common_AccountClient,
+  Common_AccountInstall,
   Common_AdapterState,
   Common_Terminal,
   Common_Worktree,
@@ -291,6 +292,17 @@ export interface AccountActions {
   setDefault(accountId: string): Promise<void>;
   signIn(accountId: string, track?: (opId: string) => void): Promise<string>;
   checkSignIn(accountId: string): Promise<void>;
+  /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */
+  installs(): ReadonlyMap<string, Common_AccountInstall>;
+  /** What the core remembers of a client's latest install; null when it has none. */
+  readInstall(
+    client: Common_AccountClient,
+  ): Promise<Common_AccountInstall | null>;
+  /** The confirmed install; resolves with the install at admission. */
+  install(
+    client: Common_AccountClient,
+    track?: (opId: string) => void,
+  ): Promise<Common_AccountInstall>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
   projectRevision(projectId: string): number | undefined;

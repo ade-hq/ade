@@ -65,6 +65,10 @@ export function createCoreStore(
   const [clientVersions, setClientVersions] = createSignal<
     ReadonlyMap<string, EventData<"account.client_version.updated">>
   >(new Map());
+  // The latest install of each client (accounts.md 2.7), by client.
+  const [installs, setInstalls] = createSignal<
+    ReadonlyMap<string, EventData<"account.install.updated">["install"]>
+  >(new Map());
   const [projectCiUpdates, setProjectCiUpdates] = createSignal<
     ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
   >(new Map());
@@ -178,6 +182,11 @@ export function createCoreStore(
         );
         break;
       }
+      case "account.install.updated":
+        setInstalls((current) =>
+          new Map(current).set(event.data.install.client, event.data.install),
+        );
+        break;
       case "account.project.updated":
         setProjectAccountChanges((changes) =>
           new Map(changes).set(event.data.settings.project_id, event.ev),
@@ -317,6 +326,15 @@ export function createCoreStore(
     accounts,
     accountsLive,
     clientVersions,
+    installs,
+    /** An answer of a read or of the install request: kept for a new install, never over an event of the same one. */
+    rememberInstall(install: EventData<"account.install.updated">["install"]) {
+      setInstalls((current) =>
+        current.get(install.client)?.install_id === install.install_id
+          ? current
+          : new Map(current).set(install.client, install),
+      );
+    },
     projectCiUpdates,
     dialogueUpdates,
     dialogueResync,

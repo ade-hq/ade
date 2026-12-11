@@ -1977,6 +1977,87 @@ export const en = {
       single:
         "Antigravity can have only one account. To change it, run /logout in agy and sign in again.",
     },
+    installClient: {
+      button: "Install",
+      offerTitle: (client: string) => `Install ${client}`,
+      fetch: (host: string) =>
+        `adehq will download the installer from ${host} and run it unchanged as you, without administrator rights.`,
+      command: "Command",
+      otherHosts: (hosts: string) =>
+        `The installer itself may fetch files from ${hosts} too.`,
+      files: "Files go to",
+      profile: {
+        none: "The installer does not change your shell profile.",
+        shell_profile:
+          "The installer adds a line to your shell profile. adehq does not touch it.",
+        user_path:
+          "The installer adds its folder to your user PATH. adehq does not touch it.",
+      },
+      notes: {
+        alibaba_bucket:
+          "The files may come from an Alibaba Cloud bucket in Hangzhou: it is the vendor's own address.",
+        windows_sandbox_admin:
+          "Codex's Windows sandbox setup needs an administrator. You do it yourself; adehq never runs it.",
+        needs_secret_service:
+          "Signing in to Antigravity needs the system's secret service to be running and unlocked.",
+        clears_quarantine:
+          "The installer itself removes the macOS quarantine mark from its program. adehq does not.",
+      },
+      noSignIn:
+        "adehq does not sign in: you add the account separately, after the install.",
+      confirm: "Install",
+      cancel: "Cancel",
+      state: {
+        downloading: "Downloading the installer…",
+        running: "The installer is running…",
+        detecting: "Looking for the installed client…",
+        succeeded: "The install is done",
+        failed: "The install failed",
+      },
+      output: "Installer output",
+      outputCut: "Only the end of the output is shown.",
+      noOutput: "The installer has printed nothing yet.",
+      done: (program: string, version: string | null) =>
+        version
+          ? `Installed: ${program}, version ${version}`
+          : `Installed: ${program}`,
+      doneNote:
+        "adehq starts the client by its full path. To use it in an ordinary terminal, open a new one: the installer may have changed your shell profile.",
+      failed: {
+        download_failed: (detail: string | null) =>
+          detail
+            ? `The installer could not be downloaded (${detail}).`
+            : "The installer could not be downloaded.",
+        spawn_failed: (detail: string | null) =>
+          detail
+            ? `The installer could not be started (${detail}).`
+            : "The installer could not be started.",
+        exit_nonzero: (code: number | null) =>
+          code === null
+            ? "The installer ended with an error."
+            : `The installer ended with code ${code}.`,
+        timed_out: "The installer ran longer than 10 minutes and was stopped.",
+        not_found_after:
+          "The installer finished, but adehq did not find the client. The installer's output is below.",
+      },
+      /** The core's own words for what failed, by the phrase it sends. */
+      details: {
+        "timed out": "timed out",
+        "could not connect": "could not connect",
+        "refused a redirect": "a redirect was refused",
+        "the request failed": "the request failed",
+        "no web client": "no web client",
+        "the script is larger than 2 MiB": "the script is larger than 2 MiB",
+        "an empty answer": "an empty answer",
+        "the script could not be saved": "the script could not be saved",
+        "the environment could not be read":
+          "the environment could not be read",
+        "the shell was not found": "the shell was not found",
+        "the installer could not be started": "the process did not start",
+      } as Partial<Record<string, string>>,
+      close: "Close",
+      steps: "Client install",
+    },
     errors: {
       already_exists: "This folder is already added as an account",
       home_taken: "An account of another client already uses this folder",
@@ -1987,6 +2068,8 @@ export const en = {
       home_fixed:
         "Antigravity works only with its standard folder ~/.gemini/antigravity-cli",
       in_use: "Running terminals use this account. End them and try again.",
+      install_running: "This client is already being installed",
+      client_installed: "This client is already installed",
     } as Partial<Record<string, string>>,
     start: {
       title: "Accounts for a start",

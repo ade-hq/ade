@@ -1970,6 +1970,86 @@ export const ru = {
       single:
         "У Antigravity может быть только один аккаунт. Чтобы сменить его, выполните /logout в agy и войдите снова.",
     },
+    installClient: {
+      button: "Установить",
+      offerTitle: (client: string) => `Установка: ${client}`,
+      fetch: (host: string) =>
+        `adehq скачает установщик с ${host} и запустит его без изменений от вашего имени, без прав администратора.`,
+      command: "Команда",
+      otherHosts: (hosts: string) =>
+        `Сам установщик может загрузить файлы ещё с ${hosts}.`,
+      files: "Файлы попадут в",
+      profile: {
+        none: "Установщик не меняет профиль вашей оболочки.",
+        shell_profile:
+          "Установщик допишет строку в профиль вашей оболочки. adehq его не трогает.",
+        user_path:
+          "Установщик добавит свою папку в PATH пользователя. adehq его не трогает.",
+      },
+      notes: {
+        alibaba_bucket:
+          "Файлы могут прийти из хранилища Alibaba Cloud в Ханчжоу: это собственный адрес производителя.",
+        windows_sandbox_admin:
+          "Настройка песочницы Codex в Windows требует прав администратора. Её выполняете вы, adehq её не запускает.",
+        needs_secret_service:
+          "Для входа в Antigravity нужна запущенная и разблокированная служба секретов системы.",
+        clears_quarantine:
+          "Установщик сам снимает с программы метку карантина macOS. adehq этого не делает.",
+      },
+      noSignIn:
+        "adehq не выполняет вход: аккаунт добавляется отдельно, после установки.",
+      confirm: "Установить",
+      cancel: "Отмена",
+      state: {
+        downloading: "Скачиваем установщик…",
+        running: "Установщик работает…",
+        detecting: "Ищем установленного клиента…",
+        succeeded: "Установка завершена",
+        failed: "Установка не удалась",
+      },
+      output: "Вывод установщика",
+      outputCut: "Показан только конец вывода.",
+      noOutput: "Установщик пока ничего не вывел.",
+      done: (program: string, version: string | null) =>
+        version
+          ? `Установлен: ${program}, версия ${version}`
+          : `Установлен: ${program}`,
+      doneNote:
+        "adehq запускает клиента по полному пути. Чтобы запускать его в обычном терминале, откройте новый: установщик мог изменить профиль оболочки.",
+      failed: {
+        download_failed: (detail: string | null) =>
+          detail
+            ? `Не удалось скачать установщик (${detail}).`
+            : "Не удалось скачать установщик.",
+        spawn_failed: (detail: string | null) =>
+          detail
+            ? `Не удалось запустить установщик (${detail}).`
+            : "Не удалось запустить установщик.",
+        exit_nonzero: (code: number | null) =>
+          code === null
+            ? "Установщик завершился с ошибкой."
+            : `Установщик завершился с кодом ${code}.`,
+        timed_out: "Установщик работал дольше 10 минут, и его остановили.",
+        not_found_after:
+          "Установщик завершился, но adehq не нашёл клиента. Вывод установщика ниже.",
+      },
+      /** The core's own words for what failed, by the phrase it sends. */
+      details: {
+        "timed out": "время ожидания истекло",
+        "could not connect": "нет соединения",
+        "refused a redirect": "перенаправление отклонено",
+        "the request failed": "запрос не удался",
+        "no web client": "нет веб-клиента",
+        "the script is larger than 2 MiB": "скрипт больше 2 МиБ",
+        "an empty answer": "пустой ответ",
+        "the script could not be saved": "скрипт не удалось сохранить",
+        "the environment could not be read": "не удалось прочитать окружение",
+        "the shell was not found": "не найдена оболочка",
+        "the installer could not be started": "процесс не запустился",
+      } as Partial<Record<string, string>>,
+      close: "Закрыть",
+      steps: "Установка клиента",
+    },
     errors: {
       already_exists: "Эта папка уже добавлена как аккаунт",
       home_taken: "Эту папку уже использует аккаунт другого клиента",
@@ -1981,6 +2061,8 @@ export const ru = {
         "Antigravity работает только со своей стандартной папкой ~/.gemini/antigravity-cli",
       in_use:
         "Аккаунт используют работающие терминалы. Завершите их и повторите.",
+      install_running: "Установка этого клиента уже идёт",
+      client_installed: "Клиент уже установлен",
     } as Partial<Record<string, string>>,
     start: {
       title: "Аккаунты для запуска",

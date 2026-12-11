@@ -3,7 +3,7 @@
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
-import { CoreClient, prepareOperation } from "../ipc/client";
+import { CoreClient, CoreError, prepareOperation } from "../ipc/client";
 import { createCoreStore } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
@@ -336,6 +336,25 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     async checkSignIn(accountId) {
       await live().request("account.check_sign_in", { account_id: accountId });
+    },
+    installs: () => store.installs(),
+    async readInstall(client) {
+      try {
+        const { install } = await live().request("account.install.get", {
+          client,
+        });
+        store.rememberInstall(install);
+        return install;
+      } catch (error) {
+        if (error instanceof CoreError && error.code === "not_found")
+          return null;
+        throw error;
+      }
+    },
+    async install(client, track) {
+      const { install } = await perform("account.install", { client }, track);
+      store.rememberInstall(install);
+      return install;
     },
     async remove(accountId, track) {
       await perform("account.remove", { account_id: accountId }, track);
