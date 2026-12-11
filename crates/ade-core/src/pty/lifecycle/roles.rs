@@ -400,6 +400,8 @@ impl Manager {
             receipt
         };
         let result = (|| {
+            // Test build only: the removal is admitted and nothing has stopped (projects.md 7.4).
+            crate::projects::create::fault::point("remove_admitted");
             if let Some(result) = self.stop_role_process(
                 service,
                 store,

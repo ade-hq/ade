@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use crate::git::GitContext;
 use crate::ipc::{Receipt, internal as ipc_internal, module_error};
-use crate::store::{Change, Completion, CreationRecord, OperationProgress, OperationTarget, Store};
+use crate::store::{
+    Change, Completion, CreationRecord, OperationLookup, OperationProgress, OperationTarget, Store,
+};
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
 use crate::wire::common::{Error, ErrorCode};
@@ -311,7 +313,18 @@ fn child_id(record: &mut CreationRecord, store: &SharedStore, item: &str) -> Res
         .get(item)
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        return Ok(existing);
+        // A child that failed applied nothing (a core that stopped settles an admitted removal as
+        // `interrupted`): the item is still to do, and its next attempt is a new child. A
+        // completed item never gets here; it is in `undone`.
+        let failed = matches!(
+            lock(store)?
+                .operation(existing, now())
+                .map_err(store_error)?,
+            OperationLookup::Found(row) if matches!(row.finished, Some((_, Completion::Failed(_))))
+        );
+        if !failed {
+            return Ok(existing);
+        }
     }
     let id = Uuid::now_v7();
     record

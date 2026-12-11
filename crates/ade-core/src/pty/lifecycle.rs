@@ -515,6 +515,18 @@ impl Manager {
                     })
             })
             .and_then(|()| {
+                // Test build only: the spawn fails, as a missing program would (projects.md 7.2).
+                if crate::projects::create::fault::fails("spawn") {
+                    return Err(error(
+                        ErrorCode::SpawnFailed,
+                        "The terminal could not start",
+                        false,
+                        json!({"platform_code": "test_fault"}),
+                    ));
+                }
+                Ok(())
+            })
+            .and_then(|()| {
                 service
                     .platform
                     .pty

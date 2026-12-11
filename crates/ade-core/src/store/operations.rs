@@ -35,6 +35,16 @@ impl Store {
         lookup(&self.connection, op_id, now)
     }
 
+    /// A receipt row whatever its age: its survivor evidence outlives its expiry (§4.4.8).
+    pub fn operation_row(&self, op_id: Uuid) -> Result<Option<OperationRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM operations WHERE op_id = ?1",
+            [op_id.to_string()],
+            operation,
+        )
+    }
+
     /// List running operations and finished operations with possible
     /// survivors, even when a receipt has expired (§4.4.8, §4.6, §6.6).
     pub fn operations_for_recovery(&self) -> Result<Vec<OperationRecord>, StoreError> {

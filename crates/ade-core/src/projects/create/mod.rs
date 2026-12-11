@@ -40,9 +40,47 @@ pub(crate) const FALLBACK_EMAIL: &str = "ade@example.invalid";
 pub(crate) struct CreationBinding {
     pub creation_id: String,
     pub mode: AdapterAgentMode,
+    /// For `folder`: the repository the plan showed, with its branch.
+    pub approved: Option<(crate::wire::projects::PlanRepository, Option<String>)>,
 }
 
 impl CreationBinding {
+    /// Inside the registration's repository turn and before anything is committed: a project that
+    /// was registered before is refused, and a `folder` must still be the repository, branch and
+    /// HEAD the plan showed (projects.md 7.1).
+    pub(in crate::projects) fn verify(
+        &self,
+        context: &crate::git::GitContext<'_>,
+        repository: &super::repository::Repository,
+        outcome: super::RegisterOutcome,
+        project_id: &str,
+    ) -> Result<(), Error> {
+        let before = match outcome {
+            super::RegisterOutcome::Registered => None,
+            super::RegisterOutcome::Restored => Some("restored"),
+            super::RegisterOutcome::Relocated => Some("relocated"),
+        };
+        if let Some(before) = before {
+            return Err(super::error(
+                "registered_before",
+                "This repository was registered before",
+                json!({"project_id": project_id, "outcome": before}),
+            ));
+        }
+        // Test build only: HEAD can move while the registration waits in its turn.
+        fault::point("register_turn");
+        if let Some(approved) = &self.approved
+            && plan::observe(context.runner, repository)? != *approved
+        {
+            return Err(super::error(
+                "plan_changed",
+                "The repository changed after the approval",
+                json!({"state": "repository_moved"}),
+            ));
+        }
+        Ok(())
+    }
+
     /// The creation's row as the registration's transaction leaves it: the project named and the
     /// `register` substep done. A creation that is no longer running (a cancel committed first)
     /// stops the registration with `creation_cancelled` (projects.md 7.4).

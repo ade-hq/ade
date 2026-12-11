@@ -757,6 +757,30 @@ fn a_crash_after_the_starts_admission_leaves_no_launch_and_a_lost_tab() {
     let tabs = core.terminals(&project);
     assert_eq!(tabs.len(), 1, "{tabs:?}");
     assert_eq!(tabs[0]["state"], "lost", "{tabs:?}");
+    // The creation says the same: the start was made and the tab is lost.
+    let items = start_items(&response["result"]["creation"]);
+    assert_eq!(items, [("pm".to_owned(), "started_lost".to_owned())]);
+}
+
+fn start_items(creation: &Value) -> Vec<(String, String)> {
+    creation["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["step"] == "start")
+        .and_then(|step| step["items"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    (
+                        item["key"].as_str().unwrap().to_owned(),
+                        item["state"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -803,47 +827,76 @@ fn a_crash_after_the_fixture_counted_its_launch_continues_to_exactly_one_launch(
     );
 }
 
+/// The owner's Git environment: `GIT_DIR` and `GIT_OBJECT_DIRECTORY` in the login profile, a global
+/// config that signs every commit and names a hooks folder whose hooks leave a marker.
+struct Owner {
+    foreign: TempDir,
+    setup: Setup,
+}
+
+impl Owner {
+    fn new() -> Self {
+        let foreign = tempfile::tempdir().unwrap();
+        let marker = foreign.path().join("hook-ran");
+        let hooks = foreign.path().join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        for name in [
+            "pre-commit",
+            "commit-msg",
+            "post-commit",
+            "prepare-commit-msg",
+        ] {
+            let hook = hooks.join(name);
+            fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+            Command::new("chmod")
+                .arg("755")
+                .arg(&hook)
+                .status()
+                .unwrap();
+        }
+        let git_dir = foreign.path().join("elsewhere.git");
+        let objects = foreign.path().join("objects");
+        let setup = Setup {
+            profile: Some(format!(
+                "export GIT_DIR='{}'\nexport GIT_OBJECT_DIRECTORY='{}'\n",
+                git_dir.display(),
+                objects.display()
+            )),
+            gitconfig: Some(format!(
+                "[user]\n\tname = Owner\n\temail = owner@example.com\n\tsigningkey = nothing\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {}\n[init]\n\tdefaultBranch = trunk\n",
+                hooks.display()
+            )),
+            ..Setup::default()
+        };
+        Self { foreign, setup }
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.foreign.path().join("hook-ran")
+    }
+
+    fn git_dir(&self) -> PathBuf {
+        self.foreign.path().join("elsewhere.git")
+    }
+
+    fn objects(&self) -> PathBuf {
+        self.foreign.path().join("objects")
+    }
+}
+
 #[test]
 fn an_owners_git_settings_never_reach_the_first_commit() {
-    let foreign = tempfile::tempdir().unwrap();
-    let marker = foreign.path().join("hook-ran");
-    let hooks = foreign.path().join("hooks");
-    fs::create_dir_all(&hooks).unwrap();
-    for name in [
-        "pre-commit",
-        "commit-msg",
-        "post-commit",
-        "prepare-commit-msg",
-    ] {
-        let hook = hooks.join(name);
-        fs::write(&hook, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
-        Command::new("chmod")
-            .arg("755")
-            .arg(&hook)
-            .status()
-            .unwrap();
-    }
-    let git_dir = foreign.path().join("elsewhere.git");
-    let objects = foreign.path().join("objects");
-    let setup = Setup {
-        profile: Some(format!(
-            "export GIT_DIR='{}'\nexport GIT_OBJECT_DIRECTORY='{}'\n",
-            git_dir.display(),
-            objects.display()
-        )),
-        gitconfig: Some(format!(
-            "[user]\n\tname = Owner\n\temail = owner@example.com\n\tsigningkey = nothing\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {}\n[init]\n\tdefaultBranch = trunk\n",
-            hooks.display()
-        )),
-        ..Setup::default()
-    };
+    let owner = Owner::new();
+    let (marker, git_dir, objects) = (owner.marker(), owner.git_dir(), owner.objects());
+    let setup = owner.setup.clone();
     let Some(mut core) = Core::start_with(&setup, None) else {
         return;
     };
     let args = single_later("isolated");
     let (_, hash) = core.plan(&args);
     let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
-    // The registration reads the repository the owner's way; this check is about the commit.
+    // The creation and its registration read the repository the way ADE made it.
+    assert_eq!(response["ok"], true, "{response}");
     let target = core.projects.join("isolated");
     assert!(target.join(".git").is_dir(), "{response}");
     assert_eq!(commit_count(&target), 1);
@@ -868,6 +921,17 @@ fn start_pausing_after_register() -> Option<(Core, TempDir)> {
     let pause = tempfile::tempdir().unwrap();
     let fault = format!("after_register=pause:{}", pause.path().display());
     Core::start_with(&Setup::default(), Some(&fault)).map(|core| (core, pause))
+}
+
+/// A core that pauses at the registration's end and at the named points too, all in one folder.
+fn start_pausing(more: &[&str]) -> Option<(Core, TempDir)> {
+    let pause = tempfile::tempdir().unwrap();
+    let mut points = vec![format!("after_register=pause:{}", pause.path().display())];
+    points.extend(
+        more.iter()
+            .map(|point| format!("{point}=pause:{}", pause.path().display())),
+    );
+    Core::start_with(&Setup::default(), Some(&points.join(","))).map(|core| (core, pause))
 }
 
 /// A creation that stopped at its start because the account signed out, with its roles written.
@@ -1214,6 +1278,68 @@ fn a_folder_whose_head_moved_after_the_approval_registers_nothing() {
 }
 
 #[test]
+fn a_folder_whose_head_moves_inside_the_registration_turn_registers_nothing() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("register_turn=pause:{}", pause.path().display());
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let folder = core.projects.join("turned");
+    fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-b", "main"]);
+    git(
+        &folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    let args = json!({
+        "name": "Existing", "key": "turned", "code": {"kind": "folder", "path": folder},
+        "agent_mode": "single", "roles": [role("agent", "later", None)]
+    });
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration turn", |_| {
+        pause.path().join("register_turn.reached").exists()
+    });
+    git(
+        &folder,
+        &[
+            "-c",
+            "user.name=Owner",
+            "-c",
+            "user.email=owner@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "second",
+        ],
+    );
+    fs::write(pause.path().join("register_turn.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "plan_changed", "{response}");
+    assert!(core.projects().is_empty());
+    let creation = failed_creation(&mut core);
+    assert_eq!(creation["failure"]["step"], "register", "{creation}");
+    assert_eq!(commit_count(&folder), 2);
+}
+
+#[test]
 fn a_folder_is_registered_in_place_and_left_byte_identical() {
     let Some(mut core) = Core::start() else {
         return;
@@ -1278,5 +1404,225 @@ fn a_creation_that_is_not_done_blocks_its_key_until_it_is_dismissed() {
             .iter()
             .any(|problem| problem["code"] == "creation_in_progress"),
         "{plan}"
+    );
+}
+
+#[test]
+fn a_continue_under_the_owners_git_environment_makes_no_second_commit() {
+    for (index, point) in ["after_init", "after_commit"].into_iter().enumerate() {
+        let owner = Owner::new();
+        let Some(mut core) = Core::start_with(&owner.setup, Some(&format!("{point}=crash"))) else {
+            return;
+        };
+        let key = format!("owned-{index}");
+        let args = single_later(&key);
+        let (_, hash) = core.plan(&args);
+        let broken = core.main.try_call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        );
+        assert!(broken.is_err(), "{point}: {broken:?}");
+        core.wait_for_crash_and_restart(None);
+        let failed = failed_creation(&mut core);
+        let id = failed["id"].as_str().unwrap().to_owned();
+        let response = core.continue_creation(&id);
+        assert_eq!(response["ok"], true, "{point}: {response}");
+        assert_eq!(response["result"]["creation"]["state"], "done", "{point}");
+        let target = core.projects.join(&key);
+        assert_eq!(commit_count(&target), 1, "{point}");
+        assert!(!owner.marker().exists(), "{point}: a hook ran");
+        assert!(!owner.git_dir().exists(), "{point}: GIT_DIR was followed");
+    }
+}
+
+#[test]
+fn the_fence_of_a_git_launch_in_flight_follows_its_flag() {
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("git_intent=crash")) else {
+        return;
+    };
+    let args = single_later("in-flight");
+    let (_, hash) = core.plan(&args);
+    let broken = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(broken.is_err(), "{broken:?}");
+    core.wait_for_crash_and_restart(None);
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    let flagged = failed["failure"]["error"]["details"]["survivors"] == "possible";
+    // The preview shows the fence exactly when the creation carries the flag, and the continue
+    // goes on exactly when it does not (the boot did not change, so a flag can stay).
+    let (plan, hash) = core.plan_continue(&id);
+    let held = plan["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|problem| problem["code"] == "creation_in_progress");
+    assert_eq!(held, flagged, "{plan}");
+    let response = core.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    if flagged {
+        assert_eq!(error_code(&response), "creation_in_progress", "{response}");
+    } else {
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(commit_count(&core.projects.join("in-flight")), 1);
+    }
+}
+
+#[test]
+fn a_crash_while_a_running_pm_is_being_removed_resumes_the_cancel() {
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!(
+        "before_final=pause:{},remove_admitted=crash",
+        pause.path().display()
+    );
+    let Some(mut core) = Core::start_with(&Setup::default(), Some(&fault)) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("remove-crash", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        let _ = creator.try_call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        );
+    });
+    core.until("the last point of the create", |_| {
+        pause.path().join("before_final.reached").exists()
+    });
+    until_launches(&mut core, 1);
+    let id = core.creations()[0]["id"].as_str().unwrap().to_owned();
+    let mut canceller = core.another();
+    let cancelled_id = id.clone();
+    let cancel = thread::spawn(move || {
+        let _ = canceller.try_call(
+            "project.create_cancel",
+            json!({"creation_id": cancelled_id}),
+            Some(Uuid::now_v7()),
+        );
+    });
+    core.until("the creation to be cancelling", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelling")
+    });
+    fs::write(pause.path().join("before_final.go"), b"").unwrap();
+    // The core stops after the PM's removal was admitted and before it stopped anything.
+    core.wait_for_crash_and_restart(None);
+    let _ = create.join();
+    let _ = cancel.join();
+    core.until("the resumed cancel to end", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelled")
+    });
+    assert!(core.projects().is_empty());
+    assert!(core.terminals_all_closed());
+    assert_eq!(core.launches(), 1);
+}
+
+#[test]
+fn a_cancel_that_commits_while_a_choice_waits_to_be_admitted_is_not_overwritten() {
+    let Some((mut core, pause)) = start_pausing(&["before_admit"]) else {
+        return;
+    };
+    let (id, _, _) = failed_at_start(&mut core, pause.path(), "overlap");
+    let second = core.account("Second");
+    let planned = core.call(
+        "project.plan",
+        json!({"continue": id, "choose": {"key": "pm", "account_id": second}}),
+    );
+    let hash = planned["result"]["plan_hash"].as_str().unwrap().to_owned();
+    let mut chooser = core.another();
+    let choice_id = id.clone();
+    let choice = thread::spawn(move || {
+        chooser.call(
+            "project.create_choose_account",
+            json!({"creation_id": choice_id, "key": "pm", "account_id": second, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the choice to wait for its admission", |_| {
+        pause.path().join("before_admit.reached").exists()
+    });
+    let mut canceller = core.another();
+    let cancelled_id = id.clone();
+    let cancel = thread::spawn(move || {
+        canceller.call(
+            "project.create_cancel",
+            json!({"creation_id": cancelled_id}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the creation to be cancelling", |core| {
+        core.creation(&id)
+            .is_some_and(|creation| creation["state"] == "cancelling")
+    });
+    fs::write(pause.path().join("before_admit.go"), b"").unwrap();
+    // The choice is refused and the cancel ends: the admitted cancel was not overwritten.
+    let choice = choice.join().unwrap();
+    assert_eq!(error_code(&choice), "creation_running", "{choice}");
+    let cancel = cancel.join().unwrap();
+    assert_eq!(
+        cancel["result"]["creation"]["state"], "cancelled",
+        "{cancel}"
+    );
+    assert!(core.projects().is_empty());
+    assert_eq!(core.launches(), 0);
+}
+
+#[test]
+fn a_failed_spawn_keeps_its_error_and_the_restart_path_and_is_never_sent_again() {
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("spawn=fail")) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("spawn-fail", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "spawn_failed", "{response}");
+    assert_eq!(response["error"]["admitted"], true);
+    let failed = failed_creation(&mut core);
+    let id = failed["id"].as_str().unwrap().to_owned();
+    assert_eq!(failed["failure"]["step"], "start", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["restart"]), "{failed}");
+    assert_eq!(
+        start_items(&failed),
+        [("pm".to_owned(), "failed".to_owned())]
+    );
+    core.crash_and_restart(None);
+    // A continue does not send the start again and keeps the error and the Restart path.
+    let (plan, hash) = core.plan_continue(&id);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let again = core.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(error_code(&again), "spawn_failed", "{again}");
+    let failed = core.creation(&id).unwrap();
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["failure"]["next"], json!(["restart"]), "{failed}");
+    assert_eq!(
+        start_items(&failed),
+        [("pm".to_owned(), "failed".to_owned())]
+    );
+    assert_eq!(core.launches(), 0);
+}
+
+#[test]
+fn removing_a_project_fails_its_unfinished_creation_with_removed_set() {
+    let Some((mut core, pause)) = start_pausing(&[]) else {
+        return;
+    };
+    let (id, _, _) = failed_at_start(&mut core, pause.path(), "removed");
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let removed = core.mutate("project.remove", json!({"project_id": project}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(core.projects().is_empty());
+    let creation = core.creation(&id).unwrap();
+    assert_eq!(creation["state"], "failed", "{creation}");
+    assert_eq!(
+        creation["failure"]["error"]["details"]["removed"], true,
+        "{creation}"
     );
 }

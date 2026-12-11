@@ -533,7 +533,7 @@ fn terminal(row: &Row<'_>) -> Result<TerminalRecord, StoreError> {
     })
 }
 
-fn generation(row: &Row<'_>) -> Result<GenerationRecord, StoreError> {
+pub(super) fn generation(row: &Row<'_>) -> Result<GenerationRecord, StoreError> {
     Ok(GenerationRecord {
         terminal_id: row.get("terminal_id")?,
         n: unsigned(row.get("n")?)?,

@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::git::{CommandResult, GitContext, GitOutput, read_isolated};
 use crate::ipc::{Receipt, internal as ipc_internal, module_error};
 use crate::store::{
-    Change, Completion, CreationRecord, OperationLookup, OperationProgress, OperationRequest,
-    OperationTarget, Store, Substep, UnitKind,
+    Change, Completion, CreationRecord, EndReason, OperationLookup, OperationProgress,
+    OperationRequest, OperationTarget, Store, Substep, UnitKind,
 };
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
@@ -292,6 +292,7 @@ impl<'a, 'c> Run<'a, 'c> {
         let at = now();
         let op_id = receipt.request.op_id;
         let mut changes_for_choice: Option<(String, AccountBinding)> = None;
+        let continuing = input.record.is_some();
         let record = match input.record {
             None => CreationRecord {
                 id: op_id.to_string(),
@@ -361,8 +362,21 @@ impl<'a, 'c> Run<'a, 'c> {
         if let Some((role, binding)) = &changes_for_choice {
             changes.push(Change::PutRoleAccount { role, binding });
         }
+        if continuing {
+            // Test build only: a cancel can commit between the plan and this admission.
+            fault::point("before_admit");
+        }
         {
             let mut guard = lock(store)?;
+            if continuing {
+                // The state is read again in the transaction that admits: a cancel that committed
+                // since the plan was built is never overwritten (projects.md 7.4).
+                let fresh = guard
+                    .creation(&record.id)
+                    .map_err(store_error)?
+                    .ok_or_else(|| internal("The creation is missing"))?;
+                Input::continuing(fresh, None, BTreeSet::new())?;
+            }
             let admitted = Receipt {
                 request: request.clone(),
             }
@@ -631,6 +645,8 @@ impl<'a, 'c> Run<'a, 'c> {
         self.progress.survivors = crate::wire::terminals::Survivors::None;
         self.progress.phase = Some(phase.to_owned());
         self.write_progress()?;
+        // Test build only: the launch intent is durable and no process exists yet.
+        fault::point("git_intent");
 
         let store = self.store;
         let op_id = self.request.op_id;
@@ -749,9 +765,21 @@ impl<'a, 'c> Run<'a, 'c> {
         };
         let request =
             child_request(&self.request, "project.register", child, &args).map_err(broken)?;
+        // A repository ADE made is read the way ADE made it; an owner's own folder is not.
+        let _isolated =
+            (self.record.kind == CreationKind::New).then(crate::git::IsolatedReads::enter);
         let binding = CreationBinding {
             creation_id: self.record.id.clone(),
             mode: self.record.agent_mode,
+            approved: (self.record.kind == CreationKind::Folder)
+                .then(|| {
+                    self.record
+                        .plan
+                        .repository
+                        .clone()
+                        .zip(Some(self.record.plan.branch.clone()))
+                })
+                .flatten(),
         };
         let result = register_for_creation(
             self.context,
@@ -774,6 +802,12 @@ impl<'a, 'c> Run<'a, 'c> {
             }
             Err(failure) if failure.code == "creation_cancelled" => {
                 return Err(Stop::Cancelled { step });
+            }
+            Err(failure) if failure.code == "plan_changed" => {
+                // The repository moved inside the turn: the answer carries the plan as it is now.
+                drop(_isolated);
+                self.check_folder_evidence()?;
+                return Err(Self::failed(step, failure));
             }
             Err(failure) => return Err(Self::failed(step, failure)),
         }
@@ -916,16 +950,10 @@ impl<'a, 'c> Run<'a, 'c> {
             // A start counts as made when a generation exists for its child, whatever the receipt
             // says (a core that stopped settles an admitted start as failed): it is never sent
             // again (projects.md 7.2).
-            if let Some(existing) = self.record.steps.children.get(&substep).cloned() {
-                let generation = lock(self.store)
-                    .map_err(broken)?
-                    .has_generation_for_op(&existing)
-                    .map_err(store_error)
-                    .map_err(broken)?;
-                if generation {
-                    self.done(&substep, step)?;
-                    continue;
-                }
+            if let Some(existing) = self.record.steps.children.get(&substep).cloned()
+                && self.made_start(&substep, &existing, step)?
+            {
+                continue;
             }
             let (child, stored) = self.child(&substep, step)?;
             if stored.is_some() {
@@ -966,6 +994,61 @@ impl<'a, 'c> Run<'a, 'c> {
             self.done(&substep, step)?;
         }
         Ok(())
+    }
+
+    /// The evidence that a start was made (projects.md 7.2): the generation its admission recorded.
+    /// A lost one is `started_lost` and a live one `started`; neither is sent again. A failed
+    /// spawn keeps its error and the Restart path, and is never `started` (and never sent again)
+    /// unless the owner's Restart has since given the tab a generation that did not fail.
+    fn made_start(&mut self, substep: &str, child: &str, step: CreationStepName) -> Outcome<bool> {
+        let (generation, later, receipt) = {
+            let guard = lock(self.store).map_err(broken)?;
+            let Some(generation) = guard
+                .generation_for_op(child)
+                .map_err(store_error)
+                .map_err(broken)?
+            else {
+                return Ok(false);
+            };
+            let later = guard
+                .generations(Some(&generation.terminal_id))
+                .map_err(store_error)
+                .map_err(broken)?
+                .iter()
+                .any(|other| {
+                    other.n > generation.n && other.end_reason != Some(EndReason::SpawnFailed)
+                });
+            let receipt = Uuid::parse_str(child)
+                .ok()
+                .and_then(|id| guard.operation_row(id).ok().flatten())
+                .and_then(|row| row.finished)
+                .and_then(|(_, completion)| match completion {
+                    Completion::Failed(failure) => Some(failure),
+                    Completion::Succeeded(_) => None,
+                });
+            (generation, later, receipt)
+        };
+        match generation.end_reason {
+            Some(EndReason::SpawnFailed) if !later => {
+                let failure = receipt.unwrap_or_else(|| {
+                    error("spawn_failed", "The agent could not be started", json!({}))
+                });
+                Err(Stop::Failed {
+                    step,
+                    error: failure,
+                    next: vec![CreationNext::Restart],
+                })
+            }
+            Some(EndReason::CoreCrash | EndReason::Reboot) => {
+                self.record.steps.lost.insert(substep.to_owned());
+                self.done(substep, step)?;
+                Ok(true)
+            }
+            _ => {
+                self.done(substep, step)?;
+                Ok(true)
+            }
+        }
     }
 
     // The end -----------------------------------------------------------------------------------
@@ -1049,16 +1132,6 @@ impl<'a, 'c> Run<'a, 'c> {
                     .details
                     .insert("creation_id".into(), json!(self.record.id));
                 error.details.insert("step".into(), json!(step_text(step)));
-                // A cancel that committed first wins over a failure (projects.md 7.4).
-                let state = lock(self.store)?
-                    .creation(&self.record.id)
-                    .map_err(store_error)?
-                    .map(|row| row.state);
-                if state == Some(CreationState::Cancelling) {
-                    let failure = cancelled(&self.record.id, step);
-                    self.complete_failed(&failure, None)?;
-                    return Err(failure);
-                }
                 let mut failed = self.record.clone();
                 failed.state = CreationState::Failed;
                 failed.updated_at = now();
@@ -1067,9 +1140,36 @@ impl<'a, 'c> Run<'a, 'c> {
                     error: error.clone(),
                     next,
                 });
-                self.complete_failed(&error, Some(&failed))?;
-                publish_updated(self.service, &failed);
-                Err(error)
+                // The failure is written only while the creation still runs, in the transaction
+                // that reads its state: a cancel that committed first wins (projects.md 7.4), and
+                // a creation another transaction already ended is left as it is.
+                let mut guard = lock(self.store)?;
+                let state = guard
+                    .creation(&self.record.id)
+                    .map_err(store_error)?
+                    .map(|row| row.state);
+                let (outcome, record) = match state {
+                    Some(CreationState::Running) => (error, Some(&failed)),
+                    Some(CreationState::Cancelling) => (cancelled(&self.record.id, step), None),
+                    _ => (error, None),
+                };
+                let changes: Vec<Change<'_>> =
+                    record.map(Change::PutCreation).into_iter().collect();
+                guard
+                    .update_operation(
+                        self.request.op_id,
+                        &self.progress,
+                        Some(&Completion::Failed(outcome.clone())),
+                        now(),
+                        &changes,
+                    )
+                    .map_err(store_error)?;
+                publish_operation(self.service, &guard, self.request.op_id);
+                drop(guard);
+                if record.is_some() {
+                    publish_updated(self.service, &failed);
+                }
+                Err(outcome)
             }
             Err(Stop::Broken(failure)) => {
                 let mut failure = failure;

@@ -350,6 +350,27 @@ pub fn refresh_git(
     Ok(GitInfo { available, version })
 }
 
+thread_local! {
+    static ISOLATED_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, every `run_git_read` of this thread runs with the isolated environment of a
+/// repository ADE has just created (no inherited `GIT_*`, no owner configuration): the creation's
+/// own evidence and its registration must not depend on the owner's shell.
+pub(crate) struct IsolatedReads(bool);
+
+impl IsolatedReads {
+    pub(crate) fn enter() -> Self {
+        Self(ISOLATED_READS.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for IsolatedReads {
+    fn drop(&mut self) {
+        ISOLATED_READS.with(|flag| flag.set(self.0));
+    }
+}
+
 /// Run a read-only Git command, including registration's `rev-parse` (§4.3, §4.4.3).
 /// Receives only core-selected commands and structured arguments.
 pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result<GitOutput, Error> {
@@ -360,7 +381,7 @@ pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result
             format!("git:read:{}", Uuid::now_v7()),
             runner.read_timeout,
             None,
-            false,
+            ISOLATED_READS.with(std::cell::Cell::get),
         )
         .result
 }

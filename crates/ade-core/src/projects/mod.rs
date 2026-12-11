@@ -149,6 +149,9 @@ fn register_as(
             git::project_holders(context, &project.id)?
         }
     };
+    if let Some(binding) = creation {
+        binding.verify(context, &repository, outcome, &project.id)?;
+    }
     repository.recheck(context, paths, &args.path)?;
     if sandbox_id.is_some() {
         sandbox::verify_registration(paths, &project)?;
@@ -278,7 +281,7 @@ fn remove_with(
         live_project(&store, &project_id)?.common_dir
     };
     let _turn = context.queue.enter(&common_dir)?;
-    let (committed, closed, roles) = {
+    let (committed, closed, roles, unfinished) = {
         let mut store = lock(context.store)?;
         if let Some(result) = replay(&store, request)? {
             return Ok(result);
@@ -348,7 +351,40 @@ fn remove_with(
             terminal.updated_at = now;
             terminal.closed_at = Some(now);
         }
+        // An unfinished creation of this project fails here, in the same transaction, with
+        // `removed: true` (core IPC 15.5); one that is being cancelled is that cancel's own undo.
+        let mut unfinished = store
+            .creation_of_project(&project_id)
+            .map_err(store_error)?
+            .filter(|record| {
+                matches!(
+                    record.state,
+                    crate::wire::projects::CreationState::Running
+                        | crate::wire::projects::CreationState::Failed
+                )
+            });
+        if let Some(record) = &mut unfinished {
+            let step = create::current_step(record);
+            let mut failure = error(
+                "conflict",
+                "The project was removed before its creation finished",
+                json!({
+                    "creation_id": record.id,
+                    "step": create::step_text(step),
+                    "removed": true,
+                }),
+            );
+            failure.admitted = true;
+            record.state = crate::wire::projects::CreationState::Failed;
+            record.updated_at = now;
+            record.failure = Some(crate::wire::projects::CreationFailure {
+                step,
+                error: failure,
+                next: Vec::new(),
+            });
+        }
         let mut changes = vec![Change::PutProject(&project)];
+        changes.extend(unfinished.iter().map(Change::PutCreation));
         changes.extend(terminals.iter().map(Change::PutTerminal));
         let roles = store.live_role_ids(&project_id).map_err(store_error)?;
         changes.push(Change::RemoveProjectRoles {
@@ -364,7 +400,7 @@ fn remove_with(
             },
             &changes,
         )?;
-        (committed, terminals, roles)
+        (committed, terminals, roles, unfinished)
     };
     if let Some(operation) = committed.updated {
         if committed.result.is_ok() {
@@ -377,6 +413,11 @@ fn remove_with(
                 (context.publish)(SubscriptionData::RoleRemoved {
                     role_id,
                     project_id: project_id.clone(),
+                });
+            }
+            if let Some(record) = &unfinished {
+                (context.publish)(SubscriptionData::ProjectCreationUpdated {
+                    creation: create::creation_view(record),
                 });
             }
             (context.publish)(SubscriptionData::ProjectRemoved { project_id });

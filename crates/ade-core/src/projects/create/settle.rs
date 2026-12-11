@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::ipc::Receipt;
-use crate::store::{Change, Completion, CreationRecord, OperationLookup, OperationRecord, Store};
+use crate::store::{Change, Completion, CreationRecord, OperationRecord, Store, UnitKind};
 use crate::supervisor::{Service, check_trees, now, survivor_evidence};
 use crate::wire::common::Error;
 use crate::wire::projects::{CreationFailure, CreationNext, CreationState};
@@ -85,6 +85,16 @@ fn interrupted(phase: &str) -> Error {
 }
 
 fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecord) {
+    // The operation's plan names a Git step only while one is in flight; between steps there is
+    // no Git process, whatever the generic recovery could not prove for a row with no trees. A
+    // step in flight holds the fence until its processes are proven ended (core IPC 4.4.8).
+    let held = operation
+        .progress
+        .plan
+        .as_ref()
+        .is_some_and(|plan| plan.get("launch").is_some())
+        && operation.progress.survivors == Survivors::Possible
+        && !ended(service, store, operation, true);
     let Ok(mut guard) = store.lock() else {
         return;
     };
@@ -111,17 +121,12 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
         publish_operation(service, &guard, operation.request.op_id);
         return;
     };
-    // The operation's plan names a Git step only while one is in flight; between steps there is
-    // no Git process, whatever the generic recovery could not prove for a row with no trees.
-    let in_flight = operation
-        .progress
-        .plan
-        .as_ref()
-        .is_some_and(|plan| plan.get("launch").is_some());
     let mut progress = operation.progress.clone();
-    if !in_flight {
-        progress.survivors = Survivors::None;
-    }
+    progress.survivors = if held {
+        Survivors::Possible
+    } else {
+        Survivors::None
+    };
     let step = super::current_step(&record);
     let mut failure = interrupted(&step_text(step));
     failure
@@ -156,11 +161,6 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
         publish_operation(service, &guard, operation.request.op_id);
         drop(guard);
         publish_updated(service, &record);
-        // Nothing of the Git step outlives a core that stopped: the flag clears now when the
-        // recorded processes are proven ended, so the owner's continue is not held for a restart.
-        if progress.survivors == Survivors::Possible {
-            clear_survivors(service, store, &record.id);
-        }
     }
 }
 
@@ -168,29 +168,10 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
 /// the operation's flag and the creation's failure change in one transaction, so the next
 /// preview proceeds (projects.md 7.2, core IPC 4.5.10).
 pub(crate) fn clear_survivors(service: &Service, store: &Mutex<Store>, creation_id: &str) {
-    let Ok(guard) = store.lock() else {
+    let Some((record, operation)) = held_fence(service, store, creation_id, true) else {
         return;
     };
-    let Some(record) = guard.creation(creation_id).ok().flatten() else {
-        return;
-    };
-    drop(guard);
-    if !flagged(&record) {
-        return;
-    }
-    let Ok(op_id) = Uuid::parse_str(&record.op_id) else {
-        return;
-    };
-    let operation = store
-        .lock()
-        .ok()
-        .and_then(|guard| guard.operation(op_id, now()).ok());
-    let Some(OperationLookup::Found(operation)) = operation else {
-        return;
-    };
-    if operation.progress.survivors == Survivors::Possible && !ended(service, store, &operation) {
-        return;
-    }
+    let op_id = operation.request.op_id;
     let mut cleared = record;
     if let Some(failure) = &mut cleared.failure {
         failure.error.details.remove("survivors");
@@ -204,6 +185,50 @@ pub(crate) fn clear_survivors(service: &Service, store: &Mutex<Store>, creation_
     publish_updated(service, &cleared);
 }
 
+/// The preview's own check: whether the creation's Git step may still write, looked at live and
+/// changing nothing (core IPC 4.4.8, 4.5.10). A row that cannot be read keeps the fence closed.
+pub(crate) fn fence_holds(
+    service: &Service,
+    store: &Mutex<Store>,
+    record: &CreationRecord,
+) -> bool {
+    if !flagged(record) {
+        return false;
+    }
+    let operation = Uuid::parse_str(&record.op_id).ok().and_then(|id| {
+        store
+            .lock()
+            .ok()
+            .and_then(|guard| guard.operation_row(id).ok().flatten())
+    });
+    operation.is_none_or(|operation| {
+        operation.progress.survivors == Survivors::Possible
+            && !ended(service, store, &operation, false)
+    })
+}
+
+/// A flagged creation and its operation row (kept past the receipt's expiry) when the processes
+/// are proven ended, so the flag can clear.
+fn held_fence(
+    service: &Service,
+    store: &Mutex<Store>,
+    creation_id: &str,
+    kill: bool,
+) -> Option<(CreationRecord, OperationRecord)> {
+    let record = store.lock().ok()?.creation(creation_id).ok().flatten()?;
+    if !flagged(&record) {
+        return None;
+    }
+    let op_id = Uuid::parse_str(&record.op_id).ok()?;
+    let operation = store.lock().ok()?.operation_row(op_id).ok().flatten()?;
+    if operation.progress.survivors == Survivors::Possible
+        && !ended(service, store, &operation, kill)
+    {
+        return None;
+    }
+    Some((record, operation))
+}
+
 fn flagged(record: &CreationRecord) -> bool {
     record
         .failure
@@ -213,17 +238,30 @@ fn flagged(record: &CreationRecord) -> bool {
         == Some("possible")
 }
 
-/// Whether the operation's Git processes are proven ended, by the live tree of this core or by the
-/// recorded ones (core IPC 4.4.8 rule 1).
-fn ended(service: &Service, store: &Mutex<Store>, operation: &OperationRecord) -> bool {
-    let tag = operation
+/// Whether the operation's Git processes are proven ended: by a reboot since the launch (the
+/// durable launch intent names the boot), by the live tree of this core, by the unit kind when no
+/// tree was recorded, or by the recorded trees (core IPC 4.4.8 rule 1). With `kill` false nothing
+/// is signalled.
+fn ended(service: &Service, store: &Mutex<Store>, operation: &OperationRecord, kill: bool) -> bool {
+    let processes = service.platform.processes.as_ref();
+    let boot = processes.boot_id();
+    let launch = operation
         .progress
         .plan
         .as_ref()
-        .and_then(|plan| plan.get("launch"))
+        .and_then(|plan| plan.get("launch"));
+    if let Some(launched) = launch
+        .and_then(|launch| launch.get("boot"))
+        .and_then(Value::as_str)
+        && boot.proves_reboot_since(&ade_platform::BootId::parse(launched))
+    {
+        return true;
+    }
+    let current = operation.request.core_instance == service.status_data().core.instance_id;
+    if let Some(tag) = launch
         .and_then(|launch| launch.get("tag"))
-        .and_then(Value::as_str);
-    if let Some(tag) = tag
+        .and_then(Value::as_str)
+        && current
         && let Some(ended) = service
             .with_git_context(store, |context| context.runner.live_tree_ended(tag))
             .ok()
@@ -231,8 +269,6 @@ fn ended(service: &Service, store: &Mutex<Store>, operation: &OperationRecord) -
     {
         return ended;
     }
-    let processes = service.platform.processes.as_ref();
-    let boot = processes.boot_id();
     let trees: Vec<_> = operation
         .progress
         .trees
@@ -240,9 +276,33 @@ fn ended(service: &Service, store: &Mutex<Store>, operation: &OperationRecord) -
         .filter(|tree| !boot.proves_reboot_since(&ade_platform::BootId::parse(&tree.root.boot)))
         .cloned()
         .collect();
-    if trees.is_empty() && !operation.progress.trees.is_empty() {
+    if operation.progress.trees.is_empty() {
+        return match operation.progress.unit_kind {
+            None | Some(UnitKind::Job) => true,
+            Some(UnitKind::Cgroup) => service
+                .with_git_context(store, |context| context.runner.unit_kind())
+                .is_ok_and(|kind| kind == UnitKind::Cgroup),
+            Some(UnitKind::Session | UnitKind::Unknown) => false,
+        };
+    }
+    if trees.is_empty() {
         return true;
     }
-    let evidence = check_trees(processes, &trees);
-    survivor_evidence(&evidence, &trees, operation.progress.unit_kind) == Survivors::None
+    if kill {
+        let evidence = check_trees(processes, &trees);
+        return survivor_evidence(&evidence, &trees, operation.progress.unit_kind)
+            == Survivors::None;
+    }
+    let Ok(found) = processes.find_survivors(&trees) else {
+        return false;
+    };
+    trees.iter().all(|tree| {
+        tree.containment.proves_completeness()
+            && found.iter().any(|answer| {
+                answer.tag == tree.tag
+                    && answer.complete
+                    && answer.exact.is_empty()
+                    && answer.related.is_empty()
+            })
+    })
 }

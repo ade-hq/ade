@@ -140,6 +140,11 @@ fn items(
             let entered = record.steps.substeps.get(name) == Some(&Substep::Entered);
             let failed = failed_here && !done && entered;
             let state = match (done, failed) {
+                (true, _)
+                    if step == CreationStepName::Start && record.steps.lost.contains(name) =>
+                {
+                    CreationItemState::StartedLost
+                }
                 (true, _) if step == CreationStepName::Start => CreationItemState::Started,
                 (true, _) => CreationItemState::Done,
                 (false, true) => CreationItemState::Failed,

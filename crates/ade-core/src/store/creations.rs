@@ -47,6 +47,9 @@ pub struct Journal {
     /// The undo items of a cancel that are done.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub undone: BTreeSet<String>,
+    /// The start substeps whose generation ended in a core crash or a reboot: `started_lost`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lost: BTreeSet<String>,
 }
 
 impl Journal {
@@ -97,6 +100,19 @@ impl CreationRecord {
 impl Store {
     /// Whether a generation exists that the operation `op_id` admitted: the evidence that a start
     /// happened (projects.md 7.2). A refused start leaves none.
+    /// The generation an admitted start recorded for its child operation, if any.
+    pub fn generation_for_op(
+        &self,
+        op_id: &str,
+    ) -> Result<Option<crate::store::GenerationRecord>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM generations WHERE op_id = ?1",
+            [op_id],
+            super::entities::generation,
+        )
+    }
+
     pub fn has_generation_for_op(&self, op_id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM generations WHERE op_id = ?1)",

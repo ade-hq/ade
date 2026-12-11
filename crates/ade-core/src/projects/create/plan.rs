@@ -326,14 +326,8 @@ pub(crate) fn build(
     let register_live = journal.is_some_and(|journal| journal.done("register")) && own_live;
     // A Git process of this creation may still write: the fence comes first, and nothing at the
     // target is looked at, so no recovery is shown from a repository that is changing (7.2).
-    let survivors = record.is_some_and(|record| {
-        record
-            .failure
-            .as_ref()
-            .and_then(|failure| failure.error.details.get("survivors"))
-            .and_then(Value::as_str)
-            == Some("possible")
-    });
+    let survivors =
+        record.is_some_and(|record| super::settle::fence_holds(service, context.store, record));
     let look = Look {
         inspect: !survivors,
         register_live,
@@ -768,6 +762,8 @@ fn own_leftover(
     target: &Path,
     list: &[OsString],
 ) -> Result<Option<Leftover>, Error> {
+    // A repository ADE made is read the way ADE made it, whatever the owner's shell exports.
+    let _isolated = crate::git::IsolatedReads::enter();
     let journal = &record.steps;
     let git_dir = target.join(".git");
     // A probe that cannot be asked is unknown, and unknown never recovers anything: the target is
@@ -934,38 +930,36 @@ fn plan_folder_target(
         Ok(None) => {}
         Err(failure) => push(problems, failure, None)?,
     }
-    let cwd = repository.canonical_path.as_path();
-    let branch = symbolic_ref(context.runner, cwd, "HEAD")
-        .map(|name| name.map(|name| name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned()));
-    let head = read(
-        context.runner,
-        cwd,
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-    );
-    match (branch, head) {
-        (Ok(branch), Ok(head)) => {
-            let head = (exit_code(&head.status) == 0)
-                .then(|| stdout(&head).map(str::to_owned))
-                .transpose();
-            match head {
-                Ok(head) => {
-                    target.repository = Some((
-                        PlanRepository {
-                            top_level: repository.canonical_path.as_str().to_owned(),
-                            top_level_file_id: repository.file_id.as_str().to_owned(),
-                            common_dir: repository.common_dir.as_str().to_owned(),
-                            common_dir_file_id: repository.common_dir_file_id.as_str().to_owned(),
-                            head,
-                        },
-                        branch,
-                    ));
-                }
-                Err(failure) => push(problems, failure, None)?,
-            }
-        }
-        (Err(failure), _) | (_, Err(failure)) => push(problems, failure, None)?,
+    match observe(context.runner, &repository) {
+        Ok(seen) => target.repository = Some(seen),
+        Err(failure) => push(problems, failure, None)?,
     }
     Ok(target)
+}
+
+/// A repository as the plan shows it: its identity, its HEAD commit and its branch (projects.md
+/// 7.1). The plan and the registration's own check read it the same way.
+pub(crate) fn observe(
+    runner: &crate::git::GitRunner,
+    repository: &Repository,
+) -> Result<(PlanRepository, Option<String>), Error> {
+    let cwd = repository.canonical_path.as_path();
+    let branch = symbolic_ref(runner, cwd, "HEAD")?
+        .map(|name| name.strip_prefix("refs/heads/").unwrap_or(&name).to_owned());
+    let head = read(runner, cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let head = (exit_code(&head.status) == 0)
+        .then(|| stdout(&head).map(str::to_owned))
+        .transpose()?;
+    Ok((
+        PlanRepository {
+            top_level: repository.canonical_path.as_str().to_owned(),
+            top_level_file_id: repository.file_id.as_str().to_owned(),
+            common_dir: repository.common_dir.as_str().to_owned(),
+            common_dir_file_id: repository.common_dir_file_id.as_str().to_owned(),
+            head,
+        },
+        branch,
+    ))
 }
 
 /// The author and committer of the first commit: the owner's global Git identity when both are
