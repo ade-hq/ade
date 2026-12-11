@@ -241,6 +241,7 @@ test("hands over selected Rulesync files and retries a second handover after a r
       number: number | null;
       manifest: { path: string; owner: string }[] | null;
       projection: { path: string; owner: string }[] | null;
+      projectionState: { state: string; reason: string | null } | null;
     };
   };
   expect((await request.post(`${endpoint}?action=read&path=..`)).status()).toBe(
@@ -278,6 +279,22 @@ test("hands over selected Rulesync files and retries a second handover after a r
     const accountId = await added.getAttribute("data-account-id");
     if (!accountId) throw new Error("The registered account has no ID");
     expect(await disk("read", accountId)).toEqual(before);
+
+    async function activated(id: string, target: string) {
+      await expect
+        .poll(
+          async () => {
+            const { projection, projectionState } = await disk("read", id);
+            return { projection, projectionState };
+          },
+          { timeout: 30_000 },
+        )
+        .toEqual({
+          projection: [{ path: `${claudeHome}/rules/${target}`, owner: "ade" }],
+          projectionState: { state: "ok", reason: null },
+        });
+      return disk("read", id);
+    }
 
     const choices = added.locator(".accounts-generator");
     async function reviewFiles() {
@@ -321,7 +338,7 @@ test("hands over selected Rulesync files and retries a second handover after a r
     await expect(handover).toBeEnabled();
     await handover.click();
     await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
-    const after = await disk("read", accountId);
+    const after = await activated(accountId, "owner-handover.md");
     expect(after.number).toBe(0);
     expect(after.manifest).toEqual([
       { path: `${claudeHome}/rules/owner-handover.md`, owner: "ade" },
@@ -367,7 +384,7 @@ test("hands over selected Rulesync files and retries a second handover after a r
     await disk("unblock_row");
     await handover.click();
     await expect(added.getByText("пишет adehq", { exact: true })).toBeVisible();
-    const retried = await disk("read", accountId);
+    const retried = await activated(accountId, "owner-kept.md");
     expect(retried.number).toBe((interrupted.number ?? -1) + 1);
     expect(retried.manifest).toEqual(interrupted.manifest);
     expect(retried.projection).toEqual(retried.manifest);

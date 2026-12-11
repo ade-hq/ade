@@ -249,6 +249,7 @@ async function rulesyncHandover(home, root, { action, accountId }) {
   let manifest = null;
   let number = null;
   let projection = null;
+  let projectionState = null;
   if (accountId) {
     const directory = resolve(
       await realpath(root),
@@ -276,6 +277,10 @@ async function rulesyncHandover(home, root, { action, accountId }) {
         }
         projection ??= owners;
       }
+      const statePath = resolve(directory, "state.json");
+      if ((await realpath(statePath)) !== statePath) return null;
+      const { state, reason } = JSON.parse(await readFile(statePath, "utf8"));
+      projectionState = { state, reason };
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -286,6 +291,7 @@ async function rulesyncHandover(home, root, { action, accountId }) {
     number,
     manifest,
     projection,
+    projectionState,
   };
 }
 
