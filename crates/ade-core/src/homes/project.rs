@@ -21,7 +21,8 @@ use super::{
     rows::{self, Class, HomeClass, HomeSpec, MixedFile, Placement},
     rulesync::{self, GenerateRequest, Runtime},
     secrets,
-    source::SourceRepo,
+    snapshot::{self, Snapshot},
+    source::{RefusedItem, SourceRepo},
 };
 
 /// What is written for one target. Held in memory only; a manifest keeps hashes.
@@ -149,6 +150,11 @@ fn walk_scratch(fs: &dyn HomeFs, root: &Path) -> Result<Vec<ScratchFile>, Projec
         for entry in entries {
             let rel = format!("{prefix}{}", entry.text());
             let path = dir.join(&entry.name);
+            // The owner's snapshot (1.6) is an input of the run, not an output.
+            if prefix.is_empty() && entry.kind == EntryKind::Dir && entry.text() == snapshot::FOLDER
+            {
+                continue;
+            }
             if refused_name(&entry.text()).is_some() {
                 return Err(ProjectionError::new(Reason::Guard, rel));
             }
@@ -516,7 +522,11 @@ pub struct ProjectRequest<'a> {
     pub n: u64,
     pub client: Client,
     pub features: &'a [Feature],
+    /// The source commit.
     pub revision: &'a str,
+    /// The owner's `.rulesync` folder, when he chose the layer or an adoption for a detected
+    /// Rulesync source (1.6). It is read through the guard, copied into scratch and never written.
+    pub owner_tree: Option<&'a Path>,
     pub home: &'a HomeSpec,
     pub approvals: &'a Approvals,
     pub active: Option<&'a Manifest>,
@@ -528,6 +538,10 @@ pub struct ProjectRequest<'a> {
 pub struct Generated {
     pub projection: Projection,
     pub scratch_digest: String,
+    /// The owner's tree as copied, when one was read: its hash is part of `projection.revision`.
+    pub snapshot_hash: Option<String>,
+    /// What the snapshot left out, by name and reason (1.6).
+    pub left_out: Vec<RefusedItem>,
 }
 
 impl Engine<'_> {
@@ -575,6 +589,14 @@ impl Engine<'_> {
         checkout: &Path,
     ) -> Result<Generated, ProjectionError> {
         self.source.checkout(request.revision, checkout)?;
+        // Rulesync fails a run whose first input root is missing, and a source with no item yet
+        // has no `.rulesync`.
+        std::fs::create_dir_all(checkout.join(".rulesync"))
+            .map_err(|_| ProjectionError::new(Reason::Io, ".rulesync"))?;
+        let snapshot: Option<Snapshot> = request
+            .owner_tree
+            .map(|tree| snapshot::take(self.fs, tree, &scratch.join(snapshot::FOLDER)))
+            .transpose()?;
         let plan = rulesync::generate(
             self.platform,
             self.runtime,
@@ -582,15 +604,17 @@ impl Engine<'_> {
                 client: request.client,
                 features: request.features,
                 checkout,
+                owner_tree: snapshot.as_ref().map(|snapshot| snapshot.dir.as_path()),
                 scratch,
             },
         )?;
+        let revision = snapshot::revision(request.revision, snapshot.as_ref());
         let projection = translate(
             self.fs,
             &TranslateRequest {
                 client: request.client,
                 features: request.features,
-                revision: request.revision,
+                revision: &revision,
                 scratch,
                 plan: &plan,
                 home: request.home,
@@ -603,6 +627,10 @@ impl Engine<'_> {
         Ok(Generated {
             projection,
             scratch_digest,
+            snapshot_hash: snapshot.as_ref().map(|snapshot| snapshot.hash.clone()),
+            left_out: snapshot
+                .map(|snapshot| snapshot.left_out)
+                .unwrap_or_default(),
         })
     }
 }

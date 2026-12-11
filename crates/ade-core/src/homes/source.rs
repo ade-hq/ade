@@ -15,8 +15,11 @@ use crate::git::{GitRunner, sandbox_git};
 /// directory starts empty, so there is nothing to preserve.
 pub const CONFIG: &str = "{\n  \"delete\": false,\n  \"preserveUnmanagedRuleContent\": false,\n  \"preserveUnownedMcpServers\": false,\n  \"preserveUnownedHooks\": false\n}\n";
 
-const TEXT_LIMIT: usize = 1024 * 1024;
-const SKILL_FILE_LIMIT: usize = 8 * 1024 * 1024;
+/// The catalogue servers set to «По проектам»: a file of the source outside `.rulesync/`.
+pub const CATALOGUE_MCP: &str = "catalogue/mcp.jsonc";
+
+pub(super) const TEXT_LIMIT: usize = 1024 * 1024;
+pub(super) const SKILL_FILE_LIMIT: usize = 8 * 1024 * 1024;
 const IDENTITY: [&str; 4] = [
     "-c",
     "user.name=ADE",
@@ -59,6 +62,8 @@ pub enum RefusedWhy {
     },
     /// A name the credential guard refuses.
     Credential(&'static str),
+    /// A link inside the owner's tree: listed and skipped, never followed (snapshot, 1.6).
+    Link,
     /// A path outside the four trees S11 projects.
     OutsideSource,
     /// Front matter or JSON that does not parse, or text that is not UTF-8.
@@ -76,6 +81,7 @@ impl RefusedWhy {
             | RefusedWhy::QwenMcpBlock => "not supported in S11",
             RefusedWhy::LiteralSecret { .. } => "holds a literal secret",
             RefusedWhy::Credential(_) => "a credential file",
+            RefusedWhy::Link => "a link, never followed",
             RefusedWhy::OutsideSource => "not part of the source S11 projects",
             RefusedWhy::Invalid => "cannot be read",
             RefusedWhy::TooLarge => "too large",
@@ -146,6 +152,10 @@ pub fn check_item(rel: &str, bytes: &[u8]) -> Vec<RefusedItem> {
             why,
         }]
     };
+    // «По проектам» servers (2.5): beside `.rulesync/`, outside every input root, never generated.
+    if rel == CATALOGUE_MCP {
+        return check_mcp(rel, bytes);
+    }
     let Some(item) = rel
         .strip_prefix(".rulesync/")
         .filter(|_| is_plain_relative(rel))
@@ -312,11 +322,12 @@ impl<'a> SourceRepo<'a> {
         if let Err(error) = self.apply(change) {
             // Leave the working tree as the last revision.
             let _ = self.git(&["reset", "--hard", "HEAD"]);
-            let _ = self.git(&["clean", "-fd", "--", ".rulesync"]);
+            let _ = self.git(&["clean", "-fd"]);
             return Err(error.into());
         }
-        self.git(&["add", "-A", "--", ".rulesync"])?;
-        let status = self.git(&["status", "--porcelain", "--", ".rulesync"])?;
+        // Only the paths `check_item` accepts were written, so the whole tree is the change.
+        self.git(&["add", "-A"])?;
+        let status = self.git(&["status", "--porcelain"])?;
         if status.is_empty() {
             return Ok(self.head()?);
         }
@@ -395,6 +406,9 @@ pub fn is_revision(text: &str) -> bool {
 
 /// Whether a path to remove is one of the four trees of the source.
 fn is_source_path(rel: &str) -> bool {
+    if rel == CATALOGUE_MCP {
+        return true;
+    }
     let Some(item) = rel
         .strip_prefix(".rulesync/")
         .filter(|_| is_plain_relative(rel))

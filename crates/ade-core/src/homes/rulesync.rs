@@ -80,27 +80,37 @@ pub struct GenerateRequest<'a> {
     pub features: &'a [Feature],
     /// A checkout of the source revision, the run's working directory.
     pub checkout: &'a Path,
+    /// The owner's snapshot folder (1.6), the second input root, when his tree was read.
+    pub owner_tree: Option<&'a Path>,
     /// A fresh, empty private directory. It is `HOME` and `HOME_DIR` of the run.
     pub scratch: &'a Path,
 }
 
-/// The arguments after the entry: `generate --global --targets <one client> --features ... --json`.
-/// There is no `--delete`: at v46.0.0 it is a switch without a value, and leaving it out keeps
-/// the orphan sweep off (1.7 step 1).
-pub fn arguments(client: Client, features: &[Feature]) -> Vec<String> {
+/// The arguments after the entry: `generate --global --input-roots <checkout>/.rulesync
+/// [<scratch>/owner-tree] --targets <one client> --features ... --json`. The owner's snapshot comes
+/// second, so his item wins over ADE's item of the same name (1.7 step 1). There is no
+/// `--delete`: at v46.0.0 it is a switch without a value, and leaving it out keeps the orphan
+/// sweep off.
+pub fn arguments(client: Client, features: &[Feature], input_roots: &[PathBuf]) -> Vec<String> {
     let features: Vec<&str> = features.iter().map(|feature| feature.name()).collect();
-    [
-        "generate",
-        "--global",
-        "--targets",
-        client.rulesync_target(),
-        "--features",
-        &features.join(","),
-        "--json",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+    let mut args = vec!["generate".to_owned(), "--global".to_owned()];
+    args.push("--input-roots".to_owned());
+    args.extend(
+        input_roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned()),
+    );
+    args.extend(
+        [
+            "--targets",
+            client.rulesync_target(),
+            "--features",
+            &features.join(","),
+            "--json",
+        ]
+        .map(str::to_owned),
+    );
+    args
 }
 
 /// The whole environment of the run: global mode follows `HOME_DIR`, else `HOME` (1.3), and on
@@ -124,9 +134,12 @@ pub fn generate(
     runtime: &Runtime,
     request: &GenerateRequest<'_>,
 ) -> Result<Plan, ProjectionError> {
+    // Absolute and without `..`: Rulesync refuses a path that traverses.
+    let mut input_roots = vec![request.checkout.join(".rulesync")];
+    input_roots.extend(request.owner_tree.map(Path::to_owned));
     let mut args = vec![runtime.package_dir.join(ENTRY).into_os_string()];
     args.extend(
-        arguments(request.client, request.features)
+        arguments(request.client, request.features, &input_roots)
             .into_iter()
             .map(Into::into),
     );
@@ -151,11 +164,18 @@ mod tests {
 
     #[test]
     fn the_command_is_the_one_of_section_1_7_without_a_delete_switch() {
+        let roots = [
+            PathBuf::from("/c/.rulesync"),
+            PathBuf::from("/s/owner-tree"),
+        ];
         assert_eq!(
-            arguments(Client::Codex, &[Feature::Rules, Feature::Mcp]),
+            arguments(Client::Codex, &[Feature::Rules, Feature::Mcp], &roots),
             [
                 "generate",
                 "--global",
+                "--input-roots",
+                "/c/.rulesync",
+                "/s/owner-tree",
                 "--targets",
                 "codexcli",
                 "--features",
@@ -163,7 +183,9 @@ mod tests {
                 "--json"
             ]
         );
-        assert!(!arguments(Client::ClaudeCode, &Feature::ALL).contains(&"--delete".to_owned()));
+        assert!(
+            !arguments(Client::ClaudeCode, &Feature::ALL, &roots).contains(&"--delete".to_owned())
+        );
     }
 
     #[test]

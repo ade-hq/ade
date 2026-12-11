@@ -18,6 +18,8 @@ use ade_core::homes::{
     plan::{self, Plan},
     project::{Approvals, Handover, Payload, Projection, TranslateRequest, translate},
     rows::{HomeClass, HomeSpec},
+    snapshot,
+    source::RefusedWhy,
 };
 use ade_platform::{Paths, fake::test_paths, fixture_fs};
 use serde_json::{Value, json};
@@ -1411,4 +1413,228 @@ fn what_ade_already_owns_is_reported_as_ours() {
             .iter()
             .all(|target| target.owner == Owner::Ade)
     );
+}
+
+// The owner's-tree snapshot (1.6).
+
+fn owner_fixture(machine: &Machine) -> PathBuf {
+    let tree = machine.home().join(".config/rulesync/.rulesync");
+    put(&tree, "rules/overview.md", "---\nroot: true\n---\nrules\n");
+    put(
+        &tree,
+        "rules/loop.md",
+        "---\nclaudecode:\n  channel: loop\n---\nx\n",
+    );
+    put(&tree, "rules/notes.txt", "not a rule\n");
+    put(
+        &tree,
+        "skills/demo/SKILL.md",
+        "---\nname: demo\n---\nbody\n",
+    );
+    put(&tree, "skills/demo/run.sh", "echo\n");
+    put(&tree, "skills/demo/.env", "TOKEN=hunter2\n");
+    put(&tree, "skills/demo/id_rsa", "key\n");
+    put(
+        &tree,
+        "skills/nightly/SKILL.md",
+        "---\nname: nightly\nclaudecode:\n  scheduled-task: true\n---\nx\n",
+    );
+    put(
+        &tree,
+        "mcp.jsonc",
+        r#"{ "mcpServers": { "ok": {"command": "a", "env": {"T": "${OK_TOKEN}"}},
+                             "leaky": {"command": "b", "headers": {"Authorization": "Bearer abc"}} },
+             "qwencode": { "allowed": ["ok"] } }"#,
+    );
+    put(&tree, "hooks.jsonc", "{}");
+    put(&tree, "antigravity/extra.txt", "x");
+    put(&tree, "projects/p.md", "x");
+    put(&tree, "gemini.jsonc", "{}");
+    fs::write(machine.root.join("outside-secret.txt"), "hunter3\n").unwrap();
+    fixture_fs::link_file(
+        &machine.root.join("outside-secret.txt"),
+        &tree.join("skills/demo/linked.md"),
+    )
+    .unwrap();
+    tree
+}
+
+#[test]
+fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it_leaves_out() {
+    let machine = Machine::new();
+    let tree = owner_fixture(&machine);
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    let dest = machine.root.join("scratch/owner-tree");
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    let taken = snapshot::take(&traced, &tree, &dest).unwrap();
+
+    let copied: BTreeSet<String> = {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![dest.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.insert(
+                        path.strip_prefix(&dest)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(
+        copied,
+        set(&[
+            "mcp.jsonc",
+            "rules/overview.md",
+            "skills/demo/SKILL.md",
+            "skills/demo/run.sh"
+        ])
+    );
+    let mcp: Value = serde_json::from_slice(&fs::read(dest.join("mcp.jsonc")).unwrap()).unwrap();
+    assert_eq!(
+        mcp["mcpServers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["ok"]
+    );
+    assert!(mcp.get("qwencode").is_none());
+
+    let listed: Vec<(String, String)> = taken
+        .left_out
+        .iter()
+        .map(|item| (item.item.clone(), item.why.describe().to_owned()))
+        .collect();
+    let names: BTreeSet<&str> = taken
+        .left_out
+        .iter()
+        .map(|item| item.item.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "mcp.jsonc",
+            "rules/loop.md",
+            "skills/demo/.env",
+            "skills/demo/id_rsa",
+            "skills/demo/linked.md",
+            "skills/nightly"
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert!(
+        taken
+            .left_out
+            .iter()
+            .any(|item| item.item == "skills/demo/linked.md" && item.why == RefusedWhy::Link)
+    );
+    assert!(taken.left_out.iter().any(
+        |item| matches!(&item.why, RefusedWhy::LiteralSecret { server, .. } if server == "leaky")
+    ));
+    assert!(
+        taken
+            .left_out
+            .iter()
+            .any(|item| item.why == RefusedWhy::QwenMcpBlock)
+    );
+    assert!(!format!("{listed:?}").contains("hunter") && !format!("{listed:?}").contains("Bearer"));
+
+    // The file-access trace: no credential file, no link, no folder Rulesync does not define and
+    // not his hooks file was opened.
+    let opened: BTreeSet<String> = traced
+        .opened()
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&tree)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        set(&[
+            "mcp.jsonc",
+            "rules/loop.md",
+            "rules/overview.md",
+            "skills/demo/SKILL.md",
+            "skills/demo/run.sh",
+            "skills/nightly/SKILL.md",
+        ])
+    );
+    assert!(
+        !traced
+            .opened()
+            .iter()
+            .any(|path| path.ends_with("outside-secret.txt"))
+    );
+
+    // The hash is of the copy: the same tree gives the same hash, and an edit changes it.
+    let again = machine.root.join("scratch2/owner-tree");
+    fs::create_dir_all(again.parent().unwrap()).unwrap();
+    assert_eq!(
+        snapshot::take(&machine.fs, &tree, &again).unwrap().hash,
+        taken.hash
+    );
+    put(&tree, "rules/overview.md", "---\nroot: true\n---\nedited\n");
+    let third = machine.root.join("scratch3/owner-tree");
+    fs::create_dir_all(third.parent().unwrap()).unwrap();
+    let edited = snapshot::take(&machine.fs, &tree, &third).unwrap();
+    assert_ne!(edited.hash, taken.hash);
+    assert_eq!(
+        snapshot::revision("c0", Some(&edited)),
+        format!("c0+{}", edited.hash)
+    );
+    assert_eq!(snapshot::revision("c0", None), "c0");
+}
+
+#[test]
+fn a_snapshot_folder_in_scratch_is_an_input_and_not_an_output() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    put(&scratch, "owner-tree/skills/demo/SKILL.md", "owner\n");
+    let home = machine.created(Client::ClaudeCode);
+    let projection = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    assert_eq!(projection.targets.len(), 6);
+}
+
+#[test]
+fn a_tree_that_is_not_a_directory_or_is_a_credential_folder_is_refused() {
+    let machine = Machine::new();
+    let file = machine.root.join("not-a-dir");
+    fs::write(&file, "x").unwrap();
+    let dest = machine.root.join("dest");
+    assert_eq!(
+        snapshot::take(&machine.fs, &file, &dest)
+            .unwrap_err()
+            .reason,
+        Reason::Source
+    );
+    let keyring = machine.root.join(".gnupg/.rulesync");
+    fs::create_dir_all(&keyring).unwrap();
+    assert_eq!(
+        snapshot::take(&machine.fs, &keyring, &dest)
+            .unwrap_err()
+            .reason,
+        Reason::Guard
+    );
+    assert!(!dest.exists());
 }

@@ -200,6 +200,7 @@ fn the_pinned_rulesync_gives_byte_identical_scratch_output_and_the_rows_of_secti
                 client,
                 features: &Feature::ALL,
                 revision: &revision,
+                owner_tree: None,
                 home,
                 approvals,
                 active: None,
@@ -447,6 +448,7 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
             client: Client::Codex,
             features: &Feature::ALL,
             revision: &revision,
+            owner_tree: None,
             home: &home,
             approvals: &Approvals::default(),
             active: None,
@@ -454,4 +456,199 @@ fn a_package_that_is_not_the_pinned_one_is_never_run() {
         .unwrap_err();
     assert_eq!(error.reason, Reason::Rulesync);
     assert!(!state.join("projection-scratch").exists());
+}
+
+/// A synthetic owner's tree: what the reference setup holds, with the items 1.6 leaves out.
+fn owner_tree(home: &Path, body: &str) -> PathBuf {
+    let tree = home.join(".config/rulesync/.rulesync");
+    let put = |rel: &str, text: &str| {
+        let path = tree.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    put(
+        "skills/demo/SKILL.md",
+        &format!("---\nname: demo\ndescription: Owner demo\n---\n{body}\n"),
+    );
+    put("skills/demo/.env", "TOKEN=owner-only\n");
+    put("skills/demo/notes/keep.md", "kept\n");
+    put(
+        "skills/own/SKILL.md",
+        "---\nname: own\ndescription: Own\n---\nown body\n",
+    );
+    put(
+        "rules/mine.md",
+        "---\nroot: false\ntargets: [\"*\"]\ndescription: mine\nglobs: [\"**/*\"]\n---\nmine\n",
+    );
+    put(
+        "rules/loop.md",
+        "---\nroot: false\nclaudecode:\n  channel: loop\n---\nloop\n",
+    );
+    put(
+        "mcp.jsonc",
+        r#"{ "mcpServers": {
+            "kept": { "command": "npx", "env": { "TOKEN": "${KEPT_TOKEN}" } },
+            "leaky": { "command": "npx", "env": { "TOKEN": "not-a-reference" } }
+        } }"#,
+    );
+    put("hooks.jsonc", r#"{ "hooks": {} }"#);
+    put("antigravity/extra.txt", "not defined by Rulesync\n");
+    put("gemini.jsonc", "{}");
+    tree
+}
+
+#[test]
+fn the_owners_tree_is_the_second_input_root_and_joins_the_revision() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let mut first = change();
+    // A catalogue server «По проектам» sits beside `.rulesync/`, outside every input root.
+    first.put.push((
+        "catalogue/mcp.jsonc".into(),
+        br#"{ "mcpServers": { "per-project": { "command": "npx", "args": ["-y", "pp"] } } }"#
+            .to_vec(),
+    ));
+    let revision = repo.revise(&first).unwrap();
+
+    let fs = StdFs::new(Arc::clone(&tools.paths));
+    let runtime = Runtime::new(tools.node.clone(), package_dir());
+    let state = tools.paths.dirs().state.clone();
+    let engine = Engine {
+        platform: &tools.platform,
+        fs: &fs,
+        runtime: &runtime,
+        source: &repo,
+        state_dir: &state,
+    };
+    let home = tools.paths.home().to_owned();
+    let tree = owner_tree(&home, "OWNER body");
+    let spec = {
+        let root = tools.paths.dirs().data.join("accounts/claude/a1");
+        fs::create_dir_all(&root).unwrap();
+        HomeSpec {
+            client: Client::ClaudeCode,
+            class: HomeClass::Created,
+            root,
+            user_home: home.clone(),
+        }
+    };
+    let consent = Approvals {
+        created_home_consent: true,
+        handovers: vec![],
+    };
+    let project = |n: u64, owner: Option<&Path>| {
+        engine
+            .project(&ProjectRequest {
+                account_id: "a1",
+                n,
+                client: Client::ClaudeCode,
+                features: &Feature::ALL,
+                revision: &revision,
+                owner_tree: owner,
+                home: &spec,
+                approvals: &consent,
+                active: None,
+            })
+            .unwrap()
+    };
+    let without = project(1, None);
+    let with = project(2, Some(&tree));
+    let again = project(3, Some(&tree));
+
+    // An owner skill named like an ADE skill wins in the scratch output.
+    let demo = |generated: &Generated| {
+        generated
+            .projection
+            .targets
+            .iter()
+            .find(|target| target.id.to_string().ends_with("/skills/demo"))
+            .map(|target| format!("{:?}", target.payload))
+            .unwrap()
+    };
+    assert_ne!(demo(&without), demo(&with));
+    assert_eq!(demo(&with), demo(&again));
+    assert!(shown(&with, &spec.root).contains("/skills/own"));
+    assert!(shown(&with, &spec.root).contains("/rules/mine.md"));
+    assert!(shown(&with, &spec.root).contains("/.claude.json [mcpServers.kept]"));
+
+    // What 1.6 leaves out is listed by name, and none of it reached the output.
+    let listed: BTreeSet<String> = with.left_out.iter().map(|item| item.item.clone()).collect();
+    assert_eq!(
+        listed,
+        set(&["skills/demo/.env", "rules/loop.md", "mcp.jsonc"])
+    );
+    assert!(with.left_out.iter().any(|item| matches!(
+        &item.why,
+        RefusedWhy::LiteralSecret { server, .. } if server == "leaky"
+    )));
+    let shown_with = shown(&with, &spec.root);
+    assert!(!shown_with.iter().any(|target| target.contains("leaky")));
+    // The catalogue server is in no home target, with or without the owner's tree.
+    for generated in [&without, &with] {
+        assert!(
+            !shown(generated, &spec.root)
+                .iter()
+                .any(|target| target.contains("per-project"))
+        );
+    }
+
+    // The revision is the source commit plus the snapshot hash; the same tree gives the same
+    // revision and the same scratch bytes; a change in the owner's tree changes the revision.
+    assert_eq!(without.projection.revision, revision);
+    let hash = with.snapshot_hash.clone().unwrap();
+    assert_eq!(with.projection.revision, format!("{revision}+{hash}"));
+    assert_eq!(with.projection.revision, again.projection.revision);
+    assert_eq!(with.scratch_digest, again.scratch_digest);
+    owner_tree(&home, "OWNER body, edited");
+    let edited = project(4, Some(&tree));
+    assert_ne!(edited.snapshot_hash.unwrap(), hash);
+    assert_ne!(edited.projection.revision, with.projection.revision);
+
+    // Reads only: after one more run the owner's folder and the rest of the fake home are as
+    // they were, and the snapshot went with its scratch directory.
+    let home_before = tree_digest(&home).unwrap();
+    project(5, Some(&tree));
+    assert_eq!(tree_digest(&home).unwrap(), home_before);
+    assert!(!state.join("projection-scratch/a1/5").exists());
+}
+
+#[test]
+fn the_catalogue_file_is_checked_like_mcp_and_kept_out_of_every_input_root() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(tools.source_dir(), &git).unwrap();
+    let refused = repo.revise(&Change {
+        put: vec![(
+            "catalogue/mcp.jsonc".into(),
+            br#"{"mcpServers": {"bad": {"env": {"TOKEN": "not-a-reference"}}}}"#.to_vec(),
+        )],
+        remove: vec![],
+        message: "Refused".into(),
+    });
+    assert!(matches!(refused, Err(ReviseError::Refused(items))
+        if matches!(&items[0].why, RefusedWhy::LiteralSecret { server, .. } if server == "bad")));
+    let accepted = repo
+        .revise(&Change {
+            put: vec![(
+                "catalogue/mcp.jsonc".into(),
+                br#"{"mcpServers": {"fine": {"command": "npx"}}}"#.to_vec(),
+            )],
+            remove: vec![],
+            message: "Catalogue".into(),
+        })
+        .unwrap();
+    assert_eq!(repo.head().unwrap(), accepted);
+    // Other files beside `.rulesync/` stay refused.
+    assert!(matches!(
+        repo.revise(&Change {
+            put: vec![("catalogue/other.jsonc".into(), b"{}".to_vec())],
+            remove: vec![],
+            message: "No".into(),
+        }),
+        Err(ReviseError::Refused(_))
+    ));
 }

@@ -141,6 +141,20 @@ pub fn permission_bits(metadata: &std::fs::Metadata) -> u32 {
     }
 }
 
+/// Sets the permission bits of a file; a no-op on an OS whose files have none.
+pub fn set_permission_bits(path: &std::path::Path, bits: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits & 0o7777))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, bits);
+        Ok(())
+    }
+}
+
 /// The implementation for the OS this crate is compiled for.
 pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
     config.check()?;

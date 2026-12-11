@@ -16,6 +16,7 @@ pub mod project;
 pub mod rows;
 pub mod rulesync;
 pub mod secrets;
+pub mod snapshot;
 pub mod source;
 
 use std::fmt;
