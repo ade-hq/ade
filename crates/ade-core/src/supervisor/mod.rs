@@ -152,6 +152,20 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    /// Whether the core offers feature `create_project` (projects.md 2). Only a test service does
+    /// until S5a-1b makes `project.create` work: the wire and the planner are in, and a window or
+    /// a phone browser must never show the wizard against a core that answers `unsupported`.
+    pub(crate) fn offers_create_project(&self) -> bool {
+        #[cfg(feature = "test-loopback")]
+        {
+            self.hook_test_instance.get().is_some()
+        }
+        #[cfg(not(feature = "test-loopback"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn new(
         platform: Platform,
         guard: InstanceGuard,

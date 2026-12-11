@@ -18,6 +18,10 @@ name = "replay_client"
 required-features = ["sandbox"]
 
 [[test]]
+name = "project_plan"
+required-features = ["test-loopback"]
+
+[[test]]
 name = "sandbox_project"
 required-features = ["sandbox", "test-loopback"]
 

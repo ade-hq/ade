@@ -362,8 +362,10 @@ pub(crate) fn welcome_with(
     let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
     let agents = agents_requested && owner;
     let accounts = accounts_requested && owner;
-    // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).
-    let create_project = create_project_requested && agents && accounts;
+    // The core offers `create_project` only with `agents` and `accounts` (projects.md 2), and not
+    // yet outside a test service (`Service::offers_create_project`).
+    let create_project =
+        create_project_requested && agents && accounts && service.offers_create_project();
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
