@@ -334,7 +334,7 @@ fn qwen_gets_the_entries_in_its_defaults_file_with_hooks_on_and_off() {
 fn codex_gets_the_names_on_in_its_variable_and_the_variables_the_servers_reference() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("generation");
-    let set = launch_set(
+    let mut set = launch_set(
         &catalogue(),
         &switches(&[("search", Switch::On)]),
         AccountClient::Codex,
@@ -342,6 +342,8 @@ fn codex_gets_the_names_on_in_its_variable_and_the_variables_the_servers_referen
         &[],
         None,
     );
+    let without_revision = set.clone();
+    set.revision = Some(REVISION.to_owned());
     let mut plan = codex(root.path());
     plan.attach_catalogue(&set, &values(), &dir, None);
     let on = plan
@@ -349,7 +351,8 @@ fn codex_gets_the_names_on_in_its_variable_and_the_variables_the_servers_referen
         .env
         .get(ON_VARIABLE.as_ref())
         .and_then(|v| v.to_str());
-    assert_eq!(on, Some("docs,search"));
+    // The committed revision rides in the one variable Codex passes the wrapper.
+    assert_eq!(on, Some(on_value(REVISION, &["docs", "search"]).as_str()));
     assert_eq!(
         plan.spec
             .env
@@ -378,9 +381,7 @@ fn codex_gets_the_names_on_in_its_variable_and_the_variables_the_servers_referen
     assert!(plan.spec.env.get(ON_VARIABLE.as_ref()).is_none());
     // No committed revision, nothing the wrapper could read: no variable and no claim in the hash.
     let mut plan = codex(root.path());
-    let mut none = set.clone();
-    none.revision = None;
-    plan.attach_catalogue(&none, &values(), &dir, None);
+    plan.attach_catalogue(&without_revision, &values(), &dir, None);
     assert!(plan.spec.env.get(ON_VARIABLE.as_ref()).is_none());
     assert_eq!(plan.recorded[HASH_KEY], hash_of([], None));
 }
