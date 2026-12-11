@@ -185,7 +185,13 @@ pub(super) fn detect(
                         .get(OsStr::new("SHELL"))
                         .map(|shell| shell.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    super::install::plan(client, InstallPlatform::current(), &shell)
+                    let home = env.get(OsStr::new("HOME")).map(PathBuf::from);
+                    super::install::plan(
+                        client,
+                        InstallPlatform::current(),
+                        &shell,
+                        home.as_deref(),
+                    )
                 }),
             }
         })

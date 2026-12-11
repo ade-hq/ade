@@ -9,7 +9,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -283,8 +283,15 @@ fn shell_name(shell: &str) -> &str {
 
 /// The profile files the vendor's script edits, as the E1 runs and the scripts show: Codex picks by
 /// OS and shell, Qwen by shell and adds nothing for a shell it does not know, Antigravity's
-/// `agy install` wrote all five. Claude edits none.
-fn profile_files(client: AccountClient, os: InstallPlatform, shell: &str) -> Vec<&'static str> {
+/// `agy install` wrote all five. Claude edits none. Qwen's script for Bash takes `~/.bashrc`, or
+/// `~/.bash_profile` when only that one exists (`[[ -f ... ]]`, regular files, existence only);
+/// `home` is the `HOME` of the base environment the script runs with.
+fn profile_files(
+    client: AccountClient,
+    os: InstallPlatform,
+    shell: &str,
+    home: Option<&Path>,
+) -> Vec<&'static str> {
     let shell = shell_name(shell);
     let macos = os == InstallPlatform::Macos;
     match client {
@@ -298,7 +305,14 @@ fn profile_files(client: AccountClient, os: InstallPlatform, shell: &str) -> Vec
         }],
         AccountClient::QwenCode => match shell {
             "zsh" => vec!["~/.zshrc"],
-            "bash" => vec!["~/.bashrc"],
+            "bash" => {
+                let has = |name: &str| home.is_some_and(|home| home.join(name).is_file());
+                if !has(".bashrc") && has(".bash_profile") {
+                    vec!["~/.bash_profile"]
+                } else {
+                    vec!["~/.bashrc"]
+                }
+            }
             "fish" => vec!["~/.config/fish/config.fish"],
             _ => vec![],
         },
@@ -314,9 +328,14 @@ fn profile_files(client: AccountClient, os: InstallPlatform, shell: &str) -> Vec
     }
 }
 
-/// What installing `client` would do on `os` for a user whose shell is `shell` (the `SHELL` of the
-/// base environment): the table of 2.7, facts only.
-pub(super) fn plan(client: AccountClient, os: InstallPlatform, shell: &str) -> AccountInstallPlan {
+/// What installing `client` would do on `os` for a user whose shell is `shell` and whose home is
+/// `home` (the `SHELL` and `HOME` of the base environment): the table of 2.7, facts only.
+pub(super) fn plan(
+    client: AccountClient,
+    os: InstallPlatform,
+    shell: &str,
+    home: Option<&Path>,
+) -> AccountInstallPlan {
     let Recipe {
         url,
         shell: runner,
@@ -413,7 +432,7 @@ pub(super) fn plan(client: AccountClient, os: InstallPlatform, shell: &str) -> A
     let profile_files = if windows {
         Vec::new()
     } else {
-        profile_files(client, os, shell)
+        profile_files(client, os, shell, home)
     };
     // A shell the script does not know gets no edit at all.
     let profile_edit = match profile_edit {
@@ -692,7 +711,8 @@ impl Service {
             .get(OsStr::new("SHELL"))
             .map(|shell| shell.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let plan = plan(client, os, &shell);
+        let home = env.env.get(OsStr::new("HOME")).map(PathBuf::from);
+        let plan = plan(client, os, &shell, home.as_deref());
         let (url, hops) = self
             .accounts
             .installs
@@ -1076,7 +1096,7 @@ mod tests {
             InstallPlatform::Windows,
         ] {
             for client in detection::CLIENTS {
-                let plan = plan(client, os, "/bin/bash");
+                let plan = plan(client, os, "/bin/bash", None);
                 assert!(plan.script_url.starts_with("https://"), "{client:?}");
                 assert!(plan.command.contains("<script>"));
                 assert!(plan.script_url.contains(&plan.source_host));
@@ -1091,7 +1111,7 @@ mod tests {
 
     #[test]
     fn the_plan_says_what_each_vendor_edits() {
-        let edit = |client, os| plan(client, os, "/bin/bash").profile_edit;
+        let edit = |client, os| plan(client, os, "/bin/bash", None).profile_edit;
         assert_eq!(
             edit(AccountClient::ClaudeCode, InstallPlatform::Linux),
             ProfileEdit::None
@@ -1108,7 +1128,8 @@ mod tests {
             plan(
                 AccountClient::Antigravity,
                 InstallPlatform::Linux,
-                "/bin/bash"
+                "/bin/bash",
+                None
             )
             .notes
             .contains(&InstallNote::NeedsSecretService)
@@ -1117,15 +1138,21 @@ mod tests {
             plan(
                 AccountClient::Antigravity,
                 InstallPlatform::Macos,
-                "/bin/zsh"
+                "/bin/zsh",
+                None
             )
             .notes
             .contains(&InstallNote::ClearsQuarantine)
         );
         assert!(
-            plan(AccountClient::QwenCode, InstallPlatform::Linux, "/bin/bash")
-                .notes
-                .contains(&InstallNote::AlibabaBucket)
+            plan(
+                AccountClient::QwenCode,
+                InstallPlatform::Linux,
+                "/bin/bash",
+                None
+            )
+            .notes
+            .contains(&InstallNote::AlibabaBucket)
         );
     }
 
@@ -1184,7 +1211,7 @@ mod tests {
 
     #[test]
     fn the_plan_names_the_profile_files_for_the_users_shell() {
-        let files = |client, os, shell: &str| plan(client, os, shell).profile_files;
+        let files = |client, os, shell: &str| plan(client, os, shell, None).profile_files;
         use AccountClient::{Antigravity, ClaudeCode, Codex, QwenCode};
         use InstallPlatform::{Linux, Macos};
         // Codex's script picks by OS and shell, and `.profile` for another shell.
@@ -1202,7 +1229,7 @@ mod tests {
         );
         assert!(files(QwenCode, Linux, "/bin/dash").is_empty());
         assert_eq!(
-            plan(QwenCode, Linux, "/bin/dash").profile_edit,
+            plan(QwenCode, Linux, "/bin/dash", None).profile_edit,
             ProfileEdit::None
         );
         // Antigravity's `agy install` wrote all five in the E1 runs; Claude edits none.
@@ -1211,8 +1238,55 @@ mod tests {
     }
 
     #[test]
+    fn qwens_bash_profile_follows_the_scripts_bashrc_or_bash_profile_rule() {
+        let files = |home: &Path, shell: &str| {
+            plan(
+                AccountClient::QwenCode,
+                InstallPlatform::Linux,
+                shell,
+                Some(home),
+            )
+            .profile_files
+        };
+        let home = |names: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            for name in names {
+                fs::write(dir.path().join(name), "").unwrap();
+            }
+            dir
+        };
+        // Only `~/.bash_profile` exists: the script edits that one, and the plan names it.
+        let only_profile = home(&[".bash_profile"]);
+        assert_eq!(files(only_profile.path(), "/bin/bash"), ["~/.bash_profile"]);
+        // `~/.bashrc` wins when it exists, with or without the other; neither gives `~/.bashrc`.
+        assert_eq!(files(home(&[".bashrc"]).path(), "/bin/bash"), ["~/.bashrc"]);
+        assert_eq!(
+            files(home(&[".bashrc", ".bash_profile"]).path(), "/bin/bash"),
+            ["~/.bashrc"]
+        );
+        assert_eq!(files(home(&[]).path(), "/bin/bash"), ["~/.bashrc"]);
+        // The rule is the script's `-f`: a folder of that name is not a file.
+        let folder = home(&[]);
+        fs::create_dir(folder.path().join(".bashrc")).unwrap();
+        fs::write(folder.path().join(".bash_profile"), "").unwrap();
+        assert_eq!(files(folder.path(), "/bin/bash"), ["~/.bash_profile"]);
+        // Only Bash is affected, and an unknown home gives the default.
+        assert_eq!(files(only_profile.path(), "/bin/zsh"), ["~/.zshrc"]);
+        assert_eq!(
+            plan(
+                AccountClient::QwenCode,
+                InstallPlatform::Linux,
+                "/bin/bash",
+                None
+            )
+            .profile_files,
+            ["~/.bashrc"]
+        );
+    }
+
+    #[test]
     fn the_plan_lists_the_vendor_hosts_the_script_passes_through() {
-        let others = |client, shell| plan(client, InstallPlatform::Linux, shell).other_hosts;
+        let others = |client, shell| plan(client, InstallPlatform::Linux, shell, None).other_hosts;
         assert_eq!(
             others(AccountClient::ClaudeCode, "/bin/bash"),
             ["downloads.claude.ai"]
@@ -1225,7 +1299,7 @@ mod tests {
         // Every host a recipe allows is named by the plan: the source host or another host.
         for client in detection::CLIENTS {
             for os in [InstallPlatform::Linux, InstallPlatform::Windows] {
-                let plan = plan(client, os, "/bin/bash");
+                let plan = plan(client, os, "/bin/bash", None);
                 for host in recipe(client, os).hosts {
                     assert!(
                         *host == plan.source_host || plan.other_hosts.iter().any(|h| h == host),

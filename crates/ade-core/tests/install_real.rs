@@ -187,6 +187,7 @@ impl RealCore {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", &xdg)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("SHELL", "/bin/bash")
             // What the installer must never see (2.7, step 2).
             .env("CLAUDE_CONFIG_DIR", "/nonexistent/claude-account")
             .env("CODEX_HOME", "/nonexistent/codex-account")
@@ -289,13 +290,17 @@ impl RealCore {
     }
 
     fn claude(&mut self) -> Value {
-        let frame = self.call("account.detect", json!({}), None);
+        self.client("claude_code")
+    }
+
+    fn client(&mut self, client: &str) -> Value {
+        let frame = self.call("account.detect", json!({"rescan": true}), None);
         assert_eq!(frame["ok"], true, "{frame}");
         frame["result"]["clients"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|info| info["client"] == "claude_code")
+            .find(|info| info["client"] == client)
             .unwrap()
             .clone()
     }
@@ -506,4 +511,27 @@ fn stopping_the_core_stops_a_running_installer_and_removes_its_script() {
     let done = next.wait_for(&["succeeded", "failed"]);
     assert_eq!(done["state"], "succeeded", "{done}");
     assert_eq!(next.claude()["installed"], true);
+}
+
+#[test]
+fn the_plan_for_qwen_names_the_bash_profile_file_the_script_would_edit() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let server = Server::start(HARMLESS);
+    let mut core = RealCore::start(&root, &server.origin).unwrap();
+    let home = root.join("home");
+
+    // A home with `~/.bashrc` is named as such, and with only `~/.bash_profile` that file is,
+    // as Qwen's script picks it (existence only; the core reads no content).
+    fs::write(home.join(".bashrc"), "").unwrap();
+    let plan = core.client("qwen_code")["install"].clone();
+    assert_eq!(plan["profile_edit"], "shell_profile", "{plan}");
+    assert_eq!(plan["profile_files"], json!(["~/.bashrc"]));
+    fs::remove_file(home.join(".bashrc")).unwrap();
+    fs::write(home.join(".bash_profile"), "").unwrap();
+    let plan = core.client("qwen_code")["install"].clone();
+    assert_eq!(plan["profile_files"], json!(["~/.bash_profile"]), "{plan}");
 }
