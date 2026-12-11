@@ -1,5 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
+import { guardLocalTests } from "../scripts/local-test-guard.mjs";
+
+// ADE-86: Playwright refuses on the owner's workstation, before the config reads anything.
+guardLocalTests("playwright");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const port = 47200;

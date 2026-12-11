@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
+bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
+export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
+
 # ADE_PLAYWRIGHT_CONFIG picks another suite: scripts/desktop-e2e.sh runs the second browser of its
 # LAN run (ui/e2e-lan) through this script.
 config=${ADE_PLAYWRIGHT_CONFIG:-ui/playwright.config.ts}

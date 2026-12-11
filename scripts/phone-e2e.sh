@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
+bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
+export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
+
 export TMPDIR="$PWD/.tmp"
 mkdir -p "$TMPDIR"
 

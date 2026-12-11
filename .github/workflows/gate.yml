@@ -188,6 +188,10 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Run unit tests
         run: bun run test
+      # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
+      # every test entry point refuses, and the escape lets through one named script or spec.
+      - name: Prove the local-test guard
+        run: bash scripts/ci/check-local-test-guard.sh
       - &save-cargo
         name: Save the Cargo download cache from main
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

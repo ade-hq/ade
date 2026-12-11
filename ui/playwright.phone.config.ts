@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+import { guardLocalTests } from "../scripts/local-test-guard.mjs";
+
+// ADE-86: Playwright refuses on the owner's workstation, before the config reads anything.
+guardLocalTests("playwright");
 
 const config = JSON.parse(readFileSync(".tmp/phone-e2e.json", "utf8")) as {
   origin: string;

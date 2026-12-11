@@ -18,6 +18,10 @@
 # it afterwards, to show a check going red.
 set -euo pipefail
 
+# ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
+bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURCE[0]}" || exit $?
+export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
+
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 # The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and

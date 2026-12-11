@@ -1,2 +1,8 @@
 [target.wasm32-unknown-unknown]
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+
+# ADE-86: a test or bench binary refuses to start on the owner's workstation (marker
+# ~/.config/ade/no-local-tests, CI unset); `cargo run` and build scripts start as they are. The
+# path is resolved against the folder that holds .cargo. Doc tests do not use a runner.
+[target.'cfg(target_os = "linux")']
+runner = ["scripts/local-test-guard.sh", "--cargo-runner"]
