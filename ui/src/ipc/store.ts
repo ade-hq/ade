@@ -30,6 +30,7 @@ type Subscription = {
   sub?: number;
   cleanup: (() => void)[];
 };
+type SubscribeResult = { ok: true } | { ok: false; error?: unknown };
 
 /** The protocol feature that adds the account operations and topic (accounts.md 6.1). */
 export const ACCOUNTS_FEATURE = "accounts";
@@ -110,7 +111,6 @@ export function createCoreStore(
   const [status, setStatus] = createSignal<
     "offline" | "syncing" | "live" | "failed"
   >("offline");
-  const [error, setError] = createSignal<unknown>();
   const topics = [...scope.topics];
   const projectId = scope.project_id;
   let cursor: Cursor | undefined;
@@ -247,7 +247,7 @@ export function createCoreStore(
   async function subscribe(
     subscription: Subscription,
     resume?: Cursor,
-  ): Promise<void> {
+  ): Promise<SubscribeResult> {
     const { client } = subscription;
     setStatus("syncing");
     const withAccounts = Boolean(options.accounts) && offersAccounts(client);
@@ -284,7 +284,6 @@ export function createCoreStore(
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
           setAccountsLive(withAccounts);
-          setError(undefined);
           setStatus("live");
           if (synced) {
             setDialogueResync((count) => count + 1);
@@ -294,25 +293,25 @@ export function createCoreStore(
         },
       );
     } catch (problem) {
-      if (current !== subscription) return;
+      if (current !== subscription) return { ok: false, error: problem };
       if (
         resume &&
         problem instanceof CoreError &&
         problem.code === "cursor_expired"
       ) {
         cursor = undefined;
-        await subscribe(subscription);
-        return;
+        return subscribe(subscription);
       }
-      setError(problem);
       setStatus("failed");
+      return { ok: false, error: problem };
     }
+    return current === subscription ? { ok: true } : { ok: false };
   }
 
   async function connect(
     client: CoreClient,
     options: { snapshot?: boolean } = {},
-  ) {
+  ): Promise<SubscribeResult> {
     disconnect();
     const subscription: Subscription = { client, cleanup: [] };
     current = subscription;
@@ -346,7 +345,9 @@ export function createCoreStore(
         }
       }),
     );
-    if (current === subscription) await subscribe(subscription, cursor);
+    return current === subscription
+      ? subscribe(subscription, cursor)
+      : { ok: false };
   }
 
   return {
@@ -412,7 +413,6 @@ export function createCoreStore(
     projectAccountChanges,
     lastExit,
     status,
-    error,
     connect,
     disconnect,
   };
