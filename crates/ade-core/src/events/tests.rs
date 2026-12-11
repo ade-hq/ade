@@ -247,6 +247,7 @@ fn committed_subscription_examples_use_the_journal_encoder() {
                 Topic::Worktrees,
                 Topic::Terminals,
                 Topic::Operations,
+                Topic::Usage,
             ],
             cursor: None,
             project_id: None,

@@ -28,6 +28,8 @@ use uuid::Uuid;
 
 use super::service_helpers::{Core, hello};
 
+mod usage;
+
 const CLAUDE_OVERRIDES: [&str; 7] = [
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
