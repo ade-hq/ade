@@ -113,6 +113,10 @@ pub struct Generation {
     /// (adapters.md 6.5), in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_reset: Option<i64>,
+    /// Qwen Code: the tab's last write when a `billing_error` `StopFailure` arrived, `i64::MIN`
+    /// for none (adapters.md 6.4). A move by hand reads it (accounts.md 5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) limit_input: Option<i64>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -154,6 +158,7 @@ impl Generation {
             last_input: None,
             last_status: None,
             quota_reset: None,
+            limit_input: None,
         }
     }
 
@@ -184,6 +189,18 @@ impl Generation {
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
         self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))
+    }
+
+    /// Qwen Code: notes the tab's last input at the `StopFailure` that may make the limit.
+    pub fn note_limit_input(&mut self) {
+        self.limit_input = Some(self.last_input.unwrap_or(i64::MIN));
+    }
+
+    /// Qwen Code: no input has reached the tab since `note_limit_input`, as the adapter knows it
+    /// and as the writer's last write says (accounts.md 5.2).
+    pub fn quiet_since_limit(&self, last_write: Option<i64>) -> bool {
+        let seen = self.last_input.unwrap_or(i64::MIN);
+        self.limit_input == Some(seen) && last_write.unwrap_or(i64::MIN) == seen
     }
 
     pub fn input(&mut self, at: i64) {

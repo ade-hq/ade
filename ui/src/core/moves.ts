@@ -48,3 +48,12 @@ export const moveErrorText: ErrorTexts = (code, details) => {
       : undefined;
   return typeof reason === "string" ? skipped[reason] : undefined;
 };
+
+/**
+ * What a running move is doing. A Qwen Code move copies nothing: its history
+ * is in the folder every created home shares (accounts.md 5.5).
+ */
+export const moveStepText = (move: Common_AccountMove): string | undefined =>
+  move.client === "qwen_code" && move.state === "preparing"
+    ? strings.terminal.role.movePreparingShared
+    : strings.terminal.role.moveStep[move.state];

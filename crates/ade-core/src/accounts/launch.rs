@@ -1,6 +1,10 @@
 //! Resolve bindings before spawning, then revalidate them at terminal admission.
 
-use std::{ffi::OsStr, path::PathBuf, sync::Mutex};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use super::{Result, detection, get, home_state, invalid, select, store_error, unusable};
 use crate::{
@@ -29,12 +33,23 @@ pub(crate) const CODEX_OVERRIDES: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOK
 /// The one runtime directory of every ADE-created Qwen home (accounts.md 3.2, 5.5).
 pub(crate) const QWEN_RUNTIME_VARIABLE: &str = "QWEN_RUNTIME_DIR";
 const QWEN_RUNTIME_FOLDER: &str = "qwen_code-runtime";
+/// The state database folder every ADE-created Codex home names (accounts.md 2.4, 3.2).
+pub(crate) const CODEX_SQLITE_VARIABLE: &str = "CODEX_SQLITE_HOME";
+const CODEX_STORE_FOLDER: &str = "codex-shared";
+/// The folders of the shared Codex store that a created home links to (accounts.md 2.4).
+pub(crate) const CODEX_LINKED: [&str; 2] = ["sessions", "archived_sessions"];
+const CODEX_SQLITE_FOLDER: &str = "sqlite";
 
-/// A Qwen account whose sessions stay wherever the owner's environment and the client's own rules
-/// put them: every home that ADE did not create (accounts.md 5.5). S10-o refuses moves from and
-/// to such a home from here.
+/// An account whose sessions stay wherever the owner's environment and the client's own rules put
+/// them: every Qwen or Codex home that ADE did not create (accounts.md 5.5). A move from or to
+/// such a home is refused from here. A Codex home that ADE made before the shared store has real
+/// folders and is plain too; that check needs the file system and is the Codex move's own, which
+/// is held (accounts.md 5.1).
 pub(crate) fn plain_home(account: &Account) -> bool {
-    account.client == AccountClient::QwenCode && account.home.origin != HomeOrigin::Created
+    matches!(
+        account.client,
+        AccountClient::QwenCode | AccountClient::Codex
+    ) && account.home.origin != HomeOrigin::Created
 }
 
 pub(crate) fn is_account_variable(name: &str) -> bool {
@@ -43,7 +58,7 @@ pub(crate) fn is_account_variable(name: &str) -> bool {
         .filter_map(AccountClient::home_variable)
         .chain(CLAUDE_OVERRIDES.iter().copied())
         .chain(CODEX_OVERRIDES.iter().copied())
-        .chain([QWEN_RUNTIME_VARIABLE])
+        .chain([QWEN_RUNTIME_VARIABLE, CODEX_SQLITE_VARIABLE])
         .any(|variable| variable.eq_ignore_ascii_case(name))
 }
 
@@ -184,9 +199,10 @@ impl Service {
             };
             let result = result.and_then(|row| {
                 let runtime = self.qwen_runtime(&row.account)?;
-                Ok((row, runtime))
+                let sqlite = self.codex_sqlite(&row)?;
+                Ok((row, runtime, sqlite))
             });
-            let (row, runtime) = match result {
+            let (row, runtime, sqlite) = match result {
                 Err(error) if skip_unusable(&binding, error.code) => {
                     let reason = if error.code == ErrorCode::NotFound {
                         "account_removed"
@@ -208,6 +224,9 @@ impl Service {
             apply_environment(env, &row);
             if let Some(runtime) = runtime {
                 env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+            }
+            if let Some(sqlite) = sqlite {
+                env.set(CODEX_SQLITE_VARIABLE, sqlite.as_os_str());
             }
             applied.push(binding);
         }
@@ -270,6 +289,81 @@ impl Service {
         let row = get(&store.lock().expect("store poisoned"), account_id)?;
         if let Some(runtime) = self.qwen_runtime(&row.account)? {
             env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+        }
+        Ok(())
+    }
+
+    /// The shared Codex store of ADE-created homes, made ready: private, below ADE's accounts
+    /// folder, and with the three folders of accounts.md 2.4. Returns the store's canonical path.
+    pub(crate) fn ensure_codex_store(
+        &self,
+    ) -> std::result::Result<PathBuf, ade_platform::PlatformError> {
+        let paths = &self.platform.paths;
+        let root = self.accounts_dir();
+        let store = root.join(CODEX_STORE_FOLDER);
+        paths.ensure_private_dir(&root)?;
+        paths.ensure_private_dir(&store)?;
+        for folder in CODEX_LINKED.into_iter().chain([CODEX_SQLITE_FOLDER]) {
+            paths.ensure_private_dir(&store.join(folder))?;
+        }
+        Ok(paths.canonicalize(&store)?.as_path().to_owned())
+    }
+
+    /// Links the two session folders of a new Codex home to the shared store (accounts.md 2.4).
+    pub(crate) fn link_codex_home(
+        &self,
+        home: &Path,
+    ) -> std::result::Result<(), ade_platform::PlatformError> {
+        let store = self.ensure_codex_store()?;
+        for folder in CODEX_LINKED {
+            self.platform
+                .paths
+                .link_directory(&store.join(folder), &home.join(folder))?;
+        }
+        Ok(())
+    }
+
+    /// Whether the home's `sessions` folder is the link to the shared store. A created home made
+    /// before the store has a real folder there, and any other account is not the store's.
+    fn codex_linked(&self, row: &AccountRecord) -> bool {
+        let account = &row.account;
+        if account.client != AccountClient::Codex || account.home.origin != HomeOrigin::Created {
+            return false;
+        }
+        let paths = &self.platform.paths;
+        let sessions = row.canonical.as_path().join(CODEX_LINKED[0]);
+        let is_link = std::fs::symlink_metadata(&sessions)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+        let shared = self
+            .accounts_dir()
+            .join(CODEX_STORE_FOLDER)
+            .join(CODEX_LINKED[0]);
+        is_link
+            && matches!(
+                (paths.canonicalize(&sessions), paths.canonicalize(&shared)),
+                (Ok(linked), Ok(shared)) if linked == shared
+            )
+    }
+
+    /// The shared state database folder of an ADE-created Codex home that links to the store,
+    /// made ready; `None` for any other account, whose launch leaves the variable to the owner
+    /// (accounts.md 3.2).
+    pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
+        if !self.codex_linked(row) {
+            return Ok(None);
+        }
+        self.ensure_codex_store()
+            .map(|store| Some(store.join(CODEX_SQLITE_FOLDER)))
+            .map_err(|_| unusable(&row.account.id, "store_unavailable"))
+    }
+
+    /// Puts the shared database folder in the launch environment of a Codex role's account
+    /// (accounts.md 3.2): the agent adapter reads the variable like the client does.
+    pub(crate) fn apply_codex_store(&self, env: &mut Environment, account_id: &str) -> Result<()> {
+        let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let row = get(&store.lock().expect("store poisoned"), account_id)?;
+        if let Some(sqlite) = self.codex_sqlite(&row)? {
+            env.set(CODEX_SQLITE_VARIABLE, sqlite.as_os_str());
         }
         Ok(())
     }

@@ -47,6 +47,15 @@ pub trait Paths: Send + Sync {
             Ok(())
         }
     }
+    /// Makes `link` a symbolic link to the directory `target` (platform contract 4.6). `link` must
+    /// not exist. On Windows a directory symbolic link needs the privilege or Developer Mode.
+    fn link_directory(&self, target: &Path, link: &Path) -> Result<(), PlatformError> {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(target, link);
+        made.map_err(|error| PlatformError::io("link a directory", error))
+    }
     /// An ADE-owned, private, empty directory, for `git -c core.hooksPath=<it>` (4.7).
     fn empty_dir(&self) -> Result<PathBuf, PlatformError>;
     /// 4.3. `path` must be absolute. Resolves links in the part that exists; the rest must be plain

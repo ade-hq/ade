@@ -1,4 +1,4 @@
-//! Moving a Claude session to another account by hand (accounts.md section 5).
+//! Moving a Claude Code or Qwen Code session to another account by hand (accounts.md section 5).
 //!
 //! Admission runs in the caller's request and records the move. The steps run
 //! on a thread of their own, each under the project's role operations lock and
@@ -68,9 +68,54 @@ pub(super) fn refuse_moving(session: &Session) -> Result<()> {
     session.refuse_moving()
 }
 
-/// What a session idle at the limit prompt looks like (accounts.md 5.2).
-/// `Ok` holds the reset time the status line reports; `Err` the refusal reason.
+/// What a session idle at the limit looks like (accounts.md 5.2). `Ok` holds the reset time the
+/// limit has, if it has one (Claude Code's status line does; Qwen Code's 402 does not); `Err`
+/// the refusal reason.
 fn idle_at_limit(
+    adapter: &Generation,
+    running: bool,
+    last_write: Option<i64>,
+    at: i64,
+) -> std::result::Result<Option<String>, &'static str> {
+    match adapter.binding.client {
+        AccountClient::QwenCode => qwen_idle_at_limit(adapter, running, last_write),
+        _ => claude_idle_at_limit(adapter, running, last_write, at).map(Some),
+    }
+}
+
+/// A Qwen Code session idle at the limit (accounts.md 5.2): the subscription's 402 stopped it
+/// and nothing has reached it since.
+fn qwen_idle_at_limit(
+    adapter: &Generation,
+    running: bool,
+    last_write: Option<i64>,
+) -> std::result::Result<Option<String>, &'static str> {
+    if !running {
+        return Err("not_at_limit");
+    }
+    match adapter.binding.state {
+        AdapterState::Running | AdapterState::WaitingApproval | AdapterState::Starting => {
+            return Err("not_idle");
+        }
+        AdapterState::AtLimit => {}
+        _ => return Err("not_at_limit"),
+    }
+    if adapter
+        .binding
+        .limit
+        .as_ref()
+        .is_none_or(|limit| limit.kind != AdapterLimitKind::UsageLimit)
+    {
+        return Err("not_at_limit");
+    }
+    if !adapter.quiet_since_limit(last_write) {
+        return Err("not_idle");
+    }
+    Ok(None)
+}
+
+/// A Claude Code session idle at the limit prompt (accounts.md 5.2).
+fn claude_idle_at_limit(
     adapter: &Generation,
     running: bool,
     last_write: Option<i64>,
@@ -163,8 +208,9 @@ impl Manager {
             let role = live_role(&store, &role_id)?;
             let project = role_project_record(&store, &role.project_id)?;
             match role.client {
-                AccountClient::ClaudeCode => {}
+                AccountClient::ClaudeCode | AccountClient::QwenCode => {}
                 AccountClient::Antigravity => return Err(unsupported("single_account")),
+                // A Codex role has no verified session to resume (accounts.md 5.1).
                 _ => return Err(unsupported("client_not_yet")),
             }
             if project.origin == ProjectOrigin::Sandbox {
@@ -217,22 +263,28 @@ impl Manager {
             role_key: &role.id,
             source: &source.account_id,
             target: &args.to_account_id,
-            client: AccountClient::ClaudeCode,
+            client: role.client,
             cwd: row.cwd_canonical.as_path(),
             project: Some(&role.project_id),
             confirm_spend: args.confirm_spend.unwrap_or(false),
         })?;
         let id = resume.id.clone().ok_or_else(internal)?;
-        let target_home = service.account_home(&target).ok_or_else(internal)?;
-        carry::route(&adapter.home, &target_home, &id).map_err(|cause| match cause {
-            carry::CarryError::Missing => not_resumable("missing"),
-            carry::CarryError::Conflict => unsupported("history_conflict"),
-            carry::CarryError::Io(_) => internal(),
-        })?;
+        if role.client == AccountClient::QwenCode {
+            // Nothing to carry: the session's record is in the shared runtime directory.
+            shared_session(service, &id)?;
+        } else {
+            let target_home = service.account_home(&target).ok_or_else(internal)?;
+            carry::route(&adapter.home, &target_home, &id).map_err(|cause| match cause {
+                carry::CarryError::Missing => not_resumable("missing"),
+                carry::CarryError::Conflict => unsupported("history_conflict"),
+                carry::CarryError::Io(_) => internal(),
+            })?;
+        }
         let operations = self.project_role_operations(&project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         let limit_until: Option<i64>;
+        let client = role.client;
         let record = {
             let mut store = store.lock().expect("store poisoned");
             // The tab can change while the target is read: look again, now
@@ -262,7 +314,7 @@ impl Manager {
                 now(),
             )
             .map_err(unsupported)?;
-            limit_until = parse_limit_timestamp(&resets);
+            limit_until = resets.as_deref().and_then(parse_limit_timestamp);
             let reading = store
                 .account(&source.account_id)
                 .map_err(store_failure)?
@@ -275,14 +327,23 @@ impl Manager {
                 role_key: role.id.clone(),
                 has_role: true,
                 generation: row.generation,
-                client: AccountClient::ClaudeCode,
+                client,
                 from_account_id: source.account_id.clone(),
                 to_account_id: target.account.id.clone(),
                 trigger: MoveTrigger::Manual,
-                evidence: Some(AccountMoveEvidence {
-                    signal: MoveSignal::ClaudeStopFailureRateLimit,
-                    detail: format!("status line: a usage limit window at 100%, resets {resets}"),
-                    reading,
+                evidence: Some(match resets {
+                    Some(resets) => AccountMoveEvidence {
+                        signal: MoveSignal::ClaudeStopFailureRateLimit,
+                        detail: format!(
+                            "status line: a usage limit window at 100%, resets {resets}"
+                        ),
+                        reading,
+                    },
+                    None => AccountMoveEvidence {
+                        signal: MoveSignal::QwenQuotaExhausted,
+                        detail: "the subscription's quota error (402); no input since".into(),
+                        reading,
+                    },
                 }),
                 vendor_session_id: id,
                 state: MoveState::WaitingTurnEnd,
@@ -391,11 +452,19 @@ struct Run {
     spawned: Option<u64>,
 }
 
-/// What `verifying` checks the resumed generation against (accounts.md 5.4).
+/// What `verifying` checks the resumed generation against (accounts.md 5.4): the carried file of
+/// a Claude Code move.
 struct Expected {
     path: PathBuf,
     bytes: u64,
     sha256: String,
+}
+
+/// What a move's `preparing` leaves for `verifying`: a carried file (Claude Code), or the shared
+/// runtime directory a Qwen Code session is resumed in, with nothing carried (accounts.md 5.5).
+enum Verify {
+    File(Expected),
+    Shared { runtime: PathBuf, id: String },
 }
 
 impl Run {
@@ -560,9 +629,14 @@ impl Run {
 
     /// `preparing`: carry the transcript into the target home and record what
     /// was carried.
-    fn prepare(&mut self) -> Step<Expected> {
+    fn prepare(&mut self) -> Step<Verify> {
         self.begin_step()?;
         self.enter(MoveState::Preparing)?;
+        if self.record.client == AccountClient::QwenCode {
+            let id = self.record.vendor_session_id.clone();
+            let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
+            return Ok(Verify::Shared { runtime, id });
+        }
         let adapter = self.adapter(self.record.generation)?;
         let target = self
             .store
@@ -587,11 +661,11 @@ impl Run {
             sha256: carried.sha256.clone(),
         }]);
         self.save(&[])?;
-        Ok(Expected {
+        Ok(Verify::File(Expected {
             path: carried.path,
             bytes: carried.bytes,
             sha256: carried.sha256,
-        })
+        }))
     }
 
     /// `starting`: generation n+1 in the same tab, resumed on the target.
@@ -702,7 +776,7 @@ impl Run {
     /// `verifying`: wait for the adapter's confirmation of the resumed
     /// generation, without holding the tab's lifecycle lock, which the
     /// adapter's own report needs.
-    fn verify(&mut self, generation: u64, expected: &Expected) -> Step {
+    fn verify(&mut self, generation: u64, expected: &Verify) -> Step {
         self.begin_step()?;
         if self.record.state != MoveState::RollingBack {
             self.enter(MoveState::Verifying)?;
@@ -716,8 +790,12 @@ impl Run {
                     if evidence.source == StartSource::Resume =>
                 {
                     self.target_is_live(generation, &adapter)?;
-                    return check_transcript(evidence.transcript_path.as_deref(), expected)
-                        .map_err(Exit::Failed);
+                    let reported = evidence.transcript_path.as_deref();
+                    return match expected {
+                        Verify::File(expected) => check_transcript(reported, expected),
+                        Verify::Shared { runtime, id } => check_shared(reported, runtime, id),
+                    }
+                    .map_err(Exit::Failed);
                 }
                 Some(Confirmation::Confirmed(_) | Confirmation::Mismatch(_)) => {
                     return Err(Exit::Failed(not_resumable("unverified")));
@@ -889,27 +967,31 @@ impl Run {
             self.ended(generation).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
-        let adapter = self.adapter(self.record.generation)?;
-        let source = Transcript::find(&adapter.home, &self.record.vendor_session_id)
-            .ok()
-            .flatten()
-            .ok_or(Exit::Failed(not_resumable("missing")))?
-            .path;
-        let path = source
-            .canonicalize()
-            .map_err(|_| Exit::Failed(not_resumable("missing")))?;
-        let (bytes, sha256) =
-            carry::digest(&path).map_err(|_| Exit::Failed(not_resumable("missing")))?;
-        let account = self.record.from_account_id.clone();
-        let generation = self.launch(&account, true)?;
-        self.verify(
-            generation,
-            &Expected {
+        let expected = if self.record.client == AccountClient::QwenCode {
+            let id = self.record.vendor_session_id.clone();
+            let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
+            Verify::Shared { runtime, id }
+        } else {
+            let adapter = self.adapter(self.record.generation)?;
+            let source = Transcript::find(&adapter.home, &self.record.vendor_session_id)
+                .ok()
+                .flatten()
+                .ok_or(Exit::Failed(not_resumable("missing")))?
+                .path;
+            let path = source
+                .canonicalize()
+                .map_err(|_| Exit::Failed(not_resumable("missing")))?;
+            let (bytes, sha256) =
+                carry::digest(&path).map_err(|_| Exit::Failed(not_resumable("missing")))?;
+            Verify::File(Expected {
                 path,
                 bytes,
                 sha256,
-            },
-        )
+            })
+        };
+        let account = self.record.from_account_id.clone();
+        let generation = self.launch(&account, true)?;
+        self.verify(generation, &expected)
     }
 
     /// `failed` with no outcome and no rollback (accounts.md 5.4).
@@ -969,6 +1051,49 @@ fn check_transcript(
         return Err(not_resumable("unverified"));
     }
     Ok(())
+}
+
+/// The shared runtime directory of ADE-created Qwen homes, when it holds the session's record
+/// (accounts.md 5.4, 5.5). A session that is not there cannot be resumed on the target.
+fn shared_session(service: &Service, id: &str) -> std::result::Result<PathBuf, Failure> {
+    let runtime = service.ensure_qwen_runtime().map_err(|_| internal())?;
+    match Transcript::find_for(AccountClient::QwenCode, &runtime, id) {
+        Ok(Some(_)) => Ok(runtime),
+        Ok(None) => Err(not_resumable("missing")),
+        Err(_) => Err(internal()),
+    }
+}
+
+/// The resumed Qwen Code generation uses the session's record in the shared runtime directory
+/// (accounts.md 5.4): `<runtime>/projects/<project>/chats/<session id>.jsonl`.
+fn check_shared(
+    reported: Option<&Path>,
+    runtime: &Path,
+    id: &str,
+) -> std::result::Result<(), Failure> {
+    let (Some(reported), Ok(runtime)) = (
+        reported.and_then(|path| path.canonicalize().ok()),
+        runtime.canonicalize(),
+    ) else {
+        return Err(not_resumable("unverified"));
+    };
+    let name = |path: Option<&Path>| {
+        path.and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_owned)
+    };
+    let chats = reported.parent();
+    let projects = chats.and_then(Path::parent).and_then(Path::parent);
+    let file = format!("{id}.jsonl");
+    if reported.starts_with(&runtime)
+        && name(Some(&reported)).as_deref() == Some(file.as_str())
+        && name(chats).as_deref() == Some("chats")
+        && name(projects).as_deref() == Some("projects")
+    {
+        Ok(())
+    } else {
+        Err(not_resumable("unverified"))
+    }
 }
 
 #[cfg(test)]
@@ -1036,5 +1161,47 @@ mod tests {
             "018f0000-0000-7000-8000-000000000002",
         );
         assert!(still_moved((Some(2), true), 2, Some(&resumed), &other, MOVED).is_err());
+    }
+
+    #[test]
+    fn a_qwen_transcript_counts_only_as_the_moved_sessions_file_in_the_shared_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        let elsewhere = root.path().join("other");
+        let layout = |base: &Path, folder: &str, name: &str| {
+            let path = base.join("projects/-work").join(folder).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}\n").unwrap();
+            path
+        };
+        let id = "00000000-0000-4000-8000-000000000001";
+        let name = format!("{id}.jsonl");
+        let good = layout(&runtime, "chats", &name);
+        assert!(check_shared(Some(&good), &runtime, id).is_ok());
+        // No path reported, a file that is not there, or another session.
+        assert!(check_shared(None, &runtime, id).is_err());
+        assert!(
+            check_shared(
+                Some(&runtime.join("projects/-work/chats/none.jsonl")),
+                &runtime,
+                id
+            )
+            .is_err()
+        );
+        let other = "00000000-0000-4000-8000-000000000002";
+        assert!(check_shared(Some(&good), &runtime, other).is_err());
+        // The same layout in another folder is not the shared one.
+        let outside = layout(&elsewhere, "chats", &name);
+        assert!(check_shared(Some(&outside), &runtime, id).is_err());
+        // The shared folder's own files that are not a session record of the layout.
+        let wrong_folder = layout(&runtime, "logs", &name);
+        assert!(check_shared(Some(&wrong_folder), &runtime, id).is_err());
+        let wrong_name = layout(&runtime, "chats", "notes.jsonl");
+        assert!(check_shared(Some(&wrong_name), &runtime, id).is_err());
+        // A path that leaves the shared folder through `..` is judged by where it lands.
+        let sneaky = runtime
+            .join("projects/-work/chats/../../../../other/projects/-work/chats")
+            .join(&name);
+        assert!(check_shared(Some(&sneaky), &runtime, id).is_err());
     }
 }

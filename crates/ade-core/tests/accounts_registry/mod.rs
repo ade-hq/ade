@@ -739,7 +739,24 @@ fn create_and_default_changes_publish_committed_accounts() {
     assert_eq!(first["home"]["location"], "ade");
     let path = fx.data.join("accounts").join("codex").join(id);
     assert_eq!(first["home"]["path"], json!(path));
-    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    // The home holds only the two links to the shared Codex store (accounts.md 2.4).
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect::<Vec<_>>(),
+        ["archived_sessions", "sessions"]
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.file_type().unwrap().is_symlink())
+    );
     assert_eq!(fx.core.read(&mut *watch)["name"], "account.added");
     let checked = fx.core.read(&mut *watch);
     assert_eq!(checked["name"], "account.updated");
@@ -3307,5 +3324,175 @@ fn the_qwen_sign_in_tab_runs_qwen_in_the_home_and_the_folder_is_read_when_it_end
             "invalid_argument"
         )["reason"],
         "owner_setup"
+    );
+}
+
+// ADE-95 (S10-o): the shared Codex store of ADE-created homes (accounts.md 2.4, 3.2, 5.5).
+
+fn codex_binding(account: &Value) -> Value {
+    json!({"client":"codex","account_id":account["id"],"resolved_by":"explicit"})
+}
+
+fn create_codex(fx: &mut Fixture, label: &str) -> Value {
+    ok(fx.write(
+        "account.create",
+        json!({"client":"codex","label":label,"kind":"subscription"}),
+    ))["account"]
+        .clone()
+}
+
+#[test]
+fn created_codex_homes_share_one_store_that_adopted_homes_do_not_get() {
+    let mut fx = Fixture::new();
+    // An owner who exports the variable keeps it for the homes ADE did not create.
+    fx.environment.set("CODEX_SQLITE_HOME", "/owner/sqlite");
+    fx.restart();
+    let first = create_codex(&mut fx, "Codex one");
+    let second = create_codex(&mut fx, "Codex two");
+    let store = fx.data.join("accounts").join("codex-shared");
+    let canonical = |path: &Path| fx.core.client.paths.canonicalize(path).unwrap();
+    let canonical_store = canonical(&store);
+    // The store is beside the homes and below ADE's accounts folder, never inside a home.
+    let accounts_dir = canonical(&fx.data.join("accounts"));
+    assert!(
+        canonical_store
+            .as_path()
+            .starts_with(accounts_dir.as_path())
+    );
+    for folder in ["sessions", "archived_sessions", "sqlite"] {
+        assert!(store.join(folder).is_dir(), "{folder}");
+    }
+    for account in [&first, &second] {
+        let home = fx.canonical_home(account);
+        assert!(home.starts_with(accounts_dir.as_path().join("codex")));
+        assert!(!canonical_store.as_path().starts_with(&home));
+        for folder in ["sessions", "archived_sessions"] {
+            let link = home.join(folder);
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(
+                canonical(&link).as_path(),
+                canonical_store.as_path().join(folder)
+            );
+        }
+    }
+    // A history written through one home is the file the other home reads.
+    let rollout = Path::new("2026/12/11/rollout-fixture.jsonl");
+    let written = fx.canonical_home(&first).join("sessions").join(rollout);
+    fs::create_dir_all(written.parent().unwrap()).unwrap();
+    fs::write(&written, b"one\ntwo\n").unwrap();
+    assert_eq!(
+        fs::read(fx.canonical_home(&second).join("sessions").join(rollout)).unwrap(),
+        b"one\ntwo\n"
+    );
+
+    let adopted_home = fx.dir("codex-adopted");
+    let adopted = fx.register("codex", &adopted_home);
+    let cwd = json!({"kind":"path","path":fx.home});
+    let before = fx.launches.lock().unwrap().len();
+    for account in [&first, &second, &adopted] {
+        let tab = ok(fx.write(
+            "terminal.create",
+            json!({"cwd":cwd,"accounts":[codex_binding(account)]}),
+        ));
+        assert_eq!(tab["terminal"]["accounts"], json!([codex_binding(account)]));
+    }
+    {
+        let launches = fx.launches.lock().unwrap();
+        let launches: Vec<_> = launches[before..]
+            .iter()
+            .filter(|launch| launch.program.file_name() == Some(OsStr::new("codex")))
+            .collect();
+        assert_eq!(launches.len(), 3);
+        for (launch, account) in launches.iter().zip([&first, &second, &adopted]) {
+            assert_eq!(
+                launch.env.get(OsStr::new("CODEX_HOME")),
+                Some(fx.canonical_home(account).as_os_str()),
+            );
+        }
+        for launch in &launches[..2] {
+            assert_eq!(
+                launch.env.get(OsStr::new("CODEX_SQLITE_HOME")),
+                Some(canonical_store.as_path().join("sqlite").as_os_str()),
+            );
+        }
+        assert_eq!(
+            launches[2].env.get(OsStr::new("CODEX_SQLITE_HOME")),
+            Some(OsStr::new("/owner/sqlite")),
+        );
+    }
+
+    // A caller cannot split a created home's database from the shared one (3.2).
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.create",
+                json!({"cwd":cwd,"env":[{"name":"CODEX_SQLITE_HOME","value":"/elsewhere"}]})
+            ),
+            "invalid_argument"
+        )["reason"],
+        "account_variable"
+    );
+}
+
+#[test]
+fn a_created_codex_home_without_its_store_refuses_to_launch() {
+    let mut fx = Fixture::new();
+    let account = create_codex(&mut fx, "Codex one");
+    // The shared database folder cannot be made: a file stands where it belongs.
+    let sqlite = fx.data.join("accounts").join("codex-shared").join("sqlite");
+    fs::remove_dir(&sqlite).unwrap();
+    fs::write(&sqlite, b"").unwrap();
+    let cwd = json!({"kind":"path","path":fx.home});
+    let details = json!({"account_id":account["id"],"reason":"store_unavailable"});
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.create",
+                json!({"cwd":cwd,"accounts":[codex_binding(&account)]})
+            ),
+            "account_unusable"
+        ),
+        details,
+    );
+    assert_eq!(
+        refusal(
+            fx.write("account.sign_in", json!({"account_id":account["id"]})),
+            "account_unusable"
+        ),
+        details,
+    );
+}
+
+#[test]
+fn a_created_codex_home_made_before_the_store_launches_as_it_did() {
+    let mut fx = Fixture::new();
+    fx.environment.set("CODEX_SQLITE_HOME", "/owner/sqlite");
+    fx.restart();
+    let account = create_codex(&mut fx, "Codex old");
+    // A home of an earlier ADE has real session folders and no links.
+    let home = fx.canonical_home(&account);
+    for folder in ["sessions", "archived_sessions"] {
+        fs::remove_file(home.join(folder)).unwrap();
+        fs::create_dir(home.join(folder)).unwrap();
+    }
+    let cwd = json!({"kind":"path","path":fx.home});
+    let before = fx.launches.lock().unwrap().len();
+    ok(fx.write(
+        "terminal.create",
+        json!({"cwd":cwd,"accounts":[codex_binding(&account)]}),
+    ));
+    let launches = fx.launches.lock().unwrap();
+    let launch = launches[before..]
+        .iter()
+        .find(|launch| launch.program.file_name() == Some(OsStr::new("codex")))
+        .expect("the shell tab launched codex");
+    assert_eq!(
+        launch.env.get(OsStr::new("CODEX_SQLITE_HOME")),
+        Some(OsStr::new("/owner/sqlite")),
     );
 }

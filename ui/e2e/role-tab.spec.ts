@@ -877,6 +877,166 @@ test.describe("account move", () => {
     });
   }
 
+  // ADE-95: a Qwen Code session stopped by its subscription's 402. It has no
+  // wait to cancel and nothing to copy: the history is in the shared folder.
+  const qwenAccount = (
+    id: string,
+    label: string,
+    isDefault: boolean,
+  ): Common_Account => ({
+    ...subscription,
+    id,
+    client: "qwen_code",
+    label,
+    is_default: isDefault,
+    sign_in: {
+      state: "configured",
+      source: "credential_present",
+      method: null,
+      identity: null,
+      plan: null,
+      expires_at: null,
+      checked_at: at,
+    },
+  });
+  const qwenStopped: Common_Terminal = {
+    ...stopped,
+    shell: { program: "/usr/bin/qwen", args: [] },
+    accounts: [
+      { client: "qwen_code", account_id: accountId, resolved_by: "role" },
+    ],
+    agent: {
+      ...stopped.agent!,
+      client: "qwen_code",
+      session: {
+        ...stopped.agent!.session,
+        client: "qwen_code",
+        id: "00000000-0000-4000-8000-000000000001",
+      },
+      idle_confirmed_at: null,
+      limit: { kind: "usage_limit", resets_at: null, source: "session_file" },
+    },
+  };
+
+  for (const width of [390, 1440]) {
+    test(`a Qwen Code session stopped at its quota moves to another account at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: qwenStopped,
+        epoch,
+        at,
+        accounts: [
+          qwenAccount(accountId, "Рабочий Qwen", true),
+          qwenAccount(secondAccountId, "Резервный Qwen", false),
+        ],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      const action = header.getByRole("button", {
+        name: "Перенести на другой аккаунт",
+      });
+      // No confirmed idle and no wait to cancel: the action is open.
+      await expect(action).toBeEnabled();
+      await action.click();
+      const form = header.getByRole("combobox", { name: "Аккаунт" });
+      await expect(form.getByRole("option")).toHaveText(["Резервный Qwen"]);
+      await expect(form).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await shot(header, {
+        path: info.outputPath(`role-tab-move-qwen-${width}.png`),
+        animations: "disabled",
+      });
+      await header
+        .getByRole("button", { name: "Перенести", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перенести" }).click();
+      await expect(
+        header.getByText("Сеанс перенесён на «Резервный Qwen»."),
+      ).toBeVisible({ timeout: 5000 });
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+              .ADE_ROLE_REQUESTS,
+        ),
+      ).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: 1,
+          to_account_id: secondAccountId,
+        },
+      ]);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
+  }
+
+  test("a Qwen Code session that has not stopped at its quota cannot be moved", async ({
+    page,
+  }) => {
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...qwenStopped,
+        agent: { ...qwenStopped.agent!, state: "waiting_input", limit: null },
+      },
+      epoch,
+      at,
+      accounts: [
+        qwenAccount(accountId, "Рабочий Qwen", true),
+        qwenAccount(secondAccountId, "Резервный Qwen", false),
+      ],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const action = header.getByRole("button", {
+      name: "Перенести на другой аккаунт",
+    });
+    await expect(action).toBeDisabled();
+    await expect(action).toHaveAccessibleDescription(
+      "Доступно, когда сеанс остановился на лимите.",
+    );
+  });
+
+  test("a Codex session cannot be moved yet, and says so", async ({ page }) => {
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...qwenStopped,
+        shell: { program: "/usr/bin/codex", args: [] },
+        accounts: [
+          { client: "codex", account_id: accountId, resolved_by: "role" },
+        ],
+        agent: { ...qwenStopped.agent!, client: "codex" },
+      },
+      epoch,
+      at,
+      accounts: [subscription, second],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const action = header.getByRole("button", {
+      name: "Перенести на другой аккаунт",
+    });
+    await expect(action).toBeDisabled();
+    await expect(action).toHaveAccessibleDescription(
+      "Перенос пока доступен только для Claude Code и Qwen Code.",
+    );
+  });
+
   test("one failed read of the move does not stop the line following it", async ({
     page,
   }) => {

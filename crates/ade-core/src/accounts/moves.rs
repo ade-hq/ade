@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::json;
 
-use super::{Result, get, invalid};
+use super::{Result, get, invalid, launch::plain_home};
 use crate::{
     ipc::{error, internal},
     store::AccountRecord,
@@ -16,7 +16,7 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, HomeLocation,
-            HomeState, LimitVerdict, MoveSkipReason, SignInState,
+            HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
         },
         common::ErrorCode,
     },
@@ -50,6 +50,17 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) project: Option<&'a str>,
     pub(crate) confirm_spend: bool,
+}
+
+/// A move from or to an account whose history ADE does not keep in its shared store
+/// (accounts.md 5.5), refused from one place for the source and the target.
+fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
+    error(
+        ErrorCode::MoveNotSupported,
+        "This session cannot be moved now",
+        false,
+        json!({"reason": "plain_home"}),
+    )
 }
 
 fn skipped(account: &str, reason: MoveSkipReason) -> crate::wire::common::Error<ErrorCode> {
@@ -96,19 +107,26 @@ impl Service {
     pub(crate) fn admit_move_target(&self, request: &TargetRequest<'_>) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
-        let (row, departure) = {
+        let (row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             let departure = store
                 .departure(request.role_key, id)
                 .map_err(super::store_error)?;
-            (row, departure)
+            // Only a client with plain homes needs the source's record, and only for that.
+            let source = (request.client != AccountClient::ClaudeCode)
+                .then(|| get(&store, request.source).ok())
+                .flatten();
+            (row, source, departure)
         };
         if row.account.client != request.client {
             return Err(invalid("/args/to_account_id", "client_mismatch"));
         }
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
+        }
+        if plain_home(&row.account) || source.is_some_and(|source| plain_home(&source.account)) {
+            return Err(plain_refusal());
         }
         // 1. A live account whose home and stored sign-in can start a session.
         let view = self.account_view(row.clone());
@@ -131,9 +149,13 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
-        let live = self.live_claude_sign_in(&row, request.cwd);
-        if live.state != SignInState::SignedIn || live.method.as_deref() != Some("claude.ai") {
-            return Err(metered(id, request.confirm_spend));
+        // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
+        // sign-in, and no program of it runs here.
+        if request.client == AccountClient::ClaudeCode {
+            let live = self.live_claude_sign_in(&row, request.cwd);
+            if live.state != SignInState::SignedIn || live.method.as_deref() != Some("claude.ai") {
+                return Err(metered(id, request.confirm_spend));
+            }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
         let _ = self.read_account_limits(id);
@@ -143,7 +165,7 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(id, request.confirm_spend));
         }
-        match self.move_verdict(row.account.limits.clone()) {
+        match self.target_verdict(&row) {
             LimitVerdict::Room => {}
             LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
             LimitVerdict::Unknown => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
@@ -166,6 +188,23 @@ impl Service {
                 .as_deref()
                 .map(PathBuf::from)
         }
+    }
+
+    /// The verdict of a target's stored reading for a move. Qwen Code exposes no reading, so a
+    /// target with none is `room` and one with its quota error is `full` (accounts.md 5.3);
+    /// every other client's missing reading is `unknown`.
+    fn target_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+        if row.account.client == AccountClient::QwenCode {
+            match &row.account.limits {
+                None => return LimitVerdict::Room,
+                // Full until a later session succeeds on it (accounts.md 4.1), whatever its age.
+                Some(reading) if reading.source == LimitSource::QwenQuotaError => {
+                    return LimitVerdict::Full;
+                }
+                Some(_) => {}
+            }
+        }
+        self.move_verdict(row.account.limits.clone())
     }
 
     /// The verdict of a stored reading with the move's freshness limit.

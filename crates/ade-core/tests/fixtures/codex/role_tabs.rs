@@ -439,3 +439,29 @@ fn codex_notify_chains_with_missing_generation_and_invalid_payload() {
         fs::remove_file(&path).unwrap();
     }
 }
+
+/// ADE-95: a Codex role has no verified session id to resume and no limit signal (adapters.md
+/// 5.2, 6.3), so its move stays refused until its sessions are bound (accounts.md 5.1).
+#[test]
+fn a_codex_move_is_refused_until_its_sessions_are_bound() {
+    let (mut fixture, _home, account, result, _recv) = start_fixture(Arc::default());
+    let reply = fixture.write(
+        "account.move",
+        json!({
+            "terminal_id":result["terminal"]["id"],
+            "expect_generation":result["terminal"]["generation"],
+            "to_account_id":Uuid::now_v7(),
+        }),
+    );
+    let details = failed(reply, "move_not_supported", false);
+    assert_eq!(details["reason"], "client_not_yet");
+    // The tab still runs on its account and nothing was recorded.
+    let listed = fixture.listed();
+    assert_eq!(listed[0]["state"], "running");
+    assert_eq!(listed[0]["accounts"][0]["account_id"], account);
+    let moves: i64 = fixture
+        .db()
+        .query_row("SELECT COUNT(*) FROM account_moves", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(moves, 0);
+}

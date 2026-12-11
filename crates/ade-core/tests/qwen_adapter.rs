@@ -622,6 +622,78 @@ fn a_402_is_a_limit_only_with_the_status_in_the_session_file() {
     assert_eq!(run.state.binding.state, AdapterState::AtLimit);
 }
 
+/// ADE-95: a move by hand needs the session idle at the limit, which for Qwen Code is a limit
+/// from the subscription's 402 with nothing reaching the tab since (accounts.md 5.2).
+#[test]
+fn the_limit_stays_quiet_until_input_or_activity_reaches_the_session() {
+    let notification = recorded("quota_402")
+        .into_iter()
+        .find(|(event, _)| event == "Notification")
+        .unwrap();
+    let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA_SUBSCRIPTION, None);
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert_eq!(
+        run.state.binding.limit.as_ref().unwrap().kind,
+        AdapterLimitKind::UsageLimit
+    );
+    assert!(run.state.quiet_since_limit(None));
+    // A notification says nothing about a turn.
+    assert!(run.send(&notification.0, &notification.1));
+    assert!(run.state.quiet_since_limit(None));
+    // Text typed into the tab, sent or not, ends the quiet.
+    let mut typed = run.state.clone();
+    typed.input(7);
+    assert!(!typed.quiet_since_limit(Some(7)));
+    // A write the adapter has not seen yet does as well.
+    assert!(!run.state.quiet_since_limit(Some(7)));
+    // A tool call after the limit means the turn went on.
+    let mut tool = run;
+    assert!(tool.deliver(
+        "PostToolUse",
+        json!({"session_id": tool.chosen, "hook_event_name": "PostToolUse"})
+    ));
+    assert_eq!(tool.state.binding.state, AdapterState::AtLimit);
+    assert!(!tool.state.quiet_since_limit(None));
+
+    // The input the owner typed before the failure does not count against it.
+    let mut run = Run::new();
+    run.play("quota_402", 2);
+    run.state.input(5);
+    run.put_session(SESSION_QUOTA_SUBSCRIPTION);
+    let failure = recorded("quota_402")
+        .into_iter()
+        .find(|(event, _)| event == "StopFailure")
+        .unwrap();
+    assert!(run.send(&failure.0, &failure.1));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert!(run.state.quiet_since_limit(Some(5)));
+    assert!(!run.state.quiet_since_limit(Some(6)));
+
+    // The record that comes late is found at a later report, and the quiet is counted from the
+    // failure: text typed in between ends it.
+    let mut run = Run::new();
+    run.play("quota_402", 2);
+    assert!(run.send(&failure.0, &failure.1));
+    assert_eq!(run.state.binding.state, AdapterState::WaitingInput);
+    run.state.input(9);
+    run.put_session(SESSION_QUOTA_SUBSCRIPTION);
+    assert!(run.send(&notification.0, &notification.1));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert!(!run.state.quiet_since_limit(Some(9)));
+
+    // The owner's next prompt clears the limit and the quiet with it.
+    let prompt = recorded("quota_402")
+        .into_iter()
+        .find(|(event, _)| event == "UserPromptSubmit")
+        .unwrap();
+    let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA_SUBSCRIPTION, None);
+    assert!(run.send(&prompt.0, &prompt.1));
+    assert_eq!(run.state.binding.state, AdapterState::Running);
+    assert!(run.state.binding.limit.is_none());
+}
+
 /// Adapter review B4: only the Qwen subscription's quota error is the account's quota.
 #[test]
 fn only_the_subscriptions_quota_error_is_the_accounts_quota() {

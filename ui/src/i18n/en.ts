@@ -345,7 +345,7 @@ export const en = {
       moveAction: "Move to another account",
       moveTo: "Account",
       moveApply: "Move",
-      moveClient: "Moving is available for Claude Code only for now.",
+      moveClient: "Moving is available for Claude Code and Qwen Code for now.",
       moveNotAtLimit: "Available when the session has stopped at its limit.",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
@@ -368,6 +368,7 @@ export const en = {
         verifying: "Moving: checking the session",
         rolling_back: "The move failed: returning to the previous account",
       } as Partial<Record<string, string>>,
+      movePreparingShared: "Moving: checking the shared session history",
       moveDone: (label: string) => `The session moved to "${label}".`,
       moveRolledBack:
         "The move failed and the session is back on the previous account.",

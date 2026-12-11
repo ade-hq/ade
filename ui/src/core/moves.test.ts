@@ -8,6 +8,7 @@ import {
   keepsFollowing,
   moveErrorText,
   moveKey,
+  moveStepText,
   settled,
   withMove,
 } from "./moves";
@@ -117,5 +118,17 @@ describe("the refusal of a target", () => {
     expect(
       moveErrorText("no_move_target", { skipped: { reason: "other" } }),
     ).toBe(undefined);
+  });
+
+  test("a Qwen Code move copies nothing, and says it checks the shared history", () => {
+    const qwen = move({ client: "qwen_code", state: "preparing" });
+    expect(moveStepText(qwen)).toBe(strings.terminal.role.movePreparingShared);
+    // The Claude Code move still copies its transcript, and a Qwen move's other steps read as any.
+    expect(moveStepText(move({ state: "preparing" }))).toBe(
+      strings.terminal.role.moveStep.preparing,
+    );
+    expect(moveStepText({ ...qwen, state: "verifying" })).toBe(
+      strings.terminal.role.moveStep.verifying,
+    );
   });
 });

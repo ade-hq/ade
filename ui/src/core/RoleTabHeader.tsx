@@ -17,7 +17,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
 import { strings } from "../strings";
-import { keepsFollowing } from "./moves";
+import { keepsFollowing, moveStepText } from "./moves";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.terminal.role;
@@ -225,15 +225,21 @@ export function RoleTabHeader(props: {
     busyReason() ??
     (props.terminal.state === "running" ? undefined : text.stopped);
   // Why the session cannot be moved yet (accounts.md 5.2): a move needs the
-  // session idle at the limit prompt, with no wait for the limit to reset.
+  // session idle at the limit. Claude Code may wait for the limit to reset;
+  // Qwen Code does not, and the core checks that nothing reached it since.
   const moveReason = () => {
     const busy = busyReason();
     if (busy) return busy;
-    if (agent().client !== "claude_code") return text.moveClient;
+    const client = agent().client;
+    if (client !== "claude_code" && client !== "qwen_code")
+      return text.moveClient;
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;
-    if (!agent().idle_confirmed_at) return text.moveWaiting;
-    // The move carries the session's file to the other account (accounts.md 5.4).
+    if (client === "claude_code" && !agent().idle_confirmed_at)
+      return text.moveWaiting;
+    if (client === "qwen_code" && agent().limit?.kind !== "usage_limit")
+      return text.moveNotAtLimit;
+    // The move needs the session's file in the target's reach (accounts.md 5.4).
     const file = sessionFileReason();
     if (file) return file;
     if (moveTargets().length === 0) return text.moveNoTarget;
@@ -274,7 +280,7 @@ export function RoleTabHeader(props: {
         ? text.moveInterrupted
         : text.moveFailed;
     }
-    return `${text.moveStep[current.state] ?? text.moveFailed}. ${text.moving}`;
+    return `${moveStepText(current) ?? text.moveFailed}. ${text.moving}`;
   };
   const target = (): RoleTarget => ({
     role_id: agent().role_id,

@@ -4,6 +4,9 @@
 
 use super::*;
 
+#[path = "move_by_hand.rs"]
+mod move_by_hand;
+
 /// A fixture whose `qwen` answers `--version`, exits at once when it has no arguments (a shell tab,
 /// a sign-in tab) and stays up for a role launch.
 fn qwen_fixture() -> (Fixture, PathBuf) {

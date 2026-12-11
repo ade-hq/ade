@@ -925,6 +925,9 @@ pub(super) fn plan_role(
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }
+        if role.client == AccountClient::Codex {
+            service.apply_codex_store(&mut env, &account.account_id)?;
+        }
         (account, None)
     };
     let owner_home = service.platform.paths.home();

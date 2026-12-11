@@ -551,6 +551,7 @@ impl Generation {
                     self.binding.last_error = error.map(str::to_owned);
                     if error == Some("billing_error") {
                         self.quota_prompt = prompt();
+                        self.note_limit_input();
                     }
                 }
                 self.resolve_evidence(at);
@@ -568,9 +569,14 @@ impl Generation {
                 self.resolve_evidence(at);
                 return;
             }
-            _ => {
+            other => {
                 // The next report after a `billing_error` is another chance to find the record.
                 self.resolve_evidence(at);
+                // A tool call after the limit means the turn went on: the session is not idle
+                // there (accounts.md 5.2).
+                if matches!(other, Some("PostToolUse" | "PostToolUseFailure")) {
+                    self.limit_input = None;
+                }
                 return;
             }
         };

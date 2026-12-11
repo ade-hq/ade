@@ -339,7 +339,7 @@ export const ru = {
       moveAction: "Перенести на другой аккаунт",
       moveTo: "Аккаунт",
       moveApply: "Перенести",
-      moveClient: "Перенос пока доступен только для Claude Code.",
+      moveClient: "Перенос пока доступен только для Claude Code и Qwen Code.",
       moveNotAtLimit: "Доступно, когда сеанс остановился на лимите.",
       moveWaiting:
         "Сеанс сам продолжит работу после сброса лимита. Чтобы перенести его, отмените ожидание клавишей Esc в терминале: продолжение тогда не сработает.",
@@ -363,6 +363,7 @@ export const ru = {
         verifying: "Перенос: проверяем сеанс",
         rolling_back: "Перенос не удался: возвращаем прежний аккаунт",
       } as Partial<Record<string, string>>,
+      movePreparingShared: "Перенос: проверяем общую историю сеанса",
       moveDone: (label: string) => `Сеанс перенесён на «${label}».`,
       moveRolledBack: "Перенос не удался, сеанс вернулся на прежний аккаунт.",
       moveOldLost:
