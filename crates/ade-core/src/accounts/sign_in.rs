@@ -10,8 +10,8 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, codex, detection, get, home_state, invalid, new_account, store_error, unusable,
-    vendor_output,
+    Result, agy_usage, codex, detection, get, home_state, invalid, new_account, store_error,
+    unusable, vendor_output,
 };
 use crate::{
     ipc::{error, internal},
@@ -19,8 +19,8 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            Account, AccountClient, AccountKind, AccountResult, AccountSignIn, HomeState,
-            ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
+            Account, AccountClient, AccountKind, AccountOverage, AccountResult, AccountSignIn,
+            HomeState, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -188,6 +188,15 @@ impl Service {
         let changed = row.account.sign_in.state != sign_in.state
             || row.account.sign_in.identity != sign_in.identity;
         row.account.sign_in = sign_in;
+        // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
+        // owner's `none`: the file says the opposite of what that answer assumed.
+        if matches!(
+            row.account.overage,
+            AccountOverage::Unknown | AccountOverage::None
+        ) && agy_usage::credits_on(&row)
+        {
+            row.account.overage = AccountOverage::Possible;
+        }
         if changed {
             store
                 .save_account_limits(&mut row, None, at)
@@ -213,7 +222,7 @@ impl Service {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => None,
+            AccountClient::Antigravity => agy_sign_in(self, row, at),
         }
         .unwrap_or_else(|| AccountSignIn {
             checked_at: Some(timestamp(at)),
@@ -372,13 +381,34 @@ fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
 
 /// Clients whose own status command `account.check_sign_in` and `account.probe_home` run.
 fn checks_sign_in(client: AccountClient) -> bool {
-    matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
+    matches!(
+        client,
+        AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity
+    )
 }
 
 /// Clients whose sign-in the core reads on its own: those above, and Qwen Code by the presence of
 /// its credential file (accounts.md 1.5).
 fn reads_sign_in(client: AccountClient) -> bool {
     checks_sign_in(client) || client == AccountClient::QwenCode
+}
+
+/// Antigravity's sign-in from `agy usage --json` (accounts.md 1.5): a complete report is
+/// `signed_in`, the documented `authentication required` error is `signed_out`, and anything
+/// else, a client that is missing or too old included, leaves the state `unknown`. The report
+/// names no account, so no identity, plan or expiry is kept.
+fn agy_sign_in(service: &Service, row: &AccountRecord, at: i64) -> Option<AccountSignIn> {
+    let state = match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout)? {
+        agy_usage::Outcome::Reading(_) => SignInState::SignedIn,
+        agy_usage::Outcome::SignedOut => SignInState::SignedOut,
+        agy_usage::Outcome::Failed => return None,
+    };
+    Some(AccountSignIn {
+        state,
+        source: SignInSource::VendorStatus,
+        checked_at: Some(timestamp(at)),
+        ..AccountSignIn::default()
+    })
 }
 
 /// Qwen Code's sign-in from the files alone (accounts.md 1.5): `configured` while the home holds
@@ -581,14 +611,16 @@ mod tests {
 
     #[test]
     fn only_qwen_code_has_a_sign_in_tab_without_a_status_check() {
-        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+        for client in [
+            AccountClient::ClaudeCode,
+            AccountClient::Codex,
+            AccountClient::Antigravity,
+        ] {
             assert!(checks_sign_in(client) && reads_sign_in(client));
         }
         assert!(!checks_sign_in(AccountClient::QwenCode));
         assert!(reads_sign_in(AccountClient::QwenCode));
         assert_eq!(login_args(AccountClient::QwenCode), Some(&[][..]));
-        assert!(!checks_sign_in(AccountClient::Antigravity));
-        assert!(!reads_sign_in(AccountClient::Antigravity));
         assert!(login_args(AccountClient::Antigravity).is_none());
     }
 }

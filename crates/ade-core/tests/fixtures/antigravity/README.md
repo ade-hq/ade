@@ -35,3 +35,15 @@ These rest on the docs and are marked so in adapters.md 6.5 and 12:
 - A real sign-in that expires. The sign-in lives in the OS keyring, which a changed `HOME` does not isolate, and the recording must not use the owner's account. `auth_401` is a rejected key, not an expired sign-in; the CLI's text for it is the one the contract maps.
 - A subagent. A spawn was tried and the CLI sent no hook under another conversation id, so the ignore rule for `conversationId != rootConversationId` rests on the docs. The test for it edits a recorded `Stop` and says so.
 - Windows and macOS.
+
+## `usage/`: `agy usage --json` (ADE-106, card S10-k)
+
+Used by `crates/ade-core/src/accounts/agy_usage.rs` (unit tests) and `tests/accounts_registry/mod.rs` (the `antigravity_*` tests). The contract is `docs/contracts/accounts.md` 1.5 and 4.1.
+
+| File | Origin |
+| --- | --- |
+| `recorded.json` | Recorded. The one run the owner allowed: `agy usage --json`, once, in the owner's real home, with no other flag or variable, on 2026-12-11 from 10:51:10 to 10:51:13 UTC (Linux, stdin from the null device, a 60 s limit that was not reached). Exit code 0, stderr empty. The file is the stdout, byte for byte. The output held no e-mail address and no account identifier, so nothing was replaced: `grep -E '@'` over the file finds no match. The CLI version was not read (no other `agy` call was allowed); the same machine recorded the adapter files above with 1.5.28 the same day. |
+| `derived-auth-required.json` | Derived, not recorded. The failure envelope the headless page documents ("exits non-zero and writes the reason to stderr. In json and stream-json modes, the failure also appears in the status and error fields", `{"status":"ERROR",...,"error":"..."}`) with the error text of the page's note: "a run that isn't already authenticated exits with an `authentication required` error". The page says it for `agy -p`; the same page says `agy usage` "produces the same output as `agy -p "/usage"`". No run was made signed out: the sign-in is in the OS keyring, which Antigravity cannot relocate, and no sign-out of the owner's account was allowed. The exit code is not documented beyond "non-zero". |
+| `derived-other-error.json` | Derived, not recorded. The same envelope with an invented error text, for the failure the vendor's page names without its wording ("The `agy usage` command isn't available when you sign in with a Gemini API key"). It stands for every failure that is not `authentication required`. |
+
+What the recording shows, which the page does not: the stdout is one JSON envelope of the headless shape (`conversation_id` empty, `status` `SUCCESS`, `duration_seconds` 0, `num_turns` 0, `usage` all zero), its `response` is the tab-separated text rows, and `command.data.groups[].buckets[]` carries the figures: `window` (`weekly` or `5h`), `remaining_fraction` (0 to 1) and `reset_time` (UTC, to the second). A bucket has no count field in this account; a count of the "percentage or a count" the page mentions was not seen. The report names no account, plan or e-mail address.

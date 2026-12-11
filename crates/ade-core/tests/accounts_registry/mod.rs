@@ -38,6 +38,13 @@ const CLAUDE_OVERRIDES: [&str; 7] = [
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 const CODEX_OVERRIDES: [&str; 2] = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+/// `agy usage --json` as recorded on 2026-12-11 (ADE-106), and two failures derived from the
+/// vendor's headless page (`tests/fixtures/antigravity/README.md`).
+const AGY_USAGE_RECORDED: &str = include_str!("../fixtures/antigravity/usage/recorded.json");
+const AGY_USAGE_AUTH_REQUIRED: &str =
+    include_str!("../fixtures/antigravity/usage/derived-auth-required.json");
+const AGY_USAGE_OTHER_ERROR: &str =
+    include_str!("../fixtures/antigravity/usage/derived-other-error.json");
 
 struct FixtureShells {
     delegate: Arc<dyn Shells>,
@@ -229,6 +236,11 @@ impl Fixture {
                             let _ = ctx.next_event(true, std::time::Duration::from_secs(15));
                         }
                         logged_in.store(true, Ordering::SeqCst);
+                    } else if program == "agy" && args == ["usage", "--json"] {
+                        // Like an account the vendor's page says has no usage command: the
+                        // state stays unknown unless a test installs its own `agy`.
+                        ctx.write_out(AGY_USAGE_OTHER_ERROR.as_bytes()).unwrap();
+                        ctx.exit(1);
                     } else {
                         panic!("Unexpected fake executable arguments");
                     }
@@ -392,6 +404,24 @@ impl Fixture {
             Arc::new(move |ctx, args| {
                 if args == ["--version"] {
                     ctx.write_out(b"qwen 0.29.9\n").unwrap();
+                } else {
+                    run(ctx, args);
+                }
+            }),
+        );
+    }
+
+    /// An `agy` of `version` that runs `run` for any call but `--version`.
+    fn fake_agy(
+        &self,
+        version: &'static str,
+        run: impl Fn(ProcCtx, Vec<String>) + Send + Sync + 'static,
+    ) {
+        self.machine.register_program(
+            self._root.path().join("bin/agy"),
+            Arc::new(move |ctx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(format!("{version}\n").as_bytes()).unwrap();
                 } else {
                     run(ctx, args);
                 }
@@ -3593,4 +3623,173 @@ fn a_created_codex_home_that_lost_its_list_entry_is_still_a_store_home() {
     fs::remove_dir(&homes).unwrap();
     fs::write(&homes, b"").unwrap();
     assert_eq!(refusal(launch(&mut fx), "account_unusable"), details);
+}
+
+/// What the fake `agy usage --json` answers: its exit code and its stdout.
+type AgyAnswer = Arc<Mutex<(u32, &'static str)>>;
+
+fn agy_answering(fx: &Fixture, version: &'static str, answer: &AgyAnswer) -> Arc<AtomicUsize> {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (counted, answer) = (runs.clone(), answer.clone());
+    fx.fake_agy(version, move |ctx, args| {
+        assert_eq!(args, ["usage", "--json"]);
+        counted.fetch_add(1, Ordering::SeqCst);
+        // The base environment, minus what sends the CLI to a key or to Cloud credentials.
+        for variable in ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"] {
+            assert!(
+                ctx.environment().get(OsStr::new(variable)).is_none(),
+                "{variable}"
+            );
+        }
+        let (code, body) = *answer.lock().unwrap();
+        ctx.write_out(body.as_bytes()).unwrap();
+        ctx.exit(code);
+    });
+    runs
+}
+
+#[test]
+fn antigravity_sign_in_and_limits_come_from_the_recorded_agy_usage() {
+    let mut fx = Fixture::new();
+    fx.environment
+        .set("GEMINI_API_KEY", "synthetic-gemini-value");
+    fx.environment.set("AGY_ADC_AUTH", "true");
+    fx.restart();
+    let home = fx.dir(".gemini/antigravity-cli");
+    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let runs = agy_answering(&fx, "agy 1.5.28", &answer);
+
+    let account = fx.register("antigravity", &home);
+    assert_eq!(account["sign_in"]["state"], "signed_in", "{account}");
+    assert_eq!(account["sign_in"]["source"], "vendor_status");
+    for kept_nothing in ["method", "identity", "plan", "expires_at"] {
+        assert!(account["sign_in"][kept_nothing].is_null(), "{kept_nothing}");
+    }
+    assert_eq!(account["overage"], "unknown");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let args = json!({"account_id":account["id"]});
+    let reading = ok(fx.read("account.read_limits", args.clone()));
+    let reading = &reading["reading"];
+    assert_eq!(reading["source"], "agy_usage");
+    // The Gemini weekly limit is 99.3 percent used.
+    assert_eq!(reading["verdict"], "full");
+    let windows = reading["windows"].as_array().unwrap();
+    assert_eq!(
+        windows
+            .iter()
+            .map(|window| window["name"].clone())
+            .collect::<Vec<_>>(),
+        [
+            "Gemini Models.weekly",
+            "Gemini Models.5h",
+            "Claude and GPT models.weekly",
+            "Claude and GPT models.5h",
+        ]
+    );
+    assert_eq!(windows[0]["used_percent"], 99.3);
+    assert_eq!(windows[0]["window_minutes"], 10_080);
+    assert_eq!(windows[1]["window_minutes"], 300);
+    assert_eq!(windows[0]["resets_at"], "2026-12-12T21:52:04.000Z");
+    assert_eq!(windows[0]["reached"], false);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    // A second read inside the minimum interval is served from the stored reading.
+    assert_eq!(
+        ok(fx.read("account.read_limits", args))["reading"],
+        *reading
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn antigravity_failures_are_signed_out_only_for_the_documented_error() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".gemini/antigravity-cli");
+    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let runs = agy_answering(&fx, "agy 1.5.28", &answer);
+    let account = fx.register("antigravity", &home);
+    let args = json!({"account_id":account["id"]});
+    let read = ok(fx.read("account.read_limits", args.clone()));
+    assert_eq!(read["reading"]["source"], "agy_usage");
+
+    let check = |fx: &mut Fixture, code: u32, body: &'static str| {
+        *answer.lock().unwrap() = (code, body);
+        ok(fx.read("account.check_sign_in", args.clone()))["account"].clone()
+    };
+    // Derived from the vendor's headless page: `authentication required` is signed out, and
+    // the reading of the other sign-in is dropped (accounts.md 4.3).
+    let account = check(&mut fx, 1, AGY_USAGE_AUTH_REQUIRED);
+    assert_eq!(account["sign_in"]["state"], "signed_out");
+    assert!(account["limits"].is_null());
+    // Any other failure, even the same text on a zero exit, tells nothing.
+    for (code, body) in [
+        (1, AGY_USAGE_OTHER_ERROR),
+        (0, AGY_USAGE_AUTH_REQUIRED),
+        (2, "not json"),
+        (1, ""),
+    ] {
+        let account = check(&mut fx, code, body);
+        assert_eq!(account["sign_in"]["state"], "unknown", "{code} {body}");
+        assert_eq!(account["sign_in"]["source"], "none");
+    }
+    assert_eq!(
+        check(&mut fx, 0, AGY_USAGE_RECORDED)["sign_in"]["state"],
+        "signed_in"
+    );
+    assert!(runs.load(Ordering::SeqCst) >= 7);
+
+    // A signed-out account fails the launch of a role on it, an unknown one does not.
+    check(&mut fx, 1, AGY_USAGE_AUTH_REQUIRED);
+    let unusable = refusal(
+        fx.read("account.resolve", json!({"client":"antigravity"})),
+        "account_unusable",
+    );
+    assert_eq!(
+        unusable,
+        json!({"account_id":account["id"],"reason":"signed_out"})
+    );
+}
+
+#[test]
+fn antigravity_older_than_the_usage_command_stays_unknown_and_is_not_asked() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".gemini/antigravity-cli");
+    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let runs = agy_answering(&fx, "agy 1.5.21", &answer);
+    let account = fx.register("antigravity", &home);
+    assert_eq!(account["sign_in"]["state"], "unknown");
+    let read = ok(fx.read("account.read_limits", json!({"account_id":account["id"]})));
+    assert!(read["reading"].is_null(), "{read}");
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn antigravity_credits_setting_marks_the_overage_possible() {
+    let mut fx = Fixture::new();
+    let home = fx.dir(".gemini/antigravity-cli");
+    fs::write(
+        home.join("settings.json"),
+        r#"{"useG1Credits":true,"modelProvider":"","apiKey":"never-read"}"#,
+    )
+    .unwrap();
+    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    agy_answering(&fx, "agy 1.5.28", &answer);
+    // An owner's `none` does not outlast the evidence against it.
+    let mut args = register_args("antigravity", &home);
+    args["overage"] = json!("none");
+    let registered = ok(fx.write("account.register", args));
+    let id = registered["account"]["id"].clone();
+    let listed = ok(fx.read("account.list", json!({"client":"antigravity"})));
+    assert_eq!(listed["accounts"][0]["overage"], "possible", "{listed}");
+
+    // With the setting off the owner's answer stands.
+    fs::write(home.join("settings.json"), r#"{"useG1Credits":false}"#).unwrap();
+    ok(fx.write("account.update", json!({"account_id":id,"overage":"none"})));
+    let checked = ok(fx.read("account.check_sign_in", json!({"account_id":id})));
+    assert_eq!(checked["account"]["overage"], "none");
+    for settings in ["{}", "not json", r#"{"useG1Credits":"true"}"#] {
+        fs::write(home.join("settings.json"), settings).unwrap();
+        let checked = ok(fx.read("account.check_sign_in", json!({"account_id":id})));
+        assert_eq!(checked["account"]["overage"], "none", "{settings}");
+    }
 }

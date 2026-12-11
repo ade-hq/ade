@@ -8,7 +8,7 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
-use super::{Result, claude_usage, codex, get, store_error};
+use super::{Result, agy_usage, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
     store::{AccountRecord, Store, StoreError},
@@ -118,6 +118,7 @@ impl Service {
                     }
                     LimitSource::ClaudeUsageCommand
                 }
+                AccountClient::Antigravity => LimitSource::AgyUsage,
                 _ => return Ok(self.limit_result(id, row.account.limits, at)),
             };
             let cached = row.account.limits.as_ref().is_some_and(|reading| {
@@ -133,14 +134,22 @@ impl Service {
         };
 
         let timeout = self.accounts.vendor_timeout;
-        let (windows, block_probe) = if source == LimitSource::ClaudeUsageCommand {
-            match claude_usage::read_limits(&self.platform, &row, timeout) {
-                Some(claude_usage::Outcome::Reading(windows)) => (Some(windows), false),
-                Some(claude_usage::Outcome::Block) => (None, true),
-                None => (None, false),
+        let (windows, block_probe) = match source {
+            LimitSource::ClaudeUsageCommand => {
+                match claude_usage::read_limits(&self.platform, &row, timeout) {
+                    Some(claude_usage::Outcome::Reading(windows)) => (Some(windows), false),
+                    Some(claude_usage::Outcome::Block) => (None, true),
+                    None => (None, false),
+                }
             }
-        } else {
-            (
+            // A report that cannot be read is a reading with no windows; a client that could not
+            // be run at all leaves no reading (accounts.md 4.1).
+            LimitSource::AgyUsage => match agy_usage::read(&self.platform, &row, timeout) {
+                Some(agy_usage::Outcome::Reading(windows)) => (Some(Some(windows)), false),
+                Some(_) => (Some(None), false),
+                None => (None, false),
+            },
+            _ => (
                 Some(
                     codex::read_limits(&self.platform, &row, timeout).filter(|windows| {
                         windows.len() <= 32
@@ -151,7 +160,7 @@ impl Service {
                     }),
                 ),
                 false,
-            )
+            ),
         };
         let mut store = handle.lock().expect("store poisoned");
         // An intervening statusline update can supersede a reading while the
