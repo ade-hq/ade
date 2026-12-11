@@ -913,15 +913,22 @@ impl<'a, 'c> Run<'a, 'c> {
             if self.record.steps.done(&substep) {
                 continue;
             }
-            let (child, stored) = self.child(&substep, step)?;
             // A start counts as made when a generation exists for its child, whatever the receipt
-            // says: it is never sent again (projects.md 7.2).
-            let generation = lock(self.store)
-                .map_err(broken)?
-                .has_generation_for_op(&child.to_string())
-                .map_err(store_error)
-                .map_err(broken)?;
-            if stored.is_some() || generation {
+            // says (a core that stopped settles an admitted start as failed): it is never sent
+            // again (projects.md 7.2).
+            if let Some(existing) = self.record.steps.children.get(&substep).cloned() {
+                let generation = lock(self.store)
+                    .map_err(broken)?
+                    .has_generation_for_op(&existing)
+                    .map_err(store_error)
+                    .map_err(broken)?;
+                if generation {
+                    self.done(&substep, step)?;
+                    continue;
+                }
+            }
+            let (child, stored) = self.child(&substep, step)?;
+            if stored.is_some() {
                 self.done(&substep, step)?;
                 continue;
             }
