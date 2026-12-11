@@ -172,6 +172,9 @@ type Setup = {
 function coreBridge(setup: Setup) {
   const core = {
     version: "0.1.0",
+    // The window's own build (`desktop_build` below), so that no banner about
+    // a core from another build covers the screen.
+    build: "0.1.0",
     instance_id: setup.epoch,
     boot: "fixture",
     state: "ready",
@@ -407,7 +410,9 @@ for (const width of [390, 1440]) {
       await row(qwen, label)
         .getByRole("button", { name: `Подробнее: ${label}`, exact: true })
         .click();
-    await expect(personal.getByText("Исчерпана, сообщено")).toBeVisible();
+    await expect(
+      personal.locator("dd", { hasText: "Qwen Code сообщил об этом" }),
+    ).toBeVisible();
     await expect(created.getByText("Квота", { exact: true })).toHaveCount(0);
     await expect(
       created.getByText("в общей папке adehq для Qwen Code"),
@@ -440,6 +445,9 @@ for (const width of [390, 1440]) {
       for (const element of document.querySelectorAll("*"))
         if (element.scrollTop > 0) element.scrollTop = 0;
     });
+    // The desktop layout scrolls inside the window, so the window is made as
+    // tall as the closed list for this one picture.
+    if (width === 1440) await page.setViewportSize({ width, height: 1500 });
     await page.screenshot({
       path: info.outputPath(`qwen-accounts-${width}.png`),
       fullPage: true,

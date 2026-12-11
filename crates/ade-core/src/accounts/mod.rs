@@ -15,7 +15,7 @@ pub mod scan;
 use probe::vendor_output;
 mod sign_in;
 mod versions;
-pub(crate) use sign_in::is_account_login;
+pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
 
 use std::{
     collections::HashMap,

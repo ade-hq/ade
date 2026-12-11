@@ -23,7 +23,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    accounts::{is_account_login, is_account_variable},
+    accounts::{SIGN_IN_MARK, is_account_login, is_account_variable},
     claude::LaunchPlan,
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     store::{
@@ -250,7 +250,7 @@ impl Manager {
                     let previous = store.terminal_accounts(id).map_err(store_failure)?;
                     if previous
                         .iter()
-                        .any(|binding| is_account_login(binding.client, &row.shell))
+                        .any(|binding| is_account_login(binding.client, &row))
                     {
                         return Err(error(
                             ErrorCode::Conflict,
@@ -268,6 +268,10 @@ impl Manager {
             row.cwd = location.cwd.as_str().into();
             row.cwd_canonical = location.cwd;
             row.env_names = env_names;
+            // The mark that tells this tab from every other tab running the same program.
+            if sign_in.is_some() {
+                row.env_names.push(SIGN_IN_MARK.into());
+            }
             row.state = State::Starting;
             row.updated_at = at;
             let bindings = match &start.accounts {
@@ -351,7 +355,7 @@ impl Manager {
                     .account_live_terminals(&binding.account_id)
                     .map_err(store_failure)?
                 {
-                    if is_account_login(binding.client, &terminal(&store, &id)?.shell) {
+                    if is_account_login(binding.client, &terminal(&store, &id)?) {
                         return Err(error(
                             ErrorCode::Conflict,
                             "A sign-in tab is already active for this account",

@@ -910,18 +910,18 @@ pub(super) fn plan_role(
             Some(replay.scenario),
         )
     } else {
-        let account = LaunchAccount::resolve(
-            service,
-            &ResolveArgs {
-                client: role.client,
-                account_id: options.account_id.map(str::to_owned),
-                role_id: options.registered_role.then(|| role.id.clone()),
-                project_id: Some(role.project_id.clone()),
-            },
-            cwd,
-            &env,
-            options.gated,
-        )?;
+        let resolve = ResolveArgs {
+            client: role.client,
+            account_id: options.account_id.map(str::to_owned),
+            role_id: options.registered_role.then(|| role.id.clone()),
+            project_id: Some(role.project_id.clone()),
+        };
+        // A start reads a Qwen account's folder again when the stored check is old, as a
+        // shell tab's launch does (accounts.md 1.5). A move's rollback goes back as it was.
+        if options.gated {
+            service.refresh_role_account(&resolve);
+        }
+        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, options.gated)?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

@@ -1810,7 +1810,8 @@ export const en = {
     qwen: {
       quotaUsed:
         "The subscription's quota is used up: Qwen Code reported it. adehq cannot see when it renews. The note goes away after the next successful request on this account.",
-      quotaFact: (reported: string) => `Used up, reported ${moment(reported)}`,
+      quotaFact: (reported: string) =>
+        `The subscription's quota is used up: Qwen Code reported it ${moment(reported)}. adehq cannot see when it renews. The note goes away after the next successful request on this account.`,
       historyOwn:
         "in the account's own folder; moving a session out of such a folder is not supported",
       historyShared: "in adehq's shared Qwen Code folder",

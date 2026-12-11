@@ -134,7 +134,7 @@ impl Service {
     pub(super) fn refresh_before_launch(
         &self,
         row: AccountRecord,
-        principal: &Principal,
+        principal: Option<&Principal>,
     ) -> Result<()> {
         if !reads_sign_in(row.account.client)
             || row
@@ -149,7 +149,7 @@ impl Service {
         {
             return Ok(());
         }
-        self.probe_sign_in(row, Some(principal), false).map(|_| ())
+        self.probe_sign_in(row, principal, false).map(|_| ())
     }
 
     /// `after_tab` is true for the check that follows a registration or a sign-in tab.
@@ -420,13 +420,21 @@ fn qwen_presence(row: &AccountRecord, at: i64, after_tab: bool) -> AccountSignIn
     }
 }
 
-pub(crate) fn is_account_login(
-    client: AccountClient,
-    shell: &crate::wire::terminals::Shell,
-) -> bool {
+/// What `account.sign_in` records in the `env_names` of the tab it opens. The prefix `ADE_` is
+/// reserved, so no caller's `env` can write it (core-ipc 4.5.3), and the name goes where the
+/// terminal's other stored data goes, so it outlives the process (accounts.md 1.8).
+pub(crate) const SIGN_IN_MARK: &str = "ADE_ACCOUNT_SIGN_IN";
+
+/// Whether `row` is the sign-in tab of an account of `client`. Qwen Code's tab runs a bare `qwen`,
+/// which a role or the owner's own tab runs too, so only the mark says it (accounts.md 1.8).
+/// Claude Code's and Codex's tabs are told by their command, which no other tab runs.
+pub(crate) fn is_account_login(client: AccountClient, row: &crate::store::TerminalRecord) -> bool {
+    if client == AccountClient::QwenCode {
+        return row.env_names.iter().any(|name| name == SIGN_IN_MARK);
+    }
     login_args(client).is_some_and(|args| {
-        shell.args == args
-            && Path::new(&shell.program)
+        row.shell.args == args
+            && Path::new(&row.shell.program)
                 .file_stem()
                 .and_then(std::ffi::OsStr::to_str)
                 .is_some_and(|name| name.eq_ignore_ascii_case(client.program()))

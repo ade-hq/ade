@@ -160,7 +160,7 @@ impl Service {
                 .collect::<Result<Vec<_>>>()?
         };
         for row in rows {
-            self.refresh_before_launch(row, principal)?;
+            self.refresh_before_launch(row, Some(principal))?;
         }
         Ok(())
     }
@@ -212,6 +212,28 @@ impl Service {
             applied.push(binding);
         }
         Ok(applied)
+    }
+
+    /// The presence check of a Qwen account before a role starts on it, when the stored check is
+    /// older than the freshness period (accounts.md 1.5), run before the launch resolves the
+    /// account so that the resolution reads the current state. A failure to pick or read the
+    /// account is the resolution's to report.
+    pub(crate) fn refresh_role_account(&self, args: &ResolveArgs) {
+        if args.client != AccountClient::QwenCode {
+            return;
+        }
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            select(&store, args).and_then(|(id, _)| get(&store, &id))
+        };
+        if let Ok(row) = row
+            && self.refresh_before_launch(row, None).is_err()
+        {
+            self.trace("account.sign_in_check_failed");
+        }
     }
 
     /// The shared runtime directory of an ADE-created Qwen home, made ready: private, and below

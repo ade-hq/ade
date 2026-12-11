@@ -22,6 +22,9 @@ use crate::service_helpers::{Core, hello};
 #[path = "../codex/role_tabs.rs"]
 mod codex;
 
+#[path = "../qwen/role_tabs.rs"]
+mod qwen;
+
 #[path = "limit_gates.rs"]
 mod limit_gates;
 
