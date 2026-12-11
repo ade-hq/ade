@@ -224,7 +224,10 @@ impl Manager {
                 gates = Some(GateScope::Turn(id.clone()));
             }
             if role_client.is_some()
-                && report.source.client() == AccountClient::ClaudeCode
+                && matches!(
+                    report.source.client(),
+                    AccountClient::ClaudeCode | AccountClient::QwenCode
+                )
                 && let Some(process) = &running
             {
                 match Self::observe_claude_report(service, &mut store, process, report, &mut gates)
@@ -270,6 +273,7 @@ impl Manager {
         let at = now();
         let accepted = state.report(report, at);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        let effects = state.take_effects();
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
         {
@@ -297,6 +301,18 @@ impl Manager {
         }
         if before.binding.idle_confirmed_at.is_none() && state.binding.idle_confirmed_at.is_some() {
             *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
+        }
+        // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
+        if accepted && verified {
+            for effect in effects {
+                service.record_qwen_effect(
+                    store,
+                    &report.terminal_id,
+                    report.generation,
+                    effect,
+                    at,
+                )?;
+            }
         }
         if accepted
             && verified

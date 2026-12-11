@@ -39,7 +39,11 @@ const offered: readonly Common_AccountClient[] = [
   "qwen_code",
   "antigravity",
 ];
-const supported: readonly Common_AccountClient[] = ["claude_code", "codex"];
+const supported: readonly Common_AccountClient[] = [
+  "claude_code",
+  "codex",
+  "qwen_code",
+];
 
 export function SingleAgent(props: {
   controls: ProjectTerminalActions;

@@ -61,6 +61,7 @@ impl LaunchAccount {
         let executable = match args.client {
             AccountClient::ClaudeCode => "claude",
             AccountClient::Codex => "codex",
+            AccountClient::QwenCode => "qwen",
             _ => unreachable!("only implemented adapters resolve launch accounts"),
         };
         let resolution = service
@@ -87,9 +88,12 @@ impl LaunchAccount {
             .shells
             .resolve_program(OsStr::new(executable), env)
             .map_err(|_| client_not_installed(args.client))?;
-        let client_version = (args.client == AccountClient::ClaudeCode)
-            .then(|| detect_version(platform, &program, cwd, env))
-            .flatten();
+        let client_version = matches!(
+            args.client,
+            AccountClient::ClaudeCode | AccountClient::QwenCode
+        )
+        .then(|| detect_version(platform, &program, cwd, env))
+        .flatten();
         Ok(Self {
             account_id: resolution.binding.account_id,
             resolved_by: resolution.binding.resolved_by,
@@ -106,6 +110,7 @@ fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {
         ErrorCode::ClientNotInstalled,
         match client {
             AccountClient::ClaudeCode => "Claude Code was not found",
+            AccountClient::QwenCode => "Qwen Code was not found",
             _ => "Codex was not found",
         },
         false,
@@ -386,6 +391,8 @@ impl LaunchPlan {
                 home,
                 confirmation: None,
                 clear_transcript_path: None,
+                quota_prompt: None,
+                effects: Vec::new(),
                 previous: resume.cloned(),
                 usage_ends: Default::default(),
                 usage_incomplete: false,
@@ -403,13 +410,27 @@ impl LaunchPlan {
 
     /// The caller owns the generation directory's lifetime.
     pub fn write_settings(&self, platform: &Platform, dir: &Path) -> io::Result<()> {
+        let file = match self.generation.binding.client {
+            AccountClient::QwenCode => crate::agents::qwen::SETTINGS_FILE,
+            _ => SETTINGS_FILE,
+        };
         if let Some(settings) = &self.settings {
-            crate::lan::records::save_json(
-                platform.paths.as_ref(),
-                &dir.join(SETTINGS_FILE),
-                settings,
-            )
-            .map_err(|_| io::Error::other("could not write the private Claude settings file"))?;
+            crate::lan::records::save_json(platform.paths.as_ref(), &dir.join(file), settings)
+                .map_err(|_| io::Error::other("could not write the private agent settings file"))?;
+        } else if self.generation.binding.client == AccountClient::QwenCode {
+            let reason = if self
+                .generation
+                .binding
+                .notes
+                .contains(&AdapterNote::HooksDisabled)
+            {
+                "adapter.qwen.hooks_disabled"
+            } else {
+                "adapter.qwen.unsupported_version"
+            };
+            platform
+                .trace
+                .emit(&self.spec.tag, None, Stage::Core(reason));
         } else if self.generation.binding.client == AccountClient::ClaudeCode {
             let reason = if self
                 .generation
@@ -429,7 +450,7 @@ impl LaunchPlan {
     }
 }
 
-fn random_uuid() -> io::Result<String> {
+pub(crate) fn random_uuid() -> io::Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| io::Error::other("could not generate a Claude session id"))?;
@@ -439,6 +460,11 @@ fn random_uuid() -> io::Result<String> {
 }
 
 fn supported_version(value: &str) -> bool {
+    version_at_least(value, MIN_VERSION)
+}
+
+/// The first word of the CLI's `--version` output is `major.minor.patch`.
+pub(crate) fn version_at_least(value: &str, minimum: (u32, u32, u32)) -> bool {
     let Some(version) = value.split_whitespace().next() else {
         return false;
     };
@@ -448,7 +474,7 @@ fn supported_version(value: &str) -> bool {
     else {
         return false;
     };
-    (major, minor, patch) >= MIN_VERSION
+    (major, minor, patch) >= minimum
 }
 
 fn settings(forwarder: &str, owner_line: Option<&Value>) -> Value {

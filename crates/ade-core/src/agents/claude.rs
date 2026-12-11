@@ -4,7 +4,10 @@ pub mod carry;
 mod launch;
 mod usage;
 
+pub use super::qwen::Effect as QwenEffect;
+
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
+pub(crate) use launch::{random_uuid, version_at_least};
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -82,6 +85,13 @@ pub struct Generation {
     pub confirmation: Option<Confirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear_transcript_path: Option<PathBuf>,
+    /// Qwen Code: the prompt whose `StopFailure` was a `billing_error` and whose HTTP status
+    /// the session file has not yet confirmed (adapters.md 6.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quota_prompt: Option<String>,
+    /// Account effects of the last report, taken by the core in the same call chain.
+    #[serde(skip)]
+    pub(crate) effects: Vec<QwenEffect>,
     pub(crate) home: PathBuf,
     pub(crate) previous: Option<AdapterSession>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -95,6 +105,16 @@ pub struct Generation {
     clear_pending: bool,
     last_input: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
+}
+
+/// What a launch plan knows about a generation before its first report.
+pub(crate) struct LaunchedGeneration {
+    pub binding: AdapterBinding,
+    pub generation: u64,
+    pub home: PathBuf,
+    pub previous: Option<AdapterSession>,
+    pub prompt_passed: bool,
+    pub reports_enabled: bool,
 }
 
 fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
@@ -112,6 +132,8 @@ impl Generation {
             generation,
             confirmation: None,
             clear_transcript_path: None,
+            quota_prompt: None,
+            effects: Vec::new(),
             home,
             previous: None,
             usage_ends: BTreeMap::new(),
@@ -123,6 +145,14 @@ impl Generation {
             last_input: None,
             last_status: None,
         }
+    }
+
+    pub(crate) fn launched(launch: LaunchedGeneration) -> Self {
+        let mut state = Self::new_unbound(launch.binding, launch.generation, launch.home);
+        state.previous = launch.previous;
+        state.prompt_passed = launch.prompt_passed;
+        state.reports_enabled = launch.reports_enabled;
+        state
     }
 
     pub(crate) fn observe_spawn(&mut self, at: i64) {
@@ -157,18 +187,24 @@ impl Generation {
     pub fn report(&mut self, report: &ReportArgs, at: i64) -> bool {
         if !self.reports_enabled
             || report.generation != self.generation
-            || report.source.client() != AccountClient::ClaudeCode
+            || report.source.client() != self.binding.client
             || self.binding.state == AdapterState::Ended
         {
             return false;
         }
-        let hook = report.source == AdapterReportSource::ClaudeHook;
+        let hook = matches!(
+            report.source,
+            AdapterReportSource::ClaudeHook | AdapterReportSource::QwenHook
+        );
         let event = report.event.as_deref();
         let kind = report
             .payload
             .get("notification_type")
             .and_then(Value::as_str);
-        let idle = hook && event == Some("Notification") && kind == Some("idle_prompt");
+        let idle = self.binding.client == AccountClient::ClaudeCode
+            && hook
+            && event == Some("Notification")
+            && kind == Some("idle_prompt");
         if hook && (!idle || report.truncated) {
             self.binding.idle_confirmed_at = None;
         }
@@ -267,7 +303,9 @@ impl Generation {
                 self.clear_pending = false;
             }
         }
-        if hook {
+        if hook && self.binding.client == AccountClient::QwenCode {
+            self.qwen_hook(event, report, at);
+        } else if hook {
             self.hook(event, kind, report, at);
         } else {
             self.statusline(report, at);
@@ -368,7 +406,11 @@ impl Generation {
         if self.binding.state == AdapterState::Ended {
             return;
         }
-        if self.binding.client == AccountClient::ClaudeCode && self.confirmation.is_none() {
+        if matches!(
+            self.binding.client,
+            AccountClient::ClaudeCode | AccountClient::QwenCode
+        ) && self.confirmation.is_none()
+        {
             let input_seen = self.last_input.is_some();
             self.confirmation = Some(Confirmation::Ended {
                 generation: self.generation,
@@ -394,11 +436,11 @@ impl Generation {
         self.state(AdapterState::Ended, at);
     }
 
-    fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+    pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
-            client: AccountClient::ClaudeCode,
+            client: self.binding.client,
             bound_by: Some(by),
             verification: AdapterVerification::Verified,
             resumable: false,
@@ -413,7 +455,7 @@ impl Generation {
         });
     }
 
-    fn unverify(&mut self, at: i64) {
+    pub(super) fn unverify(&mut self, at: i64) {
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
@@ -428,7 +470,7 @@ impl Generation {
         self.state(AdapterState::Unknown, at);
     }
 
-    fn state(&mut self, state: AdapterState, at: i64) {
+    pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if self.binding.state != state {
             self.binding.state = state;
             self.binding.state_since = timestamp(at);

@@ -11,7 +11,7 @@ use crate::{
     supervisor::timestamp,
     wire::accounts::{
         Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
-        AccountProjectEntry, AccountProjectSettings, HomeState,
+        AccountProjectEntry, AccountProjectSettings, AccountSignIn, HomeState,
     },
 };
 
@@ -108,6 +108,21 @@ impl Store {
         tx.commit()?;
         row.touch(at);
         row.account.limits = reading;
+        Ok(true)
+    }
+
+    pub(crate) fn save_account_sign_in(
+        &mut self,
+        row: &mut AccountRecord,
+        sign_in: AccountSignIn,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        if row.account.sign_in == sign_in {
+            return Ok(false);
+        }
+        row.account.sign_in = sign_in;
+        row.touch(at);
+        put(&self.connection, row)?;
         Ok(true)
     }
 

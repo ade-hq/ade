@@ -265,7 +265,7 @@ fn install_hook(service: &Service, spec: &mut LaunchSpec, client: Client) -> Opt
 }
 
 fn classify(report: &ReportArgs) -> Option<Signal> {
-    use AdapterReportSource::{ClaudeHook, CodexNotify};
+    use AdapterReportSource::{ClaudeHook, CodexNotify, QwenHook};
     let body = &report.payload;
     match (report.source, report.event.as_deref()) {
         (ClaudeHook, Some("UserPromptSubmit" | "PostToolUse")) => Some(Signal::Active),
@@ -283,6 +283,9 @@ fn classify(report: &ReportArgs) -> Option<Signal> {
             "quota_auto_resume_fired" => Some(Signal::Active),
             _ => None,
         },
+        (QwenHook, Some("UserPromptSubmit" | "PostToolUse")) => Some(Signal::Active),
+        (QwenHook, Some("PermissionRequest")) => Some(Signal::Approval),
+        (QwenHook, Some("Stop")) => Some(Signal::Ready),
         (CodexNotify, None) if body.get("type")? == "agent-turn-complete" => Some(Signal::Ready),
         _ => None,
     }

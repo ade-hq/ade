@@ -15,7 +15,7 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict,
-        ReadLimitsResult,
+        ReadLimitsResult, SignInSource, SignInState,
     },
 };
 
@@ -238,6 +238,61 @@ impl Service {
         self.publish_account(row, false);
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
+    }
+}
+
+impl Service {
+    /// What an admitted Qwen Code report says about the account the generation runs under
+    /// (adapters.md 6.4; accounts.md 1.5 and 4.1).
+    pub(crate) fn record_qwen_effect(
+        &self,
+        store: &mut Store,
+        terminal: &str,
+        generation: u64,
+        effect: crate::agents::qwen::Effect,
+        at: i64,
+    ) -> std::result::Result<(), StoreError> {
+        use crate::agents::qwen::Effect;
+
+        let Some(binding) = store.claude_account(terminal, generation)? else {
+            return Ok(());
+        };
+        let Some(mut row) = store.account(&binding.account_id)? else {
+            return Ok(());
+        };
+        if row.account.client != AccountClient::QwenCode {
+            return Ok(());
+        }
+        let changed = match effect {
+            Effect::QuotaExhausted => {
+                // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
+                let window = AccountLimitWindow {
+                    name: "quota".into(),
+                    used_percent: None,
+                    resets_at: None,
+                    window_minutes: None,
+                    reached: true,
+                };
+                let reading = self.accounts.limits.reading(
+                    LimitSource::QwenQuotaError,
+                    vec![window],
+                    true,
+                    at,
+                );
+                store.save_account_limits(&mut row, Some(reading), at)?
+            }
+            Effect::SignInExpired => {
+                let mut sign_in = row.account.sign_in.clone();
+                sign_in.state = SignInState::Expired;
+                sign_in.source = SignInSource::Session;
+                sign_in.checked_at = Some(timestamp(at));
+                store.save_account_sign_in(&mut row, sign_in, at)?
+            }
+        };
+        if changed {
+            self.publish_account(row, false);
+        }
+        Ok(())
     }
 }
 

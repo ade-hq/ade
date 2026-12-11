@@ -846,7 +846,7 @@ pub(super) fn plan_role(
 ) -> Result<RoleLaunch> {
     if !matches!(
         role.client,
-        AccountClient::ClaudeCode | AccountClient::Codex
+        AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::QwenCode
     ) || (project.origin == ProjectOrigin::Sandbox && role.client != AccountClient::ClaudeCode)
     {
         return Err(error(
@@ -905,10 +905,18 @@ pub(super) fn plan_role(
     };
     let owner_home = service.platform.paths.home();
     if let Some(session) = options.resume {
-        let home = account
-            .home
-            .clone()
-            .unwrap_or_else(|| owner_home.join(".claude"));
+        let home = match role.client {
+            AccountClient::QwenCode => env
+                .get(std::ffi::OsStr::new("QWEN_RUNTIME_DIR"))
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .or_else(|| account.home.clone())
+                .unwrap_or_else(|| owner_home.join(".qwen")),
+            _ => account
+                .home
+                .clone()
+                .unwrap_or_else(|| owner_home.join(".claude")),
+        };
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
@@ -931,6 +939,9 @@ pub(super) fn plan_role(
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None if role.client == AccountClient::Codex => {
             crate::agents::codex::launch(request, env, row.updated_at)
+        }
+        None if role.client == AccountClient::QwenCode => {
+            crate::agents::qwen::launch(request, env, row.updated_at)
         }
         None => LaunchPlan::build(request, env, row.updated_at),
     }
@@ -983,7 +994,8 @@ fn check_transcript(home: &Path, binding: &AdapterSession) -> Result<()> {
         .id
         .as_deref()
         .ok_or_else(|| not_resumable("pending"))?;
-    if !Transcript::find(home, id).is_ok_and(|transcript| transcript.is_some()) {
+    if !Transcript::find_for(binding.client, home, id).is_ok_and(|transcript| transcript.is_some())
+    {
         return Err(not_resumable("missing"));
     }
     Ok(())

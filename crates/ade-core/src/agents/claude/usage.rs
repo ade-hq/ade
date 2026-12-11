@@ -8,7 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Confirmation, Generation};
-use crate::wire::agents::{AdapterBoundBy, AdapterTokens, AdapterVerification};
+use crate::wire::agents::{AccountClient, AdapterBoundBy, AdapterTokens, AdapterVerification};
 
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 const BATCH_LINES: usize = 256;
@@ -25,6 +25,9 @@ pub struct Transcript {
     pub path: PathBuf,
     pub session_id: String,
 }
+
+/// One session file line to a usage record: the format of one agent CLI.
+pub(crate) type DecodeLine = fn(&[u8], Option<&str>, i64) -> Result<Option<UsageRecord>, ()>;
 
 pub struct Batch {
     pub records: Vec<UsageRecord>,
@@ -55,6 +58,7 @@ impl Generation {
         if !reported.is_absolute() {
             return Err(invalid_transcript_path());
         }
+        let nested = (self.binding.client == AccountClient::QwenCode).then_some("chats");
         let configured = self.home.join("projects");
         let projects = match configured.canonicalize() {
             Ok(path) => path,
@@ -65,8 +69,8 @@ impl Generation {
         let path = match reported.canonicalize() {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if session_relative(reported, &projects, &name).is_some()
-                    || session_relative(reported, &configured, &name).is_some()
+                if session_relative(reported, &projects, nested, &name).is_some()
+                    || session_relative(reported, &configured, nested, &name).is_some()
                 {
                     return Ok(None);
                 }
@@ -74,8 +78,8 @@ impl Generation {
             }
             Err(error) => return Err(error),
         };
-        let relative =
-            session_relative(&path, &projects, &name).ok_or_else(invalid_transcript_path)?;
+        let relative = session_relative(&path, &projects, nested, &name)
+            .ok_or_else(invalid_transcript_path)?;
         if !path.is_file() {
             return Err(invalid_transcript_path());
         }
@@ -87,10 +91,19 @@ impl Generation {
     }
 }
 
-fn session_relative<'a>(path: &'a Path, projects: &Path, name: &str) -> Option<&'a Path> {
+/// `<project>/<name>`, or `<project>/<nested>/<name>` for an agent CLI that keeps a folder between.
+fn session_relative<'a>(
+    path: &'a Path,
+    projects: &Path,
+    nested: Option<&str>,
+    name: &str,
+) -> Option<&'a Path> {
     let relative = path.strip_prefix(projects).ok()?;
     let mut parts = relative.components();
     if matches!(parts.next(), Some(Component::Normal(_)))
+        && nested.is_none_or(
+            |folder| matches!(parts.next(), Some(Component::Normal(part)) if part == folder),
+        )
         && matches!(parts.next(), Some(Component::Normal(file)) if file == name)
         && parts.next().is_none()
     {
@@ -150,9 +163,15 @@ impl Transcript {
 
     /// Session ids can be found in any project in this home. A duplicate is ambiguous.
     pub fn find(home: &Path, id: &str) -> io::Result<Option<Self>> {
+        Self::find_for(AccountClient::ClaudeCode, home, id)
+    }
+
+    /// `find` for the layout of one agent CLI: Qwen Code keeps `<project>/chats/<id>.jsonl`.
+    pub fn find_for(client: AccountClient, home: &Path, id: &str) -> io::Result<Option<Self>> {
         if Uuid::parse_str(id).is_err() {
             return Ok(None);
         }
+        let folder = (client == AccountClient::QwenCode).then_some("chats");
         let paths = match fs::read_dir(home.join("projects")) {
             Ok(paths) => paths,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -165,7 +184,9 @@ impl Transcript {
             if !project.file_type()?.is_dir() {
                 continue;
             }
-            let path = project.path().join(&name);
+            let mut path = project.path();
+            path.extend(folder);
+            path.push(&name);
             if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
                 if found.is_some() {
                     return Err(io::Error::other(
@@ -187,6 +208,33 @@ impl Transcript {
         end: Option<u64>,
         model: Option<&str>,
         at: i64,
+    ) -> io::Result<Batch> {
+        self.batch_with(start, end, model, at, decode)
+    }
+
+    /// `batch` for the file format of the generation's agent CLI.
+    pub fn batch_for(
+        &self,
+        client: AccountClient,
+        start: u64,
+        end: Option<u64>,
+        model: Option<&str>,
+        at: i64,
+    ) -> io::Result<Batch> {
+        let decode: DecodeLine = match client {
+            AccountClient::QwenCode => crate::agents::qwen::decode,
+            _ => decode,
+        };
+        self.batch_with(start, end, model, at, decode)
+    }
+
+    fn batch_with(
+        &self,
+        start: u64,
+        end: Option<u64>,
+        model: Option<&str>,
+        at: i64,
+        decode: DecodeLine,
     ) -> io::Result<Batch> {
         let mut file = File::open(&self.path)?;
         let end = end.unwrap_or(file.metadata()?.len());

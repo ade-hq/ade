@@ -13,6 +13,7 @@ use std::{
 
 pub mod claude;
 pub(crate) mod codex;
+pub(crate) mod qwen;
 
 use ade_platform::{PlatformConfig, Stage, hook_shell_command};
 use serde_json::{Value, json};

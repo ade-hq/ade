@@ -18,7 +18,9 @@ use crate::{
     supervisor::now,
     wire::{
         accounts::AccountBinding,
-        agents::{AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification},
+        agents::{
+            AccountClient, AdapterNote, AdapterSession, AdapterSessionMode, AdapterVerification,
+        },
     },
 };
 
@@ -112,7 +114,7 @@ impl Store {
                 .id
                 .as_deref()
                 .ok_or(StoreError::InvalidData("missing Claude resume id"))?;
-            let transcript = Transcript::find(&state.home, id)?
+            let transcript = Transcript::find_for(state.binding.client, &state.home, id)?
                 .ok_or(StoreError::InvalidData("missing Claude resume transcript"))?;
             let mut paths = transcript.subagents()?;
             paths.push(transcript);
@@ -175,7 +177,7 @@ impl Store {
         let holder = self.connection.query_row(
             "SELECT t.role_id, t.id, g.n, g.ended_at IS NULL
              FROM generations g JOIN terminals t ON t.id = g.terminal_id
-             WHERE json_extract(g.launch, '$.client') = 'claude_code'
+             WHERE json_extract(g.launch, '$.client') IN ('claude_code', 'qwen_code')
                AND (g.ended_at IS NULL OR g.survivors = 'possible')
                AND (json_extract(g.launch, '$.session_id') = ?1
                     OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?1))
@@ -530,11 +532,16 @@ impl Store {
             .map_or(observed_end, |b| b.min(observed_end));
         while cursor < end {
             let at = now();
-            let batch =
-                match transcript.batch(cursor, Some(end), state.binding.model.as_deref(), at) {
-                    Ok(batch) => batch,
-                    Err(_) => return Ok(true),
-                };
+            let batch = match transcript.batch_for(
+                state.binding.client,
+                cursor,
+                Some(end),
+                state.binding.model.as_deref(),
+                at,
+            ) {
+                Ok(batch) => batch,
+                Err(_) => return Ok(true),
+            };
             if batch.read_bytes != cursor && batch.records.is_empty() {
                 self.pending_cursors
                     .entry(key.clone())
@@ -544,7 +551,10 @@ impl Store {
             } else if batch.read_bytes != cursor {
                 let tx = self.connection.transaction()?;
                 for record in batch.records {
-                    let client = "claude_code";
+                    let (client, source) = match state.binding.client {
+                        AccountClient::QwenCode => ("qwen_code", "session_file"),
+                        _ => ("claude_code", "transcript"),
+                    };
                     let inserted = tx.execute(
                         "INSERT INTO usage_records (client, session_id, record_id, counted_at)
                          VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
@@ -554,16 +564,20 @@ impl Store {
                         let tokens = record.tokens;
                         tx.execute(
                             "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
-                              role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source)
+                              role_id, client, account_id, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, source,
+                              reasoning_tokens)
                              SELECT ?1, ?2, ?3, ?4, ?5, t.project_id, t.role_id, ?6,
-                              json_extract(g.launch, '$.account_id'), ?7, ?8, ?9, ?10, 'transcript'
+                              json_extract(g.launch, '$.account_id'), ?7, ?8, ?9, ?10, ?11, ?12
                              FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2 WHERE t.id = ?1
                              ON CONFLICT DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
                               cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
                               cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-                              output_tokens = output_tokens + excluded.output_tokens",
+                              output_tokens = output_tokens + excluded.output_tokens,
+                              reasoning_tokens = CASE WHEN excluded.reasoning_tokens IS NULL THEN reasoning_tokens
+                                ELSE coalesce(reasoning_tokens, 0) + excluded.reasoning_tokens END",
                             params![terminal, sqlite_integer(generation)?, transcript.session_id, record.model, record.hour, client,
-                                sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?],
+                                sqlite_integer(tokens.input_tokens)?, sqlite_integer(tokens.cache_read_tokens)?, sqlite_integer(tokens.cache_write_tokens)?, sqlite_integer(tokens.output_tokens)?, source,
+                                tokens.reasoning_tokens.map(sqlite_integer).transpose()?],
                         )?;
                     }
                 }

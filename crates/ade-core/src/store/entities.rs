@@ -46,7 +46,10 @@ impl Store {
             role.usage = self.generation_usage(terminal, None)?;
         }
         if let Some(session) = &mut role.session
-            && session.client == AccountClient::ClaudeCode
+            && matches!(
+                session.client,
+                AccountClient::ClaudeCode | AccountClient::QwenCode
+            )
             && session.resumable
             && let Some(id) = &session.id
             && let Some(lease) = self.claude_lease(id, &role.id)?
