@@ -384,6 +384,25 @@ impl Fixture {
         self.machine
             .register_program(self._root.path().join("bin/codex"), Arc::new(run));
     }
+
+    /// A `qwen` that answers `--version` and runs `run` for any other call.
+    fn fake_qwen(&self, run: impl Fn(ProcCtx, Vec<String>) + Send + Sync + 'static) {
+        self.machine.register_program(
+            self._root.path().join("bin/qwen"),
+            Arc::new(move |ctx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"qwen 0.29.9\n").unwrap();
+                } else {
+                    run(ctx, args);
+                }
+            }),
+        );
+    }
+
+    /// The account's home as the core canonicalized it.
+    fn canonical_home(&self, account: &Value) -> PathBuf {
+        PathBuf::from(account["home"]["canonical_path"].as_str().unwrap())
+    }
 }
 
 fn codex_line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Value {
@@ -3048,5 +3067,245 @@ fn detect_does_not_follow_a_configuration_folder_that_is_a_link() {
             .iter()
             .all(|row| row["found_by"] != "scan"),
         "{result}"
+    );
+}
+
+// ADE-92 (S10-j): Qwen Code accounts (accounts.md 1.5, 1.8, 2.4, 3.2).
+
+fn qwen_binding(account: &Value) -> Value {
+    json!({"client":"qwen_code","account_id":account["id"],"resolved_by":"explicit"})
+}
+
+fn create_qwen(fx: &mut Fixture, label: &str) -> Value {
+    ok(fx.write(
+        "account.create",
+        json!({"client":"qwen_code","label":label,"kind":"subscription"}),
+    ))["account"]
+        .clone()
+}
+
+#[test]
+fn qwen_sign_in_is_read_from_the_credential_file_without_opening_it() {
+    let mut fx = Fixture::new();
+    let empty = fx.dir("qwen-empty");
+    let without = fx.register("qwen_code", &empty);
+    assert_eq!(without["sign_in"]["state"], "unknown");
+    assert_eq!(without["sign_in"]["source"], "none");
+    assert!(without["sign_in"]["checked_at"].is_string());
+
+    let signed = fx.dir("qwen-signed");
+    fs::write(signed.join("oauth_creds.json"), "synthetic-not-read").unwrap();
+    let with = fx.register("qwen_code", &signed);
+    let sign_in = &with["sign_in"];
+    assert_eq!(sign_in["state"], "configured");
+    assert_eq!(sign_in["source"], "credential_present");
+    for field in ["method", "identity", "plan", "expires_at"] {
+        assert!(sign_in[field].is_null(), "{field}: {sign_in}");
+    }
+    assert!(!with.to_string().contains("synthetic-not-read"));
+
+    // The client has no status command to ask (1.5): both checks stay unavailable.
+    let args = json!({"account_id":with["id"]});
+    let details = refusal(fx.read("account.check_sign_in", args), "unsupported");
+    assert_eq!(details["what"], "account.check_sign_in");
+    let details = refusal(
+        fx.read(
+            "account.probe_home",
+            json!({"client":"qwen_code","path":signed}),
+        ),
+        "unsupported",
+    );
+    assert_eq!(details["what"], "account.probe_home");
+}
+
+#[test]
+fn created_qwen_homes_share_one_runtime_directory_that_adopted_homes_do_not_get() {
+    let mut fx = Fixture::new();
+    // An owner who exports the variable keeps it for the homes ADE did not create.
+    fx.environment.set("QWEN_RUNTIME_DIR", "/owner/runtime");
+    fx.restart();
+    let first = create_qwen(&mut fx, "Qwen one");
+    let second = create_qwen(&mut fx, "Qwen two");
+    let runtime = fx.data.join("accounts").join("qwen_code-runtime");
+    assert!(runtime.is_dir());
+    let canonical_runtime = fx.core.client.paths.canonicalize(&runtime).unwrap();
+    // The runtime directory is beside the homes, never inside one, and below ADE's folder.
+    let accounts_dir = fx
+        .core
+        .client
+        .paths
+        .canonicalize(&fx.data.join("accounts"))
+        .unwrap();
+    assert!(
+        canonical_runtime
+            .as_path()
+            .starts_with(accounts_dir.as_path())
+    );
+    for account in [&first, &second] {
+        let home = fx.canonical_home(account);
+        assert!(home.starts_with(accounts_dir.as_path().join("qwen_code")));
+        assert!(!canonical_runtime.as_path().starts_with(&home));
+        assert!(!home.starts_with(canonical_runtime.as_path()));
+    }
+    let adopted_home = fx.dir("qwen-adopted");
+    let adopted = fx.register("qwen_code", &adopted_home);
+
+    let cwd = json!({"kind":"path","path":fx.home});
+    for account in [&first, &second, &adopted] {
+        let tab = ok(fx.write(
+            "terminal.create",
+            json!({"cwd":cwd,"accounts":[qwen_binding(account)]}),
+        ));
+        assert_eq!(tab["terminal"]["accounts"], json!([qwen_binding(account)]));
+    }
+    {
+        let launches = fx.launches.lock().unwrap();
+        assert_eq!(launches.len(), 3);
+        for (launch, account) in launches.iter().zip([&first, &second, &adopted]) {
+            assert_eq!(
+                launch.env.get(OsStr::new("QWEN_HOME")),
+                Some(fx.canonical_home(account).as_os_str()),
+            );
+        }
+        for launch in &launches[..2] {
+            assert_eq!(
+                launch.env.get(OsStr::new("QWEN_RUNTIME_DIR")),
+                Some(canonical_runtime.as_path().as_os_str()),
+            );
+        }
+        assert_eq!(
+            launches[2].env.get(OsStr::new("QWEN_RUNTIME_DIR")),
+            Some(OsStr::new("/owner/runtime")),
+        );
+    }
+
+    // A caller cannot split a created home's history from the shared directory (3.2).
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.create",
+                json!({"cwd":cwd,"env":[{"name":"QWEN_RUNTIME_DIR","value":"/elsewhere"}]})
+            ),
+            "invalid_argument"
+        )["reason"],
+        "account_variable"
+    );
+}
+
+#[test]
+fn a_created_qwen_home_without_its_runtime_directory_refuses_to_launch() {
+    let mut fx = Fixture::new();
+    let account = create_qwen(&mut fx, "Qwen one");
+    // The shared directory cannot be made: a file stands where it belongs.
+    let runtime = fx.data.join("accounts").join("qwen_code-runtime");
+    fs::remove_dir(&runtime).unwrap();
+    fs::write(&runtime, b"").unwrap();
+    let cwd = json!({"kind":"path","path":fx.home});
+    let details = json!({"account_id":account["id"],"reason":"runtime_unavailable"});
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.create",
+                json!({"cwd":cwd,"accounts":[qwen_binding(&account)]})
+            ),
+            "account_unusable"
+        ),
+        details,
+    );
+    assert_eq!(
+        refusal(
+            fx.write("account.sign_in", json!({"account_id":account["id"]})),
+            "account_unusable"
+        ),
+        details,
+    );
+    // An implicit binding is skipped as any unusable one is: the tab opens without it.
+    let tab = ok(fx.write("terminal.create", json!({"cwd":cwd})));
+    assert!(tab["terminal"].get("accounts").is_none(), "{tab}");
+    assert!(
+        fx.launches
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|launch| { launch.env.get(OsStr::new("QWEN_RUNTIME_DIR")).is_none() })
+    );
+}
+
+#[test]
+fn the_qwen_sign_in_tab_runs_qwen_in_the_home_and_the_folder_is_read_when_it_ends() {
+    let mut fx = Fixture::new();
+    // The owner types /auth in the tab; the sign-in leaves the credential file in the home.
+    fx.fake_qwen(|ctx, args| {
+        assert!(args.is_empty(), "{args:?}");
+        let home = ctx
+            .environment()
+            .get(OsStr::new("QWEN_HOME"))
+            .unwrap()
+            .to_owned();
+        fs::write(
+            Path::new(&home).join("oauth_creds.json"),
+            "synthetic-not-read",
+        )
+        .unwrap();
+    });
+    let account = create_qwen(&mut fx, "Qwen one");
+    assert_eq!(account["sign_in"]["state"], "unknown");
+    let (mut events, _) = fx.watch(&["accounts"]);
+    let login = ok(fx.write("account.sign_in", json!({"account_id":account["id"]})));
+    let updated = (0..8)
+        .map(|_| fx.core.read(&mut *events))
+        .find(|event| {
+            event["name"] == "account.updated"
+                && event["data"]["account"]["sign_in"]["state"] == "configured"
+        })
+        .expect("the check after the tab publishes the account");
+    assert_eq!(updated["data"]["account"]["id"], account["id"]);
+    assert_eq!(
+        updated["data"]["account"]["sign_in"]["source"],
+        "credential_present"
+    );
+    {
+        let launches = fx.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0].program.file_name(), Some(OsStr::new("qwen")));
+        assert!(launches[0].args.is_empty());
+        assert_eq!(launches[0].cwd, fx.canonical_home(&account));
+        assert_eq!(
+            launches[0].env.get(OsStr::new("QWEN_HOME")),
+            Some(fx.canonical_home(&account).as_os_str()),
+        );
+        // A created home's tab carries the shared runtime directory too.
+        let runtime = fx
+            .core
+            .client
+            .paths
+            .canonicalize(&fx.data.join("accounts").join("qwen_code-runtime"))
+            .unwrap();
+        assert_eq!(
+            launches[0].env.get(OsStr::new("QWEN_RUNTIME_DIR")),
+            Some(runtime.as_path().as_os_str()),
+        );
+    }
+    assert_eq!(
+        refusal(
+            fx.write(
+                "terminal.respawn",
+                json!({"terminal_id":login["terminal_id"],"expect_generation":1})
+            ),
+            "conflict"
+        )["state"],
+        "sign_in_tab"
+    );
+    // A key account has no tab: the owner follows the vendor's steps (1.8).
+    ok(fx.write(
+        "account.update",
+        json!({"account_id":account["id"],"kind":"api_key"}),
+    ));
+    assert_eq!(
+        refusal(
+            fx.write("account.sign_in", json!({"account_id":account["id"]})),
+            "invalid_argument"
+        )["reason"],
+        "owner_setup"
     );
 }

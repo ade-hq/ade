@@ -1,6 +1,9 @@
 //! Vendor auth status is interpreted in memory. Only the typed sign-in state is persisted.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ade_platform::{Environment, LaunchSpec};
 use chrono::DateTime;
@@ -85,13 +88,25 @@ impl Method {
 
 impl Service {
     pub(super) fn account_registered(&self, account: Account) {
-        if login_args(account.client).is_some() {
+        if reads_sign_in(account.client) {
             self.refresh_sign_in(&account.id);
         }
     }
 
+    /// The check after a registration or after the end of a sign-in tab. For Qwen Code it is the
+    /// presence check, which may lift the mark of an expired sign-in (accounts.md 1.5).
     pub(crate) fn refresh_sign_in(&self, id: &str) {
-        if let Err(cause) = self.check_sign_in(id, None)
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let row = match get(&store.lock().expect("store poisoned"), id) {
+            Ok(row) => row,
+            Err(_) => return,
+        };
+        if !reads_sign_in(row.account.client) {
+            return;
+        }
+        if let Err(cause) = self.probe_sign_in(row, None, true)
             && cause.code != ErrorCode::NotFound
         {
             self.trace("account.sign_in_check_failed");
@@ -105,7 +120,7 @@ impl Service {
     ) -> Result<AccountResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let row = get(&store.lock().expect("store poisoned"), id)?;
-        if login_args(row.account.client).is_none() {
+        if !checks_sign_in(row.account.client) {
             return Err(error(
                 ErrorCode::Unsupported,
                 "Sign-in checks are unavailable for this client",
@@ -113,7 +128,7 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        self.probe_sign_in(row, principal)
+        self.probe_sign_in(row, principal, false)
     }
 
     pub(super) fn refresh_before_launch(
@@ -121,7 +136,7 @@ impl Service {
         row: AccountRecord,
         principal: &Principal,
     ) -> Result<()> {
-        if login_args(row.account.client).is_none()
+        if !reads_sign_in(row.account.client)
             || row
                 .account
                 .sign_in
@@ -134,15 +149,17 @@ impl Service {
         {
             return Ok(());
         }
-        self.probe_sign_in(row, Some(principal)).map(|_| ())
+        self.probe_sign_in(row, Some(principal), false).map(|_| ())
     }
 
+    /// `after_tab` is true for the check that follows a registration or a sign-in tab.
     fn probe_sign_in(
         &self,
         snapshot: AccountRecord,
         principal: Option<&Principal>,
+        after_tab: bool,
     ) -> Result<AccountResult> {
-        let sign_in = self.read_sign_in(&snapshot, false);
+        let sign_in = self.read_sign_in(&snapshot, false, after_tab);
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = principal
@@ -188,14 +205,15 @@ impl Service {
     /// The client's own answer for the home of `row`, run now. `show_who`
     /// keeps Claude Code's e-mail and plan for display; a stored account
     /// discards them (1.5), and Codex's identity is stored as before.
-    fn read_sign_in(&self, row: &AccountRecord, show_who: bool) -> AccountSignIn {
+    fn read_sign_in(&self, row: &AccountRecord, show_who: bool, after_tab: bool) -> AccountSignIn {
         let at = now();
         match row.account.client {
             AccountClient::ClaudeCode => self.claude_status(row, at, show_who, None),
             AccountClient::Codex => {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
-            _ => None,
+            AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
+            AccountClient::Antigravity => None,
         }
         .unwrap_or_else(|| AccountSignIn {
             checked_at: Some(timestamp(at)),
@@ -208,7 +226,7 @@ impl Service {
     /// treated as a subscription home, so the variables that would outrank
     /// its stored sign-in are removed (1.7).
     pub(crate) fn probe_home(&self, args: &ProbeHomeArgs) -> Result<ProbeHomeResult> {
-        if login_args(args.client).is_none() {
+        if !checks_sign_in(args.client) {
             return Err(error(
                 ErrorCode::Unsupported,
                 "Sign-in checks are unavailable for this client",
@@ -230,7 +248,7 @@ impl Service {
             now(),
         );
         Ok(ProbeHomeResult {
-            sign_in: self.read_sign_in(&row, true),
+            sign_in: self.read_sign_in(&row, true, false),
         })
     }
 
@@ -346,7 +364,59 @@ fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
     match client {
         AccountClient::ClaudeCode => Some(&["auth", "login"]),
         AccountClient::Codex => Some(&["login"]),
-        _ => None,
+        // The owner types `/auth` in the tab (accounts.md 1.8).
+        AccountClient::QwenCode => Some(&[]),
+        AccountClient::Antigravity => None,
+    }
+}
+
+/// Clients whose own status command `account.check_sign_in` and `account.probe_home` run.
+fn checks_sign_in(client: AccountClient) -> bool {
+    matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
+}
+
+/// Clients whose sign-in the core reads on its own: those above, and Qwen Code by the presence of
+/// its credential file (accounts.md 1.5).
+fn reads_sign_in(client: AccountClient) -> bool {
+    checks_sign_in(client) || client == AccountClient::QwenCode
+}
+
+/// Qwen Code's sign-in from the files alone (accounts.md 1.5): `configured` while the home holds
+/// `oauth_creds.json`, `unknown` without it. The file is never opened. A mark that a session set
+/// (`expired`, source `session`) stays, except that the check after the sign-in tab lifts it when
+/// the file was written after the mark was set.
+fn qwen_presence(row: &AccountRecord, at: i64, after_tab: bool) -> AccountSignIn {
+    let file = fs::metadata(row.canonical.as_path().join("oauth_creds.json"))
+        .ok()
+        .filter(fs::Metadata::is_file);
+    let marked = &row.account.sign_in;
+    if marked.state == SignInState::Expired && marked.source == SignInSource::Session {
+        let written_after = file
+            .as_ref()
+            .and_then(|metadata| metadata.modified().ok())
+            .zip(
+                marked
+                    .checked_at
+                    .as_deref()
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok()),
+            )
+            .is_some_and(|(written, marked_at)| {
+                DateTime::<chrono::Utc>::from(written) > marked_at.to_utc()
+            });
+        if !(after_tab && written_after) {
+            return marked.clone();
+        }
+    }
+    let (state, source) = if file.is_some() {
+        (SignInState::Configured, SignInSource::CredentialPresent)
+    } else {
+        (SignInState::Unknown, SignInSource::None)
+    };
+    AccountSignIn {
+        state,
+        source,
+        checked_at: Some(timestamp(at)),
+        ..AccountSignIn::default()
     }
 }
 
@@ -361,4 +431,156 @@ pub(crate) fn is_account_login(
                 .and_then(std::ffi::OsStr::to_str)
                 .is_some_and(|name| name.eq_ignore_ascii_case(client.program()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::File,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    use ade_platform::fake::{self, FakeConfig};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::wire::accounts::{
+        AccountHome, AccountOverage, HomeLocation, HomeOrigin, Projection,
+    };
+
+    /// 2026-12-09, in milliseconds.
+    const MARKED: i64 = 1_796_855_000_000;
+
+    /// A stored Qwen Code account whose home is `<root>/home`, with `sign_in` as its stored state.
+    fn qwen_row(root: &TempDir, sign_in: AccountSignIn) -> AccountRecord {
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let home = root.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let canonical = platform.paths.canonicalize(&home).unwrap();
+        AccountRecord {
+            account: Account {
+                id: "01a254bc-f780-7003-8003-5eed00000003".into(),
+                client: AccountClient::QwenCode,
+                label: "Qwen".into(),
+                kind: AccountKind::Subscription,
+                limit_ceiling_percent: None,
+                overage: AccountOverage::Unknown,
+                home: AccountHome {
+                    path: home.to_str().unwrap().into(),
+                    canonical_path: Some(canonical.as_str().into()),
+                    location: HomeLocation::Elsewhere,
+                    origin: HomeOrigin::Adopted,
+                    state: HomeState::Ok,
+                },
+                is_default: false,
+                sign_in,
+                limits: None,
+                ceiling: None,
+                projection: Projection::None,
+                created_at: timestamp(MARKED),
+                updated_at: timestamp(MARKED),
+            },
+            file_id: platform.paths.file_id(&home).unwrap(),
+            canonical,
+            sole_writer_confirmed_at: None,
+            created_at: MARKED,
+            updated_at: MARKED,
+            removed_at: None,
+        }
+    }
+
+    /// What the adapter stores when a session ends with the vendor's sign-in message.
+    fn expired_mark() -> AccountSignIn {
+        AccountSignIn {
+            state: SignInState::Expired,
+            source: SignInSource::Session,
+            checked_at: Some(timestamp(MARKED)),
+            ..AccountSignIn::default()
+        }
+    }
+
+    /// `<home>/oauth_creds.json` with content that is not a credential, last written `offset_ms`
+    /// after the mark.
+    fn credential_file(row: &AccountRecord, offset_ms: i64) {
+        let file = File::create(row.canonical.as_path().join("oauth_creds.json")).unwrap();
+        let written = UNIX_EPOCH + Duration::from_millis((MARKED + offset_ms) as u64);
+        file.set_modified(written).unwrap();
+    }
+
+    #[test]
+    fn a_home_without_the_credential_file_is_unknown() {
+        let root = tempfile::tempdir().unwrap();
+        let row = qwen_row(&root, AccountSignIn::default());
+        let read = qwen_presence(&row, MARKED, false);
+        assert_eq!(
+            (read.state, read.source),
+            (SignInState::Unknown, SignInSource::None)
+        );
+        assert_eq!(read.checked_at, Some(timestamp(MARKED)));
+        // A folder of that name is not a credential.
+        fs::create_dir(row.canonical.as_path().join("oauth_creds.json")).unwrap();
+        let read = qwen_presence(&row, MARKED, false);
+        assert_eq!(read.state, SignInState::Unknown);
+    }
+
+    #[test]
+    fn the_credential_file_makes_the_sign_in_configured_and_nothing_more() {
+        let root = tempfile::tempdir().unwrap();
+        let row = qwen_row(&root, AccountSignIn::default());
+        credential_file(&row, -60_000);
+        let read = qwen_presence(&row, MARKED, false);
+        assert_eq!(
+            (read.state, read.source),
+            (SignInState::Configured, SignInSource::CredentialPresent)
+        );
+        // The file is not read, so nothing of the person or the plan is known.
+        assert_eq!(
+            (read.method, read.identity, read.plan, read.expires_at),
+            (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn a_mark_from_a_session_stays_through_every_check_but_one() {
+        let root = tempfile::tempdir().unwrap();
+        let row = qwen_row(&root, expired_mark());
+        // The file is older than the mark: the sign-in it holds is the one that expired.
+        credential_file(&row, -60_000);
+        for after_tab in [false, true] {
+            assert_eq!(
+                qwen_presence(&row, MARKED + 1_000, after_tab),
+                expired_mark()
+            );
+        }
+        // A newer file is not enough for a check that no sign-in tab ended.
+        credential_file(&row, 60_000);
+        assert_eq!(qwen_presence(&row, MARKED + 1_000, false), expired_mark());
+        // The check after the sign-in tab lifts the mark.
+        let read = qwen_presence(&row, MARKED + 120_000, true);
+        assert_eq!(
+            (read.state, read.source),
+            (SignInState::Configured, SignInSource::CredentialPresent)
+        );
+        assert_eq!(read.checked_at, Some(timestamp(MARKED + 120_000)));
+    }
+
+    #[test]
+    fn a_sign_in_tab_that_wrote_no_file_leaves_the_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let row = qwen_row(&root, expired_mark());
+        assert_eq!(qwen_presence(&row, MARKED + 1_000, true), expired_mark());
+    }
+
+    #[test]
+    fn only_qwen_code_has_a_sign_in_tab_without_a_status_check() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            assert!(checks_sign_in(client) && reads_sign_in(client));
+        }
+        assert!(!checks_sign_in(AccountClient::QwenCode));
+        assert!(reads_sign_in(AccountClient::QwenCode));
+        assert_eq!(login_args(AccountClient::QwenCode), Some(&[][..]));
+        assert!(!checks_sign_in(AccountClient::Antigravity));
+        assert!(!reads_sign_in(AccountClient::Antigravity));
+        assert!(login_args(AccountClient::Antigravity).is_none());
+    }
 }

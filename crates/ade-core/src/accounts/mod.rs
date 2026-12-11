@@ -453,6 +453,11 @@ impl Service {
                     .ensure_private_dir(directory)
                     .map_err(|cause| path_error(cause, directory, "account.create"))?;
             }
+            // Every created Qwen home shares one runtime directory (accounts.md 2.4).
+            if args.client == AccountClient::QwenCode {
+                self.ensure_qwen_runtime()
+                    .map_err(|cause| path_error(cause, &root, "account.create"))?;
+            }
             self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
         })();
         let home = match home {

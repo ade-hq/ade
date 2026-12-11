@@ -349,8 +349,10 @@ function AccountItem(props: {
   };
   const canCheckSignIn = () =>
     account().client === "claude_code" || account().client === "codex";
+  // Qwen Code has a sign-in tab but no status command to check (accounts.md
+  // 1.5, 1.8): the core reads its folder after the tab ends.
   const canSignIn = () =>
-    canCheckSignIn() &&
+    (canCheckSignIn() || account().client === "qwen_code") &&
     account().kind === "subscription" &&
     !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
       account().sign_in.method ?? "",
@@ -361,6 +363,15 @@ function AccountItem(props: {
   createEffect(tabToFocus, (tab) => {
     if (tab) heading?.focus();
   });
+
+  // The subscription's quota error the core recorded (accounts.md 4.1, 4.5).
+  const quota = () => {
+    const reading = account().limits;
+    return account().client === "qwen_code" &&
+      reading?.source === "qwen_quota_error"
+      ? reading
+      : null;
+  };
 
   const generator = () =>
     props.candidates.find(
@@ -500,6 +511,11 @@ function AccountItem(props: {
           </p>
         )}
       </Show>
+      <Show when={quota()}>
+        <p class="accounts-warning" role="status">
+          {text.qwen.quotaUsed}
+        </p>
+      </Show>
       <div id={detailsId} class="account-details" hidden={!details()}>
         <dl class="account-facts">
           <div>
@@ -527,6 +543,24 @@ function AccountItem(props: {
             <dt>{text.facts.billing}</dt>
             <dd>{billingText(account())}</dd>
           </div>
+          <Show when={quota()}>
+            {(reading) => (
+              <div>
+                <dt>{text.facts.quota}</dt>
+                <dd>{text.qwen.quotaFact(reading().read_at)}</dd>
+              </div>
+            )}
+          </Show>
+          <Show when={account().client === "qwen_code"}>
+            <div>
+              <dt>{text.facts.history}</dt>
+              <dd>
+                {account().home.origin === "created"
+                  ? text.qwen.historyShared
+                  : text.qwen.historyOwn}
+              </dd>
+            </div>
+          </Show>
           <Show when={account().kind === "subscription"}>
             <div>
               <dt>{text.ceiling.title}</dt>
@@ -631,7 +665,11 @@ function AccountItem(props: {
                   {text.signInTerminal(account().label)}
                 </h5>
                 <Show when={terminalState() === "running"}>
-                  <p class="muted">{text.finishSignIn}</p>
+                  <p class="muted">
+                    {account().client === "qwen_code"
+                      ? text.qwen.finishSignIn
+                      : text.finishSignIn}
+                  </p>
                 </Show>
                 <TerminalView
                   client={connected}

@@ -1801,6 +1801,20 @@ export const ru = {
       signIn: "Вход",
       billing: "Оплата",
       projection: "Навыки и правила",
+      quota: "Квота",
+      history: "История сеансов",
+    },
+    /** S10-j: what Qwen Code's accounts show (accounts.md 1.8, 4.5, 5.5). */
+    qwen: {
+      quotaUsed:
+        "Квота подписки исчерпана: Qwen Code сообщил об этом. Когда она обновится, adehq не видит. Пометка пропадёт после следующего успешного запроса на этом аккаунте.",
+      quotaFact: (reported: string) =>
+        `Исчерпана, сообщено ${moment(reported)}`,
+      historyOwn:
+        "в самой папке аккаунта; перенос сеанса из такой папки не поддерживается",
+      historyShared: "в общей папке adehq для Qwen Code",
+      finishSignIn:
+        "В терминале введите /auth и выберите вход через Qwen OAuth, завершите вход в браузере, затем выйдите из Qwen Code командой /quit: после этого adehq проверит папку.",
     },
     location: {
       client_default: "стандартная папка клиента",

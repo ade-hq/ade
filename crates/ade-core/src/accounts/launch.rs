@@ -1,6 +1,6 @@
 //! Resolve bindings before spawning, then revalidate them at terminal admission.
 
-use std::{ffi::OsStr, sync::Mutex};
+use std::{ffi::OsStr, path::PathBuf, sync::Mutex};
 
 use super::{Result, detection, get, home_state, invalid, select, store_error, unusable};
 use crate::{
@@ -8,8 +8,8 @@ use crate::{
     supervisor::Service,
     wire::{
         accounts::{
-            AccountBinding, AccountClient, AccountKind, HomeLocation, HomeState, ResolveArgs,
-            ResolvedBy, SignInState,
+            Account, AccountBinding, AccountClient, AccountKind, HomeLocation, HomeOrigin,
+            HomeState, ResolveArgs, ResolvedBy, SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -26,6 +26,16 @@ const CLAUDE_OVERRIDES: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 pub(crate) const CODEX_OVERRIDES: &[&str] = &["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+/// The one runtime directory of every ADE-created Qwen home (accounts.md 3.2, 5.5).
+pub(crate) const QWEN_RUNTIME_VARIABLE: &str = "QWEN_RUNTIME_DIR";
+const QWEN_RUNTIME_FOLDER: &str = "qwen_code-runtime";
+
+/// A Qwen account whose sessions stay wherever the owner's environment and the client's own rules
+/// put them: every home that ADE did not create (accounts.md 5.5). S10-o refuses moves from and
+/// to such a home from here.
+pub(crate) fn plain_home(account: &Account) -> bool {
+    account.client == AccountClient::QwenCode && account.home.origin != HomeOrigin::Created
+}
 
 pub(crate) fn is_account_variable(name: &str) -> bool {
     detection::CLIENTS
@@ -33,6 +43,7 @@ pub(crate) fn is_account_variable(name: &str) -> bool {
         .filter_map(AccountClient::home_variable)
         .chain(CLAUDE_OVERRIDES.iter().copied())
         .chain(CODEX_OVERRIDES.iter().copied())
+        .chain([QWEN_RUNTIME_VARIABLE])
         .any(|variable| variable.eq_ignore_ascii_case(name))
 }
 
@@ -171,7 +182,11 @@ impl Service {
                     Ok(row)
                 })
             };
-            let row = match result {
+            let result = result.and_then(|row| {
+                let runtime = self.qwen_runtime(&row.account)?;
+                Ok((row, runtime))
+            });
+            let (row, runtime) = match result {
                 Err(error) if skip_unusable(&binding, error.code) => {
                     let reason = if error.code == ErrorCode::NotFound {
                         "account_removed"
@@ -191,9 +206,47 @@ impl Service {
                 result => result?,
             };
             apply_environment(env, &row);
+            if let Some(runtime) = runtime {
+                env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+            }
             applied.push(binding);
         }
         Ok(applied)
+    }
+
+    /// The shared runtime directory of an ADE-created Qwen home, made ready: private, and below
+    /// ADE's accounts folder. `None` for any other account, whose launch leaves the variable
+    /// to the owner (accounts.md 3.2).
+    pub(crate) fn qwen_runtime(&self, account: &Account) -> Result<Option<PathBuf>> {
+        if account.client != AccountClient::QwenCode || plain_home(account) {
+            return Ok(None);
+        }
+        self.ensure_qwen_runtime()
+            .map(Some)
+            .map_err(|_| unusable(&account.id, "runtime_unavailable"))
+    }
+
+    pub(crate) fn ensure_qwen_runtime(
+        &self,
+    ) -> std::result::Result<PathBuf, ade_platform::PlatformError> {
+        let paths = &self.platform.paths;
+        let root = self.accounts_dir();
+        let runtime = root.join(QWEN_RUNTIME_FOLDER);
+        for directory in [&root, &runtime] {
+            paths.ensure_private_dir(directory)?;
+        }
+        Ok(paths.canonicalize(&runtime)?.as_path().to_owned())
+    }
+
+    /// Puts the shared runtime directory in the launch environment of a Qwen role's account
+    /// (accounts.md 3.2): the agent adapter reads the variable like the client does.
+    pub(crate) fn apply_qwen_runtime(&self, env: &mut Environment, account_id: &str) -> Result<()> {
+        let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let row = get(&store.lock().expect("store poisoned"), account_id)?;
+        if let Some(runtime) = self.qwen_runtime(&row.account)? {
+            env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+        }
+        Ok(())
     }
 
     fn bound_account(

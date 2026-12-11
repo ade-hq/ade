@@ -1803,6 +1803,19 @@ export const en = {
       signIn: "Sign-in",
       billing: "Billing",
       projection: "Skills and rules",
+      quota: "Quota",
+      history: "Session history",
+    },
+    /** S10-j: what Qwen Code's accounts show (accounts.md 1.8, 4.5, 5.5). */
+    qwen: {
+      quotaUsed:
+        "The subscription's quota is used up: Qwen Code reported it. adehq cannot see when it renews. The note goes away after the next successful request on this account.",
+      quotaFact: (reported: string) => `Used up, reported ${moment(reported)}`,
+      historyOwn:
+        "in the account's own folder; moving a session out of such a folder is not supported",
+      historyShared: "in adehq's shared Qwen Code folder",
+      finishSignIn:
+        "In the terminal type /auth and choose Qwen OAuth, finish signing in in your browser, then leave Qwen Code with /quit: adehq then checks the folder.",
     },
     location: {
       client_default: "the client's standard folder",
