@@ -169,11 +169,19 @@ jobs:
     steps: *browser-steps
 
   unit:
-    name: Unit tests
+    name: ${{ matrix.name }}
     needs: plan
     if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: workspace
+            name: Unit tests
+          - suite: features
+            name: Unit tests (loopback and desktop)
     steps:
       - *checkout
       - *setup-node
@@ -185,28 +193,33 @@ jobs:
       - &restore-cargo
         name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &cargo-cache
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Run unit tests
-        run: bun run test
+      - name: Run Vitest
+        if: matrix.suite == 'workspace'
+        run: bun run test:ui
+      - *build-web
+      - name: Run Rust workspace tests
+        if: matrix.suite == 'workspace'
+        run: bun run test:rust
+      - name: Run Rust loopback and desktop tests
+        if: matrix.suite == 'features'
+        run: |
+          bun run test:rust:loopback
+          bun run test:rust:desktop-e2e
       # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
       # every test entry point refuses, and the escape lets through one named script or spec.
       - name: Prove the local-test guard
+        if: matrix.suite == 'workspace'
         run: bash scripts/ci/check-local-test-guard.sh
-      - &save-cargo
-        name: Save the Cargo download cache from main
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - name: Save the Cargo download cache from main
+        if: matrix.suite == 'workspace' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        with: *cargo-cache
 
   # `npm run check` is check:source and check:targets; the two run side by
   # side here.
@@ -396,7 +409,10 @@ jobs:
           if [[ $OUTCOME != success ]]; then
             echo "::warning title=$ROW unit tests::$OUTCOME (report-only until its task lands)"
           fi
-      - *save-cargo
+      - name: Save the Cargo download cache from main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *cargo-cache
 
   gate:
     name: gate
