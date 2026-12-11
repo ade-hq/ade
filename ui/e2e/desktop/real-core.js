@@ -1909,10 +1909,22 @@
         shown(row) && text(row.querySelector(".project-item-name")) === name,
     ) ?? null;
 
+  /**
+   * The project list: on a phone it is behind «Все проекты». Waits for the
+   * section to render, since a section opened a moment ago shows neither yet.
+   */
+  async function projectList() {
+    const rail = () => document.getElementById("projects");
+    const way = await until("the project list or «Все проекты»", () =>
+      shown(rail()) ? "shown" : button("Все проекты") ? "back" : null,
+    );
+    if (way === "back") await press("Все проекты");
+    return until("the project list", () => (shown(rail()) ? rail() : null));
+  }
+
   /** Opens «Новый проект» and answers the name, code and agents steps. */
   async function wizardSteps(name, key, options = {}) {
-    if (!shown(document.getElementById("projects"))) await press("Все проекты");
-    await press("Новый проект", document.getElementById("projects"));
+    await press("Новый проект", await projectList());
     await until("the wizard", () => shown(wizardBox()));
     fill(await until("the name field", () => wizardField("Название")), name);
     // The folder follows the name once the draft has updated.
@@ -2046,8 +2058,7 @@
       await shot(`new-project-${width}-6-agents`);
     });
     await check(`${width}: the project is in Projects`, async () => {
-      if (!shown(document.getElementById("projects")))
-        await press("Все проекты");
+      await projectList();
       await until(`${name} in the list`, () => railNames().includes(name));
       await shot(`new-project-${width}-7-projects`);
     });
@@ -2174,9 +2185,15 @@
       await press("Скрыть", wizardBox());
       await until("the wizard to close", () => !shown(wizardBox()));
       await open("projects");
+      await projectList();
+      // The list is drawn (the first creation is in it) and has neither the
+      // dismissed creation's row nor its removed registration.
       await until(
         "no row of the dismissed creation",
-        () => !creationRow("E2E cancel") && !railNames().includes("E2E cancel"),
+        () =>
+          railNames().includes("E2E choose") &&
+          !creationRow("E2E cancel") &&
+          !railNames().includes("E2E cancel"),
       );
       await shot("new-project-e2e-cancel-4-projects");
     });
