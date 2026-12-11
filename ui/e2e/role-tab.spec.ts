@@ -908,6 +908,7 @@ test.describe("account move", () => {
     agent: {
       ...stopped.agent!,
       client: "qwen_code",
+      model: "qwen3-coder-plus",
       session: {
         ...stopped.agent!.session,
         client: "qwen_code",
@@ -977,6 +978,70 @@ test.describe("account move", () => {
       ).toBeLessThanOrEqual(width);
     });
   }
+
+  // ADE-95 review N1: an account the owner already had keeps its sessions in its own
+  // folder, so the core refuses it; the dialog does not offer it.
+  test("a Qwen Code move dialog leaves out accounts the owner already had", async ({
+    page,
+  }) => {
+    const thirdAccountId = "c3b7b3b0-6a2d-4f4a-9d51-000000000003";
+    const adopted = (id: string, label: string): Common_Account => {
+      const account = qwenAccount(id, label, false);
+      return { ...account, home: { ...account.home, origin: "adopted" } };
+    };
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: qwenStopped,
+      epoch,
+      at,
+      accounts: [
+        qwenAccount(accountId, "Рабочий Qwen", true),
+        adopted(secondAccountId, "Старый Qwen"),
+        qwenAccount(thirdAccountId, "Резервный Qwen", false),
+      ],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await header
+      .getByRole("button", { name: "Перенести на другой аккаунт" })
+      .click();
+    const form = header.getByRole("combobox", { name: "Аккаунт" });
+    await expect(form.getByRole("option")).toHaveText(["Резервный Qwen"]);
+  });
+
+  test("a Qwen Code session on an account the owner already had has no move target", async ({
+    page,
+  }) => {
+    const adopted: Common_Account = {
+      ...qwenAccount(accountId, "Рабочий Qwen", true),
+    };
+    adopted.home = { ...adopted.home, origin: "adopted" };
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: qwenStopped,
+      epoch,
+      at,
+      accounts: [
+        adopted,
+        qwenAccount(secondAccountId, "Резервный Qwen", false),
+      ],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    const action = header.getByRole("button", {
+      name: "Перенести на другой аккаунт",
+    });
+    await expect(action).toBeDisabled();
+    await expect(action).toHaveAccessibleDescription(
+      "Нет другого аккаунта без доплаты за превышение лимита.",
+    );
+  });
 
   test("a Qwen Code session that has not stopped at its quota cannot be moved", async ({
     page,

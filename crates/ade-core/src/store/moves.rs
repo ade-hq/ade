@@ -147,6 +147,15 @@ impl Store {
         )
     }
 
+    /// Qwen Code: a successful subscription turn on `account` ends every departure from it that
+    /// has no end, for any role (accounts.md 5.3 check 2). Returns how many it ended.
+    pub fn clear_open_departures(&mut self, account: &str) -> Result<usize, StoreError> {
+        Ok(self.connection.execute(
+            "DELETE FROM account_departures WHERE account_id = ?1 AND until IS NULL",
+            [account],
+        )?)
+    }
+
     pub fn clear_departure(&mut self, role_key: &str, account: &str) -> Result<(), StoreError> {
         self.connection.execute(
             "DELETE FROM account_departures WHERE role_key = ?1 AND account_id = ?2",

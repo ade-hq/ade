@@ -365,6 +365,15 @@ fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
             .position(|arg| arg == "--resume")
             .unwrap();
         assert_eq!(launches[1].args[resume + 1], setup.id);
+        // Both launches are routed to the subscription sign-in, whatever the homes' settings say.
+        for launch in launches.iter() {
+            assert!(
+                launch
+                    .args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--auth-type" && pair[1] == "qwen-subscription")
+            );
+        }
     }
     // The binding changes only in the `done` transaction.
     let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
@@ -624,6 +633,30 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
         assert_eq!(reply["ok"], false, "{reply}");
         reply
     };
+    // The role left the target on its own quota stop, which had no end: the target is not taken
+    // back, and no reading is needed to say so, nor does a sign-in change end it.
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    setup
+        .fixture
+        .db()
+        .execute(
+            "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, NULL)",
+            params![role, setup.target.as_str().unwrap()],
+        )
+        .unwrap();
+    let reply = refuse(&mut setup);
+    assert_eq!(
+        failed(reply, "no_move_target", false)["skipped"],
+        json!({"account_id":setup.target,"reason":"left_on_limit"})
+    );
+    setup
+        .fixture
+        .db()
+        .execute(
+            "DELETE FROM account_departures WHERE account_id = ?1",
+            [setup.target.as_str().unwrap()],
+        )
+        .unwrap();
     // The target's last turn ended at its own quota: its reading says so, whatever its age.
     let reading = json!({
         "source":"qwen_quota_error","read_at":"2020-01-01T00:00:00.000Z","verdict":"full",
@@ -691,4 +724,39 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
             .qw_count("SELECT COUNT(*) FROM account_moves", []),
         0
     );
+}
+
+#[test]
+fn a_quota_reading_whose_reset_has_passed_is_room_for_a_move() {
+    let mut setup = at_limit(false, false);
+    let reading = |resets: &str| {
+        json!({
+            "source":"qwen_quota_error","read_at":"2020-01-01T00:00:00.000Z","verdict":"full",
+            "windows":[{
+                "name":"quota","used_percent":null,"resets_at":resets,"window_minutes":null,
+                "reached":true,
+            }],
+        })
+    };
+    let put = |setup: &Setup, reading: Value| {
+        setup
+            .fixture
+            .db()
+            .execute(
+                "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, 1)",
+                params![setup.target.as_str().unwrap(), reading.to_string()],
+            )
+            .unwrap();
+    };
+    // A reset still ahead is full.
+    put(&setup, reading("2099-01-01T00:00:00.000Z"));
+    let reply = setup.request_move();
+    assert_eq!(
+        failed(reply, "no_move_target", false)["skipped"]["reason"],
+        "reading_full"
+    );
+    // A reset that passed is room.
+    put(&setup, reading("2020-01-02T00:00:00.000Z"));
+    let started = setup.start_move();
+    assert_eq!(started["state"], "waiting_turn_end");
 }

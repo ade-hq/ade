@@ -17,6 +17,7 @@ use crate::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, HomeLocation,
             HomeState, LimitSource, LimitVerdict, MoveSkipReason, SignInState,
+            parse_limit_timestamp,
         },
         common::ErrorCode,
     },
@@ -140,9 +141,17 @@ impl Service {
             return Err(skipped(id, MoveSkipReason::SignedOut));
         }
         // 2. A departure holds until its window resets. One without an end
-        // holds until a later reading shows room, which check 3 asks for.
-        if departure.flatten().is_some_and(|until| until > now()) {
-            return Err(skipped(id, MoveSkipReason::LeftOnLimit));
+        // holds until a later reading shows room, which check 3 asks for; for Qwen Code, which
+        // has no reading to show room, until a successful subscription turn on the account
+        // ends it (`apply_qwen_effect`), and a sign-in change does not.
+        match departure {
+            Some(Some(until)) if until > now() => {
+                return Err(skipped(id, MoveSkipReason::LeftOnLimit));
+            }
+            Some(None) if request.client == AccountClient::QwenCode => {
+                return Err(skipped(id, MoveSkipReason::LeftOnLimit));
+            }
+            _ => {}
         }
         // 4. Non-metered is a positive finding: a subscription whose owner
         // said it has no overage, and the sign-in the client reports now.
@@ -190,16 +199,29 @@ impl Service {
         }
     }
 
-    /// The verdict of a target's stored reading for a move. Qwen Code exposes no reading, so a
-    /// target with none is `room` and one with its quota error is `full` (accounts.md 5.3);
-    /// every other client's missing reading is `unknown`.
+    /// The verdict of a target's stored reading for a move. Qwen Code exposes no reading, so for
+    /// a move by hand a target with none is `room` (the lead's accepted exception, accounts.md
+    /// 4.2 and 5.3), and one with its quota error is `full` until a successful turn clears the
+    /// reading or a reset time the reading names has passed. Every other client's missing
+    /// reading is `unknown`.
     fn target_verdict(&self, row: &AccountRecord) -> LimitVerdict {
         if row.account.client == AccountClient::QwenCode {
             match &row.account.limits {
                 None => return LimitVerdict::Room,
-                // Full until a later session succeeds on it (accounts.md 4.1), whatever its age.
+                // Whatever its age: the 402 stands until a later session succeeds on the account.
                 Some(reading) if reading.source == LimitSource::QwenQuotaError => {
-                    return LimitVerdict::Full;
+                    let passed = reading.windows.iter().any(|window| {
+                        window
+                            .resets_at
+                            .as_deref()
+                            .and_then(parse_limit_timestamp)
+                            .is_some_and(|reset| reset < now())
+                    });
+                    return if passed {
+                        LimitVerdict::Room
+                    } else {
+                        LimitVerdict::Full
+                    };
                 }
                 Some(_) => {}
             }

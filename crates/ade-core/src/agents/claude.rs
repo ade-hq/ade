@@ -113,10 +113,17 @@ pub struct Generation {
     /// (adapters.md 6.5), in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_reset: Option<i64>,
-    /// Qwen Code: the tab's last write when a `billing_error` `StopFailure` arrived, `i64::MIN`
-    /// for none (adapters.md 6.4). A move by hand reads it (accounts.md 5.2).
+    /// Qwen Code: the tab's last write when the `billing_error` `StopFailure` arrived that the
+    /// verified subscription 402 belongs to, `i64::MIN` for none (adapters.md 6.4). It is kept
+    /// only while nothing at all came after that failure. A move by hand reads it (accounts.md
+    /// 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) limit_input: Option<i64>,
+    /// Qwen Code: the same mark for a `billing_error` whose session record has not been found
+    /// yet. It becomes `limit_input` when the record proves a 402, and is dropped by any report
+    /// that comes first (accounts.md 5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quota_mark: Option<i64>,
 }
 
 /// What a launch plan knows about a generation before its first report.
@@ -159,6 +166,7 @@ impl Generation {
             last_status: None,
             quota_reset: None,
             limit_input: None,
+            quota_mark: None,
         }
     }
 
@@ -191,9 +199,17 @@ impl Generation {
             && last_write.is_none_or(|at| self.last_input == Some(at))
     }
 
-    /// Qwen Code: notes the tab's last input at the `StopFailure` that may make the limit.
+    /// Qwen Code: notes the tab's last input at the `StopFailure` that may make the limit. The
+    /// mark waits for the record that proves the 402 (`Generation::resolve_evidence`).
     pub fn note_limit_input(&mut self) {
-        self.limit_input = Some(self.last_input.unwrap_or(i64::MIN));
+        self.quota_mark = Some(self.last_input.unwrap_or(i64::MIN));
+    }
+
+    /// Qwen Code: a report of any kind but a notification came after the failure, so the session
+    /// is not idle at the limit any more, whichever failure's 402 is proved later.
+    pub(crate) fn end_quiet(&mut self) {
+        self.limit_input = None;
+        self.quota_mark = None;
     }
 
     /// Qwen Code: no input has reached the tab since `note_limit_input`, as the adapter knows it

@@ -17,10 +17,13 @@ use super::claude::{
 };
 use crate::{
     supervisor::timestamp,
-    wire::agents::{
-        AccountClient, AdapterBinding, AdapterLimit, AdapterLimitKind, AdapterLimitSource,
-        AdapterNote, AdapterSession, AdapterSessionMode, AdapterState, AdapterTokens,
-        AdapterVerification, ReportArgs,
+    wire::{
+        accounts::AccountKind,
+        agents::{
+            AccountClient, AdapterBinding, AdapterLimit, AdapterLimitKind, AdapterLimitSource,
+            AdapterNote, AdapterSession, AdapterSessionMode, AdapterState, AdapterTokens,
+            AdapterVerification, ReportArgs,
+        },
     },
 };
 
@@ -133,6 +136,12 @@ pub(crate) fn launch(
     let mut args = vec![option.to_owned(), id.clone()];
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
+    }
+    // A subscription account's launch is routed to the subscription sign-in, whatever provider the
+    // home's `settings.json` selected: the flag outranks `security.auth.selectedType` (qw-src
+    // `config.ts` `selectedAuthType`, `parse-arguments.ts` `auth-type`; adapters.md 4.4).
+    if account.kind == AccountKind::Subscription {
+        args.extend(["--auth-type".into(), SUBSCRIPTION_AUTH.into()]);
     }
     if let Some(home) = &account.home {
         env.set("QWEN_HOME", home.as_os_str());
@@ -523,6 +532,11 @@ impl Generation {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         };
+        // Any report but a notification is activity after the limit: the session is not idle there
+        // (accounts.md 5.2). A failure that proves a 402 takes the mark again below.
+        if event != Some("Notification") {
+            self.end_quiet();
+        }
         let state = match event {
             Some("UserPromptSubmit") => {
                 self.binding.last_error = None;
@@ -569,14 +583,9 @@ impl Generation {
                 self.resolve_evidence(at);
                 return;
             }
-            other => {
+            _ => {
                 // The next report after a `billing_error` is another chance to find the record.
                 self.resolve_evidence(at);
-                // A tool call after the limit means the turn went on: the session is not idle
-                // there (accounts.md 5.2).
-                if matches!(other, Some("PostToolUse" | "PostToolUseFailure")) {
-                    self.limit_input = None;
-                }
                 return;
             }
         };
@@ -607,6 +616,8 @@ impl Generation {
             match prompt_evidence(&transcript.path, &prompt).error {
                 Some(error) if error.status == PAYMENT_REQUIRED => {
                     self.quota_prompt = None;
+                    // The mark of this very failure, when nothing came after it.
+                    self.limit_input = self.quota_mark.take();
                     let subscription = error.is_subscription_quota();
                     self.binding.limit = Some(AdapterLimit {
                         kind: if subscription {
@@ -622,7 +633,10 @@ impl Generation {
                         self.effects.push(Effect::QuotaExhausted);
                     }
                 }
-                Some(_) => self.quota_prompt = None,
+                Some(_) => {
+                    self.quota_prompt = None;
+                    self.quota_mark = None;
+                }
                 None => {}
             }
         }

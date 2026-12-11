@@ -309,6 +309,9 @@ pub(crate) fn apply_qwen_effect(
                 .as_ref()
                 .is_some_and(|reading| reading.source == LimitSource::QwenQuotaError)
                 && store.save_account_limits(row, None, at)?;
+            // A role that left this account on its quota may come back: the quota has proved
+            // itself again (accounts.md 5.3 check 2). A sign-in change does not do this.
+            store.clear_open_departures(&row.account.id)?;
             lift_expired(store, row, at)? || cleared
         }
     })
@@ -512,6 +515,47 @@ mod qwen_tests {
         );
         // Nothing left to clear: nothing is written.
         assert!(!fx.apply(Effect::TurnSucceeded));
+    }
+
+    /// ADE-95 review B2: a role that left the account on its undated quota stop may return after
+    /// a successful subscription turn on it, and not before.
+    #[test]
+    fn a_successful_turn_ends_the_undated_departures_and_a_sign_in_change_does_not() {
+        let mut fx = fixture();
+        let id = fx.row.account.id.clone();
+        let dated = 1_900_000_000_000;
+        let put = |fx: &mut Fixture, role: &str, until: Option<i64>| {
+            fx.store
+                .apply(&[Change::PutDeparture(crate::store::Departure {
+                    role_key: role,
+                    account_id: &fx.row.account.id,
+                    until,
+                })])
+                .unwrap();
+        };
+        put(&mut fx, "role-one", None);
+        put(&mut fx, "role-two", None);
+        put(&mut fx, "role-dated", Some(dated));
+        // A quota stop, a sign-out, a sign-in again and a reading that a sign-in change cleared
+        // do not end a departure.
+        assert!(fx.apply(Effect::QuotaExhausted));
+        assert!(fx.apply(Effect::SignInExpired));
+        fx.apply(Effect::SignedIn);
+        fx.store
+            .save_account_limits(&mut fx.row, None, AT + 2_000)
+            .unwrap();
+        for role in ["role-one", "role-two"] {
+            assert_eq!(fx.store.departure(role, &id).unwrap(), Some(None));
+        }
+        // The turn that succeeded ends the undated ones for every role, and the dated one stays.
+        fx.apply(Effect::TurnSucceeded);
+        for role in ["role-one", "role-two"] {
+            assert_eq!(fx.store.departure(role, &id).unwrap(), None, "{role}");
+        }
+        assert_eq!(
+            fx.store.departure("role-dated", &id).unwrap(),
+            Some(Some(dated))
+        );
     }
 
     #[test]

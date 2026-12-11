@@ -255,10 +255,12 @@ fn launch_passes_the_session_id_and_adds_hooks_after_the_owners() {
             id.as_str(),
             "--model",
             "vendor-model",
+            "--auth-type",
+            "qwen-subscription",
             "--prompt-interactive=-starts with a dash",
         ]
     );
-    assert_eq!(plan.recorded["args"][4], "--prompt-interactive=<prompt>");
+    assert_eq!(plan.recorded["args"][6], "--prompt-interactive=<prompt>");
     assert_eq!(plan.recorded["session_id"], id);
     assert_eq!(plan.spec.env.get(OsStr::new("QWEN_HOME")), None);
     assert_eq!(
@@ -692,6 +694,115 @@ fn the_limit_stays_quiet_until_input_or_activity_reaches_the_session() {
     assert!(run.send(&prompt.0, &prompt.1));
     assert_eq!(run.state.binding.state, AdapterState::Running);
     assert!(run.state.binding.limit.is_none());
+}
+
+/// ADE-95 review B3: a subscription account's launch, a resume included, names the subscription
+/// auth type, so that a provider the home's settings selected is not used under its label
+/// (adapters.md 4.4).
+#[test]
+fn a_subscription_launch_pins_the_subscription_auth_type_and_another_kind_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let pinned = |plan: &LaunchPlan| {
+        let args: Vec<_> = plan
+            .spec
+            .args
+            .iter()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect();
+        args.windows(2)
+            .any(|pair| pair[0] == "--auth-type" && pair[1] == "qwen-subscription")
+    };
+    let fresh = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    assert!(pinned(&fresh));
+    let session = verified(OTHER);
+    let resumed = plan(root.path(), Some("0.29.9"), Some(&session), None).unwrap();
+    assert_eq!(resumed.spec.args[..2], ["--resume", OTHER]);
+    assert!(pinned(&resumed));
+    // An API-key account has no subscription sign-in to route to.
+    let mut keyed = account(root.path(), Some("0.29.9"));
+    keyed.kind = AccountKind::ApiKey;
+    let generation_dir = root.path().join("generation");
+    let plan = LaunchPlan::build_qwen(
+        LaunchRequest {
+            terminal_id: TERMINAL,
+            role_id: ROLE,
+            generation: 1,
+            cwd: root.path(),
+            owner_home: root.path(),
+            account: &keyed,
+            resume: None,
+            model: None,
+            effort: None,
+            prompt: None,
+            title: "Agent",
+            forwarder: Path::new(env!("CARGO_BIN_EXE_ade-core")),
+            generation_dir: &generation_dir,
+        },
+        Environment::new(),
+        NOW,
+    )
+    .unwrap();
+    assert!(!pinned(&plan));
+}
+
+/// ADE-95 review B1: the quiet belongs to the failure that proves the 402, and any report after
+/// that failure, delayed evidence included, ends it.
+#[test]
+fn the_quiet_is_the_verified_failures_and_any_later_report_ends_it() {
+    let events = recorded("quota_402");
+    let failure = events
+        .iter()
+        .find(|(event, _)| event == "StopFailure")
+        .unwrap()
+        .clone();
+    let notification = events
+        .iter()
+        .find(|(event, _)| event == "Notification")
+        .unwrap()
+        .clone();
+
+    // A later billing failure whose record is not there: the earlier 402 stays the limit, and
+    // the later failure is activity after it.
+    let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA_SUBSCRIPTION, None);
+    assert!(run.state.quiet_since_limit(None));
+    let mut later = failure.1.clone();
+    later["prompt_id"] = json!("00000000-0000-4000-8000-000000000099########0");
+    assert!(run.send(&failure.0, &later));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert!(!run.state.quiet_since_limit(None));
+    // The record that never comes, or a 403 for that prompt, does not bring the quiet back.
+    assert!(run.send(&notification.0, &notification.1));
+    assert!(!run.state.quiet_since_limit(None));
+
+    // A permission request before the 402 resolves: the late record finds a session that went on.
+    let mut run = Run::new();
+    run.play("quota_402", 2);
+    assert!(run.send(&failure.0, &failure.1));
+    assert_eq!(run.state.binding.state, AdapterState::WaitingInput);
+    run.deliver(
+        "PermissionRequest",
+        json!({"session_id": run.chosen, "hook_event_name": "PermissionRequest"}),
+    );
+    assert_eq!(run.state.binding.state, AdapterState::WaitingApproval);
+    run.put_session(SESSION_QUOTA_SUBSCRIPTION);
+    assert!(run.send(&notification.0, &notification.1));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert!(!run.state.quiet_since_limit(None));
+
+    // A tool call or a stop before the 402 resolves does the same.
+    for event in ["PostToolUse", "PostToolUseFailure", "Stop"] {
+        let mut run = Run::new();
+        run.play("quota_402", 2);
+        assert!(run.send(&failure.0, &failure.1));
+        run.deliver(
+            event,
+            json!({"session_id": run.chosen, "hook_event_name": event}),
+        );
+        run.put_session(SESSION_QUOTA_SUBSCRIPTION);
+        assert!(run.send(&notification.0, &notification.1));
+        assert!(!run.state.quiet_since_limit(None), "{event}");
+    }
 }
 
 /// Adapter review B4: only the Qwen subscription's quota error is the account's quota.

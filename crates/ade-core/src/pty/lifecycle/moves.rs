@@ -1065,34 +1065,23 @@ fn shared_session(service: &Service, id: &str) -> std::result::Result<PathBuf, F
 }
 
 /// The resumed Qwen Code generation uses the session's record in the shared runtime directory
-/// (accounts.md 5.4): `<runtime>/projects/<project>/chats/<session id>.jsonl`.
+/// (accounts.md 5.4): the one regular file `<runtime>/projects/<project>/chats/<session id>.jsonl`
+/// that the usage reader finds there. The reported path must be that very file, by canonical
+/// path: a directory with the file's name, a same-named file under a nested `projects` folder, or
+/// a path outside the runtime directory is not.
 fn check_shared(
     reported: Option<&Path>,
     runtime: &Path,
     id: &str,
 ) -> std::result::Result<(), Failure> {
-    let (Some(reported), Ok(runtime)) = (
-        reported.and_then(|path| path.canonicalize().ok()),
-        runtime.canonicalize(),
-    ) else {
-        return Err(not_resumable("unverified"));
-    };
-    let name = |path: Option<&Path>| {
-        path.and_then(Path::file_name)
-            .and_then(std::ffi::OsStr::to_str)
-            .map(str::to_owned)
-    };
-    let chats = reported.parent();
-    let projects = chats.and_then(Path::parent).and_then(Path::parent);
-    let file = format!("{id}.jsonl");
-    if reported.starts_with(&runtime)
-        && name(Some(&reported)).as_deref() == Some(file.as_str())
-        && name(chats).as_deref() == Some("chats")
-        && name(projects).as_deref() == Some("projects")
-    {
-        Ok(())
-    } else {
-        Err(not_resumable("unverified"))
+    let expected = Transcript::find_for(AccountClient::QwenCode, runtime, id)
+        .ok()
+        .flatten()
+        .and_then(|found| found.path.canonicalize().ok());
+    let reported = reported.and_then(|path| path.canonicalize().ok());
+    match (reported, expected) {
+        (Some(reported), Some(expected)) if reported == expected && reported.is_file() => Ok(()),
+        _ => Err(not_resumable("unverified")),
     }
 }
 
@@ -1203,5 +1192,40 @@ mod tests {
             .join("projects/-work/chats/../../../../other/projects/-work/chats")
             .join(&name);
         assert!(check_shared(Some(&sneaky), &runtime, id).is_err());
+    }
+
+    /// ADE-95 review B4: the hook path must be the one regular file at the runtime root.
+    #[test]
+    fn a_qwen_transcript_must_be_the_one_regular_file_at_the_runtime_root() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let name = format!("{id}.jsonl");
+        // A directory with the file's name is no record, with or without the real one beside it.
+        let runtime = root.path().join("directory");
+        let directory = runtime.join("projects/-work/chats").join(&name);
+        std::fs::create_dir_all(&directory).unwrap();
+        assert!(check_shared(Some(&directory), &runtime, id).is_err());
+        let real = runtime.join("projects/-other/chats").join(&name);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "{}\n").unwrap();
+        assert!(check_shared(Some(&directory), &runtime, id).is_err());
+        assert!(check_shared(Some(&real), &runtime, id).is_ok());
+        // A same-named file under a nested `projects` tree below the runtime is not the record
+        // the usage reader finds, even though its trailing names have the layout.
+        let runtime = root.path().join("nested");
+        let real = runtime.join("projects/-work/chats").join(&name);
+        let nested = runtime
+            .join("projects/-work/projects/-inner/chats")
+            .join(&name);
+        let deeper = runtime
+            .join("projects/-work/chats/x/projects/-inner/chats")
+            .join(&name);
+        for path in [&real, &nested, &deeper] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}\n").unwrap();
+        }
+        assert!(check_shared(Some(&real), &runtime, id).is_ok());
+        assert!(check_shared(Some(&nested), &runtime, id).is_err());
+        assert!(check_shared(Some(&deeper), &runtime, id).is_err());
     }
 }

@@ -409,6 +409,7 @@ impl LaunchPlan {
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,
+                quota_mark: None,
             },
             settings,
             files: Vec::new(),

@@ -3471,12 +3471,21 @@ fn a_created_codex_home_made_before_the_store_launches_as_it_did() {
     fx.environment.set("CODEX_SQLITE_HOME", "/owner/sqlite");
     fx.restart();
     let account = create_codex(&mut fx, "Codex old");
-    // A home of an earlier ADE has real session folders and no links.
+    // A home of an earlier ADE has real session folders, no links and no place on the store's
+    // list of homes.
     let home = fx.canonical_home(&account);
     for folder in ["sessions", "archived_sessions"] {
         fs::remove_file(home.join(folder)).unwrap();
         fs::create_dir(home.join(folder)).unwrap();
     }
+    let listed = fx
+        .data
+        .join("accounts")
+        .join("codex-shared")
+        .join("homes")
+        .join(account["id"].as_str().unwrap());
+    assert!(listed.is_dir());
+    fs::remove_dir(&listed).unwrap();
     let cwd = json!({"kind":"path","path":fx.home});
     let before = fx.launches.lock().unwrap().len();
     ok(fx.write(
@@ -3492,4 +3501,49 @@ fn a_created_codex_home_made_before_the_store_launches_as_it_did() {
         launch.env.get(OsStr::new("CODEX_SQLITE_HOME")),
         Some(OsStr::new("/owner/sqlite")),
     );
+}
+
+/// ADE-95 review B5: a home made with the store's links that has lost one is damaged, not old: it
+/// is refused and never starts on a database of its own.
+#[test]
+fn a_created_codex_home_with_a_missing_dangling_or_replaced_link_refuses_to_launch() {
+    for damage in ["dangling", "missing", "replaced"] {
+        let mut fx = Fixture::new();
+        let account = create_codex(&mut fx, "Codex one");
+        let home = fx.canonical_home(&account);
+        match damage {
+            // The shared folder is gone and the link still points at it.
+            "dangling" => {
+                fs::remove_dir(fx.data.join("accounts/codex-shared/sessions")).unwrap();
+            }
+            "missing" => fs::remove_file(home.join("archived_sessions")).unwrap(),
+            _ => {
+                fs::remove_file(home.join("sessions")).unwrap();
+                fs::create_dir(home.join("sessions")).unwrap();
+            }
+        }
+        let cwd = json!({"kind":"path","path":fx.home});
+        let details = json!({"account_id":account["id"],"reason":"store_unavailable"});
+        let before = fx.launches.lock().unwrap().len();
+        assert_eq!(
+            refusal(
+                fx.write(
+                    "terminal.create",
+                    json!({"cwd":cwd,"accounts":[codex_binding(&account)]})
+                ),
+                "account_unusable"
+            ),
+            details,
+            "{damage}"
+        );
+        assert_eq!(
+            refusal(
+                fx.write("account.sign_in", json!({"account_id":account["id"]})),
+                "account_unusable"
+            ),
+            details,
+            "{damage}"
+        );
+        assert_eq!(fx.launches.lock().unwrap().len(), before, "{damage}");
+    }
 }

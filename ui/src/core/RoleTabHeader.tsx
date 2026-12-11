@@ -11,7 +11,7 @@ import {
 } from "solid-js";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
 import { ClientMark, ClientName } from "../clients/ClientMark";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { noValue } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
@@ -117,14 +117,24 @@ export function RoleTabHeader(props: {
   });
   const currentAccount = () => props.terminal.accounts?.[0]?.account_id;
   // A move goes to another account of the client whose plan has no overage:
-  // the core refuses any other (accounts.md 5.3).
-  const moveTargets = () =>
-    accounts().filter(
+  // the core refuses any other (accounts.md 5.3). A Qwen Code home the owner
+  // already had keeps its sessions in its own folder, so it is neither a source
+  // nor a target (accounts.md 5.1, `plain_home`).
+  const plainHome = (account: Common_Account) =>
+    agent().client === "qwen_code" && account.home.origin !== "created";
+  const moveTargets = () => {
+    const current = accounts().find(
+      (account) => account.id === currentAccount(),
+    );
+    if (current && plainHome(current)) return [];
+    return accounts().filter(
       (account) =>
         account.id !== currentAccount() &&
         account.kind === "subscription" &&
-        account.overage === "none",
+        account.overage === "none" &&
+        !plainHome(account),
     );
+  };
   const restartAccount = createMemo(async () => {
     const client = props.controls.client();
     if (

@@ -39,6 +39,9 @@ const CODEX_STORE_FOLDER: &str = "codex-shared";
 /// The folders of the shared Codex store that a created home links to (accounts.md 2.4).
 pub(crate) const CODEX_LINKED: [&str; 2] = ["sessions", "archived_sessions"];
 const CODEX_SQLITE_FOLDER: &str = "sqlite";
+/// The store's list of the homes that were made with its links, one empty folder per account id
+/// (accounts.md 2.4): a home made before the store is not on it.
+const CODEX_HOMES_FOLDER: &str = "homes";
 
 /// An account whose sessions stay wherever the owner's environment and the client's own rules put
 /// them: every Qwen or Codex home that ADE did not create (accounts.md 5.5). A move from or to
@@ -309,10 +312,12 @@ impl Service {
         Ok(paths.canonicalize(&store)?.as_path().to_owned())
     }
 
-    /// Links the two session folders of a new Codex home to the shared store (accounts.md 2.4).
+    /// Links the two session folders of a new Codex home to the shared store and lists the home
+    /// among the store's homes (accounts.md 2.4).
     pub(crate) fn link_codex_home(
         &self,
         home: &Path,
+        account_id: &str,
     ) -> std::result::Result<(), ade_platform::PlatformError> {
         let store = self.ensure_codex_store()?;
         for folder in CODEX_LINKED {
@@ -320,41 +325,60 @@ impl Service {
                 .paths
                 .link_directory(&store.join(folder), &home.join(folder))?;
         }
-        Ok(())
+        let homes = store.join(CODEX_HOMES_FOLDER);
+        self.platform.paths.ensure_private_dir(&homes)?;
+        self.platform
+            .paths
+            .ensure_private_dir(&homes.join(account_id))
     }
 
-    /// Whether the home's `sessions` folder is the link to the shared store. A created home made
-    /// before the store has a real folder there, and any other account is not the store's.
-    fn codex_linked(&self, row: &AccountRecord) -> bool {
+    /// Whether the account is a Codex home that was made with the store's links. A home made
+    /// before the store is not on the store's list and keeps its own folders; any other account
+    /// is not the store's either.
+    fn codex_store_home(&self, row: &AccountRecord) -> bool {
         let account = &row.account;
-        if account.client != AccountClient::Codex || account.home.origin != HomeOrigin::Created {
-            return false;
-        }
-        let paths = &self.platform.paths;
-        let sessions = row.canonical.as_path().join(CODEX_LINKED[0]);
-        let is_link = std::fs::symlink_metadata(&sessions)
-            .is_ok_and(|metadata| metadata.file_type().is_symlink());
-        let shared = self
-            .accounts_dir()
-            .join(CODEX_STORE_FOLDER)
-            .join(CODEX_LINKED[0]);
-        is_link
-            && matches!(
-                (paths.canonicalize(&sessions), paths.canonicalize(&shared)),
-                (Ok(linked), Ok(shared)) if linked == shared
+        account.client == AccountClient::Codex
+            && account.home.origin == HomeOrigin::Created
+            && std::fs::symlink_metadata(
+                self.accounts_dir()
+                    .join(CODEX_STORE_FOLDER)
+                    .join(CODEX_HOMES_FOLDER)
+                    .join(&account.id),
             )
+            .is_ok()
     }
 
-    /// The shared state database folder of an ADE-created Codex home that links to the store,
-    /// made ready; `None` for any other account, whose launch leaves the variable to the owner
-    /// (accounts.md 3.2).
+    /// Both session links of a store home resolve to the shared folders: a link that is gone,
+    /// dangling or replaced by a folder is a damaged home, not an old one.
+    fn codex_links_intact(&self, row: &AccountRecord) -> bool {
+        let paths = &self.platform.paths;
+        let store = self.accounts_dir().join(CODEX_STORE_FOLDER);
+        CODEX_LINKED.into_iter().all(|folder| {
+            let link = row.canonical.as_path().join(folder);
+            std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink())
+                && matches!(
+                    (paths.canonicalize(&link), paths.canonicalize(&store.join(folder))),
+                    (Ok(linked), Ok(shared)) if linked == shared
+                )
+        })
+    }
+
+    /// The shared state database folder of an ADE-created Codex home that was made with the
+    /// store's links, made ready; `None` for any other account, whose launch leaves the variable
+    /// to the owner (accounts.md 3.2). A store home with a link missing, dangling or replaced is
+    /// refused with `store_unavailable`: it would otherwise run on its own database and split
+    /// the history.
     pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
-        if !self.codex_linked(row) {
+        if !self.codex_store_home(row) {
             return Ok(None);
+        }
+        let unavailable = || unusable(&row.account.id, "store_unavailable");
+        if !self.codex_links_intact(row) {
+            return Err(unavailable());
         }
         self.ensure_codex_store()
             .map(|store| Some(store.join(CODEX_SQLITE_FOLDER)))
-            .map_err(|_| unusable(&row.account.id, "store_unavailable"))
+            .map_err(|_| unavailable())
     }
 
     /// Puts the shared database folder in the launch environment of a Codex role's account

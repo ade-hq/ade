@@ -460,7 +460,7 @@ impl Service {
             }
             // Every created Codex home links its sessions to one shared store (accounts.md 2.4).
             if args.client == AccountClient::Codex {
-                self.link_codex_home(&path)
+                self.link_codex_home(&path, &id)
                     .map_err(|cause| path_error(cause, &root, "account.create"))?;
             }
             self.inspect_home(&path.to_string_lossy(), args.client, "account.create")
