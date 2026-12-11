@@ -35,7 +35,7 @@ Rules that bind this contract: protection in proportion to likelihood, so every 
 | Qwen Code | Read from the source, not recorded: in `packages/cli/src/config/config.ts`, `loadCliConfig` resolves the model from `--model`, the settings and the environment (`resolveCliGenerationConfig` with `argv.model`) before it loads the resumed session with `sessionService.loadSession`; the resume code read, `packages/cli/src/ui/hooks/useResumeCommand.ts` and `packages/cli/src/ui/opentui/resume-session.ts`, sets no model. So `--resume <id> --model <m>` runs the resumed history on `<m>` (my inference). | Available whenever Resume is. Effort stays as adapters.md 4.4 says: requested, never shown as applied. Card S3-H6 records one resume with another model, and the panel says the change is not confirmed for Qwen Code until then. | qw-src `config.ts` `loadCliConfig`; qw-src resume files above |
 | Antigravity CLI | `--model` is "Select the model for the current CLI session", and `--conversation` is "Resume a previous conversation by ID". The page does not say which model a resumed conversation uses; not recorded. | Available whenever Resume is; ADE passes both flags (adapters.md 4.5 already does). Card S3-H6 records whether the resumed turn runs on the requested model; until then the panel says the change is not confirmed for Antigravity. | ag-cli-reference "Command-line flags" |
 
-What decides each client's row in S3-H6 is the model the client's own session record names for the first response after the resume, not the argument ADE passed or a label in the client's picker.
+The model-switch check reads the first response after the resume from the client's own session record. For Qwen Code use the `assistant` row's `model` in `<runtime>/projects/<project>/chats/<id>.jsonl`. The ADE-84 `session-plain-resumed.jsonl` recording uses the same model before and after. For Antigravity use the `PLANNER_RESPONSE` row's `model` in `brain/<id>/.system_generated/logs/transcript.jsonl`, as recorded by ADE-91 for a new conversation. Both clients still need a recording with a different model requested on resume.
 
 ### 1.3 Case B: another account of the same client
 
@@ -221,7 +221,7 @@ When no note was received, `transcript.md` holds the end of the outgoing convers
 - errors, cut at 500 characters after filtering;
 - when the last turn did not end before the stop, the line "The stop interrupted this turn here."
 
-The excerpt is `unavailable` with the reader's reason (`session_pending`, `session_unverified`, `unsupported_client`, `file_missing`, `file_unreadable`, adapters.md 13.2). Today that is every Codex role (no binding until S2-5), and Qwen Code and Antigravity until card S3-H6 adds their readers. A pack without a note or an excerpt still carries the task, the worktree and the rest, and the main file says what is missing.
+The excerpt is `unavailable` with the reader's reason (`session_pending`, `session_unverified`, `unsupported_client`, `file_missing`, `file_unreadable`, adapters.md 13.2). Qwen Code and Antigravity use their verified session files. Codex handover support follows S3-H7. A pack without a note or an excerpt still carries the task, the worktree and the rest, and the main file says what is missing.
 
 ## 3. The flow
 
@@ -432,7 +432,7 @@ The role tab's menu has one item, «Заменить агента…», in place
 Lines under «Контекст», by case:
 
 - A with another model on Claude Code: «Первый ответ на новой модели перечитает весь разговор без кэша»;
-- A on Qwen Code or Antigravity until S3-H6: «Смена модели при продолжении сеанса для <клиент> не проверена»;
+- A on Qwen Code or Antigravity until the first resumed response confirms the requested model for that client (1.2): «Смена модели при продолжении сеанса для <клиент> не проверена»;
 - B: «Сеанс переедет на другой аккаунт, как при переносе»; when the preview found a refusal, its reason; otherwise «Аккаунт проверен по сохранённым данным, проверка повторится перед переносом»;
 - C: «Сеанс другого клиента продолжить нельзя: новый агент получит контекст файлом»;
 - the note: «Займёт один ответ агента на текущем аккаунте, до 5 минут»;

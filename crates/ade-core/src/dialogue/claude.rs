@@ -3,24 +3,17 @@
 
 use serde_json::Value;
 
-use super::{Items, Located, Source, at};
+use super::{Items, Located, Source, at, locate_transcript};
 use crate::{
     claude::Generation,
-    wire::agents::{DialogueItem, DialogueRole, DialogueUnavailable},
+    wire::agents::{DialogueItem, DialogueRole},
 };
 
 pub(super) struct Claude;
 
 impl Source for Claude {
     fn locate(&self, generation: &Generation) -> Located {
-        match generation.transcript() {
-            Ok(Some(transcript)) => Located::Found(transcript.path),
-            Ok(None) => Located::Unavailable(DialogueUnavailable::FileMissing),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Located::Unavailable(DialogueUnavailable::FileMissing)
-            }
-            Err(_) => Located::Unavailable(DialogueUnavailable::FileUnreadable),
-        }
+        locate_transcript(generation)
     }
 
     fn decode_with(

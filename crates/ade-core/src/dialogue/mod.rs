@@ -4,9 +4,11 @@
 //! publishes `terminal.dialogue_updated` when it grows; nothing here tails a file.
 //! A client plugs in by implementing `Source`.
 
+mod antigravity;
 mod claude;
 pub(crate) mod codex;
 mod page;
+mod qwen;
 
 use std::{io, path::PathBuf, time::Instant};
 
@@ -33,6 +35,18 @@ const DEFAULT_LIMIT: u32 = 50;
 pub(crate) enum Located {
     Found(PathBuf),
     Unavailable(DialogueUnavailable),
+}
+
+/// Use the same verified transcript path as the usage reader.
+fn locate_transcript(generation: &Generation) -> Located {
+    match generation.transcript() {
+        Ok(Some(transcript)) => Located::Found(transcript.path),
+        Ok(None) => Located::Unavailable(DialogueUnavailable::FileMissing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Located::Unavailable(DialogueUnavailable::FileMissing)
+        }
+        Err(_) => Located::Unavailable(DialogueUnavailable::FileUnreadable),
+    }
 }
 
 /// One agent CLI's record: where the verified session's file is and what a line of
@@ -75,11 +89,12 @@ impl ReadOptions {
     }
 }
 
-pub(crate) fn source(client: AccountClient) -> Option<&'static dyn Source> {
+fn source(client: AccountClient) -> &'static dyn Source {
     match client {
-        AccountClient::ClaudeCode => Some(&claude::Claude),
-        AccountClient::Codex => Some(&codex::Codex),
-        AccountClient::QwenCode | AccountClient::Antigravity => None,
+        AccountClient::ClaudeCode => &claude::Claude,
+        AccountClient::Codex => &codex::Codex,
+        AccountClient::QwenCode => &qwen::Qwen,
+        AccountClient::Antigravity => &antigravity::Antigravity,
     }
 }
 
@@ -107,12 +122,9 @@ pub(crate) fn locate(
         AdapterVerification::Verified if session.id.is_none() => {
             Err(DialogueUnavailable::SessionPending)
         }
-        AdapterVerification::Verified => match source(client) {
-            None => Err(DialogueUnavailable::UnsupportedClient),
-            Some(source) => match source.locate(generation) {
-                Located::Found(path) => Ok(path),
-                Located::Unavailable(reason) => Err(reason),
-            },
+        AdapterVerification::Verified => match source(client).locate(generation) {
+            Located::Found(path) => Ok(path),
+            Located::Unavailable(reason) => Err(reason),
         },
     };
     (client, located)
@@ -137,7 +149,7 @@ pub(crate) fn read_with(
         Ok(path) => path,
         Err(reason) => return Ok(DialogueReadResult::unavailable(client, reason)),
     };
-    let source = source(client).ok_or_else(|| io::Error::other("no reader"))?;
+    let source = source(client);
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 200) as usize;
     let page = match args.after {
         Some(after) => page::after_with(&path, source, after, limit, options),

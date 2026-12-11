@@ -374,7 +374,7 @@ fn a_binding_that_is_not_verified_says_why_and_reads_nothing() {
 }
 
 #[test]
-fn a_verified_binding_without_a_file_or_a_reader_says_so() {
+fn a_verified_binding_without_a_file_says_so() {
     let folder = tempfile::tempdir().expect("folder");
     let id = Some("9f1c2d3e-0000-4000-8000-000000000021");
     let claude = generation(
@@ -392,7 +392,7 @@ fn a_verified_binding_without_a_file_or_a_reader_says_so() {
         folder.path(),
     );
     let result = read(&qwen, &args("t")).ok().expect("an answer");
-    assert_eq!(result.reason, Some(DialogueUnavailable::UnsupportedClient));
+    assert_eq!(result.reason, Some(DialogueUnavailable::FileMissing));
 }
 
 #[test]
