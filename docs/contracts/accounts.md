@@ -446,11 +446,12 @@ A move ends the agent process in a tab and resumes the same vendor session, in t
 
 - By hand: `account.move` (`op_id`) from the tab's menu, with the target the owner picks.
 - Automatically: the adapter reports a verified limit prompt (5.2) for a tab whose project has `auto_move` on, and the core creates the move itself with `trigger: limit_prompt` and the evidence. Automatic moves stay off until S4 enforces spend caps (3.4). This contract specifies them for card S10-h, which waits for S4.
+- From a handover: `agent.relaunch` with `session: "resume"` and another account of the same client creates the move with `trigger: relaunch` (`docs/contracts/handover.md` 1.3, ADE-107, card S3-H4). It is a move by hand in every rule of this section and 5.3 to 5.5 except two. It is admitted from the relaunch's own wait (confirmed idle with `wait_ms` above 0, or no wait when the owner chose to stop now) instead of a verified limit prompt, and that wait replaces `waiting_turn_end`. Its `evidence` is the 5.2 evidence when the session is idle at a verified limit prompt at admission, and null otherwise, and only a move with evidence writes a departure.
 
 What the first S10 cards allow (S10-g):
 
 - Claude Code and Qwen Code sessions, by hand only (S10-g, S10-o).
-- Only from a session idle at the limit (5.2): the turn ended at a usage limit and, for Claude Code, no automatic continue is waiting. There is no move with `evidence: null`.
+- Only from a session idle at the limit (5.2): the turn ended at a usage limit and, for Claude Code, no automatic continue is waiting. There is no move with `evidence: null`, except one with `trigger: relaunch` (above).
 - Codex moves are held: `account.move` for a Codex role is refused `move_not_supported` (`reason: "client_not_yet"`) until the Codex adapter binds sessions (adapters.md 5.2, card S2-5), because a Codex role has no verified session id to resume and no limit signal (adapters.md 6.3). The shared Codex store of 2.4 and 5.5 is built already, so homes created now need no migration then. Antigravity has no second account.
 - Other requests are refused with `move_not_supported` and a reason (6.4).
 

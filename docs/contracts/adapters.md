@@ -36,7 +36,7 @@ Every vendor fact carries its source in brackets, by the short names of section 
 
   Starts, resumes and replacements of one role run in the role's serial order (core-ipc 2.8). Events it stops: the owner presses Resume in the window and on the phone at the same moment; two roles are pointed at one session; after a core crash the old agent process survives in its process tree and still appends to the transcript. In each case two processes would write one session. Cost: session containment (Linux without a systemd user manager, and macOS) marks every ended generation's survivors `possible` (core-ipc 4.5.10), so there Resume and moves of a session stay unavailable until 4.5.10 clears the flag.
 
-- I5. Replacing the agent CLI (for example Claude Code by Codex) keeps the role and its tab. The previous vendor session id stays in the role's history, for display only. Returning to an earlier session of the history through ADE is deferred to card S2-11 (section 11). In S2, Resume continues only the role's current binding.
+- I5. Replacing the agent CLI (for example Claude Code by Codex) keeps the role and its tab. The previous vendor session id stays in the role's history, for display only. Returning to an earlier session of the history through ADE is deferred to card S2-11 (section 11). In S2, Resume continues only the role's current binding. A replacement that carries the role's context to the new agent (another client, another model or account with the same session, or a fresh session with a handover pack) is `docs/contracts/handover.md` (ADE-107); it is `agent.relaunch` with the additions of section 8.
 
 ## 2. The adapter interface
 
@@ -67,6 +67,7 @@ pub struct LaunchRequest {
     pub title: String,                   // the role's title
     pub forwarder: AbsPath,              // this core's own executable, for `--ade-hook` (section 3)
     pub generation_dir: AbsPath,         // private per-generation directory (section 2.2)
+    pub handover_dir: Option<CanonicalPath>, // the handover pack folder (handover.md 2.2), passed as an added directory
 }
 
 /// Core-owned launch input. `binding` is the attribution the tab records as `Terminal.accounts`;
@@ -323,6 +324,7 @@ A status line report with both fields unchanged is not activity. Claude Code rer
 
 - the stop of an ADE-14 move;
 - `agent.relaunch` with `wait_ms` above 0 (section 8);
+- the request for the outgoing agent's note in a handover (handover.md 2.5), the first input ADE types into a role tab;
 - S12's idle-gated input.
 
 These operations are unavailable while confirmed idle is missing. `Stop`, `SessionStart` with `source: "compact"` and `StopFailure` change only the displayed state. Another `Stop` hook may continue the turn: "Prevents Claude from stopping, continues the conversation" [cc-hooks "Exit code 2 behavior per event", "Stop decision control"]. Compaction may run inside a turn ("Auto or manual compaction" [cc-hooks `SessionStart`]). Codex, Qwen Code and Antigravity have no confirmed idle in S2.
@@ -516,9 +518,10 @@ The wire names below are enabled by the feature `agents` (core-ipc 2.7, 13.1). A
 | Operation | Args / result | What it does |
 | --- | --- | --- |
 | `agent.start` (`op_id`) | `adapter_start_args` / `adapter_start_result` | Creates the role if `role.key` is new in the project, creates its tab (generation 1) and launches a new vendor session. If the role exists and its tab is `exited` or `lost`, it launches a new session in that tab instead (generation n+1). Refused while the role's generation runs (`role_running`) and, in single-agent mode, for a second role key (`single_agent_project`). |
-| `agent.relaunch` (`op_id`) | `adapter_relaunch_args` / `adapter_relaunch_result` | Restart, resume of the current binding and replace, in one operation. If the current generation runs: with `wait_ms` above 0 the core waits up to `wait_ms` for confirmed idle (6.1) and fails with `not_idle` if it does not come, leaving the generation running; with `wait_ms` 0 (the default) it stops at once, because the owner asked for it. The stop is the close procedure of core-ipc 4.5.9 steps 1-3, without closing the tab. Then it starts generation n+1 in the same tab. `session: "resume"` continues the current binding. Its checks run before the stop: the binding is `verified` and its file exists (else `not_resumable` with `details.reason` `pending`, `unverified` or `missing`), and the lease is free or owned by the generation being stopped (I4). After the stop the spawn needs the lease free. When the stop leaves survivors `possible`, the operation fails with `not_resumable` (`lease_held`), and the tab stays `exited`. `session: "new"` starts a new one. `client`, `model`, `effort` given here replace the role's preferences, and `account_id` replaces the role's saved account for that client (`role_accounts`, accounts.md 3.4). A different `client` with `session: "resume"` is refused (`invalid_argument`), since a session belongs to its agent CLI. |
+| `agent.relaunch` (`op_id`) | `adapter_relaunch_args` / `adapter_relaunch_result` | Restart, resume of the current binding and replace, in one operation. If the current generation runs: with `wait_ms` above 0 the core waits up to `wait_ms` for confirmed idle (6.1) and fails with `not_idle` if it does not come, leaving the generation running; with `wait_ms` 0 (the default) it stops at once, because the owner asked for it. The stop is the close procedure of core-ipc 4.5.9 steps 1-3, without closing the tab. Then it starts generation n+1 in the same tab. `session: "resume"` continues the current binding. Its checks run before the stop: the binding is `verified` and its file exists (else `not_resumable` with `details.reason` `pending`, `unverified` or `missing`), and the lease is free or owned by the generation being stopped (I4). After the stop the spawn needs the lease free. When the stop leaves survivors `possible`, the operation fails with `not_resumable` (`lease_held`), and the tab stays `exited`. `session: "new"` starts a new one. `client`, `model`, `effort` given here replace the role's preferences, and `account_id` replaces the role's saved account for that client (`role_accounts`, accounts.md 3.4). A different `client` with `session: "resume"` is refused (`invalid_argument`), since a session belongs to its agent CLI. Handover additions (handover.md, ADE-107): `session: "resume"` with an `account_id` other than the running generation's account runs the move steps of accounts.md 5.4 with trigger `relaunch` (handover.md 1.3); `session: "new"` may carry `handover`, which requests the outgoing agent's note, builds the handover pack and starts the new session with it in the same tab (handover.md 2, 3); `handover` with `session: "resume"` or with `prompt` is refused (`invalid_argument`). |
 | `agent.stop` (`op_id`) | `adapter_stop_args` / `adapter_stop_result` | Ends the running generation by the close procedure of core-ipc 4.5.9 steps 1-3. The tab stays `exited` (I3). |
 | `role.list` | `adapter_role_list_args` / `adapter_role_list_result` | The project's roles with their tab ids. |
+| `agent.handover_pack` | handover.md 4.2 | Read: what a replacement would carry to a given target, without the note, or the parts and text of a kept pack (ADE-107). |
 | `role.remove` (`op_id`) | `adapter_role_remove_args` / `adapter_role_remove_result` | Stops the generation if it runs, closes the tab, as `terminal.close` does, and marks the role removed. The vendor sessions stay in the agent CLI's home. |
 | `adapter.report` (`ntf`) | `adapter_report_args` | The forwarder's report (section 3). Never answered. |
 | `agent.usage` | `adapter_usage_args` / `adapter_usage_result` | Usage buckets in `[from, to)` (section 7). Each given project or role id filters the result. Omit `to` for an open end. Buckets are ordered by `AdapterUsageKey` (hour, terminal, generation, session, model), up to 10,000 per answer within the frame limit. `next` is the last returned key to pass as exclusive `after`, or null at the end. Several buckets may share one hour. |
@@ -581,7 +584,7 @@ Sizes: each implementation card is one written spec whose change runs between a 
 | S2-11 | Return to an earlier session of the role's history (I5): select a history entry under its recorded client and account, in the same role tab, with the lease, identity check and boundary rules of this contract. Deferred from this contract by the lead. | implementation, 500-800 | S2-3, S2-5 for Codex entries | after a replace, the earlier Claude session resumes in the same tab with its own client and account |
 | dropped | Sandboxed launcher for every role | none | decision 45 | not built |
 
-Count: this contract plus eleven implementation cards. Every card is reviewed on its own before it merges.
+Count: this contract plus eleven implementation cards. Every card is reviewed on its own before it merges. S3's handover cards (S3-H1 to S3-H7) are in handover.md 6.
 
 ## 12. Sources read on 2026-12-09
 

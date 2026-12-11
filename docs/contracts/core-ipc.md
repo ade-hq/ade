@@ -1569,3 +1569,63 @@ The step creates no rows and leaves `projects.agent_mode` as it is. That column 
 - 13.1 and adapters.md 9: `agent.start` checks the stored `projects.agent_mode` rather than the sandbox origin (`crates/ade-core/src/pty/lifecycle/roles.rs:70-77`); a `team` project takes any role key.
 - 13.1 and adapters.md 8: `role.remove` on a `never_started` role, which has no tab, is one store transaction: `removed_at` set, its `role_accounts` rows and `first_prompt` deleted, `role.removed` published (projects.md 7.5).
 - 13.4: the first start of a role with `first_prompt` and no `prompt` in the request uses it; the admission of that start clears the column in its transaction.
+
+## 16. S3 additions: handover (ADE-107)
+
+Task ADE-107, 2026-12-11. `docs/contracts/handover.md` gives the meaning of everything below; this section names what changes in this contract. The definitions go into `common.schema.json` with card S3-H1 (handover.md 6), together with their conformance examples and Rust types, as section 13 did for the S2 wrappers.
+
+### 16.1 Feature and operations
+
+No new feature: everything is part of `agents` (13.1). One read operation is added; `agent.relaunch` keeps its row of 13.1 and gains the argument `handover` (handover.md 4.1).
+
+| Operation | Family | Class | Target | Idempotency | Args / result `$defs` (common) |
+| --- | --- | --- | --- | --- | --- |
+| `agent.handover_pack` | agents | read | role | none needed | `adapter_handover_pack_args` / `adapter_handover_pack_result` (handover.md 4.2) |
+
+### 16.2 Entities and events
+
+- `adapter_relaunch_args.handover` (`AdapterHandoverRequest`) and `adapter_relaunch_result.handover` (`AdapterHandover`).
+- `AdapterRole.handover`: the role's newest `AdapterHandover`. Its changes publish `role.updated` (13.2), coalesced as state changes are.
+- `AdapterHandoverPart`, the parts of a pack.
+
+### 16.3 Errors
+
+No new code. `invalid_argument` gains `details.reason` `handover_with_resume` and `prompt_with_handover`; `conflict` gains `details.state: "handing_over"`, given to `terminal.input` while a handover holds the tab's input (from the note request, or from `stopping` without one) and to `agent.relaunch`, `agent.start` and `account.move` for a role whose handover runs (handover.md 2.5, 3.1). `agent.stop` and `role.remove` are not refused: they interrupt the handover (handover.md 3.3).
+
+### 16.4 Store
+
+One migration step to the next schema version after the newest on `main` when card S3-H1 starts, under the rules of 6.4:
+
+```sql
+CREATE TABLE role_handovers (
+  id TEXT PRIMARY KEY,                    -- UUIDv7
+  role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  terminal_id TEXT NOT NULL,
+  op_id TEXT NOT NULL,                    -- the agent.relaunch that runs it
+  from_generation INTEGER NOT NULL,
+  to_generation INTEGER,                  -- set in the transaction that records the spawn
+  phase TEXT NOT NULL CHECK (phase IN ('waiting_idle','requesting_note','stopping','building','starting','done','failed')),
+  request TEXT NOT NULL,                  -- JSON: from and to (client, model, effort, account_id), note mode,
+                                          -- note_timeout_ms, owner_note_set; never the owner's text
+  note TEXT NOT NULL,                     -- JSON AdapterHandover.note
+  parts TEXT NOT NULL DEFAULT '[]',       -- JSON AdapterHandoverPart[]
+  failure TEXT,                           -- JSON {code, what}
+  pack_kept INTEGER NOT NULL DEFAULT 0 CHECK (pack_kept IN (0,1)),
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER
+) STRICT;
+CREATE INDEX role_handovers_role ON role_handovers(role_id, created_at);
+CREATE UNIQUE INDEX role_handovers_running ON role_handovers(role_id) WHERE phase NOT IN ('done','failed');
+```
+
+At start-up a row whose `phase` is neither `done` nor `failed` becomes `done` when `to_generation` is set and `failed` with `interrupted` otherwise, in one transaction that changes nothing else (handover.md 3.3). Retention: a row stays while its role exists and 90 days after the role is removed (6.6).
+
+### 16.5 Locations
+
+`state/agents/<terminal id>/handover/<handover id>/` holds a handover pack (handover.md 2.2), created with `Paths::ensure_private_dir`. It is not a generation's folder, so the clean-up of 13.5 leaves it alone. The core keeps the three newest packs of each role (`pack_kept` 1), deletes the folder of a handover that ends `failed`, and deletes a role's packs when the role is removed; start-up applies the same rules to what it finds.
+
+### 16.6 Changes to earlier rules
+
+- 4.5.5: `terminal.input` on a role tab whose handover holds input is answered `conflict` with `details.state: "handing_over"`, as a move answers with `moving` (accounts.md 5.4).
+- 13.1: `agent.relaunch` with `session: "resume"` and an account other than the running generation's runs the move steps of accounts.md 5.4 with trigger `relaunch` (handover.md 1.3); `AccountMove.trigger` gains `relaunch` with card S3-H4.
+- 13.5: the folder `agents/<terminal id>/` also holds `handover/` (16.5).
