@@ -17,7 +17,10 @@ use serde::{
 };
 use serde_json::{Value, json};
 
-use crate::launcher::{BUNDLED_DIR_VAR, OWNER_PROJECT_VAR};
+use crate::{
+    bundled::ModelNetwork,
+    launcher::{BUNDLED_DIR_VAR, MODEL_NETWORK_VAR, OWNER_PROJECT_VAR},
+};
 
 pub const SERVER_NAME: &str = "ade-memory";
 
@@ -38,6 +41,8 @@ pub struct MemoryLaunch {
     pub mode: Mode,
     /// `<data>/bin/ade-memory`.
     pub launcher: PathBuf,
+    /// Option B: the owner's choice about fetching the model, carried to the launcher.
+    pub model_network: ModelNetwork,
 }
 
 impl MemoryLaunch {
@@ -48,10 +53,16 @@ impl MemoryLaunch {
         match &self.mode {
             Mode::Owner { project } => vec![(OWNER_PROJECT_VAR.to_owned(), project.clone())],
             Mode::Bundled { dir } => {
-                vec![(
-                    BUNDLED_DIR_VAR.to_owned(),
-                    dir.to_string_lossy().into_owned(),
-                )]
+                vec![
+                    (
+                        BUNDLED_DIR_VAR.to_owned(),
+                        dir.to_string_lossy().into_owned(),
+                    ),
+                    (
+                        MODEL_NETWORK_VAR.to_owned(),
+                        self.model_network.as_str().to_owned(),
+                    ),
+                ]
             }
         }
     }
@@ -170,6 +181,7 @@ mod tests {
                 project: "ade-shop".into(),
             },
             launcher: PathBuf::from("/d/bin/ade-memory"),
+            model_network: ModelNetwork::default(),
         };
         let config = owner.claude_mcp_config();
         let entry = &config["mcpServers"]["ade-memory"];
@@ -181,10 +193,11 @@ mod tests {
                 dir: PathBuf::from("/d/memory/p1"),
             },
             launcher: PathBuf::from("/d/bin/ade-memory"),
+            model_network: ModelNetwork::Never,
         };
         assert_eq!(
             bundled.qwen_server()["env"],
-            json!({"ADE_MEMORY_DIR": "/d/memory/p1"})
+            json!({"ADE_MEMORY_DIR": "/d/memory/p1", "ADE_MEMORY_MODEL_NETWORK": "never"})
         );
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
     }

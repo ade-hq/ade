@@ -6,10 +6,18 @@ mod support;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use ade_memory::{
-    bundled::{self, BUNDLED_VERSION, Marker, PROJECT_NAME, create_workspace, lock_sha256},
+    bundled::{
+        self, BUNDLED_VERSION, Marker, ModelNetwork, PROJECT_NAME, WorkspaceError,
+        create_workspace, lock_sha256,
+    },
     config::EnvMap,
+    detect::detect,
     entry::{MemoryLaunch, Mode, owner_server_names, suppressed_by},
-    launcher::{BUNDLED_DIR_VAR, Decision, NoToolsReason, OWNER_PROJECT_VAR, decide},
+    launcher::{
+        BUNDLED_DIR_VAR, Decision, MODEL_NETWORK_VAR, NoToolsReason, OWNER_PROJECT_VAR, decide,
+    },
+    owner::{Consent, PlanError, enable, plan},
+    project::{ProjectRecord, Switch, launch_for, save_record},
 };
 use support::{FAKE_BM, Machine, snapshot, talk, write_script};
 
@@ -78,6 +86,7 @@ fn owner_mode_runs_his_program_bound_to_the_project_and_keeps_his_server() {
             project: "ade-shop".into(),
         },
         launcher: machine.data.join("bin").join("ade-memory"),
+        model_network: Default::default(),
     };
     let config = launch.claude_mcp_config();
     assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
@@ -198,13 +207,25 @@ fn bundled_mode_isolates_each_workspace_and_clears_inherited_variables() {
         ]),
         "no inherited BASIC_MEMORY_* variable, and the explicit local routing"
     );
-    // The model is never bundled: absent from the cache, Basic Memory may fetch it from upstream;
-    // once it is there the launcher forbids any connection.
+    // The model is never bundled: absent from the cache, Basic Memory may fetch it from upstream.
     assert!(!one.env.contains_key(std::ffi::OsStr::new("HF_HUB_OFFLINE")));
-    fs::create_dir_all(
-        bundled::fastembed_cache(&machine.data).join("models--Qdrant--bge-small-en-v1.5-onnx-Q"),
-    )
-    .unwrap();
+    // A folder that merely exists, or a fetch that stopped half way, is not the model.
+    let repo = bundled::fastembed_cache(&machine.data).join(bundled::EMBEDDING_CACHE_FOLDER);
+    fs::create_dir_all(&repo).unwrap();
+    let half = repo.join("snapshots").join("abc");
+    fs::create_dir_all(&half).unwrap();
+    for name in &bundled::EMBEDDING_FILES[..4] {
+        fs::write(half.join(name), b"synthetic").unwrap();
+    }
+    fs::write(half.join(bundled::EMBEDDING_FILES[4]), b"").unwrap();
+    let partial = launch(&first.dir);
+    assert!(
+        !partial
+            .env
+            .contains_key(std::ffi::OsStr::new("HF_HUB_OFFLINE"))
+    );
+    // Every file there: no connection is made.
+    support::install_model(&machine.data);
     let cached = launch(&first.dir);
     assert_eq!(cached.env[std::ffi::OsStr::new("HF_HUB_OFFLINE")], "1");
     assert_eq!(
@@ -345,4 +366,163 @@ fn a_workspace_config_is_one_local_project_and_is_not_rewritten() {
         create_workspace(&dir, None),
         Err(ade_memory::bundled::WorkspaceError::ConfigDiffers)
     ));
+}
+
+#[test]
+fn the_owners_choice_about_fetching_the_model_reaches_the_server_process() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(None);
+    install_runtime(&machine);
+    let workspace = create_workspace(&machine.data.join("memory").join("p1"), None).unwrap();
+    let launch = |network: Option<&str>| {
+        let mut env = with(machine.env(), BUNDLED_DIR_VAR, &workspace.dir);
+        if let Some(network) = network {
+            env = with(env, MODEL_NETWORK_VAR, network);
+        }
+        run(decide(&env, &machine.home, &machine.data))
+    };
+    let offline = std::ffi::OsStr::new("HF_HUB_OFFLINE");
+    // Allowed, or no choice recorded: the model may be fetched, so nothing forbids it.
+    assert!(!launch(Some("allowed")).env.contains_key(offline));
+    assert!(!launch(None).env.contains_key(offline));
+    // Never, or a value ADE does not know: no connection, even with no model in the cache.
+    assert_eq!(launch(Some("never")).env[offline], "1");
+    assert_eq!(launch(Some("sometimes")).env[offline], "1");
+
+    // The choice is recorded with the project and carried by the entry to the server process.
+    let data = &machine.data;
+    save_record(
+        data,
+        "p1",
+        &ProjectRecord::Bundled {
+            workspace: "p1".into(),
+            model_network: ModelNetwork::Never,
+        },
+    )
+    .unwrap();
+    let entry = launch_for(data, "p1", Switch::On, false).unwrap();
+    let pairs = entry.env();
+    let env = pairs
+        .iter()
+        .fold(machine.env(), |env, (name, value)| with(env, name, value));
+    let spawn = run(decide(&env, &machine.home, &machine.data));
+    assert_eq!(talk(&spawn, "write a one\n"), "ok\n");
+    // The fake records what the server process was started with.
+    let runs = machine.invocations();
+    assert_eq!(runs.last().unwrap().env["HF_HUB_OFFLINE"], "1");
+}
+
+#[test]
+fn setup_serves_the_notes_folder_it_acknowledges_and_refuses_a_shared_one() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(None);
+    let memory = machine.data.join("memory");
+    let notes_one = machine.data.join("chosen-one");
+    let notes_two = machine.data.join("chosen-two");
+
+    let first = create_workspace(&memory.join("p1"), Some(&notes_one)).unwrap();
+    assert_eq!(first.notes, notes_one);
+    let summary = ade_memory::config::read_summary(&first.bm_dir()).unwrap();
+    assert_eq!(
+        summary.project_paths[PROJECT_NAME],
+        notes_one.to_str().unwrap()
+    );
+    // The same request again is kept as it is.
+    let before = snapshot(&memory.join("p1"));
+    create_workspace(&memory.join("p1"), Some(&notes_one)).unwrap();
+    assert_eq!(snapshot(&memory.join("p1")), before);
+
+    // Another folder for the same workspace is not acknowledged: the config still serves the first.
+    match create_workspace(&memory.join("p1"), Some(&notes_two)) {
+        Err(WorkspaceError::NotesDiffer { configured }) => assert_eq!(configured, notes_one),
+        other => panic!("{other:?}"),
+    }
+    assert!(!notes_two.exists());
+    assert_eq!(snapshot(&memory.join("p1")), before);
+
+    // A second private workspace cannot take the first one's notes folder ...
+    match create_workspace(&memory.join("p2"), Some(&notes_one)) {
+        Err(WorkspaceError::NotesShared { workspace }) => assert_eq!(workspace, memory.join("p1")),
+        other => panic!("{other:?}"),
+    }
+    assert!(!memory.join("p2").exists());
+    // ... and with its own folder it is separate: neither reads the other's notes.
+    install_runtime(&machine);
+    let second = create_workspace(&memory.join("p2"), Some(&notes_two)).unwrap();
+    let launch = |dir: &Path| {
+        let env = with(machine.env(), BUNDLED_DIR_VAR, dir);
+        run(decide(&env, &machine.home, &machine.data))
+    };
+    assert_eq!(talk(&launch(&first.dir), "write idea one\n"), "ok\n");
+    assert_eq!(talk(&launch(&second.dir), "read idea\n"), "notfound\n");
+    assert!(notes_one.join("idea.md").is_file());
+    assert!(!notes_two.join("idea.md").exists());
+
+    // A config whose path no longer names an existing folder is not served.
+    fs::remove_dir_all(&notes_two).unwrap();
+    assert_eq!(
+        decide(
+            &with(machine.env(), BUNDLED_DIR_VAR, &second.dir),
+            &machine.home,
+            &machine.data
+        ),
+        Decision::NoTools(NoToolsReason::WorkspaceConfig)
+    );
+}
+
+#[test]
+fn two_projects_in_one_owner_config_serve_separate_folders() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(Some("1.1.0"));
+    machine.seed_config(&["main"], None);
+    let env = machine.env();
+    let found = detect(&env, &machine.home).unwrap();
+    let shop = machine.data.join("memory").join("p1").join("notes");
+    let blog = machine.data.join("memory").join("p2").join("notes");
+
+    let shown_shop = plan(&found, "shop", &shop).unwrap();
+    let done_shop = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &shop,
+        &shown_shop,
+        &Consent::for_plan(&shown_shop),
+    )
+    .unwrap();
+    // The second project plans against the config as it is after the first: another name, and
+    // the first one's folder is refused for it.
+    let found = detect(&env, &machine.home).unwrap();
+    assert!(matches!(
+        plan(&found, "blog", &shop),
+        Err(PlanError::FolderTaken { project }) if project == "ade-shop"
+    ));
+    let shown_blog = plan(&found, "blog", &blog).unwrap();
+    let done_blog = enable(
+        &env,
+        &machine.home,
+        "blog",
+        &blog,
+        &shown_blog,
+        &Consent::for_plan(&shown_blog),
+    )
+    .unwrap();
+    assert_ne!(done_shop.name, done_blog.name);
+    assert_ne!(done_shop.folder, done_blog.folder);
+
+    let launch = |name: &str| {
+        let env = with(machine.env(), OWNER_PROJECT_VAR, name);
+        run(decide(&env, &machine.home, &machine.data))
+    };
+    let (one, two) = (launch(&done_shop.name), launch(&done_blog.name));
+    assert_eq!(talk(&one, "write idea secret of the shop\n"), "ok\n");
+    assert_eq!(talk(&two, "read idea\nsearch secret\n"), "notfound\nnone\n");
+    assert!(done_shop.folder.join("idea.md").is_file());
+    assert!(!done_blog.folder.join("idea.md").exists());
 }

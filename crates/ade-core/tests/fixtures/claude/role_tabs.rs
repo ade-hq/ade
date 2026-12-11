@@ -31,6 +31,9 @@ mod limit_gates;
 #[path = "move_by_hand.rs"]
 mod move_by_hand;
 
+#[path = "memory.rs"]
+mod memory;
+
 const BOUND: Duration = Duration::from_secs(4);
 
 struct FixtureShells {

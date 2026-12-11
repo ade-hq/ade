@@ -8,9 +8,9 @@ use std::{collections::BTreeMap, fs};
 use ade_memory::{
     config::ProjectMode,
     detect::{BundledReason, Installation, OwnerOption, Version, choose, detect},
-    owner::{Consent, EnableError, enable, plan},
+    owner::{Consent, EnableError, PlanError, enable, plan},
 };
-use support::{Machine, snapshot};
+use support::{Machine, hashes, snapshot};
 
 fn folder(machine: &Machine) -> std::path::PathBuf {
     machine.data.join("memory").join("p1").join("notes")
@@ -24,6 +24,17 @@ fn expected_env(machine: &Machine) -> BTreeMap<String, String> {
             machine.config.to_string_lossy().into_owned(),
         ),
     ])
+}
+
+/// A symbolic link made by the system's own `ln`, so the test stays free of OS-specific code.
+fn link(target: &std::path::Path, at: &std::path::Path) {
+    let made = std::process::Command::new("ln")
+        .arg("-s")
+        .arg(target)
+        .arg(at)
+        .status()
+        .unwrap();
+    assert!(made.success());
 }
 
 /// True when the folder really refuses a write from this process (it does not for root).
@@ -93,20 +104,25 @@ fn ades_own_process_writes_nothing_in_his_config_folder() {
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["main"], None);
     machine.lock_config();
-    // As any user but root, the locked folder refuses a write: an ADE write would fail the test.
-    let _refuses_writes = lock_holds(&machine);
-    let before = snapshot(&machine.config);
+    // The guard has to work first: a direct write by this user into the locked folder fails. If it
+    // did not (the tests run as root), the rest of the test would prove nothing.
+    assert!(
+        lock_holds(&machine),
+        "the permission guard does not stop a direct write by this user"
+    );
+    let before = hashes(&machine.config);
     let env = machine.env();
     let notes = folder(&machine);
 
     // Detection and the plan run against a folder that refuses every write.
     let found = detect(&env, &machine.home).unwrap();
     let shown = plan(&found, "shop", &notes).unwrap();
-    assert_eq!(snapshot(&machine.config), before);
+    assert_eq!(hashes(&machine.config), before);
+    assert!(machine.written().is_empty(), "nothing wrote yet");
 
-    // The command's own changes there are the vendor's and are allowed: its config entry, its
-    // database, its log (and the fake's two bookkeeping files). The check afterwards reads the
-    // folder the fake locked again, so any ADE write would fail.
+    // The command's own changes there are the vendor's and are allowed. The fake lists every path
+    // it writes; each change in the folder, by content hash, has to be on that list. Anything else
+    // (an ADE write) is a change the fake's log does not explain.
     enable(
         &env,
         &machine.home,
@@ -116,23 +132,39 @@ fn ades_own_process_writes_nothing_in_his_config_folder() {
         &Consent::for_plan(&shown),
     )
     .unwrap();
-    let after = snapshot(&machine.config);
-    let allowed = [
-        "config.json",
-        "projects.txt",
-        "memory.db",
-        "basic-memory.log",
-        "runs",
-    ];
-    for name in after.keys().filter(|name| !before.contains_key(*name)) {
+    let after = hashes(&machine.config);
+    let written = machine.written();
+    assert!(!written.is_empty());
+    let changed: Vec<_> = after
+        .iter()
+        .filter(|(path, hash)| before.get(*path) != Some(*hash))
+        .map(|(path, _)| path.clone())
+        .chain(
+            before
+                .keys()
+                .filter(|path| !after.contains_key(*path))
+                .cloned(),
+        )
+        .collect();
+    assert!(!changed.is_empty());
+    for path in &changed {
+        let is_folder_marker = path.to_string_lossy().ends_with('/');
         assert!(
-            allowed.contains(&name.as_str()),
-            "unexpected new file {name}"
+            is_folder_marker || written.contains(path),
+            "the fake's log does not explain a change to {}",
+            path.display()
         );
     }
-    assert!(after["memory.db"].starts_with(b"row ade-shop"));
-    let config = String::from_utf8(after["config.json"].clone()).unwrap();
+    // What was written is what was meant: the entry, the row and the log line, and none of his
+    // other entries moved.
+    let config = fs::read_to_string(machine.config.join("config.json")).unwrap();
     assert!(config.contains("ade-shop"));
+    assert!(config.contains("main"));
+    assert!(
+        fs::read_to_string(machine.config.join("rows.txt"))
+            .unwrap()
+            .starts_with("ade-shop|")
+    );
 }
 
 #[test]
@@ -142,6 +174,7 @@ fn a_config_with_project_root_makes_the_dialog_show_that_folder() {
     }
     let machine = Machine::new(Some("1.1.0"));
     let root = machine.data.join("bm-root");
+    fs::create_dir_all(&root).unwrap();
     machine.seed_config(&[], Some(root.to_str().unwrap()));
     let mut env = machine.env();
     env.insert("FAKE_BM_PROJECT_ROOT".into(), root.as_os_str().to_owned());
@@ -181,6 +214,119 @@ fn a_config_with_project_root_makes_the_dialog_show_that_folder() {
     );
     assert!(root.join("ade-shop").is_dir());
     assert!(!notes.exists(), "the folder he did not choose was not made");
+}
+
+#[test]
+fn a_project_root_with_a_link_shows_the_folder_the_link_leads_to() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(Some("1.1.0"));
+    let root = machine.data.join("bm-root");
+    let real = root.join("real-place");
+    fs::create_dir_all(&real).unwrap();
+    // `<root>/ade-shop` already is a link to a sibling below the root: Basic Memory resolves it.
+    link(&real, &root.join("ade-shop"));
+    machine.seed_config(&[], Some(root.to_str().unwrap()));
+    let mut env = machine.env();
+    env.insert("FAKE_BM_PROJECT_ROOT".into(), root.as_os_str().to_owned());
+    let notes = folder(&machine);
+    let found = detect(&env, &machine.home).unwrap();
+    let shown = plan(&found, "shop", &notes).unwrap();
+    assert_eq!(shown.effective_folder, real.canonicalize().unwrap());
+    let done = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &notes,
+        &shown,
+        &Consent::for_plan(&shown),
+    )
+    .unwrap();
+    assert_eq!(done.folder, real.canonicalize().unwrap());
+    assert_eq!(
+        machine.invocations()[0].folder.as_deref(),
+        Some(real.canonicalize().unwrap().to_str().unwrap())
+    );
+
+    // A link that leaves the root: the plan is refused and nothing runs.
+    let machine = Machine::new(Some("1.1.0"));
+    let root = machine.data.join("bm-root");
+    let outside = machine.data.join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    link(&outside, &root.join("ade-shop"));
+    machine.seed_config(&[], Some(root.to_str().unwrap()));
+    let found = detect(&machine.env(), &machine.home).unwrap();
+    assert!(matches!(
+        plan(&found, "shop", &notes),
+        Err(PlanError::OutsideProjectRoot)
+    ));
+    assert!(machine.invocations().is_empty());
+}
+
+#[test]
+fn a_database_row_without_a_config_entry_shows_the_rows_folder_and_is_adopted_there() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(Some("1.1.0"));
+    machine.seed_config(&["main"], None);
+    let earlier = machine.data.join("earlier-notes");
+    machine.seed_row("ade-shop", &earlier);
+    let env = machine.env();
+    let notes = folder(&machine);
+    let found = detect(&env, &machine.home).unwrap();
+    // The config has no `ade-shop`, so the name is free, but his database has the row.
+    let shown = plan(&found, "shop", &notes).unwrap();
+    assert_eq!(shown.name, "ade-shop");
+    assert!(shown.adopts_existing_row);
+    assert_eq!(shown.effective_folder, earlier);
+    assert_eq!(shown.requested_folder, notes);
+    let done = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &notes,
+        &shown,
+        &Consent::for_plan(&shown),
+    )
+    .unwrap();
+    assert_eq!(done.folder, earlier);
+    assert!(!notes.exists(), "the folder ADE asked for was not made");
+}
+
+#[test]
+fn a_registration_at_another_folder_than_the_approved_one_is_reported() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(Some("1.1.0"));
+    machine.seed_config(&[], None);
+    let mut env = machine.env();
+    env.insert("FAKE_BM_REGISTER_AS".into(), "/somewhere/else".into());
+    let notes = folder(&machine);
+    let found = detect(&env, &machine.home).unwrap();
+    let shown = plan(&found, "shop", &notes).unwrap();
+    let error = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &notes,
+        &shown,
+        &Consent::for_plan(&shown),
+    )
+    .unwrap_err();
+    match error {
+        EnableError::PathMismatch {
+            approved,
+            registered,
+        } => {
+            assert_eq!(approved, notes);
+            assert_eq!(registered, std::path::PathBuf::from("/somewhere/else"));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -231,6 +377,31 @@ fn a_config_that_lost_the_entry_runs_the_command_once_more_then_reports() {
     .unwrap();
     assert_eq!(done.runs, 2);
     assert_eq!(machine.invocations().len(), 2);
+
+    // The entry was lost and in the meantime his other process set a `project_root`: the retry
+    // plans again, finds a plan the owner did not approve and does not run.
+    let machine = Machine::new(Some("1.1.0"));
+    machine.seed_config(&[], None);
+    let mut env = machine.env();
+    env.insert("FAKE_BM_DROP".into(), "1".into());
+    env.insert("FAKE_BM_RIVAL".into(), "1".into());
+    let found = detect(&env, &machine.home).unwrap();
+    let shown = plan(&found, "shop", &notes).unwrap();
+    let error = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &notes,
+        &shown,
+        &Consent::for_plan(&shown),
+    )
+    .unwrap_err();
+    assert!(matches!(error, EnableError::PlanChanged), "{error:?}");
+    assert_eq!(
+        machine.invocations().len(),
+        1,
+        "no second run without a new consent"
+    );
 
     // Two lost runs: ADE reports and creates nothing else.
     let machine = Machine::new(Some("1.1.0"));

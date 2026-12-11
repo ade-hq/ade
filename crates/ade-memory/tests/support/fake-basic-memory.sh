@@ -12,21 +12,31 @@ cfg="$BASIC_MEMORY_CONFIG_DIR"
   echo "end"
 } >> "${FAKE_BM_RECORD:-/dev/null}"
 
+# Every path this program writes goes into FAKE_BM_WRITES first: the test explains each change in
+# his config folder by this list and fails on any change it does not explain.
+logw() { echo "$1" >> "${FAKE_BM_WRITES:-/dev/null}"; }
+
+# projects.txt is the fake's model of his config.json entries and rows.txt of his database rows,
+# both as `name|path` lines.
 write_config() {
   tmp="$cfg/.config.json.tmp"
+  logw "$tmp"
   {
     printf '{"projects": {'
     sep=""
     if [ -f "$cfg/projects.txt" ]; then
-      while read -r n; do
-        printf '%s"%s": {"path": "%s/notes/%s", "mode": "local"}' "$sep" "$n" "$cfg" "$n"
+      while IFS='|' read -r n p; do
+        printf '%s"%s": {"path": "%s", "mode": "local"}' "$sep" "$n" "$p"
         sep=", "
       done < "$cfg/projects.txt"
     fi
     printf '}, "auto_update": false, "database_backend": "sqlite"'
-    if [ -n "$FAKE_BM_PROJECT_ROOT" ]; then printf ', "project_root": "%s"' "$FAKE_BM_PROJECT_ROOT"; fi
+    root="$FAKE_BM_PROJECT_ROOT"
+    if [ -f "$cfg/root.txt" ]; then root=$(cat "$cfg/root.txt"); fi
+    if [ -n "$root" ]; then printf ', "project_root": "%s"' "$root"; fi
     printf '}\n'
   } > "$tmp"
+  logw "$cfg/config.json"
   mv "$tmp" "$cfg/config.json"
 }
 
@@ -37,17 +47,46 @@ if [ "$1" = project ] && [ "$2" = add ]; then
   # The vendor's own writes are allowed: the test locks the folder against everyone else.
   [ -d "$cfg" ] && chmod -R u+w "$cfg" 2>/dev/null
   mkdir -p "$cfg"
-  if [ -n "$FAKE_BM_PROJECT_ROOT" ]; then folder="$FAKE_BM_PROJECT_ROOT/$name"; fi
+  if [ -n "$FAKE_BM_PROJECT_ROOT" ]; then
+    # The effective destination: `<project_root>/<name>` with links resolved, below the resolved root.
+    root=$(readlink -f "$FAKE_BM_PROJECT_ROOT")
+    target=$(readlink -f "$FAKE_BM_PROJECT_ROOT/$name")
+    case "$target" in
+      "$root"/*) folder="$target" ;;
+      *) echo "outside project_root" >&2; exit 1 ;;
+    esac
+  fi
+  # A database row of this name with no config entry is adopted with its own path.
+  row=$(grep "^$name|" "$cfg/rows.txt" 2>/dev/null | head -n 1)
+  if [ -n "$row" ] && ! grep -q "^$name|" "$cfg/projects.txt" 2>/dev/null; then
+    folder=${row#*|}
+    adopted=1
+  fi
   mkdir -p "$folder"
   echo "folder: $folder" >> "${FAKE_BM_RECORD:-/dev/null}"
+  logw "$folder"
   count=0
   if [ -f "$cfg/runs" ]; then count=$(cat "$cfg/runs"); fi
   count=$((count + 1))
+  logw "$cfg/runs"
   echo "$count" > "$cfg/runs"
+  registered="$folder"
+  if [ -n "$FAKE_BM_REGISTER_AS" ]; then registered="$FAKE_BM_REGISTER_AS"; fi
   # Another of his processes rewrites config.json without the new entry, for the first N runs.
-  if [ "$count" -gt "${FAKE_BM_DROP:-0}" ]; then echo "$name" >> "$cfg/projects.txt"; fi
+  if [ "$count" -gt "${FAKE_BM_DROP:-0}" ]; then
+    logw "$cfg/projects.txt"
+    echo "$name|$registered" >> "$cfg/projects.txt"
+  elif [ -n "$FAKE_BM_RIVAL" ]; then
+    # ... and that process set a `project_root` in the meantime.
+    logw "$cfg/root.txt"
+    echo "$cfg/rival-root" > "$cfg/root.txt"
+  fi
+  if [ -z "$adopted" ]; then
+    logw "$cfg/rows.txt"
+    echo "$name|$folder" >> "$cfg/rows.txt"
+  fi
   write_config
-  echo "row $name" >> "$cfg/memory.db"
+  logw "$cfg/basic-memory.log"
   echo "run $count" >> "$cfg/basic-memory.log"
   chmod -R a-w "$cfg"
   exit 0

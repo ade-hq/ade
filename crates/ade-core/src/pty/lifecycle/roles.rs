@@ -951,7 +951,7 @@ pub(super) fn plan_role(
         forwarder: &forwarder,
         generation_dir: &generation_directory(service, &row),
     };
-    let plan = match &scenario {
+    let mut plan = match &scenario {
         Some(scenario) => LaunchPlan::build_replay(request, env, row.updated_at, scenario),
         None if role.client == AccountClient::Codex => {
             crate::agents::codex::launch(request, env, row.updated_at)
@@ -969,6 +969,18 @@ pub(super) fn plan_role(
         std::io::ErrorKind::InvalidInput => invalid("/args"),
         _ => internal(),
     })?;
+    if scenario.is_none() {
+        attach_memory(
+            service,
+            &mut plan,
+            &role.project_id,
+            &forwarder,
+            cwd,
+            owner_home,
+            &account,
+            &row,
+        );
+    }
     row.shell.program = plan.spec.program.to_string_lossy().into_owned();
     // The original arguments are recorded with the generation, including prompt redaction.
     row.shell.args.clear();
@@ -994,6 +1006,46 @@ pub(super) fn plan_role(
         rollback: false,
         non_metered: false,
     })
+}
+
+/// The project's memory (homes.md 4.2, 4.3): when its switch (or the catalogue's default) turns it
+/// on and its memory was set up, this launch gets ADE's `ade-memory` entry. A memory problem never
+/// stops the role: it is traced and the launch goes on without the entry.
+#[allow(clippy::too_many_arguments)]
+fn attach_memory(
+    service: &Service,
+    plan: &mut LaunchPlan,
+    project_id: &str,
+    forwarder: &Path,
+    cwd: &Path,
+    owner_home: &Path,
+    account: &LaunchAccount,
+    row: &TerminalRecord,
+) {
+    use crate::agents::memory::{HomeFacts, MemoryAttach, attach_for_project};
+    let home = HomeFacts {
+        cwd,
+        owner_home,
+        account_home: account.home.as_deref(),
+    };
+    let reason = match attach_for_project(
+        plan,
+        &service.platform.paths.dirs().data,
+        project_id,
+        forwarder,
+        &home,
+        &generation_directory(service, row),
+    ) {
+        Ok(MemoryAttach::Attached | MemoryAttach::Off) => return,
+        Ok(MemoryAttach::LeftOutOwnerName) => "memory.left_out_owner_name",
+        Ok(MemoryAttach::NoDefaultsFile) => "memory.no_defaults_file",
+        Ok(MemoryAttach::NotYet) => "memory.not_yet",
+        Err(_) => "memory.attach_failed",
+    };
+    service
+        .platform
+        .trace
+        .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
 }
 
 pub(super) fn verified_binding(role: &AdapterRole) -> Result<&AdapterSession> {

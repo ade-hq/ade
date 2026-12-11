@@ -6,7 +6,7 @@
 {
   echo "run"
   for a in "$@"; do printf 'arg: %s\n' "$(printf %s "$a" | tr '\n' '~')"; done
-  env | grep -E '^(PIP_|PYTHON|FASTEMBED_CACHE_PATH=|BASIC_MEMORY_)' | sort | sed 's/^/env: /'
+  env | grep -E '^(PIP_|HOME=|PYTHON|FASTEMBED_CACHE_PATH=|BASIC_MEMORY_)' | sort | sed 's/^/env: /'
   echo "end"
 } >> "${FAKE_PY_RECORD:-/dev/null}"
 

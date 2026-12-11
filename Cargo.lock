@@ -53,6 +53,7 @@ name = "ade-memory"
 version = "0.1.0"
 dependencies = [
  "ade-platform",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

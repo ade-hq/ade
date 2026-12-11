@@ -42,6 +42,8 @@ pub struct Machine {
     /// His config folder, `~/.basic-memory`.
     pub config: PathBuf,
     pub record: PathBuf,
+    /// Every path the fake `basic-memory` wrote, one per line, kept outside his config folder.
+    pub writes: PathBuf,
 }
 
 impl Drop for Machine {
@@ -61,6 +63,7 @@ impl Machine {
             tool: base.join("uv-tool"),
             config: base.join("home").join(".basic-memory"),
             record: base.join("record.txt"),
+            writes: base.join("writes.txt"),
             root,
         };
         fs::create_dir_all(&machine.home).unwrap();
@@ -87,6 +90,7 @@ impl Machine {
             ("PATH", path.as_str()),
             ("HOME", self.home.to_str().unwrap()),
             ("FAKE_BM_RECORD", self.record.to_str().unwrap()),
+            ("FAKE_BM_WRITES", self.writes.to_str().unwrap()),
             ("BASIC_MEMORY_HOME", "/inherited/home"),
             ("BASIC_MEMORY_PROJECT", "inherited"),
             ("BASIC_MEMORY_MCP_PROJECT", "inherited"),
@@ -105,8 +109,8 @@ impl Machine {
             .iter()
             .map(|n| {
                 format!(
-                    r#""{n}": {{"path": "{}/notes/{n}", "mode": "local"}}"#,
-                    self.config.display()
+                    r#""{n}": {{"path": "{}", "mode": "local"}}"#,
+                    self.seeded_path(n).display()
                 )
             })
             .collect();
@@ -124,9 +128,44 @@ impl Machine {
         .unwrap();
         fs::write(
             self.config.join("projects.txt"),
-            names.iter().map(|n| format!("{n}\n")).collect::<String>(),
+            names
+                .iter()
+                .map(|n| format!("{n}|{}\n", self.seeded_path(n).display()))
+                .collect::<String>(),
         )
         .unwrap();
+    }
+
+    /// The folder a seeded project of his has.
+    pub fn seeded_path(&self, name: &str) -> PathBuf {
+        self.config.join("notes").join(name)
+    }
+
+    /// A project row in his database (`memory.db`, as Basic Memory's SQLite file has it) with no
+    /// entry in `config.json`: what a `project add` leaves when it stopped between the two writes.
+    pub fn seed_row(&self, name: &str, path: &Path) {
+        fs::create_dir_all(&self.config).unwrap();
+        let db = rusqlite::Connection::open(self.config.join("memory.db")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS project (name TEXT UNIQUE, path TEXT)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO project (name, path) VALUES (?1, ?2)",
+            [name, path.to_str().unwrap()],
+        )
+        .unwrap();
+        drop(db);
+        let mut rows = fs::read_to_string(self.config.join("rows.txt")).unwrap_or_default();
+        rows.push_str(&format!("{name}|{}\n", path.display()));
+        fs::write(self.config.join("rows.txt"), rows).unwrap();
+    }
+
+    /// The paths the fake reported writing, in order.
+    pub fn written(&self) -> Vec<PathBuf> {
+        fs::read_to_string(&self.writes)
+            .unwrap_or_default()
+            .lines()
+            .map(PathBuf::from)
+            .collect()
     }
 
     /// Lock his config folder against everyone but the vendor's program (which unlocks it itself).
@@ -203,6 +242,34 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         walk(dir, dir, &mut into);
     }
     into
+}
+
+/// The embedding model complete in the runtime's cache under `data`: one snapshot with every file
+/// FastEmbed needs (the contents are synthetic).
+pub fn install_model(data: &Path) {
+    let snapshot = ade_memory::bundled::fastembed_cache(data)
+        .join(ade_memory::bundled::EMBEDDING_CACHE_FOLDER)
+        .join("snapshots")
+        .join("0123456789abcdef");
+    fs::create_dir_all(&snapshot).unwrap();
+    for name in ade_memory::bundled::EMBEDDING_FILES {
+        fs::write(snapshot.join(name), b"synthetic").unwrap();
+    }
+}
+
+/// The SHA-256 of every file under `dir` (and a marker for each folder), keyed by its full path.
+pub fn hashes(dir: &Path) -> BTreeMap<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    snapshot(dir)
+        .into_iter()
+        .map(|(name, bytes)| {
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            (dir.join(name), digest)
+        })
+        .collect()
 }
 
 /// Start a spawn spec as a client would, send `input`, close stdin and return stdout.

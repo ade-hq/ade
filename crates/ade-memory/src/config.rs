@@ -1,8 +1,10 @@
 //! The bounded reader of a Basic Memory `config.json` (homes.md 1.3, "Basic Memory" row).
 //!
 //! It keeps the names of the `projects` and each one's `mode`, `auto_update`, `database_backend`,
-//! `project_root`, and whether `cloud_api_key` is set (never its value). Every other key, every
-//! project path, notes and the database are never kept; the reader never writes.
+//! `project_root`, and whether `cloud_api_key` is set (never its value). Of the project paths only
+//! those of ADE's own projects (`ade-*`, `memory`) are kept, to check a registration against the
+//! folder the owner approved; the path of every other project is dropped as it is read. Every
+//! other key, notes and the database content are never kept; the reader never writes.
 
 use std::{
     collections::BTreeMap,
@@ -40,6 +42,9 @@ pub enum ProjectMode {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigSummary {
     pub projects: BTreeMap<String, ProjectMode>,
+    /// The registered folder of ADE's own projects only (`ade-*` and the bundled `memory`). The
+    /// path of every other project is dropped as it is read.
+    pub project_paths: BTreeMap<String, String>,
     pub auto_update: Option<bool>,
     pub database_backend: Option<String>,
     pub project_root: Option<String>,
@@ -114,7 +119,12 @@ pub fn parse_summary(bytes: &[u8]) -> Result<ConfigSummary, ConfigError> {
     }
     let raw: Raw = serde_json::from_slice(bytes).map_err(|_| ConfigError::Invalid)?;
     Ok(ConfigSummary {
-        projects: raw.projects.map(|projects| projects.0).unwrap_or_default(),
+        projects: raw
+            .projects
+            .as_ref()
+            .map(|projects| projects.0.clone())
+            .unwrap_or_default(),
+        project_paths: raw.projects.map(|projects| projects.1).unwrap_or_default(),
         auto_update: raw.auto_update.and_then(|value| value.0),
         database_backend: raw.database_backend.and_then(|value| value.0),
         project_root: raw.project_root.and_then(|value| value.0),
@@ -205,7 +215,7 @@ impl<'de> Deserialize<'de> for KeySet {
     }
 }
 
-struct Projects(BTreeMap<String, ProjectMode>);
+struct Projects(BTreeMap<String, ProjectMode>, BTreeMap<String, String>);
 
 impl<'de> Deserialize<'de> for Projects {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -216,14 +226,20 @@ impl<'de> Deserialize<'de> for Projects {
                 formatter.write_str("a map of projects")
             }
             fn visit_unit<E>(self) -> Result<Projects, E> {
-                Ok(Projects(BTreeMap::new()))
+                Ok(Projects(BTreeMap::new(), BTreeMap::new()))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Projects, A::Error> {
-                let mut projects = BTreeMap::new();
+                let (mut projects, mut paths) = (BTreeMap::new(), BTreeMap::new());
                 while let Some(name) = map.next_key::<String>()? {
-                    projects.insert(name, map.next_value::<Entry>()?.0);
+                    let entry = map.next_value::<Entry>()?;
+                    if let Some(path) = entry.1
+                        && (name.starts_with("ade-") || name == "memory")
+                    {
+                        paths.insert(name.clone(), path);
+                    }
+                    projects.insert(name, entry.0);
                 }
-                Ok(Projects(projects))
+                Ok(Projects(projects, paths))
             }
         }
         deserializer.deserialize_any(V)
@@ -231,7 +247,7 @@ impl<'de> Deserialize<'de> for Projects {
 }
 
 /// One project entry: the older form is a bare path string (local), the current one an object.
-struct Entry(ProjectMode);
+struct Entry(ProjectMode, Option<String>);
 
 impl<'de> Deserialize<'de> for Entry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -241,13 +257,16 @@ impl<'de> Deserialize<'de> for Entry {
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a project entry")
             }
-            fn visit_str<E>(self, _: &str) -> Result<Entry, E> {
-                Ok(Entry(ProjectMode::Local))
+            fn visit_str<E>(self, path: &str) -> Result<Entry, E> {
+                Ok(Entry(ProjectMode::Local, Some(path.to_owned())))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
                 let mut mode = ProjectMode::Local;
+                let mut path = None;
                 while let Some(key) = map.next_key::<String>()? {
-                    if key == "mode" {
+                    if key == "path" {
+                        path = map.next_value::<Text>()?.0;
+                    } else if key == "mode" {
                         mode = match map.next_value::<Text>()?.0.as_deref() {
                             Some("local") => ProjectMode::Local,
                             Some("cloud") => ProjectMode::Cloud,
@@ -257,7 +276,7 @@ impl<'de> Deserialize<'de> for Entry {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
-                Ok(Entry(mode))
+                Ok(Entry(mode, path))
             }
         }
         deserializer.deserialize_any(V)
@@ -267,6 +286,20 @@ impl<'de> Deserialize<'de> for Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_paths_of_ades_own_projects_are_kept() {
+        let summary = parse_summary(
+            br#"{"projects": {"main": {"path": "/private/notes", "mode": "local"},
+                "ade-shop": {"path": "/n/shop", "mode": "local"},
+                "memory": "/n/memory"}}"#,
+        )
+        .unwrap();
+        assert_eq!(summary.project_paths.len(), 2);
+        assert_eq!(summary.project_paths["ade-shop"], "/n/shop");
+        assert_eq!(summary.project_paths["memory"], "/n/memory");
+        assert!(!summary.project_paths.contains_key("main"));
+    }
 
     #[test]
     fn keeps_only_the_listed_keys_and_never_the_key_value() {

@@ -61,6 +61,7 @@ fn owner_setup() -> (Setup, MemoryLaunch) {
             project: "ade-shop".into(),
         },
         launcher: launcher.clone(),
+        model_network: Default::default(),
     };
     (Setup { machine, launcher }, launch)
 }
@@ -73,6 +74,7 @@ fn bundled_setup(name: &str) -> (Setup, MemoryLaunch) {
     let launch = MemoryLaunch {
         mode: Mode::Bundled { dir: workspace.dir },
         launcher: launcher.clone(),
+        model_network: Default::default(),
     };
     (Setup { machine, launcher }, launch)
 }
@@ -230,6 +232,7 @@ fn two_projects_cannot_read_each_others_notes_through_the_launcher() {
     let second = MemoryLaunch {
         mode: Mode::Bundled { dir: second_ws.dir },
         launcher: setup.launcher.clone(),
+        model_network: Default::default(),
     };
     let (_, command, env_one) = per_client(&first).remove(0);
     let (_, _, env_two) = per_client(&second).remove(0);
@@ -338,16 +341,20 @@ fn in_an_empty_network_namespace_the_server_starts_writes_reads_and_searches() {
     };
     // The model is already in the runtime's cache, so the launcher forbids any connection.
     let (setup, launch) = bundled_setup("p1");
-    fs::create_dir_all(
-        bundled::fastembed_cache(&setup.machine.data)
-            .join("models--Qdrant--bge-small-en-v1.5-onnx-Q"),
-    )
-    .unwrap();
+    support::install_model(&setup.machine.data);
     let (_, command, env) = per_client(&launch).remove(0);
     let out = start(&setup, &command, &env, Some(netns), SESSION);
     assert_eq!(out, "ok\nhello world\nidea\nnotfound\n");
+    // The namespace contains the run (nothing could connect); the offline variables are the
+    // evidence that the server was told never to try (lead-approved equivalent of a connection
+    // trace): they reached the server process, with the cache it must read the model from.
     let runs = setup.machine.invocations();
+    assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].env["HF_HUB_OFFLINE"], "1");
+    assert_eq!(
+        runs[0].env["FASTEMBED_CACHE_PATH"],
+        bundled::fastembed_cache(&setup.machine.data).to_string_lossy()
+    );
 }
 
 fn claude_plan(root: &Path, prompt: Option<&str>) -> LaunchPlan {
@@ -390,7 +397,7 @@ fn a_claude_launch_gets_the_entry_before_the_prompt_and_his_server_name_wins() {
     let (_, launch) = owner_setup();
     let mut plan = claude_plan(root.path(), Some("do the thing"));
     let attached = plan
-        .attach_memory(&launch, &["basic-memory".to_owned()], &generation)
+        .attach_memory(&launch, &["basic-memory".to_owned()], &generation, None)
         .unwrap();
     assert_eq!(attached, ade_core::claude::MemoryAttach::Attached);
     let args: Vec<String> = plan
@@ -424,7 +431,7 @@ fn a_claude_launch_gets_the_entry_before_the_prompt_and_his_server_name_wins() {
     // His own server named `ade-memory` wins: ADE leaves its entry out.
     let mut plan = claude_plan(root.path(), None);
     let attached = plan
-        .attach_memory(&launch, &["ade-memory".to_owned()], &generation)
+        .attach_memory(&launch, &["ade-memory".to_owned()], &generation, None)
         .unwrap();
     assert_eq!(attached, ade_core::claude::MemoryAttach::LeftOutOwnerName);
     assert!(plan.files.is_empty());

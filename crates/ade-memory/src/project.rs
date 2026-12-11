@@ -9,14 +9,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bundled::write_atomic,
+    bundled::{ModelNetwork, write_atomic},
     entry::{MemoryLaunch, Mode},
     launcher::launcher_file_name,
 };
 
 /// The project's «Как в каталоге / Вкл / Выкл».
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Switch {
+    #[default]
     AsCatalogue,
     On,
     Off,
@@ -38,8 +40,13 @@ pub enum ProjectRecord {
     /// Option A: the project in his Basic Memory (`ade-<slug>`, possibly shared by several ADE
     /// projects, which each carry the same record).
     Owner { project: String },
-    /// Option B: the workspace folder under `<data>/memory/`, the project id or a shared name.
-    Bundled { workspace: String },
+    /// Option B: the workspace folder under `<data>/memory/`, the project id or a shared name, and
+    /// the owner's choice about fetching the embedding model (an older record has the default).
+    Bundled {
+        workspace: String,
+        #[serde(default)]
+        model_network: ModelNetwork,
+    },
 }
 
 /// A project id or a shared workspace name: a single safe path segment.
@@ -55,10 +62,75 @@ fn record_path(data_dir: &Path, project_id: &str) -> Option<PathBuf> {
     valid_segment(project_id).then(|| data_dir.join("memory").join(project_id).join("memory.json"))
 }
 
+#[derive(Serialize, Deserialize)]
+struct SwitchFile {
+    switch: Switch,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CatalogueFile {
+    default: bool,
+}
+
+fn read_small(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// Keep the project's switch (`<data>/memory/<id>/switch.json`). The settings screen (S11-f) calls
+/// this; the launch reads it.
+pub fn save_switch(data_dir: &Path, project_id: &str, switch: Switch) -> io::Result<()> {
+    let path = record_path(data_dir, project_id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid project id"))?
+        .with_file_name("switch.json");
+    fs::create_dir_all(path.parent().unwrap_or(data_dir))?;
+    let bytes = serde_json::to_vec_pretty(&SwitchFile { switch }).map_err(io::Error::other)?;
+    write_atomic(&path, &bytes)
+}
+
+/// The project's switch; «Как в каталоге» when none was kept.
+pub fn load_switch(data_dir: &Path, project_id: &str) -> Switch {
+    record_path(data_dir, project_id)
+        .map(|path| path.with_file_name("switch.json"))
+        .and_then(|path| read_small(&path))
+        .and_then(|bytes| serde_json::from_slice::<SwitchFile>(&bytes).ok())
+        .map_or_else(Switch::default, |file| file.switch)
+}
+
+/// Keep the catalogue's default for memory (`<data>/memory-defaults.json`).
+pub fn save_catalogue_default(data_dir: &Path, on: bool) -> io::Result<()> {
+    let bytes =
+        serde_json::to_vec_pretty(&CatalogueFile { default: on }).map_err(io::Error::other)?;
+    write_atomic(&data_dir.join("memory-defaults.json"), &bytes)
+}
+
+/// The catalogue's default for memory: off until the owner turns it on (2.5).
+pub fn catalogue_default(data_dir: &Path) -> bool {
+    read_small(&data_dir.join("memory-defaults.json"))
+        .and_then(|bytes| serde_json::from_slice::<CatalogueFile>(&bytes).ok())
+        .is_some_and(|file| file.default)
+}
+
+/// What a launch in this project gets, from what is kept: the project's switch, the catalogue's
+/// default and the record of how its memory was set up.
+pub fn launch_for_project(data_dir: &Path, project_id: &str) -> Option<MemoryLaunch> {
+    launch_for(
+        data_dir,
+        project_id,
+        load_switch(data_dir, project_id),
+        catalogue_default(data_dir),
+    )
+}
+
 pub fn save_record(data_dir: &Path, project_id: &str, record: &ProjectRecord) -> io::Result<()> {
     let path = record_path(data_dir, project_id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid project id"))?;
-    if let ProjectRecord::Bundled { workspace } = record
+    if let ProjectRecord::Bundled { workspace, .. } = record
         && !valid_segment(workspace)
     {
         return Err(io::Error::new(
@@ -80,7 +152,7 @@ pub fn load_record(data_dir: &Path, project_id: &str) -> Option<ProjectRecord> {
         .ok()?;
     let record: ProjectRecord = serde_json::from_slice(&bytes).ok()?;
     match &record {
-        ProjectRecord::Bundled { workspace } if !valid_segment(workspace) => None,
+        ProjectRecord::Bundled { workspace, .. } if !valid_segment(workspace) => None,
         _ => Some(record),
     }
 }
@@ -98,14 +170,24 @@ pub fn launch_for(
     if !effective(switch, catalogue_default) {
         return None;
     }
-    let mode = match load_record(data_dir, project_id)? {
-        ProjectRecord::Owner { project } => Mode::Owner { project },
-        ProjectRecord::Bundled { workspace } => Mode::Bundled {
-            dir: data_dir.join("memory").join(workspace),
-        },
+    let (mode, model_network) = match load_record(data_dir, project_id)? {
+        ProjectRecord::Owner { project } => (Mode::Owner { project }, ModelNetwork::default()),
+        ProjectRecord::Bundled {
+            workspace,
+            model_network,
+        } => (
+            Mode::Bundled {
+                dir: data_dir.join("memory").join(workspace),
+            },
+            model_network,
+        ),
     };
     let launcher = data_dir.join("bin").join(launcher_file_name());
-    Some(MemoryLaunch { mode, launcher })
+    Some(MemoryLaunch {
+        mode,
+        launcher,
+        model_network,
+    })
 }
 
 #[cfg(test)]
@@ -133,7 +215,8 @@ mod tests {
                 data.path(),
                 "../x",
                 &ProjectRecord::Bundled {
-                    workspace: "w".into()
+                    workspace: "w".into(),
+                    model_network: ModelNetwork::default(),
                 }
             )
             .is_err()
@@ -143,12 +226,26 @@ mod tests {
                 data.path(),
                 "p2",
                 &ProjectRecord::Bundled {
-                    workspace: "a/b".into()
+                    workspace: "a/b".into(),
+                    model_network: ModelNetwork::default(),
                 }
             )
             .is_err()
         );
         assert_eq!(load_record(data.path(), "p9"), None);
+    }
+
+    #[test]
+    fn the_switch_and_the_catalogue_default_are_kept_and_default_to_off() {
+        let data = tempfile::tempdir().unwrap();
+        assert_eq!(load_switch(data.path(), "p1"), Switch::AsCatalogue);
+        assert!(!catalogue_default(data.path()));
+        save_switch(data.path(), "p1", Switch::On).unwrap();
+        assert_eq!(load_switch(data.path(), "p1"), Switch::On);
+        assert_eq!(load_switch(data.path(), "p2"), Switch::AsCatalogue);
+        save_catalogue_default(data.path(), true).unwrap();
+        assert!(catalogue_default(data.path()));
+        assert!(save_switch(data.path(), "../x", Switch::On).is_err());
     }
 
     #[test]
@@ -160,6 +257,7 @@ mod tests {
             "p1",
             &ProjectRecord::Bundled {
                 workspace: "p1".into(),
+                model_network: ModelNetwork::Never,
             },
         )
         .unwrap();
@@ -170,6 +268,12 @@ mod tests {
             Mode::Bundled {
                 dir: data.path().join("memory").join("p1")
             }
+        );
+        // The owner's choice reaches the launch environment.
+        assert!(
+            launch
+                .env()
+                .contains(&("ADE_MEMORY_MODEL_NETWORK".to_owned(), "never".to_owned()))
         );
     }
 }

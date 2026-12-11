@@ -47,6 +47,14 @@ fn provisioning_installs_the_pinned_lock_from_upstream_with_hashes_and_no_model(
         "http://mirror.invalid/simple".into(),
     );
     env.insert("PYTHONPATH".into(), "/elsewhere".into());
+    // A synthetic pip configuration of the user that adds an extra index and a find-links source.
+    let pip_conf = machine.home.join(".config").join("pip").join("pip.conf");
+    fs::create_dir_all(pip_conf.parent().unwrap()).unwrap();
+    fs::write(
+        &pip_conf,
+        "[global]\nextra-index-url = http://mirror.invalid/simple\nfind-links = /elsewhere\n",
+    )
+    .unwrap();
 
     let marker = provision(&machine.data, &python, &env, BOUND).unwrap();
     assert_eq!(marker.version, BUNDLED_VERSION);
@@ -62,7 +70,7 @@ fn provisioning_installs_the_pinned_lock_from_upstream_with_hashes_and_no_model(
     assert_eq!(
         steps[2],
         format!(
-            "-m pip install --require-hashes --no-deps --only-binary=:all: --index-url {UPSTREAM_INDEX} \
+            "-m pip --isolated install --require-hashes --no-deps --only-binary=:all: --index-url {UPSTREAM_INDEX} \
              --disable-pip-version-check --no-input -r {}",
             lock.display()
         )
@@ -82,6 +90,11 @@ fn provisioning_installs_the_pinned_lock_from_upstream_with_hashes_and_no_model(
         assert!(vars.iter().all(|v| !v.starts_with("PYTHONPATH")));
         assert!(vars.iter().all(|v| !v.starts_with("BASIC_MEMORY_")));
         assert!(vars.contains(&"PYTHONNOUSERSITE=1".to_owned()));
+        // pip loads no configuration file: PIP_CONFIG_FILE is the null device.
+        assert!(
+            vars.contains(&"PIP_CONFIG_FILE=/dev/null".to_owned()),
+            "{vars:?}"
+        );
     }
     assert_eq!(fs::read_to_string(&lock).unwrap(), LOCK);
     assert!(
@@ -108,4 +121,61 @@ fn a_python_older_than_3_12_creates_nothing() {
     assert!(matches!(error, ProvisionError::PythonTooOld));
     assert!(!bundled::runtime_root(&machine.data).exists());
     assert!(ready_runtime(&machine.data).is_none());
+}
+
+/// The real pip, where this machine has one: with the environment of a provisioning run it loads
+/// none of the user's configuration files, so an extra index in them is not seen.
+#[test]
+fn real_pip_ignores_the_users_configuration_in_the_provisioning_environment() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(None);
+    let pip_conf = machine.home.join(".config").join("pip").join("pip.conf");
+    fs::create_dir_all(pip_conf.parent().unwrap()).unwrap();
+    fs::write(
+        &pip_conf,
+        "[global]\nextra-index-url = http://mirror.invalid/simple\n",
+    )
+    .unwrap();
+    let mut env = machine.env();
+    env.insert(
+        "XDG_CONFIG_HOME".into(),
+        machine.home.join(".config").into(),
+    );
+    let python = ["python3", "python"].into_iter().find(|name| {
+        std::process::Command::new(name)
+            .args(["-m", "pip", "--version"])
+            .env_clear()
+            .envs(&env)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
+    let Some(python) = python else {
+        eprintln!("no Python with pip here: the check of the real pip is skipped");
+        return;
+    };
+    let list = |env: &ade_memory::config::EnvMap| {
+        let out = std::process::Command::new(python)
+            .args(["-m", "pip", "--isolated", "config", "list"])
+            .env_clear()
+            .envs(env)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // Without the null device pip reads the user's file (here by the XDG location)...
+    let plain = std::process::Command::new(python)
+        .args(["-m", "pip", "config", "list"])
+        .env_clear()
+        .envs(&env)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&plain.stdout).contains("mirror.invalid"),
+        "the synthetic file is read when nothing disables it"
+    );
+    // ... and with the provisioning environment, and `--isolated`, it does not.
+    let provision_env = bundled::provision_env(&env, &machine.data.join("cache"));
+    assert!(!list(&provision_env).contains("mirror.invalid"));
 }

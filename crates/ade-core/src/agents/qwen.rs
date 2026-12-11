@@ -239,6 +239,26 @@ pub(crate) fn launch(
     })
 }
 
+/// The owner's system defaults file as Qwen reads it, for a launch that gets only the memory entry
+/// (hooks off): `Some` with the owner's content (an empty object when there is none), `None` when
+/// a file exists and cannot be read, which is left alone.
+pub(crate) fn owner_defaults(
+    env: &Environment,
+    cwd: &Path,
+    owner_home: &Path,
+    account_home: Option<&Path>,
+) -> Option<Value> {
+    let sources = Sources::new(env, cwd, &global_dir(owner_home, account_home));
+    read_settings(&sources.defaults)
+        .ok()
+        .map(|settings| settings.unwrap_or_else(|| json!({})))
+}
+
+/// The folder of the settings file of a Qwen home: `QWEN_HOME`, else `~/.qwen`.
+pub(crate) fn home_settings_file(owner_home: &Path, account_home: Option<&Path>) -> PathBuf {
+    global_dir(owner_home, account_home).join("settings.json")
+}
+
 /// The owner's system defaults, if any, with ADE's hooks appended to theirs and the requested
 /// effort as the default for models that have no saved one.
 fn defaults(owner: Option<Value>, forwarder: &str, effort: Option<&str>) -> Value {

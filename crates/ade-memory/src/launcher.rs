@@ -23,7 +23,7 @@ use ade_platform::{HostOs, host_os, link_executable, replace_process};
 use serde_json::{Value, json};
 
 use crate::{
-    bundled::{self, PROJECT_NAME},
+    bundled::{self, ModelNetwork, PROJECT_NAME},
     config::{EnvMap, ProjectMode, config_dir, process_env, read_summary},
     detect::{Installation, OwnerOption, choose, detect},
     without_basic_memory,
@@ -31,6 +31,8 @@ use crate::{
 
 pub const OWNER_PROJECT_VAR: &str = "ADE_MEMORY_PROJECT";
 pub const BUNDLED_DIR_VAR: &str = "ADE_MEMORY_DIR";
+/// Option B: whether the owner lets the model be fetched (`allowed` or `never`, see `ModelNetwork`).
+pub const MODEL_NETWORK_VAR: &str = "ADE_MEMORY_MODEL_NETWORK";
 /// The name of the launcher file under `<data>/bin/`.
 pub const LAUNCHER_NAME: &str = "ade-memory";
 /// The flag that starts the launcher from the core binary itself.
@@ -158,6 +160,15 @@ fn bundled(env: &EnvMap, data_dir: &Path, dir: &Path) -> Decision {
     if !local_only {
         return Decision::NoTools(NoToolsReason::WorkspaceConfig);
     }
+    // The notes it serves are the ones its config names: an absolute folder that exists.
+    let notes_ok = config
+        .project_paths
+        .get(PROJECT_NAME)
+        .map(Path::new)
+        .is_some_and(|notes| notes.is_absolute() && notes.is_dir());
+    if !notes_ok {
+        return Decision::NoTools(NoToolsReason::WorkspaceConfig);
+    }
     let Some(_marker) = bundled::ready_runtime(data_dir) else {
         return Decision::NoTools(NoToolsReason::RuntimeMissing);
     };
@@ -171,9 +182,16 @@ fn bundled(env: &EnvMap, data_dir: &Path, dir: &Path) -> Decision {
         "FASTEMBED_CACHE_PATH".into(),
         bundled::fastembed_cache(data_dir).into_os_string(),
     );
-    if bundled::embedding_model_present(data_dir) {
-        // The model is already in the cache: no connection is made. Otherwise Basic Memory fetches
-        // it from upstream on first semantic use (4.3 "Offline").
+    // No connection is made for the model when it is complete in the cache, or when the owner chose
+    // that it is never fetched. Otherwise Basic Memory fetches it from upstream on first semantic
+    // use (4.3 "Offline"). An absent choice is the contract's default, `allowed`.
+    let network = env
+        .get(OsStr::new(MODEL_NETWORK_VAR))
+        .filter(|value| !value.is_empty())
+        .map_or(ModelNetwork::Allowed, |value| {
+            ModelNetwork::parse(&value.to_string_lossy())
+        });
+    if bundled::embedding_model_present(data_dir) || network == ModelNetwork::Never {
         child.insert("HF_HUB_OFFLINE".into(), "1".into());
     }
     Decision::Run(Spawn {

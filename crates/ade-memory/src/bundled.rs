@@ -98,15 +98,66 @@ pub struct Marker {
     pub lock_sha256: String,
 }
 
-/// Whether the embedding model is already in the runtime's own cache. Then the launcher forbids any
-/// connection; otherwise Basic Memory fetches it from upstream on first semantic use.
+/// The cache folder FastEmbed (huggingface_hub layout) gives the model's source repository.
+pub const EMBEDDING_CACHE_FOLDER: &str = "models--Qdrant--bge-small-en-v1.5-onnx-Q";
+
+/// The files FastEmbed 0.9.1 needs for `BAAI/bge-small-en-v1.5`: the quantised model and the four
+/// tokenizer and config files its fetch lists [fastembed-src `common/model_management.py`
+/// `allow_patterns`, `text/onnx_embedding.py`].
+pub const EMBEDDING_FILES: [&str; 5] = [
+    "model_optimized.onnx",
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+];
+
+/// Whether the owner lets Basic Memory fetch the embedding model from upstream (4.3 "Offline").
+/// The choice is recorded with the project's workspace and carried to every launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelNetwork {
+    /// The first semantic use may connect to upstream to fetch the model (the contract's default).
+    #[default]
+    Allowed,
+    /// No connection is ever made for the model.
+    Never,
+}
+
+impl ModelNetwork {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Never => "never",
+        }
+    }
+
+    /// An unknown value means no connection: the safe reading.
+    pub fn parse(text: &str) -> Self {
+        if text == "allowed" {
+            Self::Allowed
+        } else {
+            Self::Never
+        }
+    }
+}
+
+/// Whether the embedding model is complete in the runtime's own cache: one snapshot of the model's
+/// repository holds every file FastEmbed needs, each non-empty. A folder that merely exists (a fetch
+/// that stopped half way) is not the model.
 pub fn embedding_model_present(data_dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(fastembed_cache(data_dir)) else {
+    let snapshots = fastembed_cache(data_dir)
+        .join(EMBEDDING_CACHE_FOLDER)
+        .join("snapshots");
+    let Ok(revisions) = fs::read_dir(snapshots) else {
         return false;
     };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        name.starts_with("models--") && name.contains(EMBEDDING_MODEL_NAME) && entry.path().is_dir()
+    revisions.flatten().any(|revision| {
+        EMBEDDING_FILES.iter().all(|name| {
+            // The snapshot's entries are links into `blobs/`; metadata follows them.
+            fs::metadata(revision.path().join(name))
+                .is_ok_and(|file| file.is_file() && file.len() > 0)
+        })
     })
 }
 
@@ -201,6 +252,7 @@ pub fn provision(
         &[
             &os("-m"),
             &os("pip"),
+            &os("--isolated"),
             &os("install"),
             &os("--require-hashes"),
             &os("--no-deps"),
@@ -237,8 +289,22 @@ pub fn provision_env(env: &EnvMap, cache: &Path) -> EnvMap {
     child.insert("PYTHONNOUSERSITE".into(), "1".into());
     child.insert("PIP_DISABLE_PIP_VERSION_CHECK".into(), "1".into());
     child.insert("PIP_NO_INPUT".into(), "1".into());
+    // pip reads a user file, a system file and PIP_CONFIG_FILE, and any of them can add an extra
+    // index or a `find-links` source. "Setting this to os.devnull disables the loading of all
+    // configuration files" [pip docs, Configuration, "Configuration files"], and `--isolated`
+    // ignores the environment and the user's configuration; the install uses both.
+    child.insert("PIP_CONFIG_FILE".into(), null_device().into());
     child.insert("FASTEMBED_CACHE_PATH".into(), cache.as_os_str().into());
     child
+}
+
+/// Python's `os.devnull`.
+fn null_device() -> &'static str {
+    if host_os() == HostOs::Windows {
+        "nul"
+    } else {
+        "/dev/null"
+    }
 }
 
 /// One workspace: the folder of 4.3 "Per-workspace folder".
@@ -260,6 +326,16 @@ pub enum WorkspaceError {
     Io(io::Error),
     /// A config is there and is not one ADE would write: it is left as it is.
     ConfigDiffers,
+    /// The existing config serves another notes folder than the one asked for: nothing is
+    /// acknowledged, so the folder shown to the owner is always the folder served.
+    NotesDiffer {
+        configured: PathBuf,
+    },
+    /// Another private workspace already serves this notes folder, and no shared scope (one
+    /// workspace name for several projects) was chosen.
+    NotesShared {
+        workspace: PathBuf,
+    },
 }
 
 /// Create `dir`, its notes folder (default `<dir>/notes`) and `bm/config.json` with exactly one
@@ -273,7 +349,9 @@ pub fn create_workspace(dir: &Path, notes: Option<&Path>) -> Result<Workspace, W
         dir: dir.to_path_buf(),
         notes: notes.map_or_else(|| dir.join("notes"), Path::to_path_buf),
     };
-    fs::create_dir_all(&workspace.notes).map_err(WorkspaceError::Io)?;
+    if let Some(other) = other_workspace_with_notes(&workspace) {
+        return Err(WorkspaceError::NotesShared { workspace: other });
+    }
     let bm = workspace.bm_dir();
     fs::create_dir_all(&bm).map_err(WorkspaceError::Io)?;
     for private in [&workspace.dir, &bm] {
@@ -283,14 +361,27 @@ pub fn create_workspace(dir: &Path, notes: Option<&Path>) -> Result<Workspace, W
         Ok(summary) => {
             let only = summary.projects.len() == 1
                 && summary.projects.get(PROJECT_NAME) == Some(&ProjectMode::Local);
-            if only && summary.auto_update == Some(false) && !summary.cloud_api_key_set {
-                return Ok(workspace);
+            if !(only && summary.auto_update == Some(false) && !summary.cloud_api_key_set) {
+                return Err(WorkspaceError::ConfigDiffers);
             }
-            return Err(WorkspaceError::ConfigDiffers);
+            // The config has to serve the folder asked for, or nothing is acknowledged (and no
+            // folder is made).
+            match summary.project_paths.get(PROJECT_NAME) {
+                Some(configured) if same_folder(Path::new(configured), &workspace.notes) => {}
+                Some(configured) => {
+                    return Err(WorkspaceError::NotesDiffer {
+                        configured: PathBuf::from(configured),
+                    });
+                }
+                None => return Err(WorkspaceError::ConfigDiffers),
+            }
+            fs::create_dir_all(&workspace.notes).map_err(WorkspaceError::Io)?;
+            return Ok(workspace);
         }
         Err(ConfigError::Missing) => {}
         Err(_) => return Err(WorkspaceError::ConfigDiffers),
     }
+    fs::create_dir_all(&workspace.notes).map_err(WorkspaceError::Io)?;
     let config = json!({
         "projects": {
             PROJECT_NAME: {"path": workspace.notes.to_string_lossy(), "mode": "local"}
@@ -303,6 +394,28 @@ pub fn create_workspace(dir: &Path, notes: Option<&Path>) -> Result<Workspace, W
         .map_err(|error| WorkspaceError::Io(io::Error::other(error)))?;
     write_atomic(&bm.join("config.json"), &bytes).map_err(WorkspaceError::Io)?;
     Ok(workspace)
+}
+
+/// Two spellings of one folder: the same once links are resolved where the folder exists.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let clean =
+        |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.components().collect());
+    clean(a) == clean(b)
+}
+
+/// A private workspace beside `workspace` (under the same parent) whose config serves the same
+/// notes folder.
+fn other_workspace_with_notes(workspace: &Workspace) -> Option<PathBuf> {
+    let parent = workspace.dir.parent()?;
+    fs::read_dir(parent).ok()?.flatten().find_map(|entry| {
+        let other = entry.path();
+        if other == workspace.dir || !other.is_dir() {
+            return None;
+        }
+        let summary = read_summary(&other.join("bm")).ok()?;
+        let configured = summary.project_paths.get(PROJECT_NAME)?;
+        same_folder(Path::new(configured), &workspace.notes).then_some(other)
+    })
 }
 
 /// Write `path` through a sibling file and a rename, so a reader sees the old file or the new one.

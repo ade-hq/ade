@@ -9,6 +9,7 @@
 //! The crate never writes into the owner's Basic Memory itself. The one write that reaches it is
 //! `owner::enable`, which runs his own program after consent.
 
+pub mod bmdb;
 pub mod bundled;
 pub mod config;
 pub mod detect;

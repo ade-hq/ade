@@ -15,6 +15,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
+    bmdb::existing_row_path,
     config::{ConfigError, EnvMap, ProjectMode, read_summary},
     detect::{Detection, Installation, OwnerOption, choose, detect},
     process::{RunError, run_bounded},
@@ -65,6 +66,9 @@ pub struct ConsentPlan {
     /// `project_root`, else the requested one.
     pub effective_folder: PathBuf,
     pub project_root_applied: bool,
+    /// His database already has a row of this name with no config entry: Basic Memory adopts it
+    /// with that row's folder, which is then the effective folder.
+    pub adopts_existing_row: bool,
     /// The config folder the command runs against (`BASIC_MEMORY_CONFIG_DIR`).
     pub config_dir: PathBuf,
     pub writes: Vec<VendorWrite>,
@@ -102,6 +106,12 @@ pub enum PlanError {
     InvalidSlug,
     FolderNotAbsolute,
     ConfigUnreadable,
+    /// His `project_root` resolves the project's folder to a place that is not below it.
+    OutsideProjectRoot,
+    /// Another ADE project of his already serves that folder: two projects never share one.
+    FolderTaken {
+        project: String,
+    },
 }
 
 /// What the dialog shows before the owner decides. Writes nothing and runs nothing.
@@ -127,12 +137,32 @@ pub fn plan(detection: &Detection, slug: &str, folder: &Path) -> Result<ConsentP
         number += 1;
         name = format!("ade-{slug}-{number}");
     }
-    let (effective_folder, project_root_applied) = match summary.project_root.as_deref() {
-        // Basic Memory puts every new project in `<project_root>/<name>` and ignores the folder
-        // given [bm-src `services/project_service.py` `add_project`].
-        Some(root) => (Path::new(root).join(&name), true),
-        None => (folder.to_path_buf(), false),
+    let existing_row = existing_row_path(&detection.config_dir, &name);
+    let (effective_folder, project_root_applied) = if let Some(row) = &existing_row {
+        // `project add` finds the row, sees no config entry and adopts it with this path.
+        (row.clone(), false)
+    } else if let Some(root) = summary.project_root.as_deref() {
+        // Basic Memory puts every new project in `<project_root>/<name>`, ignores the folder
+        // given, and resolves symbolic links on the way; only a descendant of the resolved root
+        // is accepted [bm-src `services/project_service.py` `add_project`].
+        let base = resolve_non_strict(Path::new(root));
+        let target = resolve_non_strict(&base.join(&name));
+        if target == base || !target.starts_with(&base) {
+            return Err(PlanError::OutsideProjectRoot);
+        }
+        (target, true)
+    } else {
+        (folder.to_path_buf(), false)
     };
+    if let Some((taken, _)) = summary
+        .project_paths
+        .iter()
+        .find(|(other, path)| **other != name && clean(Path::new(path)) == clean(&effective_folder))
+    {
+        return Err(PlanError::FolderTaken {
+            project: taken.clone(),
+        });
+    }
     let args = vec![
         "project".to_owned(),
         "add".to_owned(),
@@ -158,10 +188,35 @@ pub fn plan(detection: &Detection, slug: &str, folder: &Path) -> Result<ConsentP
         requested_folder: folder.to_path_buf(),
         effective_folder,
         project_root_applied,
+        adopts_existing_row: existing_row.is_some(),
         config_dir: detection.config_dir.clone(),
         writes: VENDOR_WRITES.to_vec(),
         digest: hex(&hasher.finalize()),
     })
+}
+
+/// `Path.resolve()` of Python without `strict`: symbolic links of the part that exists are
+/// followed, and the rest is appended as written.
+fn resolve_non_strict(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(found) = std::fs::canonicalize(&current) {
+            return rest.iter().rev().fold(found, |out, part| out.join(part));
+        }
+        match (current.file_name().map(ToOwned::to_owned), current.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                current = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// The path as Basic Memory stores it: absolute and lexically clean.
+fn clean(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -187,8 +242,8 @@ impl Consent {
 pub enum EnableError {
     /// The consent is for another plan.
     NotConsented,
-    /// His installation changed after the dialog (another version, another config folder or a
-    /// project of that name): show the dialog again.
+    /// His installation changed after the dialog or between the two runs (another version,
+    /// config folder, project root or folder, or a project of that name): show the dialog again.
     PlanChanged,
     /// 4.1: not a verified version any more, or no longer his installation.
     NotUsable(Installation),
@@ -200,6 +255,11 @@ pub enum EnableError {
     /// Both runs returned and his `config.json` still lacks the name (4.2, "Check").
     NotRecorded {
         runs: u8,
+    },
+    /// His config registers the name at a folder other than the one the owner approved.
+    PathMismatch {
+        approved: PathBuf,
+        registered: PathBuf,
     },
     ConfigUnreadable,
 }
@@ -225,6 +285,28 @@ pub fn enable(
     enable_bounded(env, home, slug, folder, shown, consent, COMMAND_BOUND)
 }
 
+/// His installation as it is now, planned again; it must be the plan the owner approved.
+fn current_plan(
+    env: &EnvMap,
+    home: &Path,
+    slug: &str,
+    folder: &Path,
+    shown: &ConsentPlan,
+) -> Result<ConsentPlan, EnableError> {
+    // 4.1: read his version again before every run that can create the project.
+    let detection = detect(env, home);
+    match choose(detection.as_ref(), OwnerOption::Mine) {
+        Installation::Owner => {}
+        other => return Err(EnableError::NotUsable(other)),
+    }
+    let detection = detection.ok_or(EnableError::PlanChanged)?;
+    let now = plan(&detection, slug, folder).map_err(|_| EnableError::PlanChanged)?;
+    if now.digest != shown.digest {
+        return Err(EnableError::PlanChanged);
+    }
+    Ok(now)
+}
+
 pub fn enable_bounded(
     env: &EnvMap,
     home: &Path,
@@ -237,27 +319,28 @@ pub fn enable_bounded(
     if consent.digest != shown.digest {
         return Err(EnableError::NotConsented);
     }
-    // 4.1: read his version again before the project is created.
-    let detection = detect(env, home);
-    match choose(detection.as_ref(), OwnerOption::Mine) {
-        Installation::Owner => {}
-        other => return Err(EnableError::NotUsable(other)),
-    }
-    let detection = detection.ok_or(EnableError::PlanChanged)?;
-    let now = plan(&detection, slug, folder).map_err(|_| EnableError::PlanChanged)?;
-    if now.digest != shown.digest {
-        return Err(EnableError::PlanChanged);
-    }
-    let child_env = command_env(env, &now.config_dir);
     for run in 1..=2u8 {
-        run_command(&now, &child_env, bound)?;
+        // Before each run, including the retry, the plan is read again and has to be the one the
+        // owner approved: anything that changed in between needs a new consent.
+        let now = current_plan(env, home, slug, folder, shown)?;
+        run_command(&now, &command_env(env, &now.config_dir), bound)?;
         match read_summary(&now.config_dir) {
             Ok(summary) if summary.projects.get(&now.name) == Some(&ProjectMode::Local) => {
-                return Ok(Enabled {
-                    name: now.name,
-                    folder: now.effective_folder,
-                    runs: run,
-                });
+                // The registration has to be the approved one, not just a project of that name.
+                let registered = summary.project_paths.get(&now.name).map(PathBuf::from);
+                return match registered {
+                    Some(registered) if clean(&registered) == clean(&now.effective_folder) => {
+                        Ok(Enabled {
+                            name: now.name,
+                            folder: now.effective_folder,
+                            runs: run,
+                        })
+                    }
+                    other => Err(EnableError::PathMismatch {
+                        approved: now.effective_folder,
+                        registered: other.unwrap_or_default(),
+                    }),
+                };
             }
             Ok(_) | Err(ConfigError::Missing) => {}
             Err(_) => return Err(EnableError::ConfigUnreadable),
@@ -356,7 +439,8 @@ mod tests {
         summary
             .projects
             .insert("ade-shop-2".into(), ProjectMode::Local);
-        let root = base().join("bm");
+        // Links are resolved the way Basic Memory resolves them (the temporary folder may be one).
+        let root = std::fs::canonicalize(base()).unwrap().join("bm");
         summary.project_root = Some(root.to_str().unwrap().to_owned());
         let notes = base().join("notes");
         let plan = plan(&detection(summary), "shop", &notes).unwrap();
