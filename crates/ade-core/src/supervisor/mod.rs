@@ -621,6 +621,26 @@ pub fn run_test_instance(
     )
 }
 
+/// A test service that fetches a client's install script from `origin` instead of the vendor's
+/// host (accounts.md 2.7). A release build has no such entry point, so no mirror can be named.
+#[cfg(feature = "test-loopback")]
+pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(), StartError> {
+    run_service(
+        platform,
+        Options::default(),
+        ipc::default_limits(),
+        None,
+        move |service| {
+            service
+                .accounts
+                .installs
+                .origin
+                .set(origin)
+                .expect("new service");
+        },
+    )
+}
+
 pub(crate) fn run_with_limits(
     platform: Platform,
     options: Options,

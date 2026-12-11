@@ -16,7 +16,7 @@ use crate::{
     supervisor::{now, timestamp},
     wire::accounts::{
         AccountClient, AccountClientInfo, AccountGenerator, AccountHomeCandidate, DetectResult,
-        FoundBy, GeneratorName,
+        FoundBy, GeneratorName, InstallPlatform,
     },
 };
 
@@ -68,6 +68,8 @@ impl AccountClient {
     }
 }
 
+/// PATH first, then the vendor's default install folder: a fresh install shows on no PATH yet
+/// (accounts.md 2.7, "Detection fallback").
 pub(super) fn program(
     platform: &Platform,
     client: AccountClient,
@@ -77,6 +79,62 @@ pub(super) fn program(
         .shells
         .resolve_program(OsStr::new(client.program()), env)
         .ok()
+        .or_else(|| default_location(client, platform.paths.home(), env))
+}
+
+/// Where the vendor's own script puts the program (ADE-88 section 5).
+fn default_locations(client: AccountClient, home: &Path, env: &Environment) -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return vec![home.join(".local").join("bin").join(client.program())];
+    }
+    let local = env
+        .get(OsStr::new("LOCALAPPDATA"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    match client {
+        AccountClient::ClaudeCode => vec![home.join(".local").join("bin").join("claude.exe")],
+        AccountClient::Codex => local
+            .map(|local| {
+                local
+                    .join("Programs")
+                    .join("OpenAI")
+                    .join("Codex")
+                    .join("bin")
+                    .join("codex.exe")
+            })
+            .into_iter()
+            .collect(),
+        AccountClient::QwenCode => local
+            .map(|local| local.join("qwen-code").join("bin").join("qwen.cmd"))
+            .into_iter()
+            .collect(),
+        AccountClient::Antigravity => local
+            .map(|local| local.join("agy").join("bin").join("agy.exe"))
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn default_location(client: AccountClient, home: &Path, env: &Environment) -> Option<PathBuf> {
+    default_locations(client, home, env)
+        .into_iter()
+        .find(|path| runnable(path))
+}
+
+/// A regular file (a link is followed) the user can execute.
+fn runnable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
 }
 
 pub(super) fn detect(
@@ -125,6 +183,7 @@ pub(super) fn detect(
                 }
             }
             let program = program(platform, client, env);
+            let missing = program.is_none();
             let version = program
                 .as_deref()
                 .and_then(|program| read_version(client, program));
@@ -137,6 +196,7 @@ pub(super) fn detect(
                 default_home: default.to_string_lossy().into_owned(),
                 multi_account: client.home_variable().is_some(),
                 checked_at: checked_at.clone(),
+                install: missing.then(|| super::install::plan(client, InstallPlatform::current())),
             }
         })
         .collect();

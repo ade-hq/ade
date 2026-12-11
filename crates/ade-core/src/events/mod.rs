@@ -389,6 +389,7 @@ impl Hub {
             | AccountClientVersionUpdated { .. }
             | AccountRemoved { .. }
             | AccountProjectUpdated { .. }
+            | AccountInstallUpdated { .. }
             | AccountMoveUpdated { .. }
             | AccountMoveBlocked { .. } => (Topic::Accounts, None),
         };

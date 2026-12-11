@@ -1638,7 +1638,7 @@
       }
     },
     "AccountClientInfo": {
-      "description": "A client as detection found it (accounts.md 2.1).",
+      "description": "A client as detection found it (accounts.md 2.1). install is present only when the client is not installed: what installing it would do on this OS (2.7).",
       "type": "object",
       "required": ["client", "installed", "program", "version", "home_variable", "default_home", "multi_account", "checked_at"],
       "properties": {
@@ -1649,7 +1649,47 @@
         "home_variable": { "description": "CLAUDE_CONFIG_DIR, CODEX_HOME, QWEN_HOME; null for Antigravity, which documents none.", "type": ["string", "null"], "maxLength": 64 },
         "default_home": { "$ref": "#/$defs/DisplayPath" },
         "multi_account": { "description": "False when the client documents no way to keep two sign-ins apart (Antigravity).", "type": "boolean" },
-        "checked_at": { "$ref": "#/$defs/Timestamp" }
+        "checked_at": { "$ref": "#/$defs/Timestamp" },
+        "install": { "$ref": "#/$defs/AccountInstallPlan" }
+      }
+    },
+    "AccountInstallPlan": {
+      "description": "Facts the UI turns into plain words before the owner confirms an install (accounts.md 2.7). Never prose.",
+      "type": "object",
+      "required": ["platform", "command", "script_url", "source_host", "other_hosts", "files", "profile_edit", "notes"],
+      "properties": {
+        "platform": { "enum": ["linux", "macos", "windows"] },
+        "command": { "description": "The command line in display form; the downloaded script is written <script>.", "type": "string", "minLength": 1, "maxLength": 512 },
+        "script_url": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^https://[^\\s]+$" },
+        "source_host": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "other_hosts": { "description": "Hosts the vendor's script itself may fetch from.", "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 253 } },
+        "files": { "description": "Display paths where the vendor's script puts its files.", "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 512 } },
+        "profile_edit": { "description": "What the vendor's script changes outside its own folders. ADE edits none of it.", "enum": ["none", "shell_profile", "user_path"] },
+        "notes": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/AccountInstallNote" } }
+      }
+    },
+    "AccountInstallNote": {
+      "description": "A fact about one vendor's installer the owner should read (accounts.md 2.7).",
+      "enum": ["alibaba_bucket", "windows_sandbox_admin", "needs_secret_service", "clears_quarantine"]
+    },
+    "AccountInstall": {
+      "description": "The latest install of one client, kept in the core's memory (accounts.md 2.7).",
+      "type": "object",
+      "required": ["install_id", "client", "state", "script_sha256", "exit_code", "output", "output_truncated", "failure", "failure_detail", "program", "version", "started_at", "finished_at"],
+      "properties": {
+        "install_id": { "$ref": "#/$defs/Uuid7" },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "state": { "enum": ["downloading", "running", "detecting", "succeeded", "failed"] },
+        "script_sha256": { "description": "Hex SHA-256 of the downloaded script, for the log only; ADE compares it with nothing.", "oneOf": [{ "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "null" }] },
+        "exit_code": { "type": ["integer", "null"], "minimum": 0, "maximum": 4294967295 },
+        "output": { "description": "The last 32 KiB of the vendor script's stdout and stderr lines, in arrival order.", "type": "string", "maxLength": 65536 },
+        "output_truncated": { "type": "boolean" },
+        "failure": { "oneOf": [{ "enum": ["download_failed", "spawn_failed", "exit_nonzero", "timed_out", "not_found_after"] }, { "type": "null" }] },
+        "failure_detail": { "description": "A few words of ADE's own: an HTTP status or the cause of a failed download. Never the vendor's output.", "type": ["string", "null"], "maxLength": 200 },
+        "program": { "oneOf": [{ "$ref": "#/$defs/DisplayPath" }, { "type": "null" }] },
+        "version": { "type": ["string", "null"], "maxLength": 64 },
+        "started_at": { "$ref": "#/$defs/Timestamp" },
+        "finished_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
       }
     },
     "AccountHomeCandidate": {
@@ -1804,6 +1844,11 @@
       "type": "object",
       "required": ["settings"],
       "properties": { "settings": { "$ref": "#/$defs/AccountProjectSettings" } }
+    },
+    "account_install_data": {
+      "type": "object",
+      "required": ["install"],
+      "properties": { "install": { "$ref": "#/$defs/AccountInstall" } }
     },
     "account_move_data": {
       "type": "object",
@@ -2062,6 +2107,30 @@
       "type": "object",
       "required": ["move"],
       "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    },
+    "account_install_args": {
+      "description": "Install a client that detection does not find, with the vendor's own installer, after the owner confirmed the plan (op_id, accounts.md 2.7).",
+      "type": "object",
+      "required": ["client"],
+      "properties": { "client": { "$ref": "#/$defs/AccountClient" } },
+      "additionalProperties": false
+    },
+    "account_install_result": {
+      "description": "At admission: the install in downloading.",
+      "type": "object",
+      "required": ["install"],
+      "properties": { "install": { "$ref": "#/$defs/AccountInstall" } }
+    },
+    "account_install_get_args": {
+      "type": "object",
+      "required": ["client"],
+      "properties": { "client": { "$ref": "#/$defs/AccountClient" } },
+      "additionalProperties": false
+    },
+    "account_install_get_result": {
+      "type": "object",
+      "required": ["install"],
+      "properties": { "install": { "$ref": "#/$defs/AccountInstall" } }
     }
   }
 }

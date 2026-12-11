@@ -424,6 +424,16 @@ export type Wire = {
       result: Common_account_move_get_result;
       idempotent: false;
     };
+    "account.install": {
+      args: Common_account_install_args;
+      result: Common_account_install_result;
+      idempotent: true;
+    };
+    "account.install.get": {
+      args: Common_account_install_get_args;
+      result: Common_account_install_get_result;
+      idempotent: false;
+    };
     "account.resolve": {
       args: Common_account_resolve_args;
       result: Common_account_resolve_result;
@@ -997,6 +1007,22 @@ export type Common_account_move_get_result = {
   move: Common_AccountMove;
 };
 
+export type Common_account_install_args = {
+  client: Common_AccountClient;
+};
+
+export type Common_account_install_result = {
+  install: Common_AccountInstall;
+};
+
+export type Common_account_install_get_args = {
+  client: Common_AccountClient;
+};
+
+export type Common_account_install_get_result = {
+  install: Common_AccountInstall;
+};
+
 export type Common_account_resolve_args = {
   client: Common_AccountClient;
   account_id?: Common_Uuid7;
@@ -1223,6 +1249,7 @@ export type Events_subscription_event =
   | Events_account_client_version_updated
   | Events_account_project_updated
   | Events_account_move_updated
+  | Events_account_install_updated
   | Events_account_move_blocked;
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
@@ -1557,6 +1584,7 @@ export type Common_AccountClientInfo = {
   default_home: Common_DisplayPath;
   multi_account: boolean;
   checked_at: Common_Timestamp;
+  install?: Common_AccountInstallPlan;
 };
 
 export type Common_AccountHomeCandidate = {
@@ -1612,6 +1640,30 @@ export type Common_AccountMove = {
   failure: Common_Error | null;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
+};
+
+export type Common_AccountInstall = {
+  install_id: Common_Uuid7;
+  client: Common_AccountClient;
+  state: "downloading" | "running" | "detecting" | "succeeded" | "failed";
+  script_sha256: string | null;
+  exit_code: number | null;
+  output: string;
+  output_truncated: boolean;
+  failure:
+    | (
+        | "download_failed"
+        | "spawn_failed"
+        | "exit_nonzero"
+        | "timed_out"
+        | "not_found_after"
+      )
+    | null;
+  failure_detail: string | null;
+  program: Common_DisplayPath | null;
+  version: string | null;
+  started_at: Common_Timestamp;
+  finished_at: Common_Timestamp | null;
 };
 
 export type Common_AccountLimitReading = {
@@ -1966,6 +2018,11 @@ export type Events_account_move_updated = Envelope_sub_event_base & {
   data?: Common_account_move_data;
 };
 
+export type Events_account_install_updated = Envelope_sub_event_base & {
+  name?: "account.install.updated";
+  data?: Common_account_install_data;
+};
+
 export type Events_account_move_blocked = Envelope_sub_event_base & {
   name?: "account.move.blocked";
   data?: Common_account_move_blocked_data;
@@ -2085,6 +2142,17 @@ export type Common_AdapterVendorSessionId = string;
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
 
+export type Common_AccountInstallPlan = {
+  platform: "linux" | "macos" | "windows";
+  command: string;
+  script_url: string;
+  source_host: string;
+  other_hosts: string[];
+  files: string[];
+  profile_edit: "none" | "shell_profile" | "user_path";
+  notes: Common_AccountInstallNote[];
+};
+
 export type Common_AccountGenerator = {
   name: "rulesync" | "unknown";
   evidence: string[];
@@ -2189,6 +2257,10 @@ export type Common_account_move_data = {
   move: Common_AccountMove;
 };
 
+export type Common_account_install_data = {
+  install: Common_AccountInstall;
+};
+
 export type Common_account_move_blocked_data = {
   block: Common_AccountMoveBlocked;
 };
@@ -2206,6 +2278,12 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_AccountInstallNote =
+  | "alibaba_bucket"
+  | "windows_sandbox_admin"
+  | "needs_secret_service"
+  | "clears_quarantine";
 
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;

@@ -5,6 +5,7 @@ pub mod codex;
 mod detection;
 pub(crate) mod gate;
 pub(crate) mod icons;
+pub(crate) mod install;
 mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
@@ -57,6 +58,8 @@ pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
     pub(crate) moves: moves::Policy,
+    // The latest install of each client (accounts.md 2.7), in memory.
+    pub(crate) installs: install::Installs,
     // The journal is instance-local, so remember the last observed state in the same scope.
     observed: Mutex<HashMap<String, HomeState>>,
     // The last scan for homes (accounts.md 2.2): reused for `scan_reuse`, and
@@ -80,6 +83,7 @@ impl Default for Registry {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
             moves: moves::Policy::default(),
+            installs: install::Installs::default(),
             observed: Mutex::default(),
             scan: Mutex::default(),
             versions: versions::Cache::default(),

@@ -42,6 +42,8 @@ pub(crate) const OPS: &[&str] = &[
     "account.project.set",
     "account.move",
     "account.move.get",
+    "account.install",
+    "account.install.get",
     "account.client_icons",
 ];
 
@@ -113,6 +115,36 @@ wire_enum!(RegisterOutcome {
     Restored
 });
 wire_enum!(SpendPeriod { Day, Week, Month });
+wire_enum!(InstallPlatform {
+    Linux,
+    Macos,
+    Windows
+});
+wire_enum!(ProfileEdit {
+    None,
+    ShellProfile,
+    UserPath
+});
+wire_enum!(InstallNote {
+    AlibabaBucket,
+    WindowsSandboxAdmin,
+    NeedsSecretService,
+    ClearsQuarantine
+});
+wire_enum!(InstallState {
+    Downloading,
+    Running,
+    Detecting,
+    Succeeded,
+    Failed
+});
+wire_enum!(InstallFailure {
+    DownloadFailed,
+    SpawnFailed,
+    ExitNonzero,
+    TimedOut,
+    NotFoundAfter
+});
 wire_enum!(MoveSignal {
     ClaudeStopFailureRateLimit,
     ClaudeUsageLimitLine,
@@ -314,6 +346,40 @@ pub struct AccountClientInfo {
     pub default_home: String,
     pub multi_account: bool,
     pub checked_at: Timestamp,
+    /// What installing the client would do on this OS (accounts.md 2.7); only for a client that
+    /// is not installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<AccountInstallPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountInstallPlan {
+    pub platform: InstallPlatform,
+    pub command: String,
+    pub script_url: String,
+    pub source_host: String,
+    pub other_hosts: Vec<String>,
+    pub files: Vec<String>,
+    pub profile_edit: ProfileEdit,
+    pub notes: Vec<InstallNote>,
+}
+
+/// The latest install of one client, kept in the core's memory (accounts.md 2.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountInstall {
+    pub install_id: Uuid7,
+    pub client: AccountClient,
+    pub state: InstallState,
+    pub script_sha256: Option<String>,
+    pub exit_code: Option<u32>,
+    pub output: String,
+    pub output_truncated: bool,
+    pub failure: Option<InstallFailure>,
+    pub failure_detail: Option<String>,
+    pub program: Option<String>,
+    pub version: Option<String>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -543,6 +609,8 @@ args!(MoveArgs { terminal_id: Uuid7, expect_generation: u64, to_account_id: Uuid
     confirm_spend: bool,
 });
 args!(MoveGetArgs { move_id: Uuid7 } optional {});
+args!(InstallArgs { client: AccountClient } optional {});
+args!(InstallGetArgs { client: AccountClient } optional {});
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetectArgs {
@@ -585,6 +653,11 @@ pub struct SignInResult {
 pub struct SetDefaultResult {
     pub account: Account,
     pub previous_default_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallResult {
+    pub install: AccountInstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

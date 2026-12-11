@@ -857,6 +857,161 @@
           }
         }
       }
+    },
+    {
+      "name": "invalid account install request without an op_id",
+      "ref": "accounts.schema.json#/$defs/install_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.install",
+        "args": {
+          "client": "codex"
+        }
+      }
+    },
+    {
+      "name": "invalid account install request with an unknown client",
+      "ref": "accounts.schema.json#/$defs/install_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.install",
+        "args": {
+          "client": "gemini_cli"
+        },
+        "op_id": "019c0000-0000-7000-8000-000000000041"
+      }
+    },
+    {
+      "name": "invalid account install get request with an op_id",
+      "ref": "accounts.schema.json#/$defs/install_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.install.get",
+        "args": {
+          "client": "codex"
+        },
+        "op_id": "019c0000-0000-7000-8000-000000000041"
+      }
+    },
+    {
+      "name": "invalid account install response without an install",
+      "ref": "accounts.schema.json#/$defs/install_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "invalid account install get response with an unknown failure",
+      "ref": "accounts.schema.json#/$defs/install_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "install": {
+            "install_id": "019c0000-0000-7000-8000-000000000042",
+            "client": "codex",
+            "state": "failed",
+            "script_sha256": null,
+            "exit_code": null,
+            "output": "",
+            "output_truncated": false,
+            "failure": "mirror_used",
+            "failure_detail": null,
+            "program": null,
+            "version": null,
+            "started_at": "2026-01-01T00:00:00.000Z",
+            "finished_at": null
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account install get response with a short script hash",
+      "ref": "accounts.schema.json#/$defs/install_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "install": {
+            "install_id": "019c0000-0000-7000-8000-000000000042",
+            "client": "codex",
+            "state": "running",
+            "script_sha256": "abc",
+            "exit_code": null,
+            "output": "",
+            "output_truncated": false,
+            "failure": null,
+            "failure_detail": null,
+            "program": null,
+            "version": null,
+            "started_at": "2026-01-01T00:00:00.000Z",
+            "finished_at": null
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account.install.updated event without an install",
+      "ref": "events.schema.json#/$defs/account_install_updated",
+      "why": "the install is the whole payload",
+      "message": {
+        "t": "evt",
+        "sub": 4,
+        "ev": 51,
+        "name": "account.install.updated",
+        "data": {}
+      }
+    },
+    {
+      "name": "invalid account detect response with a plain http script url",
+      "ref": "accounts.schema.json#/$defs/detect_response",
+      "why": "vendor scripts come over https only",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "clients": [
+            {
+              "client": "codex",
+              "installed": false,
+              "program": null,
+              "version": null,
+              "home_variable": "CODEX_HOME",
+              "default_home": "/fixture/.codex",
+              "multi_account": true,
+              "checked_at": "2026-01-01T00:00:00.000Z",
+              "install": {
+                "platform": "linux",
+                "command": "sh <script>",
+                "script_url": "http://chatgpt.com/codex/install.sh",
+                "source_host": "chatgpt.com",
+                "other_hosts": [],
+                "files": [
+                  "~/.local/bin/codex",
+                  "~/.codex/packages/standalone"
+                ],
+                "profile_edit": "shell_profile",
+                "notes": []
+              }
+            }
+          ],
+          "candidates": [],
+          "scan_partial": false
+        }
+      }
     }
   ]
 }

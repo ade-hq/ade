@@ -66,6 +66,7 @@ impl Call {
                 | Request::AccountCheckSignIn(_)
                 | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
+                | Request::AccountInstall(_)
                 | Request::AccountMove(_)
                 | Request::CoreSetProjectsRoot(_)
                 | Request::WorktreeList(_)
@@ -473,6 +474,7 @@ impl Service {
                     r#move: moved.view(),
                 })
             }
+            Request::AccountInstallGet(call) => object(self.install_status(call.args.client)?),
             Request::AccountClientIcons(_) => object(ClientIconsResult {
                 icons: self.client_icons.clone(),
             }),
@@ -712,6 +714,9 @@ fn dispatch_module(
             .map(object),
         Request::AccountRemove(call) => {
             service.remove_account(receipt.ok_or_else(internal)?, &call.args.account_id)
+        }
+        Request::AccountInstall(call) => {
+            service.install_client(receipt.ok_or_else(internal)?, &call.args)
         }
         Request::AccountMove(call) => {
             service
