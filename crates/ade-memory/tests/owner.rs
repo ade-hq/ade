@@ -1,6 +1,5 @@
 //! S11-d, option A: his installation, the consent plan and `project add` (homes.md 4.2), against a
 //! fake `basic-memory` program and fake folders. The real Basic Memory is never started.
-#![cfg(unix)]
 
 mod support;
 
@@ -41,6 +40,9 @@ fn lock_holds(machine: &Machine) -> bool {
 
 #[test]
 fn turning_memory_on_runs_project_add_once_without_a_terminal() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["main", "work"], None);
     machine.lock_config();
@@ -85,6 +87,9 @@ fn turning_memory_on_runs_project_add_once_without_a_terminal() {
 
 #[test]
 fn ades_own_process_writes_nothing_in_his_config_folder() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["main"], None);
     machine.lock_config();
@@ -132,6 +137,9 @@ fn ades_own_process_writes_nothing_in_his_config_folder() {
 
 #[test]
 fn a_config_with_project_root_makes_the_dialog_show_that_folder() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     let root = machine.data.join("bm-root");
     machine.seed_config(&[], Some(root.to_str().unwrap()));
@@ -177,6 +185,9 @@ fn a_config_with_project_root_makes_the_dialog_show_that_folder() {
 
 #[test]
 fn a_taken_name_gets_a_number() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["ade-shop"], None);
     let env = machine.env();
@@ -198,6 +209,9 @@ fn a_taken_name_gets_a_number() {
 
 #[test]
 fn a_config_that_lost_the_entry_runs_the_command_once_more_then_reports() {
+    if !support::posix() {
+        return;
+    }
     // One run lost to another of his processes: the second run records it.
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&[], None);
@@ -243,6 +257,9 @@ fn a_config_that_lost_the_entry_runs_the_command_once_more_then_reports() {
 
 #[test]
 fn a_version_outside_the_list_creates_nothing_and_offers_option_b() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.2.0"));
     machine.seed_config(&["main"], None);
     let before = snapshot(&machine.config);
@@ -284,6 +301,9 @@ fn a_version_outside_the_list_creates_nothing_and_offers_option_b() {
 
 #[test]
 fn nothing_runs_without_the_consent_of_this_plan() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&[], None);
     let env = machine.env();

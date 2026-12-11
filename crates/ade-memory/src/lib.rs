@@ -20,6 +20,8 @@ pub mod project;
 
 use std::ffi::OsStr;
 
+use ade_platform::{HostOs, host_os};
+
 use config::EnvMap;
 
 /// `env` without any `BASIC_MEMORY_*` variable. Names compare case-insensitively on Windows only.
@@ -32,7 +34,7 @@ pub fn without_basic_memory(env: &EnvMap) -> EnvMap {
 
 fn is_basic_memory_variable(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
-    if cfg!(windows) {
+    if host_os() == HostOs::Windows {
         name.to_ascii_uppercase().starts_with("BASIC_MEMORY_")
     } else {
         name.starts_with("BASIC_MEMORY_")

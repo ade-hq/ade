@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ade_platform::{HostOs, host_os, is_runnable_file};
+
 use crate::config::{ConfigError, ConfigSummary, EnvMap, config_dir, read_summary};
 
 /// The versions ADE runs memory on in the owner's installation: the release the contract read
@@ -93,7 +95,7 @@ pub fn choose(detection: Option<&Detection>, option: OwnerOption) -> Installatio
 
 fn find_on_path(env: &EnvMap) -> Option<PathBuf> {
     let path = env.get(std::ffi::OsStr::new("PATH"))?;
-    let name = if cfg!(windows) {
+    let name = if host_os() == HostOs::Windows {
         "basic-memory.exe"
     } else {
         "basic-memory"
@@ -101,22 +103,7 @@ fn find_on_path(env: &EnvMap) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|candidate| is_program(candidate))
-}
-
-fn is_program(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
+        .find(|candidate| is_runnable_file(candidate))
 }
 
 /// The version in the name of the `basic_memory-<version>.dist-info` folder of the program's

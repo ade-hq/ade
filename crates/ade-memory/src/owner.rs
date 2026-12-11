@@ -330,9 +330,11 @@ mod tests {
     }
 
     /// The dialog shows the command in POSIX shell quoting.
-    #[cfg(unix)]
     #[test]
     fn the_command_line_is_shown_quoted() {
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            return;
+        }
         let plan = plan(
             &detection(ConfigSummary::default()),
             "shop",

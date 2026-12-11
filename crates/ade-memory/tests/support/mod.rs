@@ -7,12 +7,17 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use ade_memory::{config::EnvMap, launcher::Spawn};
+
+/// The fakes are shell scripts, so the tests that start them run on Linux and macOS and return at
+/// once on Windows, where the unit tests of the crate still run.
+pub fn posix() -> bool {
+    ade_platform::host_os() != ade_platform::HostOs::Windows
+}
 
 pub const FAKE_BM: &str = include_str!("fake-basic-memory.sh");
 pub const FAKE_PY: &str = include_str!("fake-python.sh");
@@ -20,7 +25,7 @@ pub const FAKE_PY: &str = include_str!("fake-python.sh");
 pub fn write_script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    ade_platform::fixture_fs::set_file_mode(path, 0o755).unwrap();
 }
 
 /// Make everything under `path` writable again, so a temporary folder can be removed.

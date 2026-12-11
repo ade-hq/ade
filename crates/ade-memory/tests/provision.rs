@@ -1,5 +1,4 @@
 //! S11-d, option B: the locally provisioned runtime (homes.md 4.3), with a fake Python.
-#![cfg(unix)]
 
 mod support;
 
@@ -29,6 +28,9 @@ fn calls(record: &std::path::Path) -> Vec<(Vec<String>, Vec<String>)> {
 
 #[test]
 fn provisioning_installs_the_pinned_lock_from_upstream_with_hashes_and_no_model() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     let python = machine.root.path().join("fake").join("python3");
     write_script(&python, FAKE_PY);
@@ -94,6 +96,9 @@ fn provisioning_installs_the_pinned_lock_from_upstream_with_hashes_and_no_model(
 
 #[test]
 fn a_python_older_than_3_12_creates_nothing() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     let python = machine.root.path().join("fake").join("python3");
     write_script(&python, FAKE_PY);

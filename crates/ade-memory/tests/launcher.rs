@@ -1,6 +1,5 @@
 //! S11-d: the launcher's decisions and the isolation between projects, with a fake `basic-memory`
 //! program that serves a line protocol from the notes folder its config names.
-#![cfg(unix)]
 
 mod support;
 
@@ -57,6 +56,9 @@ fn variables(spawn: &ade_memory::launcher::Spawn, prefix: &str) -> BTreeMap<Stri
 
 #[test]
 fn owner_mode_runs_his_program_bound_to_the_project_and_keeps_his_server() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["main", "ade-shop"], None);
     // A home of his with a `basic-memory` server of his own: it is not read beyond its name and
@@ -118,6 +120,9 @@ fn owner_mode_runs_his_program_bound_to_the_project_and_keeps_his_server() {
 
 #[test]
 fn owner_mode_with_a_new_version_or_a_missing_project_has_no_tools() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.2.0"));
     machine.seed_config(&["ade-shop"], None);
     let env = with(machine.env(), OWNER_PROJECT_VAR, "ade-shop");
@@ -141,6 +146,9 @@ fn owner_mode_with_a_new_version_or_a_missing_project_has_no_tools() {
 
 #[test]
 fn with_memory_off_the_entry_answers_with_no_tools() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["ade-shop"], None);
     assert_eq!(
@@ -160,6 +168,9 @@ fn with_memory_off_the_entry_answers_with_no_tools() {
 
 #[test]
 fn bundled_mode_isolates_each_workspace_and_clears_inherited_variables() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     install_runtime(&machine);
     let first = create_workspace(&machine.data.join("memory").join("p1"), None).unwrap();
@@ -214,6 +225,9 @@ fn bundled_mode_isolates_each_workspace_and_clears_inherited_variables() {
 
 #[test]
 fn bundled_mode_leaves_his_own_basic_memory_folder_as_it_is() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(Some("1.1.0"));
     machine.seed_config(&["main", "work"], None);
     machine.lock_config();
@@ -237,6 +251,9 @@ fn bundled_mode_leaves_his_own_basic_memory_folder_as_it_is() {
 
 #[test]
 fn a_workspace_config_without_auto_update_false_is_refused() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     install_runtime(&machine);
     let workspace = create_workspace(&machine.data.join("memory").join("p1"), None).unwrap();
@@ -274,6 +291,9 @@ fn a_workspace_config_without_auto_update_false_is_refused() {
 
 #[test]
 fn a_missing_or_foreign_runtime_has_no_tools() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     let workspace = create_workspace(&machine.data.join("memory").join("p1"), None).unwrap();
     let env = with(machine.env(), BUNDLED_DIR_VAR, &workspace.dir);
@@ -302,6 +322,9 @@ fn a_missing_or_foreign_runtime_has_no_tools() {
 
 #[test]
 fn a_workspace_config_is_one_local_project_and_is_not_rewritten() {
+    if !support::posix() {
+        return;
+    }
     let machine = Machine::new(None);
     let dir = machine.data.join("memory").join("p1");
     let workspace = create_workspace(&dir, None).unwrap();

@@ -3,7 +3,6 @@
 //! own Basic Memory is never started or read, and no vendor client is launched: each client is
 //! played by a fake that does what the client does with its entry (starts `command` with the
 //! entry's `env` over the launch environment).
-#![cfg(unix)]
 
 #[path = "../../ade-memory/tests/support/mod.rs"]
 mod support;
@@ -181,6 +180,9 @@ fn per_client(launch: &MemoryLaunch) -> Vec<Entry> {
 
 #[test]
 fn every_client_round_trips_a_note_in_both_modes() {
+    if !support::posix() {
+        return;
+    }
     for (setup, launch) in [owner_setup(), bundled_setup("p1")] {
         for (client, command, env) in per_client(&launch) {
             let out = start(&setup, &command, &env, None, SESSION);
@@ -192,6 +194,9 @@ fn every_client_round_trips_a_note_in_both_modes() {
 
 #[test]
 fn inherited_basic_memory_variables_do_not_reach_the_server() {
+    if !support::posix() {
+        return;
+    }
     let (setup, launch) = bundled_setup("p1");
     let (_, command, env) = per_client(&launch).remove(0);
     start(&setup, &command, &env, None, "read x\n");
@@ -217,6 +222,9 @@ fn inherited_basic_memory_variables_do_not_reach_the_server() {
 
 #[test]
 fn two_projects_cannot_read_each_others_notes_through_the_launcher() {
+    if !support::posix() {
+        return;
+    }
     let (setup, first) = bundled_setup("p1");
     let second_ws = create_workspace(&setup.machine.data.join("memory").join("p2"), None).unwrap();
     let second = MemoryLaunch {
@@ -246,6 +254,9 @@ fn two_projects_cannot_read_each_others_notes_through_the_launcher() {
 
 #[test]
 fn without_its_variables_or_with_a_refused_config_the_entry_has_no_tools() {
+    if !support::posix() {
+        return;
+    }
     let (setup, launch) = bundled_setup("p1");
     let handshake = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
@@ -283,7 +294,6 @@ fn without_its_variables_or_with_a_refused_config_the_entry_has_no_tools() {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Netns {
     /// `unshare --net --map-root-user`, where unprivileged user namespaces are allowed.
     User,
@@ -291,7 +301,6 @@ enum Netns {
     Sudo,
 }
 
-#[cfg(target_os = "linux")]
 /// Which way, if any, this machine runs a program in an empty network namespace.
 fn empty_netns() -> Option<Netns> {
     let works = |program: &str, args: &[&str]| {
@@ -311,9 +320,14 @@ fn empty_netns() -> Option<Netns> {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn in_an_empty_network_namespace_the_server_starts_writes_reads_and_searches() {
+    if !support::posix() {
+        return;
+    }
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
     let Some(netns) = empty_netns() else {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -368,6 +382,9 @@ fn claude_plan(root: &Path, prompt: Option<&str>) -> LaunchPlan {
 
 #[test]
 fn a_claude_launch_gets_the_entry_before_the_prompt_and_his_server_name_wins() {
+    if !support::posix() {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let generation = root.path().join("generation");
     let (_, launch) = owner_setup();

@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+use ade_platform::{HostOs, host_os, restrict_to_owner};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -70,7 +71,7 @@ pub fn runtime_root(data_dir: &Path) -> PathBuf {
 
 pub fn runtime_program(data_dir: &Path) -> PathBuf {
     let venv = runtime_root(data_dir).join("venv");
-    if cfg!(windows) {
+    if host_os() == HostOs::Windows {
         venv.join("Scripts").join("basic-memory.exe")
     } else {
         venv.join("bin").join("basic-memory")
@@ -79,7 +80,7 @@ pub fn runtime_program(data_dir: &Path) -> PathBuf {
 
 fn venv_python(root: &Path) -> PathBuf {
     let venv = root.join("venv");
-    if cfg!(windows) {
+    if host_os() == HostOs::Windows {
         venv.join("Scripts").join("python.exe")
     } else {
         venv.join("bin").join("python")
@@ -275,13 +276,8 @@ pub fn create_workspace(dir: &Path, notes: Option<&Path>) -> Result<Workspace, W
     fs::create_dir_all(&workspace.notes).map_err(WorkspaceError::Io)?;
     let bm = workspace.bm_dir();
     fs::create_dir_all(&bm).map_err(WorkspaceError::Io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for private in [&workspace.dir, &bm] {
-            fs::set_permissions(private, fs::Permissions::from_mode(0o700))
-                .map_err(WorkspaceError::Io)?;
-        }
+    for private in [&workspace.dir, &bm] {
+        restrict_to_owner(private).map_err(WorkspaceError::Io)?;
     }
     match read_summary(&bm) {
         Ok(summary) => {

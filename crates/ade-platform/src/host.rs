@@ -37,3 +37,45 @@ pub fn is_runnable_file(path: &Path) -> bool {
         metadata.is_file()
     }
 }
+
+/// Run `command` in place of this process. On Linux and macOS that is `exec`, which returns only
+/// its error; Windows has no `exec`, so the child runs to its end and its exit code comes back.
+pub fn replace_process(command: &mut std::process::Command) -> std::io::Result<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(command.status()?.code().unwrap_or(1))
+    }
+}
+
+/// Make `link` name the executable `target`: a symbolic link on Linux and macOS, a copy on Windows,
+/// where a link needs a privilege. The program is started by the link's path.
+pub fn link_executable(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(target, link).map(|_| ())
+    }
+}
+
+/// Keep a folder of ADE's own to its owner: mode 0700 on Linux and macOS, nothing to change on
+/// Windows, where a folder under the user's profile is already the user's.
+pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}

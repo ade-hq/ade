@@ -49,7 +49,9 @@ pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{OWN_WINDOW_FRAME, desktop_notification, interface_locale};
 pub use error::{OsCode, PathRefusal, PlatformError};
-pub use host::{HostOs, host_os, is_runnable_file};
+pub use host::{
+    HostOs, host_os, is_runnable_file, link_executable, replace_process, restrict_to_owner,
+};
 pub use trace::{Stage, Trace, TraceEvent, TraceMark, TraceSink};
 pub use types::*;
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bundled::write_atomic,
     entry::{MemoryLaunch, Mode},
-    launcher::LAUNCHER_NAME,
+    launcher::launcher_file_name,
 };
 
 /// The project's «Как в каталоге / Вкл / Выкл».
@@ -104,11 +104,7 @@ pub fn launch_for(
             dir: data_dir.join("memory").join(workspace),
         },
     };
-    let launcher = data_dir.join("bin").join(if cfg!(windows) {
-        format!("{LAUNCHER_NAME}.exe")
-    } else {
-        LAUNCHER_NAME.to_owned()
-    });
+    let launcher = data_dir.join("bin").join(launcher_file_name());
     Some(MemoryLaunch { mode, launcher })
 }
 

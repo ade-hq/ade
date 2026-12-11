@@ -52,6 +52,7 @@ dependencies = [
 name = "ade-memory"
 version = "0.1.0"
 dependencies = [
+ "ade-platform",
  "serde",
  "serde_json",
  "sha2",

@@ -19,6 +19,7 @@ use std::{
     process::ExitCode,
 };
 
+use ade_platform::{HostOs, host_os, link_executable, replace_process};
 use serde_json::{Value, json};
 
 use crate::{
@@ -196,30 +197,31 @@ pub fn data_dir_of_launcher(argv0: &Path) -> Option<PathBuf> {
         .then(|| bin.parent().map(Path::to_path_buf))?
 }
 
-/// Make `<data>/bin/ade-memory` a link to the core binary, so an entry can name one path.
-#[cfg(unix)]
+/// Make `<data>/bin/ade-memory` (`ade-memory.exe` on Windows) a link to the core binary, so an
+/// entry can name one path.
 pub fn install_launcher(data_dir: &Path, core: &Path) -> io::Result<PathBuf> {
     let bin = data_dir.join("bin");
     std::fs::create_dir_all(&bin)?;
-    let link = bin.join(LAUNCHER_NAME);
-    match std::fs::read_link(&link) {
-        Ok(target) if target == core => return Ok(link),
-        Ok(_) => std::fs::remove_file(&link)?,
+    let link = bin.join(launcher_file_name());
+    if std::fs::read_link(&link).is_ok_and(|target| target == core) {
+        return Ok(link);
+    }
+    match std::fs::remove_file(&link) {
+        Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    std::os::unix::fs::symlink(core, &link)?;
+    link_executable(core, &link)?;
     Ok(link)
 }
 
-/// Make `<data>\bin\ade-memory.exe` a copy of the core binary (a link needs a privilege there).
-#[cfg(not(unix))]
-pub fn install_launcher(data_dir: &Path, core: &Path) -> io::Result<PathBuf> {
-    let bin = data_dir.join("bin");
-    std::fs::create_dir_all(&bin)?;
-    let copy = bin.join(format!("{LAUNCHER_NAME}.exe"));
-    std::fs::copy(core, &copy)?;
-    Ok(copy)
+/// The file name of the launcher under `<data>/bin/`.
+pub fn launcher_file_name() -> String {
+    if host_os() == HostOs::Windows {
+        format!("{LAUNCHER_NAME}.exe")
+    } else {
+        LAUNCHER_NAME.to_owned()
+    }
 }
 
 /// The entry point of the second mode. `args` are the arguments after the program name; `argv0` is
@@ -249,7 +251,11 @@ pub fn launcher_main(argv0: &Path, mut args: impl Iterator<Item = OsString>) -> 
 }
 
 fn home_dir(env: &EnvMap) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let name = if host_os() == HostOs::Windows {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    };
     env.get(OsStr::new(name))
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -264,30 +270,12 @@ fn no_tools(reason: &NoToolsReason) -> ExitCode {
     }
 }
 
-#[cfg(unix)]
+/// Start Basic Memory in place of the launcher (on Windows, run it to its end).
 fn start(spawn: Spawn) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-    let error = std::process::Command::new(&spawn.program)
-        .args(&spawn.args)
-        .env_clear()
-        .envs(&spawn.env)
-        .exec();
-    let _ = writeln!(
-        io::stderr(),
-        "ade-memory: cannot start Basic Memory: {error}"
-    );
-    no_tools(&NoToolsReason::RuntimeMissing)
-}
-
-#[cfg(not(unix))]
-fn start(spawn: Spawn) -> ExitCode {
-    match std::process::Command::new(&spawn.program)
-        .args(&spawn.args)
-        .env_clear()
-        .envs(&spawn.env)
-        .status()
-    {
-        Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+    let mut command = std::process::Command::new(&spawn.program);
+    command.args(&spawn.args).env_clear().envs(&spawn.env);
+    match replace_process(&mut command) {
+        Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
         Err(error) => {
             let _ = writeln!(
                 io::stderr(),
