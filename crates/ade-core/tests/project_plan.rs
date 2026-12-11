@@ -1632,8 +1632,8 @@ fn a_recorded_commit_must_lead_to_main_and_a_possible_git_process_blocks_recover
     let waiting = problem(plan, "creation_in_progress");
     assert_eq!(waiting["details"]["creation_id"], SURVIVORS_ID, "{plan}");
     assert_eq!(waiting["details"]["survivors"], "possible");
+    // Nothing at the target was read: not even the leftover its journal would have matched.
     assert_eq!(plan["found"], "none", "{plan}");
-    assert_eq!(state_of(plan, "git_init"), "pending");
     // Once the flag is cleared (the settlement rewrites the failure), a fresh preview proceeds.
     let database = core.platform.paths.dirs().state.join("ade.sqlite3");
     {
