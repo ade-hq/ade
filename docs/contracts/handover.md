@@ -370,7 +370,7 @@ Outside these cards: returning to the outgoing session in the same tab is S2-11;
 | R3 | A secret passes the filter. | Tool results are left out of the excerpt except failed ones, and the owner can read the pack before it goes (5.2). The filter's set grows with the formats the team meets. |
 | R4 | Session file formats change (adapters.md R1). | The excerpt becomes `unavailable` (`file_unreadable`) and the pack says so; the rest of the pack is unaffected. |
 | R5 | Cost: a resume on another model rereads the conversation without cache (1.2), the note is one more turn (2.5), and the new agent reads up to 192 KiB. | Each is named in the panel before the owner confirms. |
-| R6 | The owner's own settings make the pack folder unreadable without approval (a Claude Code deny rule, Qwen Code's `textFileIo`, which makes every read ask). | The new agent asks in its tab, where the owner answers as for any approval. |
+| R6 | The owner's own settings make the pack folder unreadable without approval (a Claude Code deny rule, Qwen Code's `textFileIo`, which makes every read ask [qw-src `packages/core/src/tools/read-file.ts` `getDefaultPermission`]). | The new agent asks in its tab, where the owner answers as for any approval. |
 | R7 | Codex, Qwen Code and Antigravity have no confirmed idle (adapters.md 6.1). | No note for them; the excerpt instead (none for Codex until S2-5). |
 
 | # | Open choice | Recommendation |
