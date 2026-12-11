@@ -212,7 +212,7 @@ Request schemas are the core's input contract and are strict. Response and event
 
 ### 2.7 Version negotiation and features
 
-`hello.protocol.versions` lists the major versions the client speaks; the core picks the highest one it also speaks and returns it in `welcome.protocol`. None in common: `bye` with `unsupported_version` and `details.supported`. Within a major version, additions are opt-in by feature name: `hello.features` lists what the client understands, `welcome.features` what the core enables, which is the intersection. A core sends a field, event, error code or operation that a feature adds only to a connection that negotiated that feature. Protocol 1 defines no optional features; S7 and S12 add theirs without a new major version. A major version changes only for a breaking change to the envelope, the framing or an existing operation's meaning.
+`hello.protocol.versions` lists the major versions the client speaks; the core picks the highest one it also speaks and returns it in `welcome.protocol`. None in common: `bye` with `unsupported_version` and `details.supported`. Within a major version, additions are opt-in by feature name: `hello.features` lists what the client understands, `welcome.features` what the core enables, which is the intersection. A core sends a field, event, error code or operation that a feature adds only to a connection that negotiated that feature. Protocol 1 defines no optional features; S7 and S12 add theirs without a new major version. A major version changes only for a breaking change to the envelope, the framing or an existing operation's meaning. A feature name is 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter (`Feature` in `session.schema.json`); `create_project` (15.1) has an underscore.
 
 ### 2.8 Operation ids: admission, idempotency, expiry
 
@@ -1527,7 +1527,7 @@ Added to `ErrorCode` with their `details` in `DetailsByCode`:
 
 ### 15.4 Store
 
-One migration step to the next schema version (6.4) after version 6:
+One migration step to the next schema version (6.4) after version 6: it leaves every project's `agent_mode` as it was, except that the sandbox project, whose mode used to come from its origin and not from the column, is set to `team` (the last statement of the step).
 
 ```sql
 CREATE TABLE project_creations (

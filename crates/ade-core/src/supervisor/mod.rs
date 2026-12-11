@@ -726,6 +726,9 @@ pub(crate) fn run_service(
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
+    // Git runs with an empty hooks directory (git/runner.rs); make it now, so that no read-only
+    // request has to create it. A failure here shows again at the first Git call.
+    let _ = service.platform.paths.empty_dir();
     service.accounts.vendor_timeout = config.vendor_timeout;
     service.accounts.limits.room_percent = config.limit_room_percent;
     service.accounts.limits.fresh_ms = config.limit_fresh_ms;

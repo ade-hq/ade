@@ -27,7 +27,8 @@ pub enum Substep {
 }
 
 /// The journal of a creation. Substep names are `root`, `dir`, `init`, `commit`, `register`,
-/// `role:<key>` and `start:<key>`. The later cards add the child operation ids and the undo items.
+/// `role:<key>` and `start:<key>`. `children` holds the child operation id recorded before a child
+/// call (`register`, `start:<key>`). The later cards add the undo items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     #[serde(default)]
@@ -35,6 +36,9 @@ pub struct Journal {
     /// The first commit, once recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// Substep name to the child's `op_id` (projects.md 7.1).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, String>,
 }
 
 impl Journal {
@@ -83,6 +87,16 @@ impl CreationRecord {
 }
 
 impl Store {
+    /// Whether a generation exists that the operation `op_id` admitted: the evidence that a start
+    /// happened (projects.md 7.2). A refused start leaves none.
+    pub fn has_generation_for_op(&self, op_id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations WHERE op_id = ?1)",
+            [op_id],
+            |row| row.get::<_, i64>(0),
+        )? != 0)
+    }
+
     /// Read a creation by id, dismissed ones included.
     pub fn creation(&self, id: &str) -> Result<Option<CreationRecord>, StoreError> {
         read_one(

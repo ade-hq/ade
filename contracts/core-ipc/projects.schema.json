@@ -187,7 +187,7 @@
         {
           "type": "object",
           "required": ["args"],
-          "properties": { "args": { "$ref": "common.schema.json#/$defs/ProjectCreateArgs" } },
+          "properties": { "args": { "$ref": "common.schema.json#/$defs/ProjectCreateDraftArgs" } },
           "additionalProperties": false
         },
         { "$ref": "common.schema.json#/$defs/ProjectCreationContinue" }

@@ -460,6 +460,21 @@ impl Service {
         }
     }
 
+    /// The gates of a start as the store holds them, for the read-only plan (projects.md 2.1): a
+    /// reached ceiling or share refuses, an unknown one does not, since the launch reads it then.
+    /// Nothing is read from a vendor and nothing is stored.
+    pub(crate) fn plan_start_gates(&self, id: &str, project: Option<&str>) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let row = get(&store, id)?;
+        let refusal = checks(&store, &row, project, now())
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|check| check.gate.state != LimitGateState::Unknown)
+            .find_map(|check| check.refusal(id));
+        refusal.map_or(Ok(()), Err)
+    }
+
     /// The project's current share of every live subscription (accounts.md 4.4).
     pub(crate) fn project_shares(
         &self,

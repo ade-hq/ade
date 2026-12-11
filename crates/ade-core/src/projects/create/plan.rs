@@ -4,6 +4,7 @@
 //! Every check that `project.create` runs before admission is made here and a failed one becomes
 //! an entry of `plan.problems`; only a request that cannot be planned at all is an error.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::git::{GitContext, run_git_read};
-use crate::store::{CreationRecord, hash_arguments};
+use crate::store::{CreationRecord, Store, hash_arguments};
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
 use crate::wire::accounts::ResolveArgs;
@@ -51,6 +52,9 @@ pub(crate) fn plan(
 pub(crate) struct Input {
     pub args: CreateArgs,
     pub record: Option<CreationRecord>,
+    /// The keys of the roles whose start was admitted: a generation exists for the start's child
+    /// operation (projects.md 7.2). A start that was only entered or refused is not among them.
+    pub admitted: BTreeSet<String>,
 }
 
 impl Input {
@@ -59,14 +63,15 @@ impl Input {
             PlanArgs::New { args } => Ok(Self {
                 args: args.clone(),
                 record: None,
+                admitted: BTreeSet::new(),
             }),
             PlanArgs::Continue {
                 creation_id,
                 choose,
             } => {
-                let record = {
+                let (record, admitted) = {
                     let store = lock(context.store)?;
-                    store
+                    let record = store
                         .creation(creation_id)
                         .map_err(store_error)?
                         .filter(|record| record.dismissed_at.is_none())
@@ -76,13 +81,16 @@ impl Input {
                                 "Creation not found",
                                 json!({"kind": "creation", "id": creation_id}),
                             )
-                        })?
+                        })?;
+                    let admitted = admitted_starts(&store, &record)?;
+                    (record, admitted)
                 };
                 Self::continuing(
                     record,
                     choose
                         .as_ref()
                         .map(|c| (c.key.as_str(), c.account_id.as_str())),
+                    admitted,
                 )
             }
         }
@@ -93,6 +101,7 @@ impl Input {
     pub(crate) fn continuing(
         record: CreationRecord,
         choose: Option<(&str, &str)>,
+        admitted: BTreeSet<String>,
     ) -> Result<Self, Error> {
         let id = &record.id;
         match record.state {
@@ -104,19 +113,18 @@ impl Input {
                 ));
             }
             CreationState::Running | CreationState::Cancelling => {
-                return Err(error(
+                // A running creation is retryable once it stops (core-ipc 15.3).
+                let mut refusal = error(
                     "creation_running",
                     "The creation is still running",
                     json!({"creation_id": id}),
-                ));
+                );
+                refusal.retryable = true;
+                return Err(refusal);
             }
-            CreationState::Cancelled => {
-                return Err(error(
-                    "creation_cancelled",
-                    "The creation was cancelled",
-                    json!({"creation_id": id}),
-                ));
-            }
+            // `creation_cancelled` is the answer of a mutation that stopped at a cancel (admitted);
+            // a read that asks to continue a cancelled creation gets an argument error.
+            CreationState::Cancelled => return Err(invalid("/continue", "creation_cancelled")),
             CreationState::Failed => {}
         }
         let mut args = record.args.clone().ok_or_else(|| {
@@ -147,7 +155,7 @@ impl Input {
                 .find(|role| {
                     role.key == key
                         && role.start == CreateStart::Now
-                        && !record.steps.entered(&format!("start:{key}"))
+                        && !started(&record, &admitted, key)
                 })
                 .ok_or_else(|| invalid("/choose/key", "no_such_start"))?;
             role.account_id = Some(account_id.to_owned());
@@ -155,8 +163,28 @@ impl Input {
         Ok(Self {
             args,
             record: Some(record),
+            admitted,
         })
     }
+}
+
+/// Whether the start of role `key` happened: the journal says it is done, or a generation exists
+/// for its child operation. `entered` alone is not enough, and a refusal before admission leaves
+/// no generation, so such a start is made again on the approved account (projects.md 7.2).
+fn started(record: &CreationRecord, admitted: &BTreeSet<String>, key: &str) -> bool {
+    record.steps.done(&format!("start:{key}")) || admitted.contains(key)
+}
+
+fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<String>, Error> {
+    let mut keys = BTreeSet::new();
+    for (substep, child) in &record.steps.children {
+        if let Some(key) = substep.strip_prefix("start:")
+            && store.has_generation_for_op(child).map_err(store_error)?
+        {
+            keys.insert(key.to_owned());
+        }
+    }
+    Ok(keys)
 }
 
 fn invalid(pointer: &str, reason: &str) -> Error {
@@ -272,17 +300,30 @@ pub(crate) fn build(
     check_roles(paths, args, &mut problems);
 
     // Check 3: the registry and the other creations.
-    let (taken, rivals) = {
+    // This creation's own registration is not a collision: it is found by the project id the journal
+    // names, and it counts as done only while that project is live (projects.md 7.2).
+    let own_project = record.and_then(|record| record.project_id.clone());
+    let (taken, rivals, own_live) = {
         let store = lock(context.store)?;
         let taken = store
             .projects(false)
             .map_err(store_error)?
             .into_iter()
-            .find(|project| project.key == args.key)
+            .find(|project| {
+                project.key == args.key && Some(project.id.as_str()) != own_project.as_deref()
+            })
             .map(|project| project.id);
         let rivals = store.creations_holding_target().map_err(store_error)?;
-        (taken, rivals)
+        let own_live = match &own_project {
+            Some(id) => store
+                .project(id)
+                .map_err(store_error)?
+                .is_some_and(|project| project.removed_at.is_none()),
+            None => false,
+        };
+        (taken, rivals, own_live)
     };
+    let register_live = journal.is_some_and(|journal| journal.done("register")) && own_live;
     if let Some(id) = &taken {
         problems.push(problem(
             "project_key_taken",
@@ -329,10 +370,26 @@ pub(crate) fn build(
     match &args.code {
         CreateCode::New if key_ok => {
             evidence = plan_new_target(service, context, paths, input, root, &mut problems)?;
+            // A registration the journal calls done whose project is gone is a registration to
+            // restore, not a done step.
+            if let Some(id) = &own_project
+                && journal.is_some_and(|journal| journal.done("register"))
+                && !own_live
+            {
+                problems.push(registered_before(id, "restore"));
+            }
         }
         CreateCode::New => {}
         CreateCode::Folder { path } => {
-            evidence = plan_folder_target(service, context, paths, input, path, &mut problems)?;
+            evidence = plan_folder_target(
+                service,
+                context,
+                paths,
+                input,
+                path,
+                register_live,
+                &mut problems,
+            )?;
         }
     }
     if let Some(rival) = rivals.iter().find(|rival| {
@@ -343,6 +400,22 @@ pub(crate) fn build(
             "creation_in_progress",
             None,
             json!({"creation_id": rival.id}),
+        ));
+    }
+
+    // Another Git process of this creation may still write: nothing is recovered until it is gone.
+    if let Some(record) = record
+        && record
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.error.details.get("survivors"))
+            .and_then(Value::as_str)
+            == Some("possible")
+    {
+        problems.push(problem(
+            "creation_in_progress",
+            None,
+            json!({"creation_id": record.id, "survivors": "possible"}),
         ));
     }
 
@@ -357,10 +430,17 @@ pub(crate) fn build(
     };
 
     // Roles with their accounts.
-    let roles = plan_roles(service, args, record, &mut problems)?;
+    let roles = plan_roles(service, input, own_project.as_deref(), &mut problems)?;
 
+    // A role whose key is no slug stays in the draft and its problem; no write names it.
+    let valid_roles: Vec<&CreateRole> = args
+        .roles
+        .iter()
+        .filter(|role| paths.check_slug(&role.key).is_ok())
+        .collect();
     let writes = writes(
-        args,
+        &valid_roles,
+        register_live,
         kind,
         root_missing,
         &root_path,
@@ -666,16 +746,17 @@ fn own_leftover(
 ) -> Result<Option<Leftover>, Error> {
     let journal = &record.steps;
     let git_dir = target.join(".git");
-    // A repository the commit step recorded, still holding its commit (the owner may have added more).
+    // A probe that cannot be asked is unknown, and unknown never recovers anything: the target is
+    // then an occupied folder like any other.
+    let probe = |arguments: &[&str]| read(context.runner, target, arguments).ok();
+    // A repository the commit step recorded: its commit must still lead to `main` (the owner may
+    // have committed more since, and may have moved `main` elsewhere).
     if journal.done("commit")
         && let Some(commit) = &journal.commit
     {
-        let output = read(
-            context.runner,
-            target,
-            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-        )?;
-        return Ok((exit_code(&output.status) == 0).then_some(Leftover {
+        let own = probe(&["merge-base", "--is-ancestor", commit, "refs/heads/main"])
+            .is_some_and(|output| exit_code(&output.status) == 0);
+        return Ok(own.then_some(Leftover {
             init: true,
             commit: true,
         }));
@@ -686,56 +767,54 @@ fn own_leftover(
     if list.len() != 1 || list[0] != ".git" || !git_dir.is_dir() {
         return Ok(None);
     }
-    // `init` was entered and `.git` is whole or broken. A broken one is ADE's own: nothing else
-    // could have written an otherwise empty target.
-    let absolute = read(context.runner, target, &["rev-parse", "--absolute-git-dir"]);
-    let whole = match absolute {
-        Ok(output) if exit_code(&output.status) == 0 => {
-            let reported = stdout(&output)?;
-            fs::canonicalize(reported).ok() == fs::canonicalize(&git_dir).ok()
-        }
-        _ => false,
+    // `init` was entered and `.git` is whole or broken. A broken one, shown by Git itself, is ADE's
+    // own: nothing else could have written an otherwise empty target.
+    let Some(absolute) = probe(&["rev-parse", "--absolute-git-dir"]) else {
+        return Ok(None);
     };
+    let whole = exit_code(&absolute.status) == 0
+        && fs::canonicalize(stdout(&absolute)?).ok() == fs::canonicalize(&git_dir).ok();
     if !whole {
         return Ok(Some(Leftover {
             init: false,
             commit: false,
         }));
     }
-    let status = read(
-        context.runner,
-        target,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignored",
-        ],
-    )?;
+    let Some(status) = probe(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored",
+    ]) else {
+        return Ok(None);
+    };
     if exit_code(&status.status) != 0 || !status.stdout.is_empty() {
         return Ok(None);
     }
-    // An unborn `main` has no commit yet; otherwise it holds exactly this creation's commit.
-    let count = read(
-        context.runner,
-        target,
-        &["rev-list", "--count", "refs/heads/main"],
-    )?;
-    if exit_code(&count.status) != 0 {
-        return Ok(Some(Leftover {
-            init: true,
-            commit: false,
-        }));
+    // `main` is unborn when Git says so (exit 1 of a quiet verify); any other answer is unknown.
+    let Some(main) = probe(&["rev-parse", "--verify", "--quiet", "refs/heads/main"]) else {
+        return Ok(None);
+    };
+    match exit_code(&main.status) {
+        1 => {
+            return Ok(Some(Leftover {
+                init: true,
+                commit: false,
+            }));
+        }
+        0 => {}
+        _ => return Ok(None),
     }
-    if stdout(&count)? != "1" {
+    let Some(count) = probe(&["rev-list", "--count", "refs/heads/main"]) else {
+        return Ok(None);
+    };
+    if exit_code(&count.status) != 0 || stdout(&count)? != "1" {
         return Ok(None);
     }
-    let message = read(
-        context.runner,
-        target,
-        &["log", "-1", "--format=%B", "refs/heads/main"],
-    )?;
+    let Some(message) = probe(&["log", "-1", "--format=%B", "refs/heads/main"]) else {
+        return Ok(None);
+    };
     let message = checked_stdout(&message)?;
     let wanted = format!("{TRAILER}: {}", record.id);
     Ok(message
@@ -753,11 +832,16 @@ fn plan_folder_target(
     paths: &dyn Paths,
     input: &Input,
     path: &str,
+    register_live: bool,
     problems: &mut Vec<PlanProblem>,
 ) -> Result<Target, Error> {
     let args = &input.args;
     let record = input.record.as_ref();
     let given = Path::new(path);
+    // The plan shows an absolute canonical path, so a relative one is no argument to plan.
+    if !given.is_absolute() {
+        return Err(invalid("/code/path", "not_absolute"));
+    }
     let canonical = match paths.canonicalize(given) {
         Ok(canonical) => canonical,
         Err(cause) => {
@@ -784,9 +868,10 @@ fn plan_folder_target(
         repository: None,
         leftover: None,
     };
-    // After the registration step the stored evidence stands; the register step checked it.
+    // After the registration step the stored evidence stands; the register step checked it, and
+    // the registered project is still live (`register_live`).
     if let Some(record) = record
-        && record.steps.done("register")
+        && register_live
     {
         target.found = PlanFound::Repository;
         target.repository = record.plan.repository.clone().map(|repository| {
@@ -884,18 +969,19 @@ fn fallback() -> PlanIdentity {
 
 fn plan_roles(
     service: &Service,
-    args: &CreateArgs,
-    record: Option<&CreationRecord>,
+    input: &Input,
+    project_id: Option<&str>,
     problems: &mut Vec<PlanProblem>,
 ) -> Result<Vec<PlanRole>, Error> {
+    let args = &input.args;
     let mut roles = Vec::with_capacity(args.roles.len());
     for (index, role) in args.roles.iter().enumerate() {
-        let started = record.is_some_and(|record| {
-            let substep = format!("start:{}", role.key);
-            record.steps.entered(&substep)
-        });
-        let account_id = if role.start == CreateStart::Now && !started {
-            resolve(service, role, index, problems)
+        let happened = input
+            .record
+            .as_ref()
+            .is_some_and(|record| started(record, &input.admitted, &role.key));
+        let account_id = if role.start == CreateStart::Now && !happened {
+            resolve(service, role, index, project_id, problems)
         } else {
             role.account_id.clone()
         };
@@ -923,17 +1009,26 @@ fn resolve(
     service: &Service,
     role: &CreateRole,
     index: usize,
+    project_id: Option<&str>,
     problems: &mut Vec<PlanProblem>,
 ) -> Option<String> {
-    let resolved = service.resolve_account_gated(
-        &ResolveArgs {
-            client: role.client,
-            account_id: role.account_id.clone(),
-            role_id: None,
-            project_id: None,
-        },
-        true,
-    );
+    // Read-only (projects.md 2.1): the gates are read as the store holds them and never refreshed
+    // here; an unknown ceiling is read by the launch.
+    let resolved = service
+        .resolve_account_gated(
+            &ResolveArgs {
+                client: role.client,
+                account_id: role.account_id.clone(),
+                role_id: None,
+                project_id: project_id.map(str::to_owned),
+            },
+            false,
+        )
+        .and_then(|resolved| {
+            service
+                .plan_start_gates(&resolved.binding.account_id, project_id)
+                .map(|()| resolved)
+        });
     match resolved {
         Ok(resolved) => Some(resolved.binding.account_id),
         Err(failure) => {
@@ -966,7 +1061,8 @@ fn client_details(client: AccountClient) -> JsonObject {
 }
 
 fn writes(
-    args: &CreateArgs,
+    roles: &[&CreateRole],
+    register_live: bool,
     kind: CreationKind,
     root_missing: bool,
     root: &PlanPath,
@@ -1030,11 +1126,11 @@ fn writes(
     push(
         CreationStepName::Register,
         PlanWriteKind::Register,
-        state(done("register")),
+        state(register_live),
         Some(&target.path.display),
         None,
     );
-    for role in &args.roles {
+    for role in roles {
         push(
             CreationStepName::Roles,
             PlanWriteKind::Role,
@@ -1043,11 +1139,7 @@ fn writes(
             Some(&role.key),
         );
     }
-    for role in args
-        .roles
-        .iter()
-        .filter(|role| role.start == CreateStart::Now)
-    {
+    for role in roles.iter().filter(|role| role.start == CreateStart::Now) {
         push(
             CreationStepName::Start,
             PlanWriteKind::Start,

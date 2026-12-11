@@ -664,7 +664,10 @@ export type Common_ProjectCreation = {
   left: Common_DisplayPath[];
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
-};
+} & unknown &
+  unknown &
+  unknown &
+  unknown;
 
 export type Projects_register_args = {
   path: Common_PathArg;
@@ -674,7 +677,7 @@ export type Projects_register_args = {
 
 export type Projects_plan_args =
   | {
-      args: Common_ProjectCreateArgs;
+      args: Common_ProjectCreateDraftArgs;
     }
   | Common_ProjectCreationContinue;
 
@@ -1502,12 +1505,12 @@ export type Common_ProjectCreationFailure = {
   next: Common_ProjectCreationNext[];
 };
 
-export type Common_ProjectCreateArgs = {
+export type Common_ProjectCreateDraftArgs = {
   name: string;
   key: Common_ProjectCreateKey;
   code: Common_ProjectCreateCode;
   agent_mode: Common_AdapterAgentMode;
-  roles: Common_ProjectCreateRole[];
+  roles: Common_ProjectCreateDraftRole[];
 };
 
 export type Common_ProjectCreationContinue = {
@@ -1563,6 +1566,14 @@ export type Common_ProjectCreateProblem = {
   code: string;
   pointer?: string;
   details: Record<string, unknown>;
+};
+
+export type Common_ProjectCreateArgs = {
+  name: string;
+  key: Common_Slug;
+  code: Common_ProjectCreateCode;
+  agent_mode: Common_AdapterAgentMode;
+  roles: Common_ProjectCreateRole[];
 };
 
 export type Common_CommitId = string;
@@ -2294,7 +2305,7 @@ export type Common_ProjectCreateCode =
       path: Common_PathArg;
     };
 
-export type Common_ProjectCreateRole = {
+export type Common_ProjectCreateDraftRole = {
   key: Common_ProjectCreateKey;
   title: string;
   client: Common_AccountClient;
@@ -2309,6 +2320,18 @@ export type Common_ProjectCreateRole = {
 export type Common_ProjectCreateStanding = {
   area: "design" | "marketing" | "content" | "outreach" | "devops" | "other";
   reason: "account" | "channel" | "schedule" | "queue" | "approval";
+};
+
+export type Common_ProjectCreateRole = {
+  key: Common_Slug;
+  title: string;
+  client: Common_AccountClient;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  account_id?: Common_Uuid7;
+  start: "now" | "later";
+  standing?: Common_ProjectCreateStanding;
+  prompt?: Common_AdapterPrompt;
 };
 
 export type Common_ExitStatus =
@@ -2616,7 +2639,8 @@ export type Common_ErrorV1 = Common_Error & {
     | Common_CreationErrorCode;
 } & unknown &
   unknown &
-  Common_DetailsByCode;
+  Common_DetailsByCode &
+  unknown;
 
 export type Common_AdapterErrorCode =
   | "role_running"

@@ -48,9 +48,9 @@ Feature `create_project` (core-ipc 2.7). The core offers it only together with `
 
 ### 2.1 `project.plan` (read)
 
-`{args: ProjectCreateArgs}`, `{continue: <creation id>}` or `{continue, choose: {key, account_id}}` returns `{plan, plan_hash}`. It changes nothing on disk or in the store. It runs every check `project.create` runs before admission and puts each failed one in `plan.problems` instead of answering an error, so the plan step can show all of them at once. Errors are only those of a request the core cannot plan at all: schema errors, `path_unsupported`, `path_too_long`, `not_found` for an unknown creation.
+`{args: ProjectCreateDraftArgs}`, `{continue: <creation id>}` or `{continue, choose: {key, account_id}}` returns `{plan, plan_hash}`. It changes nothing on disk or in the store: it reads the account gates as the store holds them and never refreshes a limit or starts a vendor probe (a reached ceiling or share is a problem, an unknown one is not, since the launch reads it), and Git's empty hooks directory exists since the core started. It runs every check `project.create` runs before admission and puts each failed one in `plan.problems` instead of answering an error, so the plan step can show all of them at once. Errors are only those of a request the core cannot plan at all: schema errors, a relative `code.path` (`invalid_argument`, `/code/path`, `not_absolute`), `path_unsupported`, `path_too_long`, `not_found` for an unknown creation, and for a continue of a creation that cannot continue: `creation_finished`, `creation_running` (retryable), and `invalid_argument` at `/continue` with reason `creation_cancelled` (the admitted `creation_cancelled` is the answer of a mutation that stopped at a cancel).
 
-`ProjectCreateArgs`:
+`ProjectCreateArgs` is what `project.create` admits. `project.plan` takes `ProjectCreateDraftArgs`: the same, with `key` and every role `key` as typed (a string of 1 to 128 characters) instead of a `Slug`, so that a key that breaks the slug rule of section 4.1 is one problem of the plan beside the others and not a refusal of the request. The plan echoes the draft keys; its `writes` name only keys that are slugs, and `project.create` admits only slugs, so no stored identity is ever a draft key.
 
 ```
 {
@@ -158,7 +158,7 @@ Checks 2 to 4 and the admission run inside one core-wide creation lock, so two c
 
 ### 7.1 Steps and the journal
 
-The creation row holds a journal (`steps`, section 9). Each step and substep is recorded `entered` in its own transaction before its first effect, and `done` with its evidence in the transaction of its last effect. The `op_id` row's `phase` is the step's name. A child operation (the registration, each start) gets an `op_id` that the journal records before the call; its receipt (core-ipc 2.8) is then the evidence of what the child did. The journal copies the child's outcome as soon as the parent sees it, and start-up settlement copies it from the receipt, so the receipt is needed only across a crash, long before it expires (30 days, core-ipc 2.8).
+The creation row holds a journal (`steps`, section 9). Each step and substep is recorded `entered` in its own transaction before its first effect, and `done` with its evidence in the transaction of its last effect. The `op_id` row's `phase` is the step's name. A child operation (the registration, each start) gets an `op_id` that the journal records before the call; the journal keeps it by substep (`children`: `register`, `start:<key>`), and a start counts as having happened only when a generation exists for that `op_id` (7.2), never because the substep was entered; its receipt (core-ipc 2.8) is then the evidence of what the child did. The journal copies the child's outcome as soon as the parent sees it, and start-up settlement copies it from the receipt, so the receipt is needed only across a crash, long before it expires (30 days, core-ipc 2.8).
 
 | Step | Substeps and effect | Evidence | Skipped for |
 | --- | --- | --- | --- |
