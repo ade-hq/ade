@@ -1,5 +1,4 @@
 import {
-  For,
   Match,
   Show,
   Switch,
@@ -73,6 +72,9 @@ export function RoleTabHeader(props: {
   const restartToId = createUniqueId();
   const [removing, setRemoving] = createSignal(false);
   const [moving, setMoving] = createSignal(false);
+  /** The account the move dialog names; empty names its first target. */
+  const [moveTo, setMoveTo] = createSignal("");
+  const moveToId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
@@ -137,6 +139,15 @@ export function RoleTabHeader(props: {
         account.sign_in.state !== "expired" &&
         !plainHome(account),
     );
+  };
+  // ADE-96: the choice stays among the targets offered now; until one is
+  // chosen, and when the chosen one leaves the list, the first is named, as
+  // the native select it replaced named its first option.
+  const moveChoice = () => {
+    const targets = moveTargets();
+    return targets.some((account) => account.id === moveTo())
+      ? moveTo()
+      : (targets[0]?.id ?? "");
   };
   const restartAccount = createMemo(async () => {
     const client = props.controls.client();
@@ -529,7 +540,10 @@ export function RoleTabHeader(props: {
               <RoleAction
                 label={text.moveAction}
                 reason={moveReason()}
-                run={from("menu", () => setMoving(!moving()))}
+                run={from("menu", () => {
+                  setMoveTo("");
+                  setMoving(!moving());
+                })}
                 expanded={moving()}
               />
             </Show>
@@ -636,16 +650,21 @@ export function RoleTabHeader(props: {
             )();
           }}
         >
-          <label>
-            {text.moveTo}
-            <select name="to" required>
-              <For each={moveTargets()}>
-                {(account) => (
-                  <option value={account.id}>{account.label}</option>
-                )}
-              </For>
-            </select>
-          </label>
+          {/* ADE-96: the app's dropdown, as «Аккаунт» of «Перезапустить». */}
+          <div class="role-tab-field">
+            <label for={moveToId}>{text.moveTo}</label>
+            <Dropdown
+              id={moveToId}
+              label={text.moveTo}
+              name="to"
+              value={moveChoice()}
+              options={moveTargets().map((account) => ({
+                value: account.id,
+                label: account.label,
+              }))}
+              onChange={setMoveTo}
+            />
+          </div>
           <button
             type="submit"
             class="primary"

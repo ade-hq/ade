@@ -719,38 +719,88 @@ test.describe("account move", () => {
     test(`a session at the limit prompt moves to another account at ${width}px`, async ({
       page,
     }, info) => {
+      const thirdAccountId = "01a254bc-f780-7007-8007-5eed00000007";
+      const third: Common_Account = {
+        ...subscription,
+        id: thirdAccountId,
+        label: "Третья подписка",
+        is_default: false,
+      };
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await addCoreBridge(page, coreBridge, {
         project,
         terminal: stopped,
         epoch,
         at,
-        accounts: [subscription, second],
+        accounts: [subscription, second, third],
       });
       await page.goto(
         `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       // ADE-73: the header shows one action; the move is under «⋯».
-      await header.getByRole("button", { name: "Ещё действия" }).click();
+      const more = header.getByRole("button", { name: "Ещё действия" });
+      await more.click();
       await header
         .getByRole("button", { name: "Перенести на другой аккаунт" })
         .click();
-      const form = header.getByRole("combobox", { name: "Аккаунт" });
-      // The current account is not offered.
-      await expect(form.getByRole("option")).toHaveText(["Резервная подписка"]);
-      await expect(form).toBeVisible();
+      // ADE-96: the app's dropdown names the first target.
+      const picker = header.getByRole("combobox", { name: "Аккаунт" });
+      await expect(picker).toHaveText("Резервная подписка");
       await page.evaluate(() => document.fonts.ready);
       await shot(header, {
         path: info.outputPath(`role-tab-move-${width}.png`),
         animations: "disabled",
       });
-      await header
-        .getByRole("button", { name: "Перенести", exact: true })
-        .click();
-      await header.getByRole("button", { name: "Да, перенести" }).click();
+      // The keyboard alone: Tab from «⋯» reaches the picker, the arrows
+      // change the choice, Escape keeps it, Enter takes it.
+      await more.focus();
+      await page.keyboard.press("Tab");
+      await expect(picker).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      const list = header.getByRole("listbox", { name: "Аккаунт" });
+      await expect(list).toBeVisible();
+      // The current account is not offered.
+      await expect(list.getByRole("option")).toHaveText([
+        "Резервная подписка",
+        "Третья подписка",
+      ]);
+      await page.keyboard.press("ArrowDown");
+      const choice = list.getByRole("option", { name: "Третья подписка" });
+      await expect(picker).toHaveAttribute(
+        "aria-activedescendant",
+        (await choice.getAttribute("id")) ?? "no option id",
+      );
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(picker).toBeFocused();
+      await expect(picker).toHaveText("Резервная подписка");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await expect(picker).toHaveAttribute(
+        "aria-activedescendant",
+        (await choice.getAttribute("id")) ?? "no option id",
+      );
+      await shot(page, {
+        path: info.outputPath(`role-tab-move-open-${width}.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Enter");
+      await expect(list).toBeHidden();
+      await expect(picker).toBeFocused();
+      await expect(picker).toHaveText("Третья подписка");
+      // Tab reaches «Перенести», and Enter sends the move.
+      await page.keyboard.press("Tab");
       await expect(
-        header.getByText("Сеанс перенесён на «Резервная подписка»."),
+        header.getByRole("button", { name: "Перенести", exact: true }),
+      ).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        header.getByRole("button", { name: "Да, перенести" }),
+      ).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        header.getByText("Сеанс перенесён на «Третья подписка»."),
       ).toBeVisible({ timeout: 5000 });
       expect(
         await page.evaluate(
@@ -762,7 +812,7 @@ test.describe("account move", () => {
         {
           terminal_id: terminalId,
           expect_generation: 1,
-          to_account_id: secondAccountId,
+          to_account_id: thirdAccountId,
         },
       ]);
       expect(
@@ -945,14 +995,25 @@ test.describe("account move", () => {
       // No confirmed idle and no wait to cancel: the action is open.
       await expect(action).toBeEnabled();
       await action.click();
-      const form = header.getByRole("combobox", { name: "Аккаунт" });
-      await expect(form.getByRole("option")).toHaveText(["Резервный Qwen"]);
-      await expect(form).toBeVisible();
+      // ADE-96: the app's dropdown, chosen with the pointer here.
+      const picker = header.getByRole("combobox", { name: "Аккаунт" });
+      await expect(picker).toHaveText("Резервный Qwen");
       await page.evaluate(() => document.fonts.ready);
       await shot(header, {
         path: info.outputPath(`role-tab-move-qwen-${width}.png`),
         animations: "disabled",
       });
+      await picker.click();
+      const list = header.getByRole("listbox", { name: "Аккаунт" });
+      await expect(list).toBeVisible();
+      await expect(list.getByRole("option")).toHaveText(["Резервный Qwen"]);
+      await shot(page, {
+        path: info.outputPath(`role-tab-move-qwen-open-${width}.png`),
+        animations: "disabled",
+      });
+      await list.getByRole("option", { name: "Резервный Qwen" }).click();
+      await expect(list).toBeHidden();
+      await expect(picker).toHaveText("Резервный Qwen");
       await header
         .getByRole("button", { name: "Перенести", exact: true })
         .click();
@@ -1024,8 +1085,10 @@ test.describe("account move", () => {
     await header
       .getByRole("button", { name: "Перенести на другой аккаунт" })
       .click();
-    const form = header.getByRole("combobox", { name: "Аккаунт" });
-    await expect(form.getByRole("option")).toHaveText(["Резервный Qwen"]);
+    await header.getByRole("combobox", { name: "Аккаунт" }).click();
+    await expect(
+      header.getByRole("listbox", { name: "Аккаунт" }).getByRole("option"),
+    ).toHaveText(["Резервный Qwen"]);
   });
 
   test("a Qwen Code session on an account the owner already had has no move target", async ({
