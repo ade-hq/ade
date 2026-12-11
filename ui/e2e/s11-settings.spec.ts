@@ -37,9 +37,9 @@ function sideways(page: Page): Promise<number> {
 
 /**
  * A phone scrolls the document under the sticky header, so a phone view is a
- * full-page capture from the top, and a view lower down is a viewport capture
- * after `scrollIntoView`. The desktop scrolls inside the content pane, so
- * every desktop capture is the viewport.
+ * full-page capture from the top, and a view lower down or an open dialog is
+ * a viewport capture after `scrollIntoView`. The desktop scrolls inside the
+ * content pane, so every desktop capture is the viewport.
  */
 async function capture(
   page: Page,
@@ -141,7 +141,7 @@ for (const size of widths) {
       await expect(dialog.locator("pre")).toContainText(
         "~/.local/share/ade/rulesync-layer",
       );
-      await capture(page, info, "layer");
+      await capture(page, info, "layer", dialog);
       await dialog.getByRole("button", { name: "Создать файл" }).click();
       await expect(dialog).toBeHidden();
       await expect(
@@ -170,7 +170,7 @@ for (const size of widths) {
       await expect(
         dialog.getByRole("button", { name: "Создать файл" }),
       ).toHaveCount(0);
-      await capture(page, info, "layer-blocked");
+      await capture(page, info, "layer-blocked", dialog);
       await dialog.getByRole("button", { name: "Закрыть" }).click();
       expect(await sideways(page)).toBe(0);
       await capture(page, info, "catalogue-worst");
