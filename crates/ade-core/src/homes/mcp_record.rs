@@ -36,7 +36,8 @@ use super::{
 /// The shared server map of the owner-facing source tree.
 pub const SHARED_MCP: &str = ".rulesync/mcp.jsonc";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Place {
     /// «По проектам»: attached per launch, with a project switch.
     PerProject,
@@ -44,14 +45,15 @@ pub enum Place {
     Everywhere,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Transport {
     Stdio { command: String, args: Vec<String> },
     Url { url: String },
 }
 
 /// One catalogue server: names and references only, never a secret value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServer {
     pub name: String,
     pub place: Place,
@@ -305,39 +307,57 @@ pub fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// The three files of a revision's record, as text. Kept under `<data>/mcp-revisions/<revision>.json`,
-/// written once per revision and never changed, so a process that is handed the revision (the
-/// `ade-mcp` wrapper of a Codex entry) reads the same catalogue the core launched with, without
-/// Git. It holds definitions and references only, never a secret value.
+/// The validated catalogue of one revision, as it is kept for the `ade-mcp` wrapper: the servers
+/// that passed the reference guard, with their definitions and references by name. The raw files
+/// are never kept, so a server whose file held a literal credential leaves no copy of it here.
+/// Written once per revision under `<data>/mcp-revisions/<revision>.json` and never changed, so a
+/// process that is handed the revision (the wrapper of a Codex entry) reads the same catalogue the
+/// core launched with, without Git.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: String,
-    pub per_project: Option<String>,
-    pub everywhere: Option<String>,
-    pub record: Option<String>,
+    pub servers: Vec<McpServer>,
 }
 
 impl Snapshot {
+    /// The snapshot of the three files of a revision (`catalogue/mcp.jsonc`, the shared map of
+    /// `.rulesync/mcp.jsonc`, `catalogue/record.json`), parsed and guarded.
+    pub fn from_files(
+        revision: &str,
+        per_project: Option<&str>,
+        everywhere: Option<&str>,
+        record: Option<&str>,
+    ) -> Self {
+        let catalogue = McpCatalogue::parse(
+            per_project.map(str::as_bytes),
+            everywhere.map(str::as_bytes),
+            record.map(str::as_bytes),
+        );
+        Snapshot {
+            revision: revision.to_owned(),
+            servers: catalogue.servers,
+        }
+    }
+
     pub fn of(source: &SourceRepo<'_>, revision: &str) -> Result<Self, ProjectionError> {
         let text = |rel: &str| -> Result<Option<String>, ProjectionError> {
             Ok(source
                 .read_at(revision, rel)?
                 .and_then(|bytes| String::from_utf8(bytes).ok()))
         };
-        Ok(Snapshot {
-            revision: revision.to_owned(),
-            per_project: text(CATALOGUE_MCP)?,
-            everywhere: text(SHARED_MCP)?,
-            record: text(CATALOGUE_RECORD)?,
-        })
+        Ok(Self::from_files(
+            revision,
+            text(CATALOGUE_MCP)?.as_deref(),
+            text(SHARED_MCP)?.as_deref(),
+            text(CATALOGUE_RECORD)?.as_deref(),
+        ))
     }
 
     pub fn catalogue(&self) -> McpCatalogue {
-        McpCatalogue::parse(
-            self.per_project.as_deref().map(str::as_bytes),
-            self.everywhere.as_deref().map(str::as_bytes),
-            self.record.as_deref().map(str::as_bytes),
-        )
+        McpCatalogue {
+            servers: self.servers.clone(),
+            problems: Vec::new(),
+        }
     }
 
     pub fn path(data_dir: &Path, revision: &str) -> Option<PathBuf> {

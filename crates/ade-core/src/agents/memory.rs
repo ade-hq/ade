@@ -313,7 +313,7 @@ pub(super) enum QwenRefusal {
 
 /// Whether any `mcpServers` entry of a settings object holds a literal env, header or auth value
 /// (section 5). The value is never read out.
-fn holds_literal_credential(settings: &Value) -> bool {
+pub(super) fn holds_literal_credential(settings: &Value) -> bool {
     settings
         .get("mcpServers")
         .and_then(Value::as_object)

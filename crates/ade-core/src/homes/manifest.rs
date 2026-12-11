@@ -131,6 +131,22 @@ impl Manifest {
         })
     }
 
+    /// The names of the MCP servers ADE itself generated into the home (an `mcpServers.<name>` or
+    /// `mcp_servers.<name>` key target ADE owns). A name found in the home's own MCP map that is
+    /// not here is the owner's (homes.md 2.5 "Names").
+    pub fn ade_mcp_names(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.owner == Owner::Ade && entry.kind == TargetKind::Key)
+            .filter_map(|entry| match entry.key_path.as_deref() {
+                Some([top, name]) if top == "mcpServers" || top == "mcp_servers" => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn entry(&self, id: &TargetId) -> Option<&ManifestEntry> {
         self.entries.iter().find(|entry| entry.id() == *id)
     }

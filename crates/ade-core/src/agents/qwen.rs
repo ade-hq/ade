@@ -126,7 +126,14 @@ pub(crate) fn launch(
         .client_version
         .as_deref()
         .is_some_and(|version| version_at_least(version, MIN_VERSION));
-    let unreadable = owner.is_err();
+    // His defaults are never copied into a generation file when they hold a literal MCP
+    // credential (section 5): the launch is then plain, and his file stays where it is.
+    let credential = owner
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .is_some_and(super::memory::holds_literal_credential);
+    let unreadable = owner.is_err() || credential;
     if resume.is_some() && (!supported || disabled || unreadable) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -187,11 +194,14 @@ pub(crate) fn launch(
         recorded_args.push("--prompt-interactive=<prompt>".into());
     }
     let names: Vec<_> = env.names().map(|name| name.to_string_lossy()).collect();
-    let recorded = json!({
+    let mut recorded = json!({
         "client": AccountClient::QwenCode, "program": account.program, "args": recorded_args,
         "env_names": names, "model": model, "effort": effort, "session_mode": mode,
         "session_id": id, "account_id": account.account_id, "resolved_by": account.resolved_by,
     });
+    if credential {
+        recorded["owner_defaults_credential"] = Value::Bool(true);
+    }
     let binding = AdapterBinding {
         role_id: role_id.into(),
         client: AccountClient::QwenCode,

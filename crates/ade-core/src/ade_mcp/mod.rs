@@ -298,14 +298,9 @@ mod tests {
     /// A data folder whose kept snapshot of `REVISION` holds these files.
     fn data_with(per_project: &str, record: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        Snapshot {
-            revision: REVISION.to_owned(),
-            per_project: Some(per_project.to_owned()),
-            everywhere: None,
-            record: record.map(str::to_owned),
-        }
-        .keep(dir.path())
-        .unwrap();
+        Snapshot::from_files(REVISION, Some(per_project), None, record)
+            .keep(dir.path())
+            .unwrap();
         dir
     }
 

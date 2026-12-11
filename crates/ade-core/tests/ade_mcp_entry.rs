@@ -30,14 +30,9 @@ const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn data_with(servers: &str) -> tempfile::TempDir {
     let data = tempfile::tempdir().unwrap();
-    Snapshot {
-        revision: REVISION.to_owned(),
-        per_project: Some(servers.to_owned()),
-        everywhere: None,
-        record: None,
-    }
-    .keep(data.path())
-    .unwrap();
+    Snapshot::from_files(REVISION, Some(servers), None, None)
+        .keep(data.path())
+        .unwrap();
     data
 }
 
@@ -126,14 +121,9 @@ fn with_its_name_the_entry_becomes_the_fake_local_server_with_the_launch_variabl
     let servers = json!({"mcpServers": {"docs": {
         "command": script, "env": {"DOCS_TOKEN": "${DOCS_VALUE}"}}}})
     .to_string();
-    Snapshot {
-        revision: REVISION.to_owned(),
-        per_project: Some(servers),
-        everywhere: None,
-        record: None,
-    }
-    .keep(data.path())
-    .unwrap();
+    Snapshot::from_files(REVISION, Some(&servers), None, None)
+        .keep(data.path())
+        .unwrap();
     let on = format!("{REVISION}:docs");
     let mut session = Session::new(start(
         data.path(),

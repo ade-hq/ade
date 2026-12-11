@@ -39,6 +39,7 @@ use crate::{
     homes::{
         ProjectionError, Reason,
         hashing::value_hash,
+        manifest::ManifestStore,
         mcp_record::{CodexReach, McpCatalogue, McpServer, Place, Snapshot, Transport},
         source::{SourceGit, SourceRepo},
     },
@@ -442,6 +443,18 @@ pub fn catalogue_at_head(
     Ok(Some((revision, snapshot.catalogue())))
 }
 
+/// The names of the MCP servers ADE generated into an account's home, from the home's active
+/// manifest. A home with no manifest has none.
+pub fn projected_names(paths: std::sync::Arc<dyn Paths>, account_id: &str) -> Vec<String> {
+    let store = ManifestStore::new(paths.dirs().data.join("projection"), paths);
+    store
+        .active(account_id)
+        .ok()
+        .flatten()
+        .map(|manifest| manifest.ade_mcp_names())
+        .unwrap_or_default()
+}
+
 /// The ordinary role launch's step: with the catalogue of the committed revision and the project's
 /// switches, build the launch set, pass it and record the hash of what was passed. `memory` is the
 /// memory entry when it was attached. A problem with the catalogue never stops the role.
@@ -454,11 +467,15 @@ pub fn attach_for_project(
     revision: Option<&str>,
     memory: Option<&MemoryLaunch>,
     home: &HomeFacts<'_>,
+    projected: &[String],
     generation_dir: &Path,
     variables: &dyn Variables,
 ) -> McpAttach {
     let client = plan.generation.binding.client;
-    let names = owner_names(plan, home);
+    // A name in the home's MCP map that ADE generated there (`projected`, from the home's manifest)
+    // is not the owner's: its entry is ADE's and keeps its variable lookup.
+    let mut names = owner_names(plan, home);
+    names.retain(|name| !projected.contains(name));
     let memory_env = memory
         .filter(|_| client != AccountClient::Antigravity)
         .map(MemoryLaunch::env);

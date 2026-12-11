@@ -1111,6 +1111,7 @@ fn attach_catalogue(
 ) {
     use crate::agents::mcp::{
         HomeFacts, McpAttach, StoreVariables, attach_for_project, catalogue_at_head,
+        projected_names,
     };
     let data_dir = &service.platform.paths.dirs().data;
     // A Codex home's key runs `<data>/bin/ade-mcp` whatever the project's set is, so the link
@@ -1118,6 +1119,10 @@ fn attach_catalogue(
     let mut reason = crate::ade_mcp::install_launcher(data_dir, forwarder)
         .err()
         .map(|_| "mcp.launcher_failed");
+    // A Qwen launch left plain because his defaults hold a literal credential shows the reason.
+    if plan.recorded["owner_defaults_credential"] == true {
+        reason = reason.or(Some("mcp.owner_defaults_credential"));
+    }
     let home = HomeFacts {
         cwd,
         owner_home,
@@ -1135,6 +1140,7 @@ fn attach_catalogue(
             (None, Default::default())
         }
     };
+    let projected = projected_names(service.platform.paths.clone(), &account.account_id);
     let attached = attach_for_project(
         plan,
         data_dir,
@@ -1143,6 +1149,7 @@ fn attach_catalogue(
         revision.as_deref(),
         memory,
         &home,
+        &projected,
         &generation_directory(service, row),
         &StoreVariables(service.platform.secrets.as_ref()),
     );
