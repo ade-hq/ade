@@ -446,7 +446,7 @@ A move ends the agent process in a tab and resumes the same vendor session, in t
 
 - By hand: `account.move` (`op_id`) from the tab's menu, with the target the owner picks.
 - Automatically: the adapter reports a verified limit prompt (5.2) for a tab whose project has `auto_move` on, and the core creates the move itself with `trigger: limit_prompt` and the evidence. Automatic moves stay off until S4 enforces spend caps (3.4). This contract specifies them for card S10-h, which waits for S4.
-- From a handover: `agent.relaunch` with `session: "resume"` and another account of the same client creates the move with `trigger: relaunch` (`docs/contracts/handover.md` 1.3, ADE-107, card S3-H4). It is a move by hand in every rule of this section and 5.3 to 5.5 except two. It is admitted from the relaunch's own wait (confirmed idle with `wait_ms` above 0, or no wait when the owner chose to stop now) instead of a verified limit prompt, and that wait replaces `waiting_turn_end`. Its `evidence` is the 5.2 evidence when the session is idle at a verified limit prompt at admission, and null otherwise, and only a move with evidence writes a departure.
+- From a handover: `agent.relaunch` with `session: "resume"` and another account of the same client creates the move with `trigger: relaunch` (`docs/contracts/handover.md` 1.3, ADE-107, card S3-H4). It is a move by hand in every rule of this section and 5.3 to 5.5 except these. It is admitted after the relaunch's own wait (confirmed idle with `wait_ms` above 0, or no wait when the owner chose to stop now) instead of from a verified limit prompt, and that wait, which ends with the writer's input hold, replaces `waiting_turn_end`; the relaunch's receipt is admitted before the wait and the move row only after it, so a wait that times out leaves no move row, and a target refused by 5.3 after the wait fails the relaunch with nothing stopped (handover.md 1.3). Its `evidence` is the 5.2 evidence when the session is idle at a verified limit prompt at its admission, and null otherwise, and only a move with evidence writes a departure. Its rollback starts the source with the outgoing generation's own model and effort, since the relaunch may have asked for others. The relaunch's result carries the move, and its failure the move's error with `details.move_id`.
 
 What the first S10 cards allow (S10-g):
 
@@ -550,7 +550,7 @@ The target must also pass the gates of 4.4 for the tab's project: its subscripti
 
 Admission records the move row (`AccountMove`) under the per-role lock, with:
 
-- its trigger and evidence. A move by hand is admitted only from a verified limit (5.1, 5.2) and stores that evidence; no move of this stage has `evidence: null`, and every successful one writes a departure.
+- its trigger and evidence. A move by hand is admitted only from a verified limit (5.1, 5.2) and stores that evidence; no move of this stage has `evidence: null` except one with `trigger: relaunch` (5.1), and every successful one with evidence writes a departure.
 - source and target;
 - the tab's current generation;
 - the vendor session id the adapter reports for the tab. A move needs that id; a tab without one gets `move_not_supported` (`reason: "no_session_id"`).
