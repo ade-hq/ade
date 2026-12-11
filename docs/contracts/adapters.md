@@ -656,7 +656,7 @@ Topic `terminals`, project-scoped, `data` `dialogue_updated_data`: `{terminal_id
 
 ### 13.5 UI
 
-- The role tab's panel holds the terminal and the dialogue. At 70 rem (1,120 px) and wider they sit side by side, terminal first, the dialogue in at least half of the width; when the role's session has ended the dialogue has the whole width. Below that a switch of two buttons, «Терминал» and «Диалог», shows one of them, and the terminal is the default.
+- The role tab's panel holds the terminal and the dialogue. At 70 rem (1,120 px) and wider they sit side by side, terminal first, the dialogue in at least half of the width; when the role's session has ended the dialogue has the whole width and the terminal follows below it. Below that a switch of two buttons, «Терминал» and «Диалог», shows one of them, and the terminal is the default.
 - «Диалог» in the role tab header and on the agent's card on «Обзор» opens «Терминалы» on the role's tab with the dialogue in view. Before this card it opened the terminal only.
 - A turn is a block: the user's message, then the agent's messages. Tool calls are collapsed by default to name and short argument, and open to the result; a call whose result says it failed is marked and its result is shown open. An error is a separate line with the error text.
 - The newest items show first, the view stays at the bottom while the owner has not scrolled up, and a button brings it back. Older items load as the owner scrolls to the top. Only items near the viewport are in the page; a new line adds its items and renders nothing else again.

@@ -34,13 +34,13 @@
     align-items: start;
   }
 
-  /* An ended session: the dialogue alone, over the whole width. */
+  /* An ended session: the dialogue over the whole width, the terminal below it. */
   .role-view[data-ended] {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .role-view[data-ended] > .role-view-terminal {
-    display: none;
+  .role-view[data-ended] > .role-view-dialogue {
+    order: -1;
   }
 }
 

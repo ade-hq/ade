@@ -317,13 +317,12 @@ export function ProjectTerminals(props: {
   const wide = createWide();
   const roleViews = ["terminal", "dialogue"] as const;
   const isRole = () => Boolean(terminal()?.agent);
-  // A role whose session has ended has no screen worth the room: wide, the dialogue
-  // takes the whole width.
+  // A role whose session has ended has no live screen worth half the room: wide,
+  // the dialogue takes the whole width and the terminal, still there, follows it.
   const sessionEnded = () =>
     terminal()?.state === "exited" || terminal()?.state === "lost";
   const terminalShown = () =>
-    !isRole() ||
-    (wide() ? !sessionEnded() : props.controls.roleView() === "terminal");
+    !isRole() || wide() || props.controls.roleView() === "terminal";
   const dialogueShown = () =>
     wide() || props.controls.roleView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
