@@ -130,6 +130,19 @@ impl Fixture {
         self.db().query_row(sql, params, |row| row.get(0)).unwrap()
     }
 
+    /// The account the role is saved on.
+    fn qw_saved(&self, role: &str) -> Value {
+        let saved: String = self
+            .db()
+            .query_row(
+                "SELECT account_id FROM role_accounts WHERE role_id = ?1 AND client = 'qwen_code'",
+                [role],
+                |row| row.get(0),
+            )
+            .unwrap();
+        Value::from(saved)
+    }
+
     fn qw_wait(&mut self, id: &Value, state: &str) -> Value {
         let mut last = Value::Null;
         let bound = Instant::now() + BOUND;
@@ -354,13 +367,7 @@ fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
     }
     // The binding changes only in the `done` transaction.
     let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        setup.fixture.qw_count(
-            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
-            [&role]
-        ),
-        0
-    );
+    assert_eq!(setup.fixture.qw_saved(&role), setup.source);
     assert_eq!(
         setup
             .fixture
@@ -376,16 +383,7 @@ fn a_session_stopped_at_its_quota_resumes_with_the_same_id_on_the_target() {
     let binding = setup.fixture.qw_tab(&tab)["accounts"][0].clone();
     assert_eq!(binding["account_id"], setup.target);
     assert_eq!(binding["resolved_by"], "explicit");
-    let saved: String = setup
-        .fixture
-        .db()
-        .query_row(
-            "SELECT account_id FROM role_accounts WHERE role_id = ?1",
-            [&role],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(Value::from(saved), setup.target);
+    assert_eq!(setup.fixture.qw_saved(&role), setup.target);
     // The 402 carries no reset time, so the departure has no end: it holds until the source
     // shows room again (accounts.md 5.2).
     let until: Option<i64> = setup
@@ -498,6 +496,9 @@ fn text_typed_after_the_limit_makes_the_session_not_idle() {
         "terminal.attach",
         json!({"terminal_id":setup.tab(),"mode":"control"}),
     ));
+    // The snapshot event follows the response.
+    let snapshot = setup.fixture.core.read(&mut *connection);
+    assert_eq!(snapshot["name"], "stream.snapshot", "{snapshot}");
     ok(setup.fixture.core.request(
         &mut *connection,
         31,
@@ -564,13 +565,7 @@ fn a_transcript_outside_the_shared_directory_rolls_the_move_back_to_the_source()
     assert_eq!(listed["state"], "running");
     assert_eq!(listed["accounts"][0]["account_id"], setup.source);
     let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        setup.fixture.qw_count(
-            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
-            [&role]
-        ),
-        0
-    );
+    assert_eq!(setup.fixture.qw_saved(&role), setup.source);
     assert_eq!(
         setup
             .fixture
