@@ -1180,11 +1180,14 @@
       "first-run hint lists the scratch repositories beside Add existing",
       async () => {
         const rail = document.getElementById("projects");
+        // ADE-114: a core that offers `create_project` folds the path
+        // dialog into «Новый проект» (projects.md 11).
         await until(
-          "alpha and beta beside «Добавить существующий»",
+          "alpha and beta beside «Добавить существующий» or «Новый проект»",
           () =>
             candidates().join(",") === "alpha,beta" &&
-            button("Добавить существующий", rail),
+            (button("Добавить существующий", rail) ||
+              button("Новый проект", rail)),
         );
         if (
           text(rail.querySelector("[data-projects-root-hint]")) !==
@@ -1210,6 +1213,25 @@
         const palette = await until("the open command palette", () =>
           document.querySelector("dialog.command-palette[open]"),
         );
+        await until(
+          "the palette's new project command",
+          () =>
+            button("Добавить существующий", palette) ||
+            button("Новый проект", palette),
+        );
+        if (!button("Добавить существующий", palette)) {
+          await press("Новый проект", palette);
+          const wizard = await until("the new project wizard", () => {
+            const found = document.querySelector("section.wizard");
+            return shown(found) ? found : null;
+          });
+          await press("Отмена", wizard);
+          await until(
+            "the wizard to close",
+            () => !shown(document.querySelector("section.wizard")),
+          );
+          return;
+        }
         await press("Добавить существующий", palette);
         const dialog = await until("the new project dialog", () =>
           document.querySelector("dialog.core-dialog[open]"),
@@ -1222,6 +1244,13 @@
     await check(
       "add a project by path with «Добавить существующий»",
       async () => {
+        // ADE-114: with `create_project` the dialog is the wizard's
+        // «Уже есть репозиторий», which starts agents too; the first-run
+        // list registers beta alone, as the dialog did.
+        if (!button("Добавить существующий")) {
+          await press("Добавить beta в adehq");
+          return;
+        }
         await press("Добавить существующий");
         const dialog = await until("the new project dialog", () =>
           document.querySelector("dialog.core-dialog[open]"),
@@ -1474,8 +1503,10 @@
       await until("alpha and beta in the list", () =>
         railNames().join(",") === "alpha,beta" ? true : null,
       );
-      await until("«Добавить существующий» in the rail", () =>
-        button("Добавить существующий", document.getElementById("projects")),
+      await until("«Добавить существующий» or «Новый проект» in the rail", () =>
+        ["Добавить существующий", "Новый проект"].some((label) =>
+          button(label, document.getElementById("projects")),
+        ),
       );
     });
     await check(

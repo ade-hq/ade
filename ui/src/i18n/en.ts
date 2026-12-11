@@ -85,6 +85,9 @@ export const en = {
       loading: "Finding repositories…",
       none: (root: string) =>
         `No Git repositories found in ${root}. Use Add existing to enter a path.`,
+      /** S5a: the path dialog is a choice of New project (projects.md 11). */
+      noneWizard: (root: string) =>
+        `No Git repositories found in ${root}. Create a project or enter a folder with New project.`,
       allAdded: "All repositories found have already been added.",
       readFailed: "Could not read the projects folder.",
       add: "Add",

@@ -79,7 +79,11 @@ function Candidates(props: {
       when={left().length > 0}
       fallback={
         <p class="muted">
-          {found().length > 0 ? text.allAdded : text.none(props.root)}
+          {found().length > 0
+            ? text.allAdded
+            : props.core.creation()
+              ? text.noneWizard(props.root)
+              : text.none(props.root)}
         </p>
       }
     >
