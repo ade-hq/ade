@@ -10,6 +10,7 @@ pub mod fs;
 pub mod guard;
 pub mod hashing;
 pub mod hooks;
+pub mod import;
 pub mod jsonc;
 pub mod layer;
 pub mod manifest;

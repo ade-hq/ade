@@ -74,10 +74,10 @@ pub fn revision(commit: &str, snapshots: &[Snapshot]) -> String {
     })
 }
 
-struct Copied {
-    rel: String,
-    bytes: Vec<u8>,
-    mode: u32,
+pub(super) struct Copied {
+    pub(super) rel: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) mode: u32,
 }
 
 /// Copies the owner's tree (his `.rulesync` folder) into `dest`, which must not exist yet.
@@ -182,7 +182,7 @@ fn write(path: &Path, file: &Copied) -> io::Result<()> {
     ade_platform::set_permission_bits(path, file.mode)
 }
 
-fn left(left_out: &mut Vec<RefusedItem>, item: impl Into<String>, why: RefusedWhy) {
+pub(super) fn left(left_out: &mut Vec<RefusedItem>, item: impl Into<String>, why: RefusedWhy) {
     left_out.push(RefusedItem {
         item: item.into(),
         why,
@@ -315,7 +315,16 @@ fn skills(
                 }
                 let mut copied = Vec::new();
                 let mut skipped = Vec::new();
-                skill_folder(guard, fs, &path, &item, 0, &mut copied, &mut skipped);
+                skill_folder(
+                    guard,
+                    fs,
+                    &path,
+                    &item,
+                    0,
+                    SKILL_FILE_LIMIT,
+                    &mut copied,
+                    &mut skipped,
+                );
                 let whole = copied
                     .iter()
                     .find(|file| file.rel == format!("{item}/SKILL.md"))
@@ -350,12 +359,16 @@ fn credential_inside(fs: &dyn HomeFs, dir: &Path, depth: usize) -> Option<&'stat
     None
 }
 
-fn skill_folder(
+/// The regular files of one skill folder, each read once and at most `limit` bytes. The snapshot
+/// reads at most `SKILL_FILE_LIMIT`; the home import (5) reads at most 1 MiB.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn skill_folder(
     guard: &Guard<'_>,
     fs: &dyn HomeFs,
     dir: &Path,
     prefix: &str,
     depth: usize,
+    limit: usize,
     copied: &mut Vec<Copied>,
     skipped: &mut Vec<RefusedItem>,
 ) {
@@ -374,13 +387,11 @@ fn skill_folder(
                 if let Err(rule) = guard.admit(&path) {
                     left(skipped, item, RefusedWhy::Credential(rule));
                 } else {
-                    skill_folder(guard, fs, &path, &item, depth + 1, copied, skipped);
+                    skill_folder(guard, fs, &path, &item, depth + 1, limit, copied, skipped);
                 }
             }
             EntryKind::File => {
-                if let Some((bytes, mode)) =
-                    read_file(guard, fs, &path, &item, SKILL_FILE_LIMIT, skipped)
-                {
+                if let Some((bytes, mode)) = read_file(guard, fs, &path, &item, limit, skipped) {
                     copied.push(Copied {
                         rel: item,
                         bytes,
