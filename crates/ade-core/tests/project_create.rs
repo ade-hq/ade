@@ -573,6 +573,51 @@ fn digest(path: &Path) -> String {
         .collect()
 }
 
+/// Every entry of the folder with the hash of its bytes, for naming what differs when `digest`
+/// does. The assertions compare `digest`; this only fills their failure message.
+fn snapshot(path: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    fn walk(path: &Path, seen: &mut std::collections::BTreeMap<PathBuf, String>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap().path();
+            if entry.is_dir() {
+                seen.insert(entry.clone(), "directory".to_owned());
+                walk(&entry, seen);
+            } else {
+                let mut hasher = Sha256::new();
+                hasher.update(fs::read(&entry).unwrap());
+                seen.insert(
+                    entry,
+                    hasher
+                        .finalize()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect(),
+                );
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeMap::new();
+    walk(path, &mut seen);
+    seen
+}
+
+/// The paths of the folder that were added, removed or changed since `before`.
+fn changed_paths(path: &Path, before: &std::collections::BTreeMap<PathBuf, String>) -> String {
+    let now = snapshot(path);
+    let mut lines = Vec::new();
+    for (entry, hash) in &now {
+        match before.get(entry) {
+            None => lines.push(format!("added {}", entry.display())),
+            Some(old) if old != hash => lines.push(format!("changed {}", entry.display())),
+            Some(_) => {}
+        }
+    }
+    for entry in before.keys().filter(|entry| !now.contains_key(*entry)) {
+        lines.push(format!("removed {}", entry.display()));
+    }
+    lines.join("; ")
+}
+
 fn error_code(response: &Value) -> &str {
     assert_eq!(response["ok"], false, "{response}");
     response["error"]["code"].as_str().unwrap()
@@ -1376,6 +1421,7 @@ fn a_folder_is_registered_in_place_and_left_byte_identical() {
     );
     fs::write(folder.join("README.md"), b"mine").unwrap();
     let before = digest(&folder);
+    let seen = snapshot(&folder);
     let args = json!({
         "name": "Kept", "key": "kept", "code": {"kind": "folder", "path": folder},
         "agent_mode": "single", "roles": [role("agent", "later", None)]
@@ -1383,7 +1429,12 @@ fn a_folder_is_registered_in_place_and_left_byte_identical() {
     let response = core.create(&args);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["result"]["creation"]["state"], "done");
-    assert_eq!(digest(&folder), before);
+    assert_eq!(
+        digest(&folder),
+        before,
+        "paths that differ: {}",
+        changed_paths(&folder, &seen)
+    );
     assert_eq!(core.projects().len(), 1);
 }
 
@@ -1420,18 +1471,19 @@ fn racy_repository(folder: &Path) {
 }
 
 #[test]
-fn a_racy_index_is_left_byte_identical_by_the_plan_and_the_registration() {
+fn a_racy_index_is_left_byte_identical_by_the_plan_the_registration_and_a_status_listing() {
     let Some(mut core) = Core::start() else {
         return;
     };
-    // The control: the same folder under a plain `git status` is rewritten, so the condition is
-    // live and this test cannot pass for want of it.
+    // The control: the same folder under a plain `git status` gets a new `.git/index`, so the
+    // condition is live and this test cannot pass for want of it.
     let control = core.projects.join("control");
     racy_repository(&control);
-    let untouched = digest(&control);
+    let index = control.join(".git").join("index");
+    let untouched = fs::read(&index).unwrap();
     git(&control, &["status", "--porcelain"]);
     assert_ne!(
-        digest(&control),
+        fs::read(&index).unwrap(),
         untouched,
         "a plain git status no longer rewrites a racy index: the fixture does not force the race"
     );
@@ -1439,21 +1491,41 @@ fn a_racy_index_is_left_byte_identical_by_the_plan_and_the_registration() {
     let folder = core.projects.join("racy");
     racy_repository(&folder);
     let before = digest(&folder);
+    let seen = snapshot(&folder);
+    let unchanged = |what: &str| {
+        assert_eq!(
+            digest(&folder),
+            before,
+            "{what} wrote into the folder; paths that differ: {}",
+            changed_paths(&folder, &seen)
+        );
+    };
     let args = json!({
         "name": "Racy", "key": "racy", "code": {"kind": "folder", "path": folder},
         "agent_mode": "single", "roles": [role("agent", "later", None)]
     });
     let (plan, _) = core.plan(&args);
     assert_eq!(plan["problems"], json!([]), "{plan}");
-    assert_eq!(digest(&folder), before, "the plan wrote into the folder");
+    unchanged("the plan");
     let response = core.create(&args);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["result"]["creation"]["state"], "done");
-    assert_eq!(
-        digest(&folder),
-        before,
-        "the registration wrote into the folder"
+    unchanged("the registration");
+    // Neither the plan nor the registration runs a command that refreshes the index; a listing
+    // with `status` does (`git status` on the checkout). It is the call that fails without
+    // `GIT_OPTIONAL_LOCKS=0`: the control above is the same command on the same fixture.
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let listed = core.call(
+        "worktree.list",
+        json!({"project_id": project, "status": true}),
     );
+    assert_eq!(listed["ok"], true, "{listed}");
+    let listed_status = &listed["result"]["worktrees"][0]["status"];
+    assert!(
+        listed_status.is_object(),
+        "no status was computed: {listed}"
+    );
+    unchanged("a worktree listing with status");
     assert_eq!(core.projects().len(), 1);
 }
 
