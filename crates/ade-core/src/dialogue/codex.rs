@@ -68,7 +68,7 @@ impl Source for Codex {
                 );
             }
             (Some("response_item"), Some("custom_tool_call")) => {
-                let input = payload["input"].as_str().unwrap_or("");
+                let input = options.text(payload["input"].as_str().unwrap_or(""));
                 items.tool_call(
                     payload["call_id"].as_str().unwrap_or(""),
                     payload["name"].as_str().unwrap_or(""),

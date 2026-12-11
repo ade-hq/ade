@@ -1044,7 +1044,7 @@ fn get(store: &Store, id: &str) -> Result<AccountRecord> {
         .ok_or_else(|| not_found("account", id))
 }
 
-fn home_state(path: &Path) -> HomeState {
+pub(crate) fn home_state(path: &Path) -> HomeState {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_dir() => HomeState::Ok,
         Ok(_) => HomeState::NotADirectory,

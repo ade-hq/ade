@@ -7,6 +7,8 @@ use regex::{Captures, Regex};
 use crate::git::redact_url_userinfo;
 
 const SECRET: &str = "[secret removed by adehq]";
+const PRIVATE_KEY: &str = "[private key removed by adehq]";
+pub(crate) const FILTER_MARKERS: [&str; 2] = [SECRET, PRIVATE_KEY];
 
 static KEY_BEGIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----").unwrap());
@@ -23,10 +25,7 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)\b(bearer|basic)([ \t]+)(?:[A-Za-z0-9._~+/-]+={0,}|[^\s"'\x60,;<>\]\[{}()]+)"#,
-    )
-    .unwrap()
+    Regex::new(r#"(?i)\b(bearer|basic)([ \t]+)(?:[^\s"'\x60,;<>\]\[{}()]+)"#).unwrap()
 });
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -54,7 +53,7 @@ fn private_keys(text: &str) -> String {
             ends.next();
             if closed {
                 output.push_str(&text[cursor..start.start()]);
-                output.push_str("[private key removed by adehq]");
+                output.push_str(PRIVATE_KEY);
                 cursor = end;
                 break;
             }

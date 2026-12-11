@@ -146,11 +146,25 @@ impl PackPaths {
         )?;
         fs::create_dir(&self.pack)?;
         let result = (|| {
-            paths
-                .ensure_private_dir(&self.state)
-                .map_err(io::Error::other)?;
+            let parent = self
+                .state
+                .parent()
+                .ok_or_else(|| io::Error::other("invalid state path"))?;
+            paths.ensure_private_dir(parent).map_err(io::Error::other)?;
+            fs::create_dir(&self.state)?;
+            if let Err(error) = paths.ensure_private_dir(&self.state) {
+                let _ = fs::remove_dir(&self.state);
+                return Err(io::Error::other(error));
+            }
             if let Some(text) = owner_note {
-                create_file(&self.state.join("owner_note.md"), text)?;
+                let written = paths
+                    .create_private_file(&self.state.join("owner_note.md"))
+                    .map_err(io::Error::other)
+                    .and_then(|mut file| file.write_all(text.as_bytes()));
+                if written.is_err() {
+                    let _ = self.remove_state();
+                    return written;
+                }
             }
             Ok(())
         })();
@@ -175,7 +189,9 @@ fn create_file(path: &Path, text: &str) -> io::Result<()> {
 }
 
 pub(super) fn write(pack: &Path, files: &Files) -> io::Result<()> {
-    directory(pack)?;
+    if !matches!(pack_directory(pack), Directory::Present) {
+        return Err(io::Error::other("pack directory is unavailable"));
+    }
     if files.keys().any(|name| name.starts_with("instructions/")) {
         fs::create_dir(pack.join("instructions"))?;
     }
@@ -208,8 +224,8 @@ pub fn remove_pack(pack: &Path) -> io::Result<()> {
 
 /// The store returns a role's rows oldest first. Return the rows whose pack flag
 /// can be cleared with the rest of settlement after the directories are gone.
-pub fn prune_packs(rows: &[HandoverRecord], keep: usize) -> io::Result<Vec<&HandoverRecord>> {
-    let expired = rows.iter().rev().filter(|row| row.pack_kept).skip(keep);
+pub fn prune_packs(rows: &[HandoverRecord]) -> io::Result<Vec<&HandoverRecord>> {
+    let expired = rows.iter().rev().filter(|row| row.pack_kept).skip(3);
     expired
         .map(|row| {
             remove_pack(Path::new(&row.pack_dir))?;
@@ -297,6 +313,9 @@ fn collect(
             *changed = true;
             continue;
         };
+        if files.len() == 64 {
+            return Err(io::Error::other("pack file count exceeds its bound"));
+        }
         let remaining = FILE_LIMIT.min(PACK_LIMIT - *bytes);
         let mut text = Vec::new();
         file.take(remaining as u64 + 1).read_to_end(&mut text)?;

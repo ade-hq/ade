@@ -27,6 +27,7 @@ use crate::{
 };
 
 pub use files::{FILE_LIMIT, PACK_LIMIT, PackPaths, prune_packs, read_pack, remove_pack};
+pub(crate) use filter::FILTER_MARKERS;
 pub use filter::filter;
 pub(crate) use preview::{ConfirmDefault, note_preview};
 
@@ -474,18 +475,18 @@ impl Build<'_> {
         let mut detail = None;
         let mut reason = None;
         let (source, text) = if let Ok(Some(task)) = self.tasks.current_for(&self.role.id) {
-            let title = bounded(&filter(&task.title), SMALL).0;
-            let id = bounded(&filter(&task.id), SMALL).0;
+            let title = filter(&task.title);
+            let id = filter(&task.id);
             let content = format!("# {title}\n\nTask: {id}\n\n{}", filter(&task.body));
             detail = Some(AdapterHandoverTaskDetail {
-                title: Some(title),
-                task_id: Some(id),
+                title: Some(title.chars().take(200).collect()),
+                task_id: (!id.is_empty()).then(|| id.chars().take(128).collect()),
             });
             (Some(TaskSource::TaskRecord), content)
         } else if let Some(brief) = self.role_brief.filter(|text| !text.is_empty()) {
             (Some(TaskSource::RoleBrief), filter(brief))
         } else if let Some(previous) = self.previous_task.filter(|text| !text.is_empty()) {
-            (Some(TaskSource::PreviousPack), previous.to_owned())
+            (Some(TaskSource::PreviousPack), filter(previous))
         } else {
             match self
                 .generation

@@ -131,7 +131,9 @@ impl Service {
         let previous_task = snapshot
             .previous_pack
             .as_ref()
-            .and_then(|row| read_pack(row, true).files)
+            .map(|row| read_pack(row, true))
+            .filter(|snapshot| !snapshot.changed)
+            .and_then(|snapshot| snapshot.files)
             .and_then(|files| files.into_iter().find(|file| file.name == "task.md"))
             .map(|file| file.text);
         let claude_version = self.observed_client_version(AccountClient::ClaudeCode);
@@ -159,7 +161,11 @@ impl Service {
                 .to_account
                 .as_ref()
                 .map(|row| row.account.label.as_str()),
-            from_version: version(snapshot.from.client),
+            from_version: snapshot
+                .generation
+                .as_ref()
+                .and_then(|generation| generation.client_version.as_deref())
+                .or_else(|| version(snapshot.from.client)),
             to_version: version(snapshot.to.client),
             owner_note: None,
             note: None,
@@ -374,7 +380,7 @@ impl Snapshot {
             Checked::Reading,
             Checked::Gates,
         ]);
-        if target.account.home.state != HomeState::Ok {
+        if accounts::home_state(target.canonical.as_path()) != HomeState::Ok {
             resume.reasons.push(Reason::Home);
         }
         if matches!(

@@ -248,18 +248,39 @@ pub(super) fn clip(text: &str, limit: usize) -> (String, bool) {
 }
 
 /// The text on one line, cut at `SUMMARY_CHARS`.
-pub(super) fn summarize(text: &str) -> String {
+fn summarize(text: &str, options: ReadOptions) -> String {
     let mut line = String::new();
+    let scan_chars = if options.filter.is_some() {
+        SUMMARY_CHARS
+            + crate::handover::FILTER_MARKERS
+                .iter()
+                .map(|marker| marker.len())
+                .max()
+                .unwrap_or(0)
+    } else {
+        SUMMARY_CHARS
+    };
     for word in text.split_whitespace() {
         if !line.is_empty() {
             line.push(' ');
         }
         line.push_str(word);
-        if line.chars().count() > SUMMARY_CHARS {
+        if line.chars().count() > scan_chars {
             break;
         }
     }
-    clip(&line, SUMMARY_CHARS).0
+    let (mut summary, cut) = clip(&line, SUMMARY_CHARS);
+    if cut
+        && options.filter.is_some()
+        && let Some(start) = summary.rfind('[')
+        && let Some(marker) = crate::handover::FILTER_MARKERS.into_iter().find(|marker| {
+            line[start..].starts_with(marker) && start + marker.len() > summary.len()
+        })
+    {
+        summary = clip(&line[..start], SUMMARY_CHARS - marker.len()).0;
+        summary.push_str(marker);
+    }
+    summary
 }
 
 /// A record's own time in the wire's form, if it has a valid one.
@@ -325,7 +346,7 @@ impl Items {
                 at,
                 call_id: clip(call_id, 128).0,
                 name: clip(if name.is_empty() { "tool" } else { name }, 128).0,
-                summary: summarize(&self.options.text(summary)),
+                summary: summarize(&self.options.text(summary), self.options),
             });
         }
     }

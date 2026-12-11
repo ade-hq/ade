@@ -98,6 +98,8 @@ pub struct Generation {
     #[serde(skip)]
     pub(crate) effects: Vec<QwenEffect>,
     pub(crate) home: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) client_version: Option<String>,
     pub(crate) previous: Option<AdapterSession>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) usage_ends: BTreeMap<PathBuf, u64>,
@@ -158,6 +160,7 @@ impl Generation {
             success_prompt: None,
             effects: Vec::new(),
             home,
+            client_version: None,
             previous: None,
             usage_ends: BTreeMap::new(),
             usage_incomplete: false,

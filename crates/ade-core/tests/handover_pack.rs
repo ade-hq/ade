@@ -68,6 +68,7 @@ struct Fixture {
     _temporary: TempDir,
     root: PathBuf,
     platform: Arc<Platform>,
+    machine: fake::FakeHandle,
     runner: GitRunner,
     role: AdapterRole,
     from: HandoverSide,
@@ -133,6 +134,7 @@ impl Fixture {
             _temporary: temporary,
             root,
             platform,
+            machine: handle,
             runner,
             role,
             from,
@@ -409,6 +411,11 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     assert!(!fixture.root.join(".adehq").exists());
     let excerpt = text(&preview, "transcript.md");
     assert!(excerpt.contains("Failed tool result:"));
+    assert!(
+        excerpt
+            .lines()
+            .any(|line| line.starts_with("Tool: Bash") && line.ends_with(REDACTED))
+    );
     assert!(excerpt.contains("Ordinary message with [secret removed by adehq]"));
     assert!(excerpt.contains(&format!("Failed with {REDACTED}")));
     assert!(excerpt.contains(&format!("{} {REDACTED}", "a".repeat(3_950))));
@@ -619,7 +626,7 @@ fn pack_reads_match_their_digest_after_edits_removal_and_retention() {
         paths.remove_state().unwrap();
         rows.push(fixture.row(&paths, &pack, build.id, NOW + i));
     }
-    let expired = prune_packs(&rows, 3).unwrap();
+    let expired = prune_packs(&rows).unwrap();
     assert_eq!(expired, vec![&rows[0]]);
     assert!(!read_pack(&rows[0], true).pack_kept);
     let row = &rows[3];
@@ -691,4 +698,105 @@ fn admission_refuses_tracked_adehq_and_preview_writes_nothing() {
     assert_eq!(error.details["reason"], "pack_not_ignored");
     assert!(!fixture.root.join(".adehq/handover").exists());
     assert!(!fixture.root.join(".adehq/.gitignore").exists());
+}
+
+#[allow(dead_code)]
+mod service_helpers;
+
+#[test]
+fn ipc_preview_and_retained_read_are_scoped_to_the_role() {
+    use ade_core::store::{Change, ProjectRecord, Store};
+    use ade_core::wire::projects::{ProjectOrigin, ProjectState};
+    use service_helpers::{Core, hello};
+
+    let fixture = Fixture::new();
+    let paths = fixture.platform.paths.as_ref();
+    let brief = format!("Task details {}", token());
+    let git = fixture.root.join(".git");
+    let project = ProjectRecord {
+        id: fixture.role.project_id.clone(),
+        key: "fixture".into(),
+        name: "Fixture".into(),
+        path: fixture.root.display().to_string(),
+        canonical_path: paths.canonicalize(&fixture.root).unwrap(),
+        file_id: paths.file_id(&fixture.root).unwrap(),
+        common_dir: paths.canonicalize(&git).unwrap(),
+        common_dir_file_id: paths.file_id(&git).unwrap(),
+        default_branch: Some("main".into()),
+        state: ProjectState::Ok,
+        origin: ProjectOrigin::Local,
+        added_at: NOW,
+        updated_at: NOW,
+        removed_at: None,
+    };
+    let build = fixture.build();
+    let pack = build.pack();
+    let output = fixture.prepare(build.id);
+    output.admit(paths, None).unwrap();
+    pack.write(&output).unwrap();
+    let row = fixture.row(&output, &pack, build.id, NOW);
+    // The pack for the read form already exists. An estimate must not add another folder.
+    let snapshot = || fs::read_dir(output.pack.parent().unwrap()).unwrap().count();
+    {
+        let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(paths, &guard).unwrap();
+        store
+            .apply(&[
+                Change::PutProject(&project),
+                Change::PutWaitingRole {
+                    role: &fixture.role,
+                    standing: None,
+                    first_prompt: Some(&brief),
+                    at: NOW,
+                },
+                Change::PutHandover(&row),
+            ])
+            .unwrap();
+    }
+    let mut core = Core::start(
+        fixture.machine.another_instance(),
+        fixture.machine.another_instance(),
+    );
+    let mut stream = core.connect();
+    let mut greet = hello();
+    greet["features"] = json!(["agents"]);
+    core.write(&mut *stream, &greet);
+    assert_eq!(core.read(&mut *stream)["t"], "welcome");
+    core.wait_initialized(&mut *stream);
+    let preview = core.request(
+        &mut *stream,
+        10,
+        "agent.handover_pack",
+        json!({
+            "role_id": fixture.role.id, "target": { "session": "new" }, "text": true,
+        }),
+    );
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["result"]["estimate"], true);
+    let files = preview["result"]["files"].as_array().unwrap();
+    assert!(files.iter().any(
+        |file| file["name"] == "task.md" && file["text"] == format!("Task details {REDACTED}")
+    ));
+    assert_eq!(snapshot(), 1);
+    let read = core.request(
+        &mut *stream,
+        11,
+        "agent.handover_pack",
+        json!({
+            "role_id": fixture.role.id, "handover_id": row.id, "text": true,
+        }),
+    );
+    let read: HandoverReadResult = serde_json::from_value(read["result"].clone()).unwrap();
+    assert_eq!(read.pack_sha256, row.pack_sha256);
+    assert_digest(&read);
+    let missing = core.request(
+        &mut *stream,
+        12,
+        "agent.handover_pack",
+        json!({
+            "role_id": fixture.role.id, "handover_id": Uuid::now_v7(),
+        }),
+    );
+    assert_eq!(missing["error"]["code"], "not_found");
+    core.stop(&mut *stream);
 }
