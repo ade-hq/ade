@@ -1656,15 +1656,16 @@
     "AccountInstallPlan": {
       "description": "Facts the UI turns into plain words before the owner confirms an install (accounts.md 2.7). Never prose.",
       "type": "object",
-      "required": ["platform", "command", "script_url", "source_host", "other_hosts", "files", "profile_edit", "notes"],
+      "required": ["platform", "command", "script_url", "source_host", "other_hosts", "files", "profile_edit", "profile_files", "notes"],
       "properties": {
         "platform": { "enum": ["linux", "macos", "windows"] },
         "command": { "description": "The command line in display form; the downloaded script is written <script>.", "type": "string", "minLength": 1, "maxLength": 512 },
         "script_url": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^https://[^\\s]+$" },
         "source_host": { "type": "string", "minLength": 1, "maxLength": 253 },
-        "other_hosts": { "description": "Hosts the vendor's script itself may fetch from.", "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 253 } },
+        "other_hosts": { "description": "The other hosts the install touches: the vendor's own host the script's download is passed on to, and hosts the vendor's script fetches its files from.", "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 253 } },
         "files": { "description": "Display paths where the vendor's script puts its files.", "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 512 } },
         "profile_edit": { "description": "What the vendor's script changes outside its own folders. ADE edits none of it.", "enum": ["none", "shell_profile", "user_path"] },
+        "profile_files": { "description": "Display paths of the profile files the vendor's script edits for this user's shell; empty when it edits none (always empty on Windows, where the user PATH changes).", "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 512 } },
         "notes": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/AccountInstallNote" } }
       }
     },

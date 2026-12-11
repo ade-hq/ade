@@ -1479,12 +1479,13 @@
                 "command": "sh <script>",
                 "script_url": "https://chatgpt.com/codex/install.sh",
                 "source_host": "chatgpt.com",
-                "other_hosts": [],
+                "other_hosts": ["releases.openai.com"],
                 "files": [
                   "~/.local/bin/codex",
                   "~/.codex/packages/standalone"
                 ],
                 "profile_edit": "shell_profile",
+                "profile_files": ["~/.bashrc"],
                 "notes": []
               }
             }

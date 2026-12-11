@@ -1004,6 +1004,7 @@
                   "~/.codex/packages/standalone"
                 ],
                 "profile_edit": "shell_profile",
+                "profile_files": ["~/.bashrc"],
                 "notes": []
               }
             }
