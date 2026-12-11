@@ -1003,15 +1003,19 @@ fn another_creations_key_and_a_finished_or_unknown_creation_are_refused() {
     let failed = &list["result"]["creations"][0];
     assert_eq!(failed["state"], "failed");
     assert_eq!(failed["steps"].as_array().unwrap().len(), 5);
-    // The steps that come with the next card answer `unsupported` for now.
+    // The steps of S5a-1b are real now: the seeded failed creation is cancelled, and a cancelled
+    // one can be dismissed.
     let cancel = core.mutate("project.create_cancel", json!({"creation_id": FAILED_ID}));
-    assert_eq!(cancel["error"]["code"], "unsupported", "{cancel}");
+    assert_eq!(
+        cancel["result"]["creation"]["state"], "cancelled",
+        "{cancel}"
+    );
     let dismissed = core.call(
         "project.creation_dismiss",
         json!({"creation_id": FAILED_ID}),
         None,
     );
-    assert_eq!(dismissed["error"]["code"], "unsupported", "{dismissed}");
+    assert_eq!(dismissed["ok"], true, "{dismissed}");
 }
 
 #[test]
