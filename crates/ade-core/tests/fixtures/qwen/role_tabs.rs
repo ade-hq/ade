@@ -114,14 +114,20 @@ fn a_bare_qwen_shell_tab_keeps_its_respawn_and_a_sign_in_tab_does_not() {
 fn wait_exited(fixture: &mut Fixture, id: &Value) {
     let bound = Instant::now() + BOUND;
     loop {
-        if fixture
-            .listed()
+        // A sign-in tab runs in the account's home, outside the project, so all tabs are listed.
+        let listed = ok(fixture.read("terminal.list", json!({})));
+        if listed["terminals"]
+            .as_array()
+            .unwrap()
             .iter()
             .any(|tab| tab["id"] == *id && tab["state"] == "exited")
         {
             return;
         }
-        assert!(Instant::now() < bound, "terminal {id} did not exit");
+        assert!(
+            Instant::now() < bound,
+            "terminal {id} did not exit: {listed}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
