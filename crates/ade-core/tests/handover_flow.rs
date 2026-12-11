@@ -504,6 +504,13 @@ fn replacements_commit_the_same_tab_and_keep_a_confirming_pack_across_restart() 
     let pending = fixture.start_confirmation(&source, "codex", &codex);
     assert_eq!(pending["role"]["session"]["id"], original);
     assert_eq!(pending["role"]["model"], "initial-model");
+    assert!(
+        pending["handover"]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["kind"] == "task" && part["state"] == "empty")
+    );
     let remove = fixture.write("project.remove", json!({"project_id": fixture.project}));
     assert_eq!(
         remove["error"]["code"], "project_has_live_terminals",
@@ -808,6 +815,8 @@ fn missing_submission_and_permission_requests_fall_back_without_blocking_the_han
     }
 }
 
+// Run the real 60-second deadline once. CI runs both the workspace and loopback suites.
+#[cfg(feature = "test-loopback")]
 #[test]
 fn an_idle_notification_is_required_after_the_candidate() {
     let mut fixture = Fixture::new();
