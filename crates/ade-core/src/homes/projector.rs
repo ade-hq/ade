@@ -702,8 +702,9 @@ impl Projector<'_> {
     }
 
     /// A journal left by a stop (1.8). One whose number has a committed manifest belongs to a
-    /// finished projection: it is deleted and nothing is reverted.
-    pub fn recover(&self) -> Result<Vec<Foreign>, ProjectionError> {
+    /// finished projection: it is deleted and nothing is reverted. Called only under the account's
+    /// lock, by the operations that hold it.
+    fn recover(&self) -> Result<Vec<Foreign>, ProjectionError> {
         if let Some(journal) = self.journal.read(self.account_id)?
             && self.manifests.list(self.account_id)?.contains(&journal.n)
         {
