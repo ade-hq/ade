@@ -311,14 +311,18 @@ test("hands over selected Rulesync files and retries a second handover after a r
       await choices
         .getByRole("radio", { name: "Передать выбранное ADE" })
         .check();
-      await choices.getByRole("button", { name: "Посмотреть файлы" }).click();
+      const preview = choices.getByRole("button", { name: "Посмотреть файлы" });
+      await preview.click();
+      // Each preview runs Rulesync in scratch. Wait for the action to finish before checking its rows.
+      await expect(preview).toBeEnabled({ timeout: 110_000 });
+      await expect(choices.getByRole("alert")).toHaveCount(0);
     }
     await reviewFiles();
     const selected = choices.getByRole("checkbox", {
       name: /owner-handover\.md/,
     });
     const retained = choices.getByRole("checkbox", { name: /owner-kept\.md/ });
-    await expect(selected).toBeEnabled({ timeout: 110_000 });
+    await expect(selected).toBeEnabled();
     await expect(selected).not.toBeChecked();
     await expect(retained).toBeEnabled();
     await expect(retained).not.toBeChecked();
