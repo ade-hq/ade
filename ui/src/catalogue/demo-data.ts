@@ -11,7 +11,10 @@ import type {
 } from "./model";
 
 const DATA = "~/.local/share/ade";
-const LAYER = `${DATA}/rulesync-layer`;
+/** The line holds absolute paths only (1.5), so the demo's line names a home. */
+const HOME = "/home/user";
+const LAYER = `${HOME}/.local/share/ade/rulesync-layer`;
+const OWN_RULESYNC = `${HOME}/.config/rulesync`;
 const REVISION = "4c1e9a07d2b35f6e";
 const OLDER = "9b07d3e5a1c4f288";
 
@@ -112,11 +115,11 @@ function usual(): CatalogueState {
     layer: {
       state: "written",
       line: {
-        base_file: "~/.config/rulesync/rulesync.jsonc",
-        working_folder: "~/.config/rulesync",
-        local_file: "~/.config/rulesync/rulesync.local.jsonc",
-        roots: [LAYER, "~/.config/rulesync/.rulesync"],
-        content: `{\n  "inputRoots": [\n    "${LAYER}",\n    "~/.config/rulesync/.rulesync"\n  ]\n}\n`,
+        base_file: `${OWN_RULESYNC}/rulesync.jsonc`,
+        working_folder: OWN_RULESYNC,
+        local_file: `${OWN_RULESYNC}/rulesync.local.jsonc`,
+        roots: [LAYER, `${OWN_RULESYNC}/.rulesync`],
+        content: `{\n  "inputRoots": [\n    "${LAYER}",\n    "${OWN_RULESYNC}/.rulesync"\n  ]\n}\n`,
       },
       blockers: [],
       revision: REVISION,
@@ -206,8 +209,7 @@ function usual(): CatalogueState {
   };
 }
 
-const LONG_ROOT =
-  "~/Documents/очень-длинная-папка-с-настройками-агентов-для-всех-проектов-компании/rulesync";
+const LONG_ROOT = `${HOME}/Documents/очень-длинная-папка-с-настройками-агентов-для-всех-проектов-компании/rulesync`;
 
 function worst(): CatalogueState {
   const base = usual();
@@ -244,8 +246,13 @@ function worst(): CatalogueState {
         base_file: `${LONG_ROOT}/rulesync.jsonc`,
         working_folder: LONG_ROOT,
         local_file: `${LONG_ROOT}/rulesync.local.jsonc`,
-        roots: [LAYER, "./.rulesync", "~/shared/agent-rules/.rulesync"],
-        content: `{\n  "inputRoots": [\n    "${LAYER}",\n    "${LONG_ROOT}/.rulesync",\n    "~/shared/agent-rules/.rulesync"\n  ]\n}\n`,
+        // The relative `./.rulesync` resolved against his file's folder, as 1.5 shows it.
+        roots: [
+          LAYER,
+          `${LONG_ROOT}/.rulesync`,
+          `${HOME}/shared/agent-rules/.rulesync`,
+        ],
+        content: `{\n  "inputRoots": [\n    "${LAYER}",\n    "${LONG_ROOT}/.rulesync",\n    "${HOME}/shared/agent-rules/.rulesync"\n  ]\n}\n`,
       },
       blockers: [
         { kind: "relative_entry", entry: "./.rulesync" },

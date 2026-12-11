@@ -139,7 +139,7 @@ for (const size of widths) {
       await section.locator("[data-open-layer]").click();
       await expect(dialog.locator("[data-condition][data-ok]")).toHaveCount(4);
       await expect(dialog.locator("pre")).toContainText(
-        "~/.local/share/ade/rulesync-layer",
+        "/home/user/.local/share/ade/rulesync-layer",
       );
       await capture(page, info, "layer", dialog);
       await dialog.getByRole("button", { name: "Создать файл" }).click();
