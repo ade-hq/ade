@@ -106,7 +106,7 @@ impl Generate for EngineGenerator<'_> {
         let inputs = match inputs {
             Some(inputs) => inputs.clone(),
             None => Inputs {
-                catalogue: self.catalogue.servers()?,
+                catalogue: self.catalogue.servers(commit)?,
                 memory: self.memory,
             },
         };

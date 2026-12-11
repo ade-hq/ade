@@ -5,8 +5,9 @@
 //! own sign-in (OAuth) cannot pass the relay: set to «Везде» it is a plain URL entry, and set to
 //! «По проектам» it gets no Codex entry.
 //!
-//! The catalogue record itself is S11-j's. Until it lands, ADE reads it through the narrow
-//! [`CatalogueRecord`] interface, which the fixtures implement.
+//! The catalogue record itself is S11-j's ([`super::mcp_record`]). ADE reads it through the narrow
+//! [`CatalogueRecord`] interface: [`SourceCatalogue`] reads the record at the revision projected,
+//! and the fixtures use [`Fixed`].
 
 use std::{
     collections::BTreeSet,
@@ -15,11 +16,15 @@ use std::{
 
 use serde_json::{Value, json};
 
+use ade_platform::Paths;
+
 use super::{
     Approval, Client, Feature, ProjectionError, Reason, Scope, TargetId, TargetKind,
     hashing::value_hash,
+    mcp_record::{self, McpCatalogue, McpServer},
     project::{Approvals, Payload, Projection, Target},
     rows::{HomeClass, HomeSpec},
+    source::{SourceGit, SourceRepo},
 };
 
 /// The launch variable that names the servers on for the role's project.
@@ -52,18 +57,59 @@ pub struct CatalogueServer {
     pub variables: Vec<String>,
 }
 
-/// The catalogue record of the revision (S11-j), read through this interface only.
+/// The catalogue record of a revision (S11-j), read through this interface only.
 pub trait CatalogueRecord {
-    fn servers(&self) -> Result<Vec<CatalogueServer>, ProjectionError>;
+    /// The servers of the record at `revision`, a committed source revision.
+    fn servers(&self, revision: &str) -> Result<Vec<CatalogueServer>, ProjectionError>;
 }
 
-/// A fixed list: the fixtures' record until S11-j's lands.
+/// A fixed list, the same at every revision: the fixtures' record, and a projection's recorded
+/// list when it is generated again.
 pub struct Fixed(pub Vec<CatalogueServer>);
 
 impl CatalogueRecord for Fixed {
-    fn servers(&self) -> Result<Vec<CatalogueServer>, ProjectionError> {
+    fn servers(&self, _revision: &str) -> Result<Vec<CatalogueServer>, ProjectionError> {
         Ok(self.0.clone())
     }
+}
+
+/// The source repository's own catalogue record, read at the revision projected through
+/// [`McpCatalogue::at_revision`] (S11-j): the object database, never the working tree.
+pub struct SourceCatalogue<'a> {
+    pub paths: &'a dyn Paths,
+    pub git: &'a dyn SourceGit,
+}
+
+impl CatalogueRecord for SourceCatalogue<'_> {
+    fn servers(&self, revision: &str) -> Result<Vec<CatalogueServer>, ProjectionError> {
+        let source = SourceRepo::open(self.paths, self.git)?;
+        Ok(McpCatalogue::at_revision(&source, revision)?
+            .servers
+            .iter()
+            .filter_map(record_server)
+            .collect())
+    }
+}
+
+/// A server of S11-j's record as this module reads it. A «Везде» server the catalogue switched
+/// off reaches no home; a server «По проектам» keeps its key whatever its default, since the
+/// launch's `ADE_MCP_ON` switches it per project.
+fn record_server(server: &McpServer) -> Option<CatalogueServer> {
+    let place = match server.place {
+        mcp_record::Place::PerProject => Place::PerProject,
+        mcp_record::Place::Everywhere if server.on => Place::Everywhere,
+        mcp_record::Place::Everywhere => return None,
+    };
+    Some(CatalogueServer {
+        name: server.name.clone(),
+        place,
+        transport: match &server.transport {
+            mcp_record::Transport::Stdio { .. } => Transport::Stdio,
+            mcp_record::Transport::Url { url } => Transport::Url(url.clone()),
+        },
+        oauth: server.oauth,
+        variables: server.variables(),
+    })
 }
 
 /// `<data>/bin/ade-mcp`: the core binary in one more mode.
@@ -114,7 +160,7 @@ pub fn extend(
     data: &Path,
     approvals: &Approvals,
     canonical_home: &Path,
-    record: &dyn CatalogueRecord,
+    record: &Fixed,
     owner_names: &BTreeSet<String>,
 ) -> Result<(), ProjectionError> {
     if home.client != Client::Codex {
@@ -133,7 +179,7 @@ pub fn extend(
             _ => None,
         })
         .collect();
-    for server in record.servers()? {
+    for server in record.0.iter().cloned() {
         if !valid_name(&server.name) {
             return Err(ProjectionError::new(Reason::Source, server.name));
         }
@@ -294,6 +340,67 @@ mod tests {
         assert_eq!(
             projection.targets[0].payload,
             Payload::Key(json!({"url": "https://mcp.example.com/mcp"}))
+        );
+    }
+
+    /// S11-j's record as the Codex keys read it: a «Везде» server switched off reaches no home, a
+    /// server «По проектам» keeps its relay key whatever its default, and only names travel.
+    #[test]
+    fn the_source_record_maps_to_the_servers_the_keys_are_made_from() {
+        use std::collections::BTreeMap;
+
+        let record = |name: &str, place, on, oauth, url: Option<&str>| McpServer {
+            name: name.into(),
+            place,
+            transport: match url {
+                Some(url) => mcp_record::Transport::Url { url: url.into() },
+                None => mcp_record::Transport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "docs".into()],
+                },
+            },
+            env: BTreeMap::from([("DOCS_TOKEN".to_owned(), "${DOCS_TOKEN}".to_owned())]),
+            headers: BTreeMap::new(),
+            oauth,
+            on,
+        };
+        assert_eq!(
+            record_server(&record(
+                "docs",
+                mcp_record::Place::PerProject,
+                false,
+                false,
+                None
+            )),
+            Some(CatalogueServer {
+                name: "docs".into(),
+                place: Place::PerProject,
+                transport: Transport::Stdio,
+                oauth: false,
+                variables: vec!["DOCS_TOKEN".into()],
+            })
+        );
+        let url = "https://mcp.example.com/mcp";
+        let remote = record_server(&record(
+            "remote",
+            mcp_record::Place::Everywhere,
+            true,
+            true,
+            Some(url),
+        ))
+        .unwrap();
+        assert_eq!(remote.place, Place::Everywhere);
+        assert_eq!(remote.transport, Transport::Url(url.into()));
+        assert!(remote.oauth);
+        assert_eq!(
+            record_server(&record(
+                "off",
+                mcp_record::Place::Everywhere,
+                false,
+                true,
+                Some(url)
+            )),
+            None
         );
     }
 }

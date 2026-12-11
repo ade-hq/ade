@@ -15,7 +15,7 @@ use crate::{
     homes::{
         Client, ProjectionError,
         activate::NoSeam,
-        catalogue::Fixed,
+        catalogue::SourceCatalogue,
         projector::{Choice, ProjectionState, StateName},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
@@ -196,9 +196,10 @@ impl Service {
             // ADE's generations set the home's variable, so the process table counts them.
             live_generations: &|| 0,
             lock: &lock,
-            // TODO(ADE-111): read the catalogue at the committed revision through S11-j's
-            // function once it merges; until then no catalogue server is projected.
-            catalogue: &Fixed(Vec::new()),
+            catalogue: &SourceCatalogue {
+                paths: &*self.platform.paths,
+                git: &git,
+            },
             memory,
             seam: &NoSeam,
             core: &core,
