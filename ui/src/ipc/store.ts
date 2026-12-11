@@ -72,6 +72,13 @@ export function createCoreStore(
   >(new Map());
   // Counts the times the cached installs were dropped, so a view reads them again (accounts.md 2.7).
   const [installsEpoch, setInstallsEpoch] = createSignal(0);
+  // Per client, how many records of its install arrived (an event or a read's answer) in this
+  // snapshot. A read that finds nothing may delete the cache only if the count did not move since it
+  // was sent. Plain values: they are compared when an answer arrives, never rendered.
+  let installTicks = new Map<string, number>();
+  let installGeneration = 0;
+  const tickInstall = (client: string) =>
+    installTicks.set(client, (installTicks.get(client) ?? 0) + 1);
   const [projectCiUpdates, setProjectCiUpdates] = createSignal<
     ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
   >(new Map());
@@ -116,6 +123,8 @@ export function createCoreStore(
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
     setInstalls(new Map());
+    installTicks = new Map();
+    installGeneration += 1;
     setInstallsEpoch((count) => count + 1);
     setLastExit(undefined);
   }
@@ -190,6 +199,7 @@ export function createCoreStore(
         break;
       }
       case "account.install.updated":
+        tickInstall(event.data.install.client);
         setInstalls((current) =>
           new Map(current).set(event.data.install.client, event.data.install),
         );
@@ -337,14 +347,25 @@ export function createCoreStore(
     installsEpoch,
     /** An answer of a read or of the install request: it replaces a record only if it is fresher. */
     rememberInstall(install: EventData<"account.install.updated">["install"]) {
+      tickInstall(install.client);
       setInstalls((current) =>
         replacesInstall(install, current.get(install.client))
           ? new Map(current).set(install.client, install)
           : current,
       );
     },
-    /** The core has no install of this client (it restarted): what was cached is gone. */
-    forgetInstall(client: string) {
+    /** Names the state of this client's install records now; take it before a read is sent. */
+    installStamp(client: string): string {
+      return `${installGeneration}.${installTicks.get(client) ?? 0}`;
+    },
+    /**
+     * A read sent at `stamp` found no install: the core has none (it restarted). The cache goes
+     * only if nothing arrived for this client since the read was sent: an event or a later read
+     * that did arrive is newer than that empty answer and stays.
+     */
+    forgetInstall(client: string, stamp: string) {
+      if (stamp !== `${installGeneration}.${installTicks.get(client) ?? 0}`)
+        return;
       setInstalls((current) => {
         if (!current.has(client)) return current;
         const next = new Map(current);

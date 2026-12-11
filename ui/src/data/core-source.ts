@@ -340,6 +340,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     installs: () => store.installs(),
     installsEpoch: () => store.installsEpoch(),
     async readInstall(client) {
+      const stamp = store.installStamp(client);
       try {
         const { install } = await live().request("account.install.get", {
           client,
@@ -349,7 +350,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } catch (error) {
         if (error instanceof CoreError && error.code === "not_found") {
           // The core has no install of this client: one cached before a restart is gone.
-          store.forgetInstall(client);
+          store.forgetInstall(client, stamp);
           return null;
         }
         throw error;
