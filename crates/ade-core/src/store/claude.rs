@@ -302,7 +302,7 @@ impl Store {
         let cursors = self.claude_cursor_paths(terminal, state.generation)?;
         let id = state.binding.session.id.as_deref().unwrap_or_default();
         let cached = cursors.iter().find(|path| {
-            path.file_stem().is_some_and(|stem| stem == id)
+            Transcript::session_id_of(state.binding.client, path) == Some(id)
                 && Transcript::session_path(path).as_ref() == Some(path)
         });
         let (discovered, mut unreadable) = match state.transcript() {
@@ -415,7 +415,7 @@ impl Store {
             let Some(session_path) = Transcript::session_path(path) else {
                 continue;
             };
-            let Some(id) = session_path.file_stem().and_then(|id| id.to_str()) else {
+            let Some(id) = Transcript::session_id_of(state.binding.client, &session_path) else {
                 continue;
             };
             let transcript = Transcript {
@@ -1223,6 +1223,58 @@ mod tests {
             "the replayed record counted again"
         );
         assert_eq!(cursor(&fixture.store, &path), end as i64);
+    }
+
+    /// ADE-91 review B1: every Antigravity conversation's file is named `transcript.jsonl`, so the
+    /// ledger's session is the conversation folder's name, not the file stem.
+    #[test]
+    fn two_antigravity_conversations_with_a_response_at_step_one_are_both_stored() {
+        let mut fixture = fixture();
+        let mut state = generation();
+        state.binding.client = AccountClient::Antigravity;
+        let ids = [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000007",
+        ];
+        for (id, output) in ids.iter().zip([5, 12]) {
+            let path = fixture
+                .root
+                .path()
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs/transcript.jsonl");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let step = serde_json::json!({"step_index": 1, "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-11T03:01:28Z", "model": "m",
+                "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": output});
+            std::fs::write(&path, format!("{step}\n")).unwrap();
+            add_cursor(&fixture.store.connection, TERMINAL, 1, &path, 0).unwrap();
+            let end = std::fs::metadata(&path).unwrap().len();
+            state.usage_ends.insert(path, end);
+        }
+        fixture
+            .store
+            .drain_observed_usage(TERMINAL, &state, true)
+            .unwrap();
+        assert_eq!(count(&fixture.store, "usage_records"), 2);
+        let sessions: Vec<String> = fixture
+            .store
+            .connection
+            .prepare("SELECT session_id FROM usage_records ORDER BY session_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(sessions, ids);
+        let output: i64 = fixture
+            .store
+            .connection
+            .query_row("SELECT sum(output_tokens) FROM usage_buckets", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(output, 17);
     }
 
     #[test]

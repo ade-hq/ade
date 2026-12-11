@@ -45,6 +45,28 @@ const EVENTS: &[&str] = &[
 const TOOL_EVENTS: &[&str] = &["PreToolUse", "PostToolUse"];
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Variables that send an Antigravity CLI request to a Gemini API key or to Google Cloud
+/// credentials instead of the Google sign-in. A subscription launch removes them on every
+/// version (accounts.md 1.7; the pages are cited in adapters.md 4.5):
+/// `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL` (install, "Using a Gemini API key" and "Point
+/// the CLI to a custom endpoint"), `GOOGLE_API_KEY` (named there as having no effect, removed
+/// so that a later release reading it cannot change the route), `AGY_ADC_AUTH` and
+/// `GOOGLE_CLOUD_QUOTA_PROJECT` (enterprise, "Setting up Application Default Credentials"),
+/// `GOOGLE_APPLICATION_CREDENTIALS` (the standard ADC file location) and the SDK's
+/// `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_GENAI_USE_ENTERPRISE` (install, "Programmatic
+/// authentication"). `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION` only qualify an ADC
+/// route that `AGY_ADC_AUTH` or an SDK switch has to turn on, and stay.
+pub(crate) const KEY_AND_ADC_VARIABLES: &[&str] = &[
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_ADC_AUTH",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+];
+
 /// Where the CLI keeps its conversations: `.gemini/antigravity-cli` of the OS user's home.
 pub(crate) fn agy_home(owner_home: &Path) -> PathBuf {
     owner_home.join(".gemini").join("antigravity-cli")
@@ -125,11 +147,29 @@ pub(crate) fn launch(
             "Antigravity resume requires a supported version",
         ));
     }
+    let subscription = account.kind == AccountKind::Subscription;
+    let home = agy_home(owner_home);
+    if subscription {
+        for name in KEY_AND_ADC_VARIABLES {
+            env.remove(std::ffi::OsStr::new(name));
+        }
+        // Without the per-launch override (before 1.5.28, or a version that could not be read)
+        // the owner's own files could still route the launch to a key or to Cloud credentials.
+        if !supported && let Some(route) = owner_route(&home, owner_home) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "Antigravity subscription launch refused: the owner's settings set {route}, \
+                     and this agy version cannot override it; update agy to 1.5.28 or later, or \
+                     remove the setting"
+                ),
+            ));
+        }
+    }
     env.set("ADE_TERMINAL_ID", terminal_id);
     env.set("ADE_GENERATION", generation.to_string());
     env.set("ADE_ROLE_ID", role_id);
     env.remove(std::ffi::OsStr::new("ADE_CHAIN_STATUSLINE"));
-    let home = agy_home(owner_home);
     let mut args: Vec<String> = Vec::new();
     let mut notes = Vec::new();
     let mut state = AdapterState::Unknown;
@@ -149,11 +189,7 @@ pub(crate) fn launch(
         }
         let workspace = generation_dir.join(WORKSPACE_DIR);
         let forwarder = utf8(forwarder)?;
-        settings = Some(settings_file(
-            forwarder,
-            owner_line.as_ref(),
-            account.kind == AccountKind::Subscription,
-        ));
+        settings = Some(settings_file(forwarder, owner_line.as_ref(), subscription));
         files = plugin_files(forwarder);
         args.extend([
             "--settings".into(),
@@ -303,6 +339,20 @@ impl LaunchPlan {
     }
 }
 
+/// What in the owner's own files sends the CLI to a key or to Cloud credentials: `modelProvider`
+/// in the CLI's `settings.json` (a Gemini API key), or `userSettings.enableAdc` in
+/// `~/.gemini/config/config.json` (ADC, documented there for the App and IDE).
+fn owner_route(cli_home: &Path, owner_home: &Path) -> Option<&'static str> {
+    let provider = load(&cli_home.join("settings.json"))
+        .is_some_and(|settings| text(&settings["modelProvider"]).is_some());
+    if provider {
+        return Some("a model provider");
+    }
+    load(&owner_home.join(".gemini/config/config.json"))
+        .is_some_and(|config| config["userSettings"]["enableAdc"] == true)
+        .then_some("Application Default Credentials")
+}
+
 fn load(path: &Path) -> Option<Value> {
     serde_json::from_slice::<Value>(&fs::read(path).ok()?)
         .ok()
@@ -334,6 +384,14 @@ pub(crate) fn reported_root(reported: &Path, id: &str) -> Option<PathBuf> {
         .parent()
         .filter(|p| p.file_name() == Some("brain".as_ref()))?;
     brain.parent().map(Path::to_path_buf)
+}
+
+/// The conversation id of a path of the form `<dir>/brain/<id>/.system_generated/logs/<file>`:
+/// the conversation's folder, because every conversation's file has the same name.
+pub(crate) fn conversation_of(path: &Path) -> Option<&str> {
+    let conversation = path.parent()?.parent()?.parent()?;
+    let id = conversation.file_name()?.to_str()?;
+    (conversation.parent()?.file_name()? == "brain" && Uuid::parse_str(id).is_ok()).then_some(id)
 }
 
 /// `<root>/brain/<id>/.system_generated/logs/transcript.jsonl`.

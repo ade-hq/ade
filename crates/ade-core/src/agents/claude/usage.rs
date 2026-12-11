@@ -184,6 +184,15 @@ fn invalid_transcript_path() -> io::Error {
 }
 
 impl Transcript {
+    /// The session id of a conversation file: its stem, except for Antigravity, whose files all
+    /// have one name and sit in a folder named by the conversation.
+    pub(crate) fn session_id_of(client: AccountClient, path: &Path) -> Option<&str> {
+        if client == AccountClient::Antigravity {
+            return crate::agents::antigravity::conversation_of(path);
+        }
+        path.file_stem()?.to_str()
+    }
+
     pub(crate) fn session_path(path: &Path) -> Option<PathBuf> {
         let parent = path.parent()?;
         if parent.file_name()? == "subagents"
