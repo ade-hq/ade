@@ -1583,7 +1583,7 @@ No new feature: everything is part of `agents` (13.1). `agent.relaunch` keeps it
 | `agent.handover_pack` | agents | read | role | none needed | `adapter_handover_pack_args` / `adapter_handover_pack_result` (handover.md 4.2) |
 | `agent.handover_confirm` | agents | write | role | `op_id` | `adapter_handover_confirm_args` / `adapter_handover_confirm_result` (handover.md 4.3) |
 
-`agent.handover_confirm` starts nothing of its own: it releases the `starting` step of a handover that `agent.relaunch` built and stored, with that request's target and launch.
+`agent.handover_confirm` starts nothing of its own: it releases the `starting` step of a handover that `agent.relaunch` built and stored, with that request's target and launch, or it rebuilds or cancels that handover.
 
 ### 16.2 Entities and events
 
@@ -1593,7 +1593,7 @@ No new feature: everything is part of `agents` (13.1). `agent.relaunch` keeps it
 
 ### 16.3 Errors
 
-No new code. `invalid_argument` gains `details.reason` `handover_with_resume` and `prompt_with_handover`. `conflict` gains `details.state: "handing_over"`, given to `terminal.input` while a handover's input hold is set in the generation's writer (handover.md 2.5) and to `agent.relaunch`, `agent.start` and `account.move` for a role whose handover is unfinished (handover.md 3.1); and `details.reason` `pack_not_ignored` (not admitted), `not_confirming` (not admitted) and `pack_changed` (handover.md 2.2, 4.3). `agent.stop` and `role.remove` are not refused: they interrupt the handover (handover.md 3.1). A resume under another account returns the move's codes (accounts.md 6.4) with `details.move_id`, `details.outcome` and `details.lost`.
+No new code. `invalid_argument` gains `details.reason` `handover_with_resume` and `prompt_with_handover`. `conflict` gains `details.state: "handing_over"`, given to `terminal.input` while a handover's input hold is set in the generation's writer (handover.md 2.5) and to `agent.relaunch`, `agent.start` and `account.move` for a role whose handover is unfinished (handover.md 3.1); and `details.reason` `pack_not_ignored` (not admitted), `not_confirming` (not admitted) and `pack_changed` (handover.md 2.2, 4.3). `agent.stop` and `role.remove` are not refused: they interrupt the handover (handover.md 3.1). A resume under another account fails with the move's codes (accounts.md 6.4), with `details.move_id` only once a move row exists and `details.outcome` and `details.lost` only when the move recorded an outcome (handover.md 1.3).
 
 ### 16.4 Store
 
@@ -1605,10 +1605,10 @@ CREATE TABLE role_handovers (
   role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
   terminal_id TEXT NOT NULL,
   op_id TEXT NOT NULL,                    -- the agent.relaunch that runs it
-  confirm_op_id TEXT,                     -- the agent.handover_confirm that started or cancelled it
+  confirm_op_id TEXT,                     -- the agent.handover_confirm admitted last for it
   kind TEXT NOT NULL CHECK (kind IN ('other_client','fresh_session')),
   from_generation INTEGER NOT NULL,
-  to_generation INTEGER,                  -- set by the admission of generation n+1 in `starting`
+  to_generation INTEGER,                  -- set by the admission of generation n+1
   phase TEXT NOT NULL CHECK (phase IN ('waiting_idle','requesting_note','stopping','building',
                                        'confirming','starting','done','failed','cancelled')),
   phase_started_at INTEGER NOT NULL,
@@ -1632,14 +1632,17 @@ CREATE UNIQUE INDEX role_handovers_running ON role_handovers(role_id)
 
 `input_held` and `running` of `AdapterHandover` are derived from the generation's writer and the tab, not stored. The same step changes nothing in `roles`: `first_prompt` stays as section 15 adds it, and only its rules change (16.6).
 
-Writes that go together, in one transaction each: admission writes the row with the relaunch's receipt; the admission of generation n+1 in `starting` writes the `spawning` generation (4.5.3 step 3) with `to_generation` and `phase: starting`; the record of n+1 (4.5.3 step 6) writes the generation's process identity and tree record, the role's preferences, saved account and binding, `phase: done` and the success of the operation that ran `starting`. A handover in `confirming` has a succeeded relaunch and no live generation.
+Writes that go together, in one transaction each: admission writes the row with the relaunch's receipt; the start of `starting` writes `phase: starting` with `to_generation` null, as the relaunch's step or, after `confirming`, with the receipt of `agent.handover_confirm` and its `confirm_op_id`; a rebuild's admission writes its receipt, `confirm_op_id` and `phase: building`, and its end `phase: confirming`, the new digest and the operation's success; a cancel writes its receipt, `confirm_op_id` and `phase: cancelled`; the admission of generation n+1 writes the `spawning` generation (4.5.3 step 3) with `to_generation`; the record of n+1 (4.5.3 step 6) writes the generation's process identity and tree record, the role's preferences, saved account and binding, `phase: done` and the success of the operation that ran `starting`. A handover in `confirming` has a succeeded relaunch, no running confirmation and no live generation.
 
-Start-up, after 1.7's generations and the operations of 4.6 are settled, takes each row not `done`, `failed` or `cancelled`, in one transaction with its operation receipt and generation (handover.md 3.3):
+Start-up. Step 4 of 1.7 finds and kills the survivors of every generation, but leaves the end of a generation that an unfinished handover names (`from_generation` while still open, `to_generation`) to the handover's settlement. Step 6 settles each row not `done`, `failed` or `cancelled` before the other operations of 4.6, in one transaction with that generation's end, using the evidence step 4 found, the tab's state, and the running receipt linked to the row (`op_id`, or `confirm_op_id` while a confirmation runs) (handover.md 3.3):
 
-- `waiting_idle`, `requesting_note`, `stopping`, `building`: `failed` with `interrupted` and `phase` the row's phase; the relaunch fails `interrupted` with that phase; the pack folder is deleted.
+- `waiting_idle`, `requesting_note`, `stopping`: the outgoing generation, if still open, ends with `core_crash` (or `reboot`, 1.6) and its tab becomes `lost`; `failed` with `interrupted`; the relaunch fails `interrupted` with the row's phase.
+- `building`: `failed` with `interrupted`; the running receipt, the relaunch's or a rebuild's, fails `interrupted` with `phase: "building"`.
 - `confirming`: kept; the owner still answers it.
-- `starting` with `to_generation` null: `failed` with `interrupted`; the operation that ran `starting` (the relaunch or the confirmation) fails `interrupted` with `phase: "starting"`; the pack folder is deleted.
-- `starting` with `to_generation` set: generation n+1 is the unrecorded spawn of 4.6's `terminal.respawn` row: it ends with `core_crash`, its survivors follow the unrecorded-launch rule of 4.5.10, and the tab is `lost`; the handover `failed` with `interrupted`; the operation fails `interrupted` with `phase: "spawning"`; the pack folder is deleted. No process is started, and the binding and preferences are the old ones, since `done` never committed.
+- `starting` with `to_generation` null: `failed` with `interrupted`; the running receipt, the relaunch's or the confirmation's, fails `interrupted` with `phase: "starting"`.
+- `starting` with `to_generation` set: generation n+1 is the unrecorded spawn of 4.6's `terminal.respawn` row: it ends with `core_crash`, its survivors follow the unrecorded-launch rule of 4.5.10, and the tab is `lost`; the handover `failed` with `interrupted`; the running receipt fails `interrupted` with `phase: "spawning"`. No process is started, and the binding and preferences are the old ones, since `done` never committed.
+
+After each transaction the core deletes the pack folder and the state folder of a row it failed.
 
 Retention: a row stays while its role exists and 90 days after the role is removed (6.6).
 
@@ -1647,12 +1650,15 @@ Retention: a row stays while its role exists and 90 days after the role is remov
 
 A handover pack lives in the role's worktree, `<worktree>/.adehq/handover/<handover id>/` (handover.md 2.2), not in the state directory. The core writes `<worktree>/.adehq/.gitignore` holding `*` when it is missing, checks with `git check-ignore` that the pack's path is ignored before admission (`pack_not_ignored`), creates the handover's folder at admission, and deletes folders without following links. It keeps the three newest packs of each role (`pack_kept` 1), deletes the folder of a handover that ends `failed` or `cancelled`, and deletes a role's packs when the role is removed; start-up applies the same rules to what it finds. A row whose folder is gone reads `pack_kept: false`.
 
+Each handover also has a state folder, `<state>/handovers/<handover id>/`, a private directory that holds the owner's text and the captured note for a rebuild (handover.md 2.2, 2.5). The core deletes it when the handover ends, and start-up deletes the state folders of rows that have ended.
+
 ### 16.6 Changes to earlier rules
 
 - 4.3, `project.remove`: a role tab whose handover is unfinished counts as a live terminal, so the refusal `project_has_live_terminals` names it even while the tab is `exited`.
 - 4.4.5, `worktree.remove`: precondition 3 counts a role tab whose handover is unfinished as a live holder of its worktree (`worktree_has_holders`). The last check leaves entries under `<worktree>/.adehq/` out of `worktree_has_ignored`, its count, groups and digest: they are ADE's own handover packs, removed with the worktree.
 - 4.5.5: `terminal.input` on a role tab whose generation's writer holds input for a handover is answered `conflict` with `details.state: "handing_over"`, as a move answers with `moving` (accounts.md 5.4). The hold is set by one check under the writer's lock, the way `stop_if_unchanged` commits an idle stop, and lasts until the generation ends; the emulator's replies to the program's own queries still go.
-- 4.6: `agent.relaunch` with `handover` and `agent.handover_confirm` left running at start-up are settled with their handover row by 16.4.
+- 1.7 step 4: a generation that an unfinished handover names is not ended there; its survivors are found and killed as usual, and its end is written by the handover's settlement in step 6 (16.4).
+- 4.6: `agent.relaunch` with `handover` and `agent.handover_confirm` left running at start-up are settled with their handover row and its generation by 16.4, before the other operations.
 - 13.1: `agent.relaunch` with `session: "resume"` and an account other than the running generation's runs the move steps of accounts.md 5.4 with trigger `relaunch` (handover.md 1.3); `AccountMove.trigger` gains `relaunch` with card S3-H4.
 - 13.1 and adapters.md 8: `role.remove` of a role that has started also deletes its `first_prompt` in its transaction.
 - 15.4 and 15.5: `roles.first_prompt` is no longer cleared by the first start; it is kept as the role's brief, the source of a handover pack's task (handover.md 2.1, projects.md 9), and deleted when the role is removed. If the S5a card that adds the column has not landed when S3-H1 starts, it adds the column with this rule.
