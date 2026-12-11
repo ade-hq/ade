@@ -170,6 +170,12 @@ impl Manager {
     ) -> Result<JsonObject> {
         let account =
             service.sign_in_account(&store.lock().expect("store poisoned"), account_id)?;
+        // homes.md 1.8: the sign-in process starts under the account's lock, as a role's does, so
+        // no projection or trust write is between its process check and its last write.
+        let account_lock = service.account_lock(account_id);
+        let _held = account_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.start(
             service,
             store,

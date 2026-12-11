@@ -18,11 +18,11 @@ use std::{
 use ade_core::{
     git::{GitRunner, refresh_git},
     homes::{
-        Client, Feature, Owner, ProjectionError, Roots, Scope, StdFs, TargetId,
+        Client, Feature, Owner, ProjectionError, Reason, Roots, Scope, StdFs, TargetId,
         activate::{Interrupt, NoSeam, Seam, interrupted},
         catalogue::{CatalogueServer, Fixed, Place, Transport},
         codex_trust::with_trust,
-        generate::{EngineGenerator, SkillImporter},
+        generate::{EngineGenerator, NO_SNAPSHOT, SkillImporter},
         hashing::value_hash,
         journal::JournalStore,
         manifest::{Manifest, ManifestEntry, ManifestStore},
@@ -33,6 +33,7 @@ use ade_core::{
         rows::{HomeClass, HomeSpec},
         rulesync::Runtime,
         running::{ClientHome, ProcTable, ProcessTable, Unreadable, processes_in_home},
+        service::{self, AccountHome, Action, Context, RulesyncFinder},
         source::{Change, RunnerGit, SourceRepo},
     },
     store::UnitKind,
@@ -1043,4 +1044,191 @@ fn memory_adds_ade_memory_and_a_rollback_uses_the_recorded_inputs() {
         assert!(servers(ctx).contains("ade-memory"));
         assert!(ctx.projector.rollback(0).is_err());
     });
+}
+
+fn third() -> Change {
+    Change {
+        put: vec![(
+            ".rulesync/skills/extra/SKILL.md".into(),
+            b"---\nname: extra\ndescription: Extra skill\n---\nExtra body\n".to_vec(),
+        )],
+        remove: vec![],
+        message: "Third revision".into(),
+    }
+}
+
+#[test]
+fn a_failed_sync_after_a_new_folder_lands_puts_it_back() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&third()).unwrap()
+    });
+    let seam = FailAfterRename("skills/extra");
+    let mut failing = options(Client::ClaudeCode);
+    failing.seam = &seam;
+    with(&tools, failing, |ctx| {
+        assert!(ctx.projector.apply(&revision).is_err());
+        assert!(!ctx.home.join("skills/extra").exists());
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1]);
+    });
+}
+
+#[test]
+fn a_first_projection_committed_before_a_stop_reads_as_that_projection() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let mut crashing = options(Client::ClaudeCode);
+    crashing.seam = &CrashAfterCommit;
+    with(&tools, crashing, |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision), Err(interrupted()));
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1]);
+    });
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        assert_eq!(ctx.projector.get().unwrap().state, StateName::Ok);
+        let state = ctx.projector.check().unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+    });
+}
+
+#[test]
+fn a_stop_during_the_first_projection_and_an_edit_can_be_restored() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let seam = EditBefore {
+        suffix: "rules/second.md",
+        crash: true,
+    };
+    let mut crashing = options(Client::ClaudeCode);
+    crashing.seam = &seam;
+    with(&tools, crashing, |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision), Err(interrupted()));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_some());
+        assert!(ctx.manifests.list(ACCOUNT).unwrap().is_empty());
+        fs::write(ctx.home.join("CLAUDE.md"), "edited after the stop\n").unwrap();
+    });
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let state = ctx.projector.check().unwrap();
+        assert_eq!(state.state, StateName::Paused, "{state:?}");
+        let pause = state.pause.unwrap();
+        assert!(pause.revision.is_some(), "the pause can be restored");
+        let Resolved::Done(state) = ctx.projector.resolve(&pause.id, Choice::Restore).unwrap()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+    });
+}
+
+#[test]
+fn a_rollback_to_a_revision_that_read_no_owner_tree_is_refused_once_one_is_set() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let owner = tools.root.join("owner");
+    fs::create_dir_all(owner.join("rules")).unwrap();
+    fs::write(
+        owner.join("rules/mine.md"),
+        "---\nroot: false\ntargets: [\"*\"]\ndescription: mine\nglobs: [\"**/*\"]\n---\nmine\n",
+    )
+    .unwrap();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+    });
+    let mut with_owner = options(Client::ClaudeCode);
+    with_owner.owner_trees = vec![OwnerRoot {
+        tree: owner.clone(),
+        approved: owner.clone(),
+    }];
+    with(&tools, with_owner, |ctx| {
+        let revision = ctx.repo.revise(&second()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        let refused = ctx.projector.rollback(1).unwrap_err();
+        assert_eq!(refused.reason, Reason::Source);
+        assert_eq!(refused.item.as_deref(), Some(NO_SNAPSHOT));
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v2"));
+    });
+}
+
+/// A view must never look for the runtime.
+struct NoFinder;
+
+impl RulesyncFinder for NoFinder {
+    fn find(&self) -> Result<Runtime, ProjectionError> {
+        panic!("a view looked for the runtime");
+    }
+}
+
+/// The account list's view (homes.md 1.9) while a role launch holds the account's lock: it reads
+/// the state without that lock, so it never waits on a launch that waits on the store.
+#[test]
+fn a_view_reads_the_state_while_a_launch_holds_the_account_lock() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let home = created_home(&tools, Client::ClaudeCode);
+    let lock = Mutex::new(());
+    let git = RunnerGit(&tools.runner);
+    let catalogue = Fixed(Vec::new());
+    let core = tools.root.join("ade-core");
+    let ctx = Context {
+        platform: &tools.platform,
+        paths: Arc::clone(&tools.paths),
+        git: &git,
+        finder: &NoFinder,
+        table: &NoProcesses,
+        live_generations: &no_generations,
+        lock: &lock,
+        catalogue: &catalogue,
+        memory: false,
+        seam: &NoSeam,
+        core: &core,
+    };
+    let account = AccountHome {
+        account_id: ACCOUNT.into(),
+        client: Client::ClaudeCode,
+        home,
+        created: true,
+    };
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let lock = &lock;
+        scope.spawn(move || {
+            let _launch = lock.lock().unwrap();
+            taken.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(30));
+        });
+        is_taken.recv().unwrap();
+        let started = Instant::now();
+        let outcome = service::run(&ctx, &account, Action::Get).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the view waited for the launch"
+        );
+        assert_eq!(outcome.state().state, StateName::Never);
+        release.send(()).unwrap();
+    });
+    // With the launch gone, the queued drift check takes the lock and finds nothing to pause.
+    let outcome = service::run(&ctx, &account, Action::Drift).unwrap();
+    assert_eq!(outcome.state().state, StateName::Never);
 }

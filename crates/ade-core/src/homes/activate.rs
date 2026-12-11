@@ -342,10 +342,19 @@ impl Activator<'_> {
                     return Ok(changed);
                 }
                 if *expect == Content::Absent {
-                    if self.paths.durable_rename(&fresh, path).is_err() {
-                        cleanup();
-                        let live = self.observe(kind, id, scope);
-                        return Ok(Put::Changed(Content::from_probe(&live)));
+                    match self.paths.durable_rename(&fresh, path) {
+                        Ok(()) => self.landed(seam, id)?,
+                        // Renamed, but the folder's flush failed: the directory is live, so it
+                        // goes back with the targets before it, and the journal stays until that
+                        // is done (1.8).
+                        Err(ade_platform::PlatformError::NotDurable { .. }) => {
+                            return Err(ProjectionError::new(Reason::Io, name()));
+                        }
+                        Err(_) => {
+                            cleanup();
+                            let live = self.observe(kind, id, scope);
+                            return Ok(Put::Changed(Content::from_probe(&live)));
+                        }
                     }
                 } else {
                     ade_platform::exchange_entries(&fresh, path).map_err(io)?;

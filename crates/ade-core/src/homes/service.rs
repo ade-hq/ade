@@ -24,20 +24,62 @@ use super::{
     source::{SourceGit, SourceRepo},
 };
 
-/// Finds ADE's own Node and pinned Rulesync (1.11). The installer provides the real one.
+/// Finds ADE's own Node and pinned Rulesync (1.11): [`Provisioned`] in the core.
 pub trait RulesyncFinder: Send + Sync {
     fn find(&self) -> Result<Runtime, ProjectionError>;
 }
 
-/// The item of `projection_failed` (reason `rulesync`) while ADE's runtime is not provisioned.
+/// The item of `projection_failed` (reason `rulesync`) when no runtime could be had.
 pub const NOT_PROVISIONED: &str = "not provisioned";
 
-/// Until the installer provides the runtime: every generation fails with `not provisioned`.
-pub struct NotProvisioned;
+/// ADE's runtime (1.11, S10's provisioning): the installed one when it verifies, else installed
+/// now from upstream by `ensure_runtime`. Kept after the first success, which hashed the package.
+pub struct Provisioned {
+    platform: Arc<Platform>,
+    kept: Mutex<Option<Runtime>>,
+}
 
-impl RulesyncFinder for NotProvisioned {
+impl Provisioned {
+    pub fn new(platform: Arc<Platform>) -> Self {
+        Self {
+            platform,
+            kept: Mutex::new(None),
+        }
+    }
+}
+
+impl RulesyncFinder for Provisioned {
     fn find(&self) -> Result<Runtime, ProjectionError> {
-        Err(ProjectionError::new(Reason::Rulesync, NOT_PROVISIONED))
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(runtime) = kept.as_ref() {
+            return Ok(runtime.clone());
+        }
+        let runtime = match super::provision::find_runtime(&self.platform) {
+            Ok(runtime) => runtime,
+            Err(_) => install(&self.platform)?,
+        };
+        *kept = Some(runtime.clone());
+        Ok(runtime)
+    }
+}
+
+/// `ensure_runtime` on a thread of its own, so any caller can wait for it.
+fn install(platform: &Arc<Platform>) -> Result<Runtime, ProjectionError> {
+    let platform = Arc::clone(platform);
+    let installed = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(super::provision::ensure_runtime(&platform)))
+    })
+    .join();
+    match installed {
+        Ok(Ok(Ok(runtime))) => Ok(runtime),
+        Ok(Ok(Err(error))) => Err(ProjectionError::new(Reason::Rulesync, error.detail)),
+        _ => Err(ProjectionError::new(Reason::Rulesync, NOT_PROVISIONED)),
     }
 }
 
@@ -193,13 +235,18 @@ pub fn run(
         ..Approvals::default()
     };
     let repo = SourceRepo::open(&*ctx.paths, ctx.git)?;
-    let runtime = ctx.finder.find();
-    let engine = runtime.as_ref().ok().map(|runtime| Engine {
-        platform: ctx.platform,
-        fs: &fs,
-        runtime,
-        source: &repo,
-    });
+    // Only a generation needs the runtime: reading the state, the drift check and recovery never
+    // look for it (nor install it).
+    let runtime = (!matches!(action, Action::Get | Action::Drift)).then(|| ctx.finder.find());
+    let engine = runtime
+        .as_ref()
+        .and_then(|found| found.as_ref().ok())
+        .map(|runtime| Engine {
+            platform: ctx.platform,
+            fs: &fs,
+            runtime,
+            source: &repo,
+        });
     let production = engine.as_ref().map(|engine| EngineGenerator {
         engine,
         account_id: &account.account_id,
@@ -216,8 +263,7 @@ pub fn run(
     let missing = Unprovisioned(
         runtime
             .as_ref()
-            .err()
-            .cloned()
+            .and_then(|found| found.as_ref().err().cloned())
             .unwrap_or_else(|| ProjectionError::new(Reason::Rulesync, NOT_PROVISIONED)),
     );
     let generator: &dyn Generate = match &production {

@@ -2660,6 +2660,7 @@ export type Common_AccountPausedTarget = {
   key_path?: string[];
   hash: string | null;
   refused: string[];
+  take_changes: boolean;
 };
 
 export type Common_AccountMoveBlocked = {

@@ -702,6 +702,9 @@ pub struct AccountPausedTarget {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub hash: Option<String>,
     pub refused: Vec<String>,
+    /// «Взять изменения в источник» can take this target (a skill folder of the home); otherwise
+    /// only «Вернуть версию adehq» is offered.
+    pub take_changes: bool,
 }
 
 args!(ProjectionRollbackArgs { account_id: Uuid7, manifest: u64 } optional {});

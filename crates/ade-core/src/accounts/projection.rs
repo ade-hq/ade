@@ -18,7 +18,7 @@ use crate::{
         catalogue::Fixed,
         projector::{Choice, ProjectionState, StateName},
         running::ProcTable,
-        service::{self, AccountHome, Action, Context, NotProvisioned, Outcome, RulesyncFinder},
+        service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
         source::RunnerGit,
     },
     ipc::error,
@@ -38,28 +38,38 @@ use crate::{
 /// the list.
 const CHECK_EVERY: Duration = Duration::from_secs(60);
 
+/// Lock order: an account's projection lock, then the store's mutex. A role launch and ADE's
+/// sign-in spawn hold the account's lock while the spawn takes the store; projection, recovery
+/// and the trust write hold it from their first read of a journal or a process to their end.
+/// Code that holds the store never waits for an account's lock: a view reads the state file only,
+/// and the drift check a list read is due for is queued for the projection pass, which runs it
+/// with the store released.
+///
 /// The core's projection parts: the runtime finder, each account's lock, and the last checks.
 pub(crate) struct Projections {
-    finder: RwLock<Arc<dyn RulesyncFinder>>,
+    finder: RwLock<Option<Arc<dyn RulesyncFinder>>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     checked: Mutex<HashMap<String, Instant>>,
+    /// Drift checks a view found due, for the next projection pass.
+    queued: Mutex<Vec<AccountHome>>,
 }
 
 impl Default for Projections {
     fn default() -> Self {
         Self {
-            finder: RwLock::new(Arc::new(NotProvisioned)),
+            finder: RwLock::new(None),
             locks: Mutex::default(),
             checked: Mutex::default(),
+            queued: Mutex::default(),
         }
     }
 }
 
 impl Projections {
-    /// The installer sets the real finder once ADE's runtime is provisioned (1.11).
-    #[allow(dead_code)]
-    pub(crate) fn set_finder(&self, finder: Arc<dyn RulesyncFinder>) {
-        *self.finder.write().unwrap_or_else(PoisonError::into_inner) = finder;
+    /// The runtime finder: ADE's provisioned runtime (1.11) unless a test set another.
+    fn finder(&self, platform: &Arc<ade_platform::Platform>) -> Arc<dyn RulesyncFinder> {
+        let mut finder = self.finder.write().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(finder.get_or_insert_with(|| Arc::new(Provisioned::new(Arc::clone(platform)))))
     }
 
     pub(crate) fn lock(&self, account_id: &str) -> Arc<Mutex<()>> {
@@ -108,7 +118,10 @@ fn record_home(record: &AccountRecord) -> AccountHome {
 }
 
 /// The engine's state as the wire shows it: paths without key paths, each once.
-pub(crate) fn wire_state(state: &ProjectionState) -> AccountProjectionState {
+pub(crate) fn wire_state(
+    state: &ProjectionState,
+    home: &std::path::Path,
+) -> AccountProjectionState {
     let mut paths: Vec<String> = Vec::new();
     let mut add = |path: &str| {
         if !paths.iter().any(|known| known == path) {
@@ -149,6 +162,7 @@ pub(crate) fn wire_state(state: &ProjectionState) -> AccountProjectionState {
                         .and_then(|found| found.hash())
                         .map(str::to_owned),
                     refused: target.refused.clone(),
+                    take_changes: crate::homes::generate::takes_changes(home, target),
                 })
                 .collect(),
         }),
@@ -164,14 +178,7 @@ impl Service {
         action: Action<'_>,
     ) -> std::result::Result<Outcome, ProjectionError> {
         let lock = self.accounts.projections.lock(&home.account_id);
-        let finder = Arc::clone(
-            &self
-                .accounts
-                .projections
-                .finder
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let finder = self.accounts.projections.finder(&self.platform);
         let core = std::env::current_exe()
             .map_err(|_| ProjectionError::new(crate::homes::Reason::Io, "core"))?;
         let git = RunnerGit(&self.git);
@@ -210,7 +217,7 @@ impl Service {
             self.hub.publish(
                 SubscriptionData::AccountProjectionUpdated {
                     account_id: home.account_id.clone(),
-                    projection: wire_state(&after),
+                    projection: wire_state(&after, &home.home),
                 },
                 None,
             );
@@ -234,13 +241,16 @@ impl Service {
     /// failed with its reason. While the accounts screen reads the list, the drift check of 1.9
     /// runs at most once a minute per account.
     fn projection_state(&self, home: &AccountHome) -> AccountProjectionState {
-        let action = if self.accounts.projections.due(&home.account_id) {
-            Action::Drift
-        } else {
-            Action::Get
-        };
-        match self.projection(home, action) {
-            Ok(outcome) => wire_state(outcome.state()),
+        if self.accounts.projections.due(&home.account_id) {
+            self.accounts
+                .projections
+                .queued
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(home.clone());
+        }
+        match self.projection(home, Action::Get) {
+            Ok(outcome) => wire_state(outcome.state(), &home.home),
             Err(failure) => AccountProjectionState {
                 state: ProjectionStateName::Failed,
                 reason: Some(failure.reason.name().to_owned()),
@@ -254,6 +264,11 @@ impl Service {
     pub(crate) fn with_projection_state(&self, account: &mut Account, canonical: &std::path::Path) {
         account.projection_state = (account.projection == Projection::Ade)
             .then(|| self.projection_state(&account_home(account, canonical)));
+    }
+
+    /// The account's lock, which ADE's sign-in spawn holds as a role launch does.
+    pub(crate) fn account_lock(&self, account_id: &str) -> Arc<Mutex<()>> {
+        self.accounts.projections.lock(account_id)
     }
 
     /// Before a launch on the account: the drift check of 1.9 (launches continue on a pause), then
@@ -270,14 +285,26 @@ impl Service {
         if let Some(record) = record
             && record.account.projection == Projection::Ade
         {
-            let _ = self.projection(&record_home(&record), Action::Check);
+            let _ = self.projection(&record_home(&record), Action::Drift);
         }
         self.accounts.projections.lock(account_id)
     }
 
-    /// The periodic pass: at the first one after start, every journal is recovered; waiting work
-    /// runs once its client has stopped, as after a generation's exit.
+    /// The periodic pass: the drift checks views found due; at the first pass after start, every
+    /// journal is recovered; waiting work runs once its client has stopped, as after a
+    /// generation's exit.
     pub(crate) fn projection_tick(&self) {
+        let queued = std::mem::take(
+            &mut *self
+                .accounts
+                .projections
+                .queued
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for home in queued {
+            let _ = self.projection(&home, Action::Drift);
+        }
         let records = self
             .store_handle()
             .and_then(|store| store.lock().expect("store poisoned").accounts().ok())
@@ -346,12 +373,13 @@ impl Service {
         account_id: &str,
     ) -> Result<ProjectionResult> {
         let record = projected(store, account_id)?;
+        let home = record_home(&record);
         let outcome = self
-            .projection(&record_home(&record), Action::Get)
+            .projection(&home, Action::Get)
             .map_err(|failure| projection_failed(account_id, &failure))?;
         Ok(ProjectionResult {
             account_id: account_id.to_owned(),
-            projection: wire_state(outcome.state()),
+            projection: wire_state(outcome.state(), &home.home),
         })
     }
 
@@ -365,12 +393,13 @@ impl Service {
         account_id: &str,
     ) -> Result<ProjectionResult> {
         let record = self.record(store, account_id)?;
+        let home = record_home(&record);
         let outcome = self
-            .projection(&record_home(&record), Action::Apply)
+            .projection(&home, Action::Apply)
             .map_err(|failure| projection_failed(account_id, &failure))?;
         Ok(ProjectionResult {
             account_id: account_id.to_owned(),
-            projection: wire_state(outcome.state()),
+            projection: wire_state(outcome.state(), &home.home),
         })
     }
 
@@ -381,12 +410,13 @@ impl Service {
         manifest: u64,
     ) -> Result<ProjectionResult> {
         let record = self.record(store, account_id)?;
+        let home = record_home(&record);
         let outcome = self
-            .projection(&record_home(&record), Action::Rollback(manifest))
+            .projection(&home, Action::Rollback(manifest))
             .map_err(|failure| projection_failed(account_id, &failure))?;
         Ok(ProjectionResult {
             account_id: account_id.to_owned(),
-            projection: wire_state(outcome.state()),
+            projection: wire_state(outcome.state(), &home.home),
         })
     }
 
@@ -402,12 +432,13 @@ impl Service {
             ProjectionChoice::TakeChanges => Choice::TakeChanges,
             ProjectionChoice::Restore => Choice::Restore,
         };
+        let home = record_home(&record);
         let outcome = self
-            .projection(&record_home(&record), Action::Resolve(pause_id, choice))
+            .projection(&home, Action::Resolve(pause_id, choice))
             .map_err(|failure| projection_failed(account_id, &failure))?;
         Ok(ProjectionResolveResult {
             account_id: account_id.to_owned(),
-            projection: wire_state(outcome.state()),
+            projection: wire_state(outcome.state(), &home.home),
             outcome: match outcome {
                 Outcome::Resolved(crate::homes::projector::Resolved::Done(_)) => {
                     ResolveOutcome::Resolved

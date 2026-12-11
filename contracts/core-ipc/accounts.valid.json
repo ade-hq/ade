@@ -1563,7 +1563,8 @@
                 {
                   "path": "/fixture/accounts/claude_code/a/CLAUDE.md",
                   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "refused": []
+                  "refused": [],
+                  "take_changes": false
                 },
                 {
                   "path": "/fixture/accounts/claude_code/a/.claude.json",
@@ -1572,7 +1573,8 @@
                     "alpha"
                   ],
                   "hash": null,
-                  "refused": []
+                  "refused": [],
+                  "take_changes": false
                 }
               ]
             }
@@ -1696,7 +1698,8 @@
                 {
                   "path": "/fixture/accounts/claude_code/a/CLAUDE.md",
                   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                  "refused": []
+                  "refused": [],
+                  "take_changes": false
                 },
                 {
                   "path": "/fixture/accounts/claude_code/a/.claude.json",
@@ -1705,7 +1708,8 @@
                     "alpha"
                   ],
                   "hash": null,
-                  "refused": []
+                  "refused": [],
+                  "take_changes": false
                 }
               ]
             }
@@ -1779,7 +1783,8 @@
                   {
                     "path": "/fixture/accounts/claude_code/a/CLAUDE.md",
                     "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "refused": []
+                    "refused": [],
+                    "take_changes": false
                   },
                   {
                     "path": "/fixture/accounts/claude_code/a/.claude.json",
@@ -1788,7 +1793,8 @@
                       "alpha"
                     ],
                     "hash": null,
-                    "refused": []
+                    "refused": [],
+                    "take_changes": false
                   }
                 ]
               }

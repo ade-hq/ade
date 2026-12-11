@@ -92,6 +92,11 @@ impl Generate for EngineGenerator<'_> {
             approvals: self.approvals,
             active: engine_active.as_ref(),
         })?;
+        // A recorded revision is generated again only from the trees it read: one that read no
+        // owner's tree never takes the trees there are now (1.10).
+        if inputs.is_some() && trees.is_empty() && !generated.snapshot_hashes.is_empty() {
+            return Err(ProjectionError::new(Reason::Source, NO_SNAPSHOT));
+        }
         if !trees.is_empty() && trees != generated.snapshot_hashes {
             return Err(ProjectionError::new(
                 Reason::Source,
@@ -166,6 +171,22 @@ impl EngineGenerator<'_> {
     }
 }
 
+/// The refusal of a recorded revision that read no owner's tree, now that one is configured.
+pub const NO_SNAPSHOT: &str = "the revision recorded no owner's tree";
+
+/// «Взять изменения в источник» can take this paused target: a skill folder of the home. Any
+/// other target offers «Вернуть версию adehq» only.
+pub fn takes_changes(home: &Path, target: &PausedTarget) -> bool {
+    skill_name(home, target).is_some()
+}
+
+fn skill_name<'t>(home: &Path, target: &'t PausedTarget) -> Option<&'t str> {
+    let path = Path::new(&target.target.path);
+    (target.kind == TargetKind::Dir && path.parent() == Some(home.join("skills").as_path()))
+        .then(|| path.file_name()?.to_str())
+        .flatten()
+}
+
 /// «Взять изменения в источник» for skill directories of the home: each paused skill directory's
 /// regular files, read through the guard, replace the source's skill of that name in a new
 /// revision. Any other target is not offered this choice; the owner restores it instead.
@@ -216,11 +237,7 @@ impl SkillImporter<'_> {
     }
 
     fn skill_name<'t>(&self, target: &'t PausedTarget) -> Option<&'t str> {
-        let path = Path::new(&target.target.path);
-        (target.kind == TargetKind::Dir
-            && path.parent() == Some(self.home.join("skills").as_path()))
-        .then(|| path.file_name()?.to_str())
-        .flatten()
+        skill_name(self.home, target)
     }
 }
 
