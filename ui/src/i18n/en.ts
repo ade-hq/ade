@@ -2217,6 +2217,13 @@ export const en = {
     intro:
       "One set of skills, rules and MCP servers for the agents of every project. Your Rulesync and Basic Memory stay in charge; adehq adds its own.",
     demo: "Demo data: choices last until a reload and write nothing.",
+    /** Onboarding recommendations: each adds a few catalogue items. */
+    bundles: {
+      dev: "Development",
+      design: "Design and Figma",
+      games: "Games",
+      reports: "Reports and language",
+    } as Record<string, string>,
     found: {
       title: "Found on this computer",
       rulesync: (version: string | null) =>
@@ -2238,6 +2245,16 @@ export const en = {
         `Your ${name} server in ${homes}`,
       ownServerText:
         "Stays as it is: adehq neither turns it off nor changes it. Agents see both it and adehq's memory.",
+      layerShort: {
+        off: "layer off",
+        shown: "line waiting for you",
+        written: "layer on",
+      },
+      memoryShort: {
+        owner: "memory in it",
+        bundled: "memory in the bundled copy",
+      },
+      noMemoryShort: "memory in the bundled copy",
     },
     setup: {
       title: "First setup",
@@ -2259,7 +2276,7 @@ export const en = {
       memory: {
         owner: {
           title: "In your Basic Memory",
-          text: "One memory project per adehq project. Before the first one, adehq shows the command and the folder.",
+          text: "One memory project per adehq project. Before the first one, adehq shows the command, the folder and what Basic Memory writes.",
         },
         bundled: {
           title: "In adehq's bundled copy",
@@ -2289,6 +2306,7 @@ export const en = {
         string,
         { title: string; hint: string; options: Record<string, string> }
       >,
+      bundle: (name: string, count: number) => `${name} (${String(count)})`,
       adds: (names: string) => `Adds: ${names}`,
       memoryAdds: "memory in new projects",
       add: "Add",
@@ -2299,15 +2317,21 @@ export const en = {
         "Done. The catalogue is below; you can change anything at any time.",
       again: "Run the first setup again",
     },
-    sets: {
-      title: "Skills and rules",
-      skills: (count: number) => `Skills: ${String(count)}`,
-      rules: (count: number) => `Rules: ${String(count)}`,
-      own: (skills: number, rules: number) =>
-        `Yours from Rulesync: ${String(skills)} skills, ${String(rules)} rules. Your file decides them.`,
+    items: {
+      skills: "Skills",
+      rules: "Rules",
+      summary: (on: number, total: number, own: number) =>
+        `${String(on)} of ${String(total)} on${own > 0 ? ` · ${String(own)} yours` : ""}`,
+      file: "File",
+      shadowed: "You have your own of this name; yours runs.",
+      own: (count: number) => `From your Rulesync: ${String(count)}`,
+      ownMark: "from your Rulesync",
+      ownText: "Your file decides them, not these switches.",
     },
     servers: {
       title: "Memory and MCP servers",
+      summary: (memory: boolean, on: number, total: number) =>
+        `Memory in new projects ${memory ? "on" : "off"} · ${String(on)} of ${String(total)} servers on`,
       memory: "Memory in new projects",
       memoryHint: "Each project can decide for itself.",
       place: (name: string) => `Where ${name} goes`,
@@ -2318,16 +2342,34 @@ export const en = {
       everywhereOff: "Off.",
       codexOauth:
         "Codex gets it only «Everywhere»: it needs Codex's own sign-in.",
-      ownWins: (home: string) =>
-        `${home} has your server of this name; yours runs there.`,
-      own: (count: number) =>
-        `Yours from Rulesync: ${String(count)}. Your file decides them.`,
+      ownWins: (homes: string) =>
+        `${homes} has your server of this name; yours runs there.`,
+      own: (count: number) => `Your servers: ${String(count)}`,
+      ownHomes: (homes: string) => `yours, in ${homes}`,
+      ownText: "Your files decide them; adehq does not change them.",
     },
     homes: {
       title: "Account folders",
       revision: "Version",
       layer: "Layer",
       state: "State",
+      chips: {
+        ok: "written",
+        never: "never written",
+        waiting: "waiting",
+        paused: "paused",
+        failed: "not written",
+        external: "your Rulesync",
+      },
+      counts: {
+        paused: "paused",
+        failed: "not written",
+        waiting: "waiting",
+        never: "never written",
+        ok: "written",
+        external: "yours",
+      },
+      count: (label: string, count: number) => `${label}: ${String(count)}`,
       noRevision: "not written yet",
       noLayer: "none, no layer here",
       current: (revision: string) => `${revision}, current`,
@@ -2409,6 +2451,10 @@ export const en = {
       memory: "Project memory",
       memoryNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
         `Now ${on ? "on" : "off"}${inherit ? ", as in the catalogue" : `; ${catalogue ? "on" : "off"} in the catalogue`}.`,
+      memoryConsent:
+        "Waiting for your consent: there is no project in your Basic Memory yet, so agents get no memory.",
+      memoryUnset: "Not attached: the catalogue has no memory place chosen.",
+      consentOpen: "Review and turn on",
       serverNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
         `Now ${on ? "on" : "off"}${inherit ? ", as in the catalogue" : `; ${catalogue ? "on" : "off"} in the catalogue`}.`,
       ownServers: (names: string) => `Your ${names} stays as it is.`,
@@ -2422,11 +2468,12 @@ export const en = {
       scopeShared: (name: string, projects: string) => `${name}: ${projects}`,
       choices: { inherit: "As in catalogue", on: "On", off: "Off" },
       choiceLabel: (name: string) => `${name} in this project`,
-      fromYours: (home: string) => `from your folder ${home}; yours runs`,
+      ownerHere: (homes: string) =>
+        `${homes} runs your server of this name; this choice applies in the other folders.`,
       everywhere: (names: string) => `Everywhere, no project choice: ${names}`,
       skills: "Skills and rules",
-      skillsText: (sets: number) =>
-        `Shared by the account folder, sets on: ${String(sets)}. Skills for this project alone live in the project itself.`,
+      skillsText: (skills: number, rules: number) =>
+        `Shared by the account folder: ${String(skills)} skills and ${String(rules)} rules on. Skills for this project alone live in the project itself.`,
       openCatalogue: "Open the catalogue",
       apply: "Running agents get the change after a restart.",
     },
@@ -2435,8 +2482,18 @@ export const en = {
       text: "adehq runs your program once, without a terminal and with updates off:",
       folder: "Notes go into",
       projectRoot: "Your project_root sets this folder.",
-      writes:
-        "Basic Memory creates the folder, adds the project to its config.json and database, and writes its log. adehq never opens your notes and runs no other command.",
+      writesTitle: "What Basic Memory writes",
+      writes: (config: string) => [
+        "creates this folder",
+        `adds the project to ${config}/config.json`,
+        "adds the project to its database and indexes the notes already in the folder (a new folder has none)",
+        "at start-up, as always, migrates its database to its version and reconciles the projects in config.json with the database",
+        "writes its log, basic-memory.log",
+      ],
+      later:
+        "Later, each adehq memory session does the same at start-up, writes notes into this folder and indexes them in your database.",
+      nothingElse:
+        "adehq never opens your notes and runs no other command. Turning memory off keeps the project and its notes; adehq shows the command that removes them.",
       confirm: "Turn memory on",
       cancel: "Cancel",
     },

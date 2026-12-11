@@ -9,6 +9,7 @@ import type { CatalogueSource } from "./demo";
 import type { OpenLayer } from "./LayerDialog";
 import {
   addition,
+  bundleItems,
   ownerMemoryOffered,
   setupChoicesMissing,
   type LayerMode,
@@ -72,14 +73,17 @@ function QuestionStep(props: {
     setPicked((current) =>
       on ? [...current, id] : current.filter((value) => value !== id),
     );
-  /** What an option adds, named as the catalogue names it. */
+  /** What an option adds: its recommendations with their item counts, servers, memory. */
   const adds = (optionId: string) => {
     const state = props.source.state;
     const add = addition(props.question, [optionId]);
     const names = [
-      ...state.sets
-        .filter((set) => add.sets.includes(set.id))
-        .map((set) => set.name),
+      ...add.bundles.map((bundle) =>
+        text.bundle(
+          strings.catalogue.bundles[bundle] ?? bundle,
+          bundleItems(state, bundle).length,
+        ),
+      ),
       ...add.servers,
       ...(add.memory ? [text.memoryAdds] : []),
     ];

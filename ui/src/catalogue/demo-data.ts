@@ -1,12 +1,17 @@
 // S11-f demo data for «Навыки и MCP», one state per demo dataset: the usual
 // machine (Rulesync and Basic Memory found, a writable layer line), the worst
 // case (long names, every blocker of 1.5, a paused and a failed home, an
-// unverified Basic Memory) and a machine where nothing was found.
+// unverified Basic Memory) and a machine where nothing was found, where
+// nothing is on until the owner turns it on. Item descriptions are what the
+// items' own files say, so they stay as written; every label the screens
+// show comes from the dictionaries.
 import type { DemoDataset } from "../data/demo-fixtures";
 import type {
-  CatalogueState,
+  CatalogueItem,
   CatalogueServer,
-  ItemSet,
+  CatalogueState,
+  ItemKind,
+  OwnItem,
   Question,
 } from "./model";
 
@@ -18,25 +23,141 @@ const OWN_RULESYNC = `${HOME}/.config/rulesync`;
 const REVISION = "4c1e9a07d2b35f6e";
 const OLDER = "9b07d3e5a1c4f288";
 
-function sets(): ItemSet[] {
+function filePath(root: string, kind: ItemKind, name: string): string {
+  return kind === "skill"
+    ? `${root}/skills/${name}/SKILL.md`
+    : `${root}/rules/${name}.md`;
+}
+
+function item(
+  name: string,
+  kind: ItemKind,
+  on: boolean,
+  bundle: string | null,
+  description: string,
+): CatalogueItem {
+  return {
+    name,
+    kind,
+    on,
+    bundle,
+    description,
+    // ADE's source keeps Rulesync's input layout (homes.md 1.6).
+    path: filePath(`${DATA}/source/.rulesync`, kind, name),
+  };
+}
+
+function items(): CatalogueItem[] {
   return [
-    { id: "dev", kind: "skills", name: "Разработка", count: 7, on: true },
-    {
-      id: "design",
-      kind: "skills",
-      name: "Дизайн и Figma",
-      count: 5,
-      on: false,
-    },
-    { id: "games", kind: "skills", name: "Игры", count: 9, on: false },
-    { id: "base", kind: "rules", name: "Общие правила", count: 3, on: true },
-    {
-      id: "reports",
-      kind: "rules",
-      name: "Отчёты и язык",
-      count: 2,
-      on: false,
-    },
+    item(
+      "code-review",
+      "skill",
+      true,
+      "dev",
+      "Review a diff for correctness bugs and broken project rules.",
+    ),
+    item(
+      "debugging",
+      "skill",
+      true,
+      "dev",
+      "Find the cause of a failure from logs and a minimal reproduction.",
+    ),
+    item(
+      "git-worktrees",
+      "skill",
+      true,
+      "dev",
+      "Work on several branches at once in worktrees beside the project.",
+    ),
+    item(
+      "test-strategy",
+      "skill",
+      true,
+      "dev",
+      "Keep tests strict where defects cost money or data.",
+    ),
+    item(
+      "figma-to-code",
+      "skill",
+      false,
+      "design",
+      "Build a screen from a Figma frame with the project's own components.",
+    ),
+    item(
+      "ui-review",
+      "skill",
+      false,
+      "design",
+      "Check a page at phone and desktop widths against the design system.",
+    ),
+    item(
+      "game-design",
+      "skill",
+      false,
+      "games",
+      "Keep a short game design document: loops, systems, balance.",
+    ),
+    item(
+      "level-blockout",
+      "skill",
+      false,
+      "games",
+      "Block out a level, then pace it along the critical path.",
+    ),
+    item(
+      "plain-writing",
+      "skill",
+      true,
+      null,
+      "Write plain, specific prose without filler.",
+    ),
+    item(
+      "commit-messages",
+      "rule",
+      true,
+      null,
+      "One subject line saying what changed and why.",
+    ),
+    item(
+      "no-secrets",
+      "rule",
+      true,
+      null,
+      "Never print or commit keys, tokens or credentials.",
+    ),
+    item(
+      "report-format",
+      "rule",
+      false,
+      "reports",
+      "Reports end with what changed, checks, risks and a ready line.",
+    ),
+    item(
+      "reply-language",
+      "rule",
+      false,
+      "reports",
+      "Answer in the language the owner writes in.",
+    ),
+  ];
+}
+
+function own(name: string, kind: ItemKind, root = OWN_RULESYNC): OwnItem {
+  return { name, kind, path: filePath(`${root}/.rulesync`, kind, name) };
+}
+
+function ownItems(): OwnItem[] {
+  return [
+    own("code-review", "skill"),
+    own("changelog", "skill"),
+    own("deploy-checklist", "skill"),
+    own("docker-compose", "skill"),
+    own("postgres-migrations", "skill"),
+    own("chat-bots", "skill"),
+    own("fedora-workstation", "rule"),
+    own("git-policy", "rule"),
+    own("no-emoji", "rule"),
   ];
 }
 
@@ -63,22 +184,25 @@ function questions(): Question[] {
         {
           id: "dev",
           adds: {
-            sets: ["dev", "reports"],
+            bundles: ["dev", "reports"],
             servers: ["context7"],
             memory: false,
           },
         },
         {
           id: "design",
-          adds: { sets: ["design"], servers: ["figma"], memory: false },
+          adds: { bundles: ["design"], servers: ["figma"], memory: false },
         },
-        { id: "games", adds: { sets: ["games"], servers: [], memory: false } },
+        {
+          id: "games",
+          adds: { bundles: ["games"], servers: [], memory: false },
+        },
       ],
     },
     {
       id: "memory",
       many: false,
-      options: [{ id: "on", adds: { sets: [], servers: [], memory: true } }],
+      options: [{ id: "on", adds: { bundles: [], servers: [], memory: true } }],
     },
   ];
 }
@@ -103,8 +227,9 @@ function usual(): CatalogueState {
         { name: "basic-memory", home: "~/.claude", memory: true },
         { name: "basic-memory", home: "~/.codex", memory: true },
         { name: "chrome-devtools", home: "~/.claude", memory: false },
+        { name: "sentry", home: "~/.codex", memory: false },
       ],
-      own: { skills: 42, rules: 12, servers: 6 },
+      items: ownItems(),
     },
     setup: {
       layer: "layer",
@@ -132,7 +257,7 @@ function usual(): CatalogueState {
         { item: "release-notes", path: "~/.codex/AGENTS.md", folded: true },
       ],
     },
-    sets: sets(),
+    items: items(),
     servers: servers(),
     memory: false,
     revision: REVISION,
@@ -233,13 +358,23 @@ function worst(): CatalogueState {
       },
       servers: [
         { name: "basic-memory", home: "~/.claude", memory: true },
-        {
-          name: "context7",
-          home: "~/.gemini",
-          memory: false,
-        },
+        { name: "context7", home: "~/.gemini", memory: false },
       ],
-      own: { skills: 1284, rules: 317, servers: 48 },
+      items: [
+        ...ownItems().map((entry) => own(entry.name, entry.kind, LONG_ROOT)),
+        own(
+          "a-skill-of-his-with-a-very-long-name-for-the-company-wide-release-process",
+          "skill",
+          LONG_ROOT,
+        ),
+        ...Array.from({ length: 36 }, (_, index) =>
+          own(
+            `team-skill-${String(index + 1).padStart(2, "0")}`,
+            "skill",
+            LONG_ROOT,
+          ),
+        ),
+      ],
     },
     setup: { layer: "layer", memory: "bundled", answered: [], done: true },
     layer: {
@@ -265,15 +400,15 @@ function worst(): CatalogueState {
       revision: REVISION,
       remnants: [],
     },
-    sets: [
-      ...sets(),
-      {
-        id: "long",
-        kind: "skills",
-        name: "Интеграции с платёжными шлюзами фермерских хозяйств и маркетплейсов",
-        count: 128,
-        on: true,
-      },
+    items: [
+      ...items(),
+      item(
+        "integrations-with-payment-gateways-of-farm-cooperatives-and-regional-marketplaces",
+        "skill",
+        true,
+        null,
+        "Connect a farm cooperative's shop to regional marketplaces and their payment gateways, with refunds, partial captures, split payouts and the reconciliation reports each gateway expects at the end of the day.",
+      ),
     ],
     servers: [
       ...servers(),
@@ -333,19 +468,17 @@ function worst(): CatalogueState {
   };
 }
 
+/** Nothing found and nothing on: only the owner's answers or switches turn anything on. */
 function nothingFound(): CatalogueState {
   const base = usual();
   return {
     ...base,
-    found: {
-      rulesync: null,
-      memory: null,
-      servers: [],
-      own: { skills: 0, rules: 0, servers: 0 },
-    },
+    found: { rulesync: null, memory: null, servers: [], items: [] },
     setup: { layer: null, memory: null, answered: [], done: false },
     layer: null,
-    sets: sets().map((set) => ({ ...set, on: false })),
+    items: items().map((entry) => ({ ...entry, on: false })),
+    servers: servers().map((entry) => ({ ...entry, on: false })),
+    memory: false,
     homes: base.homes.filter((home) => home.kind === "ade"),
     projects: {},
   };

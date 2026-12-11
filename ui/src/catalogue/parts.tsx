@@ -1,17 +1,22 @@
 // Pieces the «Навыки и MCP» screens share: a titled group of settings rows,
-// the three-way project choice, what 1.3 found, and one account folder's
-// status (its revision, its layer and its waiting or paused state).
-import { For, Show, createUniqueId } from "solid-js";
+// a group that starts collapsed with a one-line summary, a row that opens its
+// details on tap, the three-way project choice, what 1.3 found, and one
+// account folder's status (its state on its line; its revision, its layer and
+// the full state under it).
+import { For, Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { ChevronRight } from "../shell/icons";
 import { strings } from "../strings";
 import {
   choices as choiceList,
+  homeChip,
   homeFacts,
   shortRevision,
   type CatalogueState,
   type Choice,
   type Home,
+  type HomeChip,
   type HomeFacts,
 } from "./model";
 import "./catalogue.css";
@@ -32,6 +37,97 @@ export function Group(props: {
         {(note) => <p class="muted catalogue-note">{note()}</p>}
       </Show>
     </section>
+  );
+}
+
+/**
+ * A group that starts collapsed: its title and a one-line summary open it,
+ * so the page stays short on a phone, as the task asks.
+ */
+export function Section(props: {
+  id: string;
+  title: string;
+  summary: JSX.Element;
+  children: JSX.Element;
+  note?: string;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const bodyId = createUniqueId();
+  return (
+    <section class="catalogue-section" data-section={props.id}>
+      <h4>
+        <Toggle
+          open={open()}
+          controls={bodyId}
+          onToggle={() => setOpen(!open())}
+        >
+          <span class="catalogue-toggle-text">
+            <span class="catalogue-section-title">{props.title}</span>
+            <span class="muted catalogue-summary">{props.summary}</span>
+          </span>
+        </Toggle>
+      </h4>
+      <div id={bodyId} class="catalogue-section-body" hidden={!open()}>
+        <div class="settings-group">{props.children}</div>
+        <Show when={props.note}>
+          {(note) => <p class="muted catalogue-note">{note()}</p>}
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+/** The button that opens a group or a row: a chevron that turns when open. */
+export function Toggle(props: {
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      class="catalogue-toggle"
+      aria-expanded={props.open ? "true" : "false"}
+      aria-controls={props.controls}
+      onClick={() => props.onToggle()}
+    >
+      <ChevronRight />
+      {props.children}
+    </button>
+  );
+}
+
+/** A row with its name and a control on one line and its details on tap. */
+export function Entry(props: {
+  name: JSX.Element;
+  brief?: JSX.Element;
+  end?: JSX.Element;
+  children: JSX.Element;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const detailsId = createUniqueId();
+  return (
+    <div class="catalogue-entry">
+      <div class="catalogue-entry-line">
+        <Toggle
+          open={open()}
+          controls={detailsId}
+          onToggle={() => setOpen(!open())}
+        >
+          <span class="catalogue-toggle-text">
+            <span class="catalogue-entry-name">{props.name}</span>
+            <Show when={props.brief}>
+              <span class="muted catalogue-summary">{props.brief}</span>
+            </Show>
+          </span>
+        </Toggle>
+        {props.end}
+      </div>
+      <div id={detailsId} class="catalogue-entry-details" hidden={!open()}>
+        {props.children}
+      </div>
+    </div>
   );
 }
 
@@ -225,44 +321,66 @@ function stateText(facts: HomeFacts): string {
   }
 }
 
-/** One account folder: its revision, its layer status, its waiting or paused state. */
+/** The tone of a home's state: waiting is a warning, paused and failed need him. */
+export function chipTone(chip: HomeChip): "wait" | "alert" | undefined {
+  if (chip === "paused" || chip === "failed") return "alert";
+  return chip === "waiting" ? "wait" : undefined;
+}
+
+/** The homes group's summary: how many homes are in each state. */
+export function HomeCounts(props: { counts: [HomeChip, number][] }) {
+  return (
+    <For each={props.counts}>
+      {([chip, count], index) => (
+        <>
+          <Show when={index() > 0}> · </Show>
+          <span data-tone={chipTone(chip)}>
+            {text.homes.count(text.homes.counts[chip], count)}
+          </span>
+        </>
+      )}
+    </For>
+  );
+}
+
+/**
+ * One account folder: its name and state on one line; its revision, its
+ * layer status and the full state open on tap.
+ */
 export function HomeRow(props: { state: CatalogueState; home: Home }) {
   const facts = () => homeFacts(props.state, props.home);
-  const tone = () => {
-    const state = facts().state;
-    if (state.kind !== "ade") return undefined;
-    const name = state.projection.state;
-    return name === "paused" || name === "failed"
-      ? "alert"
-      : name === "waiting"
-        ? "wait"
-        : undefined;
-  };
+  const chip = () => homeChip(props.home);
   return (
-    <div
-      class="catalogue-home"
-      data-home={props.home.id}
-      data-state={
-        props.home.kind === "ade" ? props.home.projection.state : "external"
-      }
-    >
-      <span class="catalogue-home-name" translate="no">
-        <ClientName client={props.home.client}>{props.home.name}</ClientName>
-      </span>
-      <dl class="catalogue-home-facts">
-        <div>
-          <dt>{text.homes.revision}</dt>
-          <dd translate="no">{revisionText(facts())}</dd>
-        </div>
-        <div>
-          <dt>{text.homes.layer}</dt>
-          <dd>{layerText(facts())}</dd>
-        </div>
-        <div data-tone={tone()}>
-          <dt>{text.homes.state}</dt>
-          <dd>{stateText(facts())}</dd>
-        </div>
-      </dl>
+    <div class="catalogue-home" data-home={props.home.id} data-state={chip()}>
+      <Entry
+        name={
+          <span translate="no" class="catalogue-home-name">
+            <ClientName client={props.home.client}>
+              {props.home.name}
+            </ClientName>
+          </span>
+        }
+        end={
+          <span class="catalogue-chip" data-tone={chipTone(chip())}>
+            {text.homes.chips[chip()]}
+          </span>
+        }
+      >
+        <dl class="catalogue-home-facts">
+          <div>
+            <dt>{text.homes.revision}</dt>
+            <dd translate="no">{revisionText(facts())}</dd>
+          </div>
+          <div>
+            <dt>{text.homes.layer}</dt>
+            <dd>{layerText(facts())}</dd>
+          </div>
+          <div data-tone={chipTone(chip())}>
+            <dt>{text.homes.state}</dt>
+            <dd>{stateText(facts())}</dd>
+          </div>
+        </dl>
+      </Entry>
     </div>
   );
 }

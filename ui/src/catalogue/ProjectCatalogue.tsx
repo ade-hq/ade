@@ -1,9 +1,11 @@
 // The project's «Навыки и MCP» on its «Настройки» tab (homes.md 2.5, S11-f):
 // memory and each catalogue server «По проектам» have «Как в каталоге / Вкл /
 // Выкл»; the effective value is the project's choice, else the catalogue's.
-// A server his own folder already has shows «из вашей папки» and no switch.
-// Skills and rules stay with the account folder. Turning memory on in his
-// Basic Memory first shows the command, the folder and what it writes (4.2).
+// A server of his own name keeps its switch: the row names his homes where
+// his runs, and every other home gets the project's value (2.5 "Names").
+// Skills and rules stay with the account folder. Memory in his Basic Memory
+// waits for his consent to the command, the folder and Basic Memory's own
+// writes (4.2) before it counts as on, and who sees it is asked only then.
 import { For, Show, createSignal, createUniqueId } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { followInApp, settingsHref } from "../shell/section-list";
@@ -12,7 +14,7 @@ import { demoCatalogue, type CatalogueSource } from "./demo";
 import {
   memoryPlan,
   projectChoices,
-  projectMemory,
+  projectMemoryStatus,
   projectServers,
   type Choice,
   type MemoryPlan,
@@ -27,6 +29,7 @@ function ConsentDialog(props: {
   plan: MemoryPlan | null;
   ownServers: string;
   projectRoot: boolean;
+  configDir: string;
   bind: (open: () => void) => void;
   onConfirm: (plan: MemoryPlan) => void;
 }) {
@@ -63,7 +66,16 @@ function ConsentDialog(props: {
                 <span class="muted">{words.projectRoot}</span>
               </Show>
             </div>
-            <p class="team-dialog-note">{words.writes}</p>
+            <div class="catalogue-writes">
+              <p>{words.writesTitle}</p>
+              <ul>
+                <For each={words.writes(props.configDir)}>
+                  {(line) => <li>{line}</li>}
+                </For>
+              </ul>
+            </div>
+            <p class="team-dialog-note">{words.later}</p>
+            <p class="team-dialog-note">{words.nothingElse}</p>
             <Show when={props.ownServers}>
               <p class="team-dialog-note">
                 {text.ownServers(props.ownServers)}
@@ -105,7 +117,7 @@ export function ProjectCatalogue(props: {
   const actions = () => source.actions;
   const current = (): ProjectChoices =>
     projectChoices(state(), props.projectKey);
-  const memoryOn = () => projectMemory(state(), props.projectKey);
+  const memory = () => projectMemoryStatus(state(), props.projectKey);
   const servers = () => projectServers(state(), props.projectKey);
   const ownMemory = () =>
     [
@@ -141,6 +153,20 @@ export function ProjectCatalogue(props: {
         : text.ownerPending;
     return text.whereUnset;
   };
+  const memoryText = () => {
+    switch (memory()) {
+      case "consent":
+        return text.memoryConsent;
+      case "unset":
+        return text.memoryUnset;
+      default:
+        return text.memoryNow(
+          memory() === "on",
+          current().memory === "inherit",
+          state().memory,
+        );
+    }
+  };
 
   return (
     <fieldset
@@ -151,12 +177,8 @@ export function ProjectCatalogue(props: {
       <div class="settings-row" data-project-memory>
         <span class="settings-row-text">
           <span>{text.memory}</span>
-          <span class="muted" data-effective={memoryOn() ? "on" : "off"}>
-            {text.memoryNow(
-              memoryOn(),
-              current().memory === "inherit",
-              state().memory,
-            )}
+          <span class="muted" data-effective={memory()}>
+            {memoryText()}
             <Show when={ownMemory()}> {text.ownServers(ownMemory())}</Show>
           </span>
         </span>
@@ -166,7 +188,7 @@ export function ProjectCatalogue(props: {
           onChange={chooseMemory}
         />
       </div>
-      <Show when={memoryOn()}>
+      <Show when={memory() !== "off"}>
         <div class="settings-row" data-memory-where>
           <span class="settings-row-text">
             <span>{text.where}</span>
@@ -174,21 +196,24 @@ export function ProjectCatalogue(props: {
               {where()}
             </span>
           </span>
-          <Show when={needsConsent()}>
+          <Show when={memory() === "consent"}>
             <button
               type="button"
+              data-open-consent
               onClick={() => {
                 setPending(current().memory);
                 openConsent();
               }}
             >
-              {strings.catalogue.consent.confirm}
+              {text.consentOpen}
             </button>
           </Show>
         </div>
+      </Show>
+      <Show when={memory() === "on"}>
         <Show when={state().shared}>
           {(shared) => (
-            <div class="settings-row">
+            <div class="settings-row" data-memory-scope>
               <span class="settings-row-text">{text.scope}</span>
               <Dropdown<ProjectChoices["scope"]>
                 label={text.scope}
@@ -216,38 +241,30 @@ export function ProjectCatalogue(props: {
           <div class="settings-row" data-project-server={row.server.name}>
             <span class="settings-row-text">
               <span translate="no">{row.server.name}</span>
-              <Show
-                when={row.owner}
-                fallback={
-                  <span class="muted" data-effective={row.on ? "on" : "off"}>
-                    {text.serverNow(
-                      row.on,
-                      row.choice === "inherit",
-                      row.server.on,
-                    )}
-                  </span>
-                }
-              >
-                {(home) => (
-                  <span class="muted" data-effective="owner">
-                    {text.fromYours(home())}
-                  </span>
+              <span class="muted" data-effective={row.on ? "on" : "off"}>
+                {text.serverNow(
+                  row.on,
+                  row.choice === "inherit",
+                  row.server.on,
                 )}
+              </span>
+              <Show when={row.ownerHomes.length > 0}>
+                <span class="muted" data-owner-homes>
+                  {text.ownerHere(row.ownerHomes.join(", "))}
+                </span>
               </Show>
             </span>
-            <Show when={!row.owner}>
-              <ChoiceButtons
-                name={row.server.name}
-                value={row.choice}
-                onChange={(choice) =>
-                  actions().setProjectServer(
-                    props.projectKey,
-                    row.server.name,
-                    choice,
-                  )
-                }
-              />
-            </Show>
+            <ChoiceButtons
+              name={row.server.name}
+              value={row.choice}
+              onChange={(choice) =>
+                actions().setProjectServer(
+                  props.projectKey,
+                  row.server.name,
+                  choice,
+                )
+              }
+            />
           </div>
         )}
       </For>
@@ -260,7 +277,12 @@ export function ProjectCatalogue(props: {
         <span class="settings-row-text">
           <span>{text.skills}</span>
           <span class="muted">
-            {text.skillsText(state().sets.filter((set) => set.on).length)}
+            {text.skillsText(
+              state().items.filter((item) => item.on && item.kind === "skill")
+                .length,
+              state().items.filter((item) => item.on && item.kind === "rule")
+                .length,
+            )}
           </span>
         </span>
         <a
@@ -275,6 +297,7 @@ export function ProjectCatalogue(props: {
         plan={plan()}
         ownServers={ownMemory()}
         projectRoot={Boolean(state().found.memory?.project_root)}
+        configDir={state().found.memory?.config_dir ?? ""}
         bind={(open) => (openConsent = open)}
         onConfirm={(confirmed) => {
           actions().registerMemory(props.projectKey, confirmed.name);

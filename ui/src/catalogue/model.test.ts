@@ -1,7 +1,9 @@
 // S11-f (ADE-118): the catalogue's rules the screens rely on. A project on
 // «Как в каталоге» follows a later catalogue change, a skipped onboarding
-// question turns nothing on, and each account folder reports its revision,
-// its layer status and its waiting or paused state.
+// question turns nothing on, a server of his own name keeps the project
+// switch for the other homes, each item switches on its own, memory in his
+// Basic Memory waits for consent, and each account folder reports its
+// revision, its layer status and its waiting or paused state.
 import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { createCatalogueSource } from "./demo";
@@ -9,11 +11,14 @@ import { demoCatalogueState } from "./demo-data";
 import {
   addition,
   conditions,
+  homeCounts,
   homeFacts,
   memoryPlan,
   memoryProjectName,
   projectMemory,
+  projectMemoryStatus,
   projectServers,
+  shadowed,
   writable,
   type CatalogueState,
 } from "./model";
@@ -29,7 +34,7 @@ function server(state: CatalogueState, key: string, name: string) {
 /** Everything that an answer could have turned on. */
 function installed(state: CatalogueState) {
   return {
-    sets: state.sets.filter((set) => set.on).map((set) => set.id),
+    items: state.items.filter((item) => item.on).map((item) => item.name),
     servers: state.servers.filter((item) => item.on).map((item) => item.name),
     memory: state.memory,
   };
@@ -74,33 +79,94 @@ test("project memory on «Как в каталоге» follows the catalogue def
 test("a skipped onboarding question installs nothing", () => {
   const { state, actions } = createCatalogueSource(demoCatalogueState("empty"));
   flush();
-  const before = installed(state);
-  expect(before.sets).toEqual([]);
+  expect(installed(state)).toEqual({ items: [], servers: [], memory: false });
   for (const question of state.questions) actions.skip(question.id);
   actions.finishSetup();
   flush();
-  expect(installed(state)).toEqual(before);
+  expect(installed(state)).toEqual({ items: [], servers: [], memory: false });
   expect(state.setup.answered).toEqual(state.questions.map((item) => item.id));
+  // No server is effective for a project that follows the catalogue,
+  // context7, which the first question offers, included.
+  const { perProject, everywhere } = projectServers(state, "new");
+  expect(perProject.map((row) => row.server.name)).toContain("context7");
+  expect(perProject.filter((row) => row.on)).toEqual([]);
+  expect(everywhere).toEqual([]);
+  expect(projectMemory(state, "new")).toBe(false);
 });
 
 test("an answer adds what its picked options name and nothing else", () => {
   const { state, actions } = createCatalogueSource(demoCatalogueState("empty"));
   flush();
   const work = state.questions.find((item) => item.id === "work")!;
-  expect(addition(work, [])).toEqual({ sets: [], servers: [], memory: false });
+  expect(addition(work, [])).toEqual({
+    bundles: [],
+    servers: [],
+    memory: false,
+  });
   actions.answer("work", ["design"]);
   flush();
-  expect(installed(state).sets).toEqual(["design"]);
+  expect(installed(state).items).toEqual(["figma-to-code", "ui-review"]);
   expect(state.servers.find((item) => item.name === "figma")?.on).toBe(true);
   expect(state.memory).toBe(false);
 });
 
-test("a server of his own name shows as his and is never switched on by ADE", () => {
-  const state = demoCatalogueState("demo");
-  const row = server(state, "lotos", "chrome-devtools");
-  expect(row.owner).toBe("~/.claude");
-  expect(row.on).toBe(false);
+test("a server of his own name names his homes and keeps the switch for the others", () => {
+  const { state, actions } = createCatalogueSource(demoCatalogueState("demo"));
+  flush();
+  expect(server(state, "lotos", "chrome-devtools")).toMatchObject({
+    ownerHomes: ["~/.claude"],
+    choice: "inherit",
+    on: false,
+  });
+  actions.setProjectServer("lotos", "chrome-devtools", "on");
+  flush();
+  expect(server(state, "lotos", "chrome-devtools").on).toBe(true);
+  expect(server(state, "lotos", "context7").ownerHomes).toEqual([]);
   expect(projectServers(state, "lotos").everywhere).toEqual(["github"]);
+  const worst = demoCatalogueState("worst");
+  expect(server(worst, "lotos", "context7")).toMatchObject({
+    ownerHomes: ["~/.gemini"],
+    on: true,
+  });
+});
+
+test("each skill and rule switches on its own, and his items are listed as his", () => {
+  const { state, actions } = createCatalogueSource(demoCatalogueState("demo"));
+  flush();
+  const on = () => installed(state).items;
+  const before = on();
+  actions.setItem("skill", "debugging", false);
+  flush();
+  expect(on()).toEqual(before.filter((name) => name !== "debugging"));
+  actions.setItem("rule", "report-format", true);
+  flush();
+  expect(on()).toContain("report-format");
+  expect(state.found.items.map((item) => item.name)).toContain("changelog");
+  const review = state.items.find((item) => item.name === "code-review")!;
+  expect(shadowed(state, review)).toBe(true);
+  const debugging = state.items.find((item) => item.name === "debugging")!;
+  expect(shadowed(state, debugging)).toBe(false);
+});
+
+test("memory in his Basic Memory waits for consent before it counts as on", () => {
+  const { state, actions } = createCatalogueSource(demoCatalogueState("demo"));
+  flush();
+  expect(projectMemoryStatus(state, "sinitsa")).toBe("off");
+  actions.setMemoryDefault(true);
+  flush();
+  expect(projectMemoryStatus(state, "sinitsa")).toBe("consent");
+  actions.registerMemory("sinitsa", "ade-sinitsa");
+  flush();
+  expect(projectMemoryStatus(state, "sinitsa")).toBe("on");
+  expect(projectMemoryStatus(state, "lotos")).toBe("on");
+  actions.chooseMemory("bundled");
+  flush();
+  expect(projectMemoryStatus(state, "granit")).toBe("on");
+
+  const fresh = createCatalogueSource(demoCatalogueState("empty"));
+  fresh.actions.setMemoryDefault(true);
+  flush();
+  expect(projectMemoryStatus(fresh.state, "new")).toBe("unset");
 });
 
 test("each home reports its revision, its layer status and its waiting or paused state", () => {
@@ -125,6 +191,13 @@ test("each home reports its revision, its layer status and its waiting or paused
     layer: { kind: "check", total: 10, check: { present: 9, changed: 1 } },
     state: { kind: "external" },
   });
+
+  expect(homeCounts(state.homes)).toEqual([
+    ["paused", 1],
+    ["waiting", 1],
+    ["ok", 1],
+    ["external", 2],
+  ]);
 
   state.layer!.state = "off";
   expect(homeFacts(state, state.homes[3]!)).toMatchObject({

@@ -1,9 +1,11 @@
 // S11-f (ADE-118): «Настройки → Навыки и MCP», the first-run choice with the
-// onboarding questions, the layer dialog and the project's «Настройки» tab on
-// demo data, captured at 320, 390 and 1440. Checks the row's acceptance: a
-// skipped question installs nothing, a project switch on «Как в каталоге»
-// follows a later catalogue change, and each account folder shows its
-// revision, its layer status and its waiting or paused state.
+// onboarding questions, the layer dialog, the project's «Настройки» tab and
+// the memory consent on demo data, captured at 320, 390 and 1440. Checks the
+// row's acceptance: a skipped question installs nothing and leaves every MCP
+// server off, a project switch on «Как в каталоге» follows a later catalogue
+// change, each account folder shows its revision, its layer status and its
+// waiting or paused state, each skill and rule switches on its own, and
+// memory in his Basic Memory waits for consent.
 import {
   expect,
   test,
@@ -24,8 +26,30 @@ async function open(page: Page, url: string) {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
 }
 
+/** Moves inside the app, as its own links do, so the demo state stays. */
+async function go(page: Page, url: string) {
+  await page.evaluate((href) => {
+    history.pushState(null, "", href);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, url);
+}
+
 function catalogue(page: Page): Locator {
   return page.locator('[data-settings="catalogue"]');
+}
+
+/** Opens a collapsed group of the catalogue by its title. */
+async function openSection(section: Locator, id: string): Promise<Locator> {
+  const group = section.locator(`[data-section="${id}"]`);
+  await group.locator(":scope > h4 > button").click();
+  await expect(group.locator(".catalogue-section-body")).toBeVisible();
+  return group;
+}
+
+/** Opens a row's details by its name. */
+async function openEntry(row: Locator) {
+  await row.locator(".catalogue-toggle").first().click();
+  await expect(row.locator(".catalogue-entry-details").first()).toBeVisible();
 }
 
 /** Elements wider than the window: nothing may scroll sideways. */
@@ -71,7 +95,7 @@ for (const size of widths) {
   test.describe(`S11-f at ${size.width}`, () => {
     test.use({ viewport: size });
 
-    test("catalogue, per-home status and the layer dialog", async ({
+    test("catalogue, per-home status, items and the layer dialog", async ({
       page,
     }, info) => {
       await open(page, "/?section=settings&settings=catalogue");
@@ -80,8 +104,37 @@ for (const size of widths) {
         section.getByRole("heading", { level: 3, name: "Навыки и MCP" }),
       ).toBeVisible();
       await expect(section.locator("[data-first-run]")).toHaveCount(0);
+      // Every group starts collapsed with its summary.
+      await expect(section.locator("[data-section]")).toHaveCount(5);
+      await expect(section.locator(".catalogue-section-body")).toHaveCount(5);
+      for (const body of await section.locator(".catalogue-section-body").all())
+        await expect(body).toBeHidden();
+      await expect(section.locator('[data-section="homes"] h4')).toContainText(
+        "на паузе: 1 · ждут: 1 · записаны: 1 · ваших: 2",
+      );
+      await expect(section.locator('[data-section="found"] h4')).toContainText(
+        "Rulesync 43.20.0, слой подключён",
+      );
+      expect(await sideways(page)).toBe(0);
+      await capture(page, info, "catalogue");
 
-      const home = (id: string) => section.locator(`[data-home="${id}"]`);
+      const homes = await openSection(section, "homes");
+      const home = (id: string) => homes.locator(`[data-home="${id}"]`);
+      await expect(home("qwen-1")).toHaveAttribute("data-state", "paused");
+      await expect(home("qwen-1").locator(".catalogue-chip")).toHaveText(
+        "пауза",
+      );
+      await expect(home("codex-1").locator(".catalogue-chip")).toHaveText(
+        "ждёт",
+      );
+      for (const id of [
+        "claude-1",
+        "codex-1",
+        "qwen-1",
+        "own-claude",
+        "own-codex",
+      ])
+        await openEntry(home(id));
       /** A folder's revision, layer status and state, in that order. */
       const fact = (id: string, index: number) =>
         home(id).locator(".catalogue-home-facts dd").nth(index);
@@ -96,7 +149,6 @@ for (const size of widths) {
       await expect(fact("codex-1", 2)).toHaveText(
         "ждёт, пока закроется клиент (агентов: 3)",
       );
-      await expect(home("qwen-1")).toHaveAttribute("data-state", "paused");
       await expect(fact("qwen-1", 2)).toContainText("пауза:");
       await expect(fact("own-claude", 0)).toHaveText("4c1e9a0, текущая");
       await expect(fact("own-claude", 1)).toHaveText(
@@ -106,22 +158,48 @@ for (const size of widths) {
       await expect(fact("own-codex", 1)).toHaveText(
         "на месте 0 из 3, изменены: 3",
       );
-
-      await expect(section.locator('[data-server="figma"]')).toContainText(
-        "В Codex только «Везде»",
-      );
-      await expect(
-        section.locator('[data-server="chrome-devtools"]'),
-      ).toContainText("есть ваш с таким именем");
       expect(await sideways(page)).toBe(0);
-      await capture(page, info, "catalogue");
-      await capture(
-        page,
-        info,
-        "catalogue-homes",
-        section.getByRole("heading", { level: 4, name: "Папки аккаунтов" }),
+      await capture(page, info, "catalogue-homes", homes);
+
+      // Each skill and rule on its own, his own items marked as his.
+      const skills = await openSection(section, "skills");
+      await expect(skills.locator("[data-item]")).toHaveCount(9);
+      const review = skills.locator('[data-item="code-review"]');
+      await openEntry(review);
+      await expect(review).toContainText(
+        "/.local/share/ade/source/.rulesync/skills/code-review/SKILL.md",
+      );
+      await expect(review.locator("[data-shadowed]")).toBeVisible();
+      const debugging = skills.getByRole("switch", {
+        name: "debugging",
+        exact: true,
+      });
+      await expect(debugging).toBeChecked();
+      await debugging.uncheck();
+      await expect(
+        skills.getByRole("switch", { name: "code-review", exact: true }),
+      ).toBeChecked();
+      await expect(skills.locator("h4")).toContainText("Включено 4 из 9");
+      const mine = skills.locator('[data-own-items="skill"]');
+      await openEntry(mine);
+      await expect(mine.locator("li")).toHaveCount(6);
+      await expect(mine.locator("li").first()).toContainText(
+        "из вашего Rulesync",
+      );
+      expect(await sideways(page)).toBe(0);
+      await capture(page, info, "catalogue-items", skills);
+
+      const servers = await openSection(section, "servers");
+      const figma = servers.locator('[data-server="figma"]');
+      await openEntry(figma);
+      await expect(figma).toContainText("В Codex только «Везде»");
+      const devtools = servers.locator('[data-server="chrome-devtools"]');
+      await openEntry(devtools);
+      await expect(devtools).toContainText(
+        "В ~/.claude есть ваш с таким именем",
       );
 
+      await openSection(section, "found");
       const dialog = page.locator("[data-layer-dialog]");
       await section.locator("[data-open-layer]").click();
       await expect(dialog).toBeVisible();
@@ -154,6 +232,10 @@ for (const size of widths) {
     }, info) => {
       await open(page, "/?section=settings&settings=catalogue&data=worst");
       const section = catalogue(page);
+      expect(await sideways(page)).toBe(0);
+      await capture(page, info, "catalogue-worst");
+
+      await openSection(section, "found");
       await section.locator("[data-open-layer]").click();
       const dialog = page.locator("[data-layer-dialog]");
       await expect(dialog).toBeVisible();
@@ -172,8 +254,19 @@ for (const size of widths) {
       ).toHaveCount(0);
       await capture(page, info, "layer-blocked", dialog);
       await dialog.getByRole("button", { name: "Закрыть" }).click();
+
+      // Long names and paths wrap inside their rows.
+      const homes = await openSection(section, "homes");
+      await openEntry(homes.locator('[data-home="codex-2"]'));
+      const skills = await openSection(section, "skills");
+      await openEntry(
+        skills.locator(
+          '[data-item="integrations-with-payment-gateways-of-farm-cooperatives-and-regional-marketplaces"]',
+        ),
+      );
+      await openEntry(skills.locator('[data-own-items="skill"]'));
       expect(await sideways(page)).toBe(0);
-      await capture(page, info, "catalogue-worst");
+      await capture(page, info, "catalogue-worst-open", homes);
     });
 
     test("first-run choice and onboarding: a skipped question installs nothing", async ({
@@ -213,6 +306,9 @@ for (const size of widths) {
       await fresh.locator("[data-next]").click();
 
       await expect(fresh.locator('[data-question="work"]')).toBeVisible();
+      await expect(fresh.locator('[data-question="work"]')).toContainText(
+        "context7",
+      );
       await expect(fresh.locator("[data-add]")).toBeDisabled();
       await capture(page, info, "question");
       await fresh.locator("[data-skip]").click();
@@ -221,14 +317,27 @@ for (const size of widths) {
 
       const done = catalogue(page);
       await expect(done.locator("[data-first-run]")).toHaveCount(0);
-      const sets = done.locator("[data-set] input");
-      await expect(sets).toHaveCount(5);
-      for (const set of await sets.all()) await expect(set).not.toBeChecked();
+      for (const id of ["skills", "rules"]) {
+        const group = await openSection(done, id);
+        const switches = group.locator("[data-item] input");
+        await expect(switches).not.toHaveCount(0);
+        for (const item of await switches.all())
+          await expect(item).not.toBeChecked();
+      }
+      // No MCP server is on, context7 included, and memory stays off.
+      const servers = await openSection(done, "servers");
+      await expect(servers.locator("h4")).toContainText(
+        "Память в новых проектах выкл · серверов включено 0 из 4",
+      );
       await expect(
-        done.locator("[data-memory-default] input"),
+        servers.locator("[data-memory-default] input"),
       ).not.toBeChecked();
+      const switches = servers.locator("[data-server] input[role='switch']");
+      await expect(switches).toHaveCount(4);
+      for (const item of await switches.all())
+        await expect(item).not.toBeChecked();
       await expect(
-        done.getByRole("switch", { name: "figma", exact: true }),
+        servers.getByRole("switch", { name: "context7", exact: true }),
       ).not.toBeChecked();
     });
 
@@ -247,9 +356,16 @@ for (const size of widths) {
         "data-effective",
         "on",
       );
-      await expect(
-        block.locator('[data-project-server="chrome-devtools"]'),
-      ).toContainText("из вашей папки");
+      // His chrome-devtools runs in ~/.claude; the switch stays for the others.
+      const devtools = block.locator('[data-project-server="chrome-devtools"]');
+      await expect(devtools.locator("[data-owner-homes]")).toContainText(
+        "~/.claude",
+      );
+      await devtools.locator('[data-choice="on"]').click();
+      await expect(devtools.locator("[data-effective]")).toHaveAttribute(
+        "data-effective",
+        "on",
+      );
       await expect(block.locator("[data-everywhere]")).toContainText("github");
       expect(await sideways(page)).toBe(0);
       await capture(page, info, "project", block);
@@ -257,7 +373,8 @@ for (const size of widths) {
       await block.getByRole("link", { name: "Открыть каталог" }).click();
       const section = catalogue(page);
       await expect(section).toBeVisible();
-      await section
+      const servers = await openSection(section, "servers");
+      await servers
         .getByRole("switch", { name: "context7", exact: true })
         .uncheck();
       await page.goBack();
@@ -272,6 +389,38 @@ for (const size of widths) {
       await expect(
         block.locator('[data-project-server="figma"] [data-effective]'),
       ).toHaveAttribute("data-effective", "on");
+    });
+
+    test("memory in his Basic Memory waits for his consent", async ({
+      page,
+    }, info) => {
+      await open(page, "/?section=settings&settings=catalogue");
+      const servers = await openSection(catalogue(page), "servers");
+      await servers.locator("[data-memory-default] input").check();
+
+      await go(page, "/?project=demo-sinitsa&tab=settings");
+      const block = page.locator('[data-project-catalogue="sinitsa"]');
+      await expect(block).toBeVisible();
+      const memory = block.locator("[data-project-memory] [data-effective]");
+      await expect(memory).toHaveAttribute("data-effective", "consent");
+      await expect(memory).toContainText("Ждёт вашего согласия");
+      await expect(block.locator("[data-memory-scope]")).toHaveCount(0);
+
+      await block.locator("[data-open-consent]").click();
+      const dialog = page.locator("[data-memory-consent]");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator("pre")).toContainText(
+        "project add ade-sinitsa",
+      );
+      const writes = dialog.locator(".catalogue-writes li");
+      await expect(writes).toHaveCount(5);
+      await expect(dialog).toContainText("проиндексирует заметки");
+      await expect(dialog).toContainText("сверит проекты из config.json");
+      await capture(page, info, "consent", dialog);
+      await dialog.getByRole("button", { name: "Включить память" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(memory).toHaveAttribute("data-effective", "on");
+      await expect(block.locator("[data-memory-scope]")).toBeVisible();
     });
   });
 }

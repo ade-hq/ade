@@ -2210,6 +2210,13 @@ export const ru = {
     intro:
       "Один набор навыков, правил и MCP-серверов для агентов всех проектов. Ваши Rulesync и Basic Memory остаются главными, adehq добавляет своё.",
     demo: "Демо-данные: выбор живёт до перезагрузки и ничего не записывает.",
+    /** Onboarding recommendations: each adds a few catalogue items. */
+    bundles: {
+      dev: "Разработка",
+      design: "Дизайн и Figma",
+      games: "Игры",
+      reports: "Отчёты и язык",
+    } as Record<string, string>,
     found: {
       title: "Найдено на компьютере",
       rulesync: (version: string | null) =>
@@ -2231,6 +2238,16 @@ export const ru = {
         `Ваш сервер ${name} в ${homes}`,
       ownServerText:
         "Остаётся как есть: adehq его не выключает и не меняет. Агенты увидят и его, и память adehq.",
+      layerShort: {
+        off: "слой выключен",
+        shown: "строка ждёт вас",
+        written: "слой подключён",
+      },
+      memoryShort: {
+        owner: "память в нём",
+        bundled: "память во встроенной копии",
+      },
+      noMemoryShort: "память во встроенной копии",
     },
     setup: {
       title: "Первая настройка",
@@ -2252,7 +2269,7 @@ export const ru = {
       memory: {
         owner: {
           title: "В вашем Basic Memory",
-          text: "Отдельный проект памяти на каждый проект adehq. Перед первым включением adehq покажет команду и папку.",
+          text: "Отдельный проект памяти на каждый проект adehq. Перед первым включением adehq покажет команду, папку и что запишет Basic Memory.",
         },
         bundled: {
           title: "Во встроенной копии adehq",
@@ -2282,6 +2299,7 @@ export const ru = {
         string,
         { title: string; hint: string; options: Record<string, string> }
       >,
+      bundle: (name: string, count: number) => `${name} (${String(count)})`,
       adds: (names: string) => `Добавит: ${names}`,
       memoryAdds: "память в новых проектах",
       add: "Добавить",
@@ -2291,15 +2309,21 @@ export const ru = {
       finished: "Готово. Каталог ниже, всё можно поменять в любой момент.",
       again: "Пройти первую настройку ещё раз",
     },
-    sets: {
-      title: "Навыки и правила",
-      skills: (count: number) => `Навыков: ${String(count)}`,
-      rules: (count: number) => `Правил: ${String(count)}`,
-      own: (skills: number, rules: number) =>
-        `Ваших из Rulesync: навыков ${String(skills)}, правил ${String(rules)}. Их решает ваш файл.`,
+    items: {
+      skills: "Навыки",
+      rules: "Правила",
+      summary: (on: number, total: number, own: number) =>
+        `Включено ${String(on)} из ${String(total)}${own > 0 ? ` · ваших ${String(own)}` : ""}`,
+      file: "Файл",
+      shadowed: "У вас есть свой с таким именем, работает ваш.",
+      own: (count: number) => `Из вашего Rulesync: ${String(count)}`,
+      ownMark: "из вашего Rulesync",
+      ownText: "Их решает ваш файл, не эти переключатели.",
     },
     servers: {
       title: "Память и MCP-серверы",
+      summary: (memory: boolean, on: number, total: number) =>
+        `Память в новых проектах ${memory ? "вкл" : "выкл"} · серверов включено ${String(on)} из ${String(total)}`,
       memory: "Память в новых проектах",
       memoryHint: "Каждый проект может решить по-своему.",
       place: (name: string) => `Где ${name}`,
@@ -2309,16 +2333,34 @@ export const ru = {
       everywhereOn: "Во всех проектах, без выбора в проекте.",
       everywhereOff: "Выключен.",
       codexOauth: "В Codex только «Везде»: ему нужен собственный вход.",
-      ownWins: (home: string) =>
-        `В ${home} есть ваш с таким именем, там работает ваш.`,
-      own: (count: number) =>
-        `Ваших из Rulesync: ${String(count)}. Их решает ваш файл.`,
+      ownWins: (homes: string) =>
+        `В ${homes} есть ваш с таким именем, там работает ваш.`,
+      own: (count: number) => `Ваши серверы: ${String(count)}`,
+      ownHomes: (homes: string) => `ваш, в ${homes}`,
+      ownText: "Их решают ваши файлы, adehq их не меняет.",
     },
     homes: {
       title: "Папки аккаунтов",
       revision: "Версия",
       layer: "Слой",
       state: "Состояние",
+      chips: {
+        ok: "записана",
+        never: "не записывалась",
+        waiting: "ждёт",
+        paused: "пауза",
+        failed: "не записалась",
+        external: "ваш Rulesync",
+      },
+      counts: {
+        paused: "на паузе",
+        failed: "не записались",
+        waiting: "ждут",
+        never: "не записывались",
+        ok: "записаны",
+        external: "ваших",
+      },
+      count: (label: string, count: number) => `${label}: ${String(count)}`,
       noRevision: "ещё не записана",
       noLayer: "нет, слоя здесь нет",
       current: (revision: string) => `${revision}, текущая`,
@@ -2399,6 +2441,11 @@ export const ru = {
       memory: "Память проекта",
       memoryNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
         `Сейчас ${on ? "включена" : "выключена"}${inherit ? ", как в каталоге" : `, в каталоге ${catalogue ? "включена" : "выключена"}`}.`,
+      memoryConsent:
+        "Ждёт вашего согласия: проекта в вашем Basic Memory ещё нет, агенты памяти не получают.",
+      memoryUnset:
+        "Не подключается: в каталоге не выбрано, где хранить память.",
+      consentOpen: "Посмотреть и включить",
       serverNow: (on: boolean, inherit: boolean, catalogue: boolean) =>
         `Сейчас ${on ? "включён" : "выключен"}${inherit ? ", как в каталоге" : `, в каталоге ${catalogue ? "включён" : "выключен"}`}.`,
       ownServers: (names: string) => `Ваш ${names} остаётся как есть.`,
@@ -2412,11 +2459,12 @@ export const ru = {
       scopeShared: (name: string, projects: string) => `${name}: ${projects}`,
       choices: { inherit: "Как в каталоге", on: "Вкл", off: "Выкл" },
       choiceLabel: (name: string) => `${name} в этом проекте`,
-      fromYours: (home: string) => `из вашей папки ${home}, работает ваш`,
+      ownerHere: (homes: string) =>
+        `В ${homes} работает ваш с таким именем, в остальных папках этот выбор.`,
       everywhere: (names: string) => `Везде, без выбора в проекте: ${names}`,
       skills: "Навыки и правила",
-      skillsText: (sets: number) =>
-        `Общие для папки аккаунта, включено наборов: ${String(sets)}. Навыки только этого проекта лежат в нём самом.`,
+      skillsText: (skills: number, rules: number) =>
+        `Общие для папки аккаунта: включено навыков ${String(skills)}, правил ${String(rules)}. Навыки только этого проекта лежат в нём самом.`,
       openCatalogue: "Открыть каталог",
       apply: "Работающие агенты получат изменения после перезапуска.",
     },
@@ -2425,8 +2473,18 @@ export const ru = {
       text: "adehq один раз запустит вашу программу, без терминала и с выключенным обновлением:",
       folder: "Заметки будут в папке",
       projectRoot: "Папку задаёт ваш project_root.",
-      writes:
-        "Basic Memory создаст папку, добавит проект в свой config.json и базу и запишет журнал. Ваши заметки adehq не открывает, другие команды не запускает.",
+      writesTitle: "Что запишет Basic Memory",
+      writes: (config: string) => [
+        "создаст эту папку",
+        `добавит проект в ${config}/config.json`,
+        "добавит проект в свою базу и проиндексирует заметки, которые уже лежат в папке (в новой папке их нет)",
+        "при запуске, как всегда, обновит свою базу до своей версии и сверит проекты из config.json с базой",
+        "запишет свой журнал basic-memory.log",
+      ],
+      later:
+        "Потом каждый сеанс памяти adehq при запуске делает то же, пишет заметки в эту папку и индексирует их в вашей базе.",
+      nothingElse:
+        "Ваши заметки adehq не открывает и других команд не запускает. Если выключить память, проект и заметки останутся, adehq покажет команду для удаления.",
       confirm: "Включить память",
       cancel: "Отмена",
     },

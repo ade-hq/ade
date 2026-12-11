@@ -1,7 +1,8 @@
 // The demo source of «Навыки и MCP» (S11-f): the state of the open demo
 // dataset and the actions the screens call. Applying a choice reaches no core:
-// with S11-b, S11-d, S11-i and S11-j on the wire, a core source with the same
-// actions takes its place. The state lives for the page's lifetime.
+// the wire has no catalogue read or write yet, and a core source with the
+// same actions takes this one's place once it does. The state lives for the
+// page's lifetime.
 import { createStore } from "solid-js";
 import { readDataChoice } from "../data/source-choice";
 import { demoCatalogueState } from "./demo-data";
@@ -12,6 +13,7 @@ import {
   nothing,
   type CatalogueState,
   type Choice,
+  type ItemKind,
   type LayerMode,
   type MemoryMode,
   type Place,
@@ -19,7 +21,7 @@ import {
 } from "./model";
 
 export interface CatalogueActions {
-  setSet(id: string, on: boolean): void;
+  setItem(kind: ItemKind, name: string, on: boolean): void;
   setServer(name: string, on: boolean): void;
   setPlace(name: string, place: Place): void;
   setMemoryDefault(on: boolean): void;
@@ -65,10 +67,12 @@ export function createCatalogueSource(
       draft.setup.answered.push(question);
   };
   const actions: CatalogueActions = {
-    setSet: (id, on) =>
+    setItem: (kind, name, on) =>
       setState((draft) => {
-        const set = draft.sets.find((item) => item.id === id);
-        if (set) set.on = on;
+        const found = draft.items.find(
+          (item) => item.kind === kind && item.name === name,
+        );
+        if (found) found.on = on;
       }),
     setServer: (name, on) =>
       setState((draft) => {

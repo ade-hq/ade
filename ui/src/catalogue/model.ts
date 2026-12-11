@@ -1,9 +1,10 @@
 // S11-f (ADE-118): what the «Навыки и MCP» screens read and change, in the
 // shapes of the homes contract (docs/contracts/homes.md 1.3, 1.5, 2.5 and
 // section 4) and of the projection state S11-b (ADE-108) adds to the account.
-// No wire carries the catalogue yet, so the demo source fills these; a core
-// source replaces it when S11-j and S11-b land. Plain data and pure functions
-// only, so the rules here are tested without a page.
+// No wire carries the catalogue yet (S11-j keeps its record in the source),
+// so the demo source fills these; a core source replaces it once the wire
+// reads and writes it. Plain data and pure functions only, so the rules here
+// are tested without a page.
 import type { ClientIconId } from "../clients/marks";
 
 /** A project's choice for memory or a server: follow the catalogue, or its own (2.5). */
@@ -14,13 +15,27 @@ export const choices: readonly Choice[] = ["inherit", "on", "off"];
 export type Place = "projects" | "everywhere";
 export const places: readonly Place[] = ["projects", "everywhere"];
 
-/** One catalogue switch for a group of skills or rules. */
-export interface ItemSet {
-  id: string;
-  kind: "skills" | "rules";
+export type ItemKind = "skill" | "rule";
+
+/** One skill or rule of ADE's catalogue, on or off on its own (2.5). */
+export interface CatalogueItem {
+  /** Its name in the source: the skill's folder or the rule's file. */
   name: string;
-  count: number;
+  kind: ItemKind;
   on: boolean;
+  /** The description its own file gives, as written there. */
+  description: string;
+  /** The file in ADE's source. */
+  path: string;
+  /** The onboarding recommendation that adds it; bundles exist only there. */
+  bundle: string | null;
+}
+
+/** An item of his Rulesync tree, listed «из вашего Rulesync»: his file decides it. */
+export interface OwnItem {
+  name: string;
+  kind: ItemKind;
+  path: string;
 }
 
 export interface CatalogueServer {
@@ -66,7 +81,7 @@ export interface Found {
   memory: FoundMemory | null;
   servers: OwnServer[];
   /** Items of his tree, listed «из вашего Rulesync»: his file decides them. */
-  own: { skills: number; rules: number; servers: number };
+  items: OwnItem[];
 }
 
 /** 1.5 "When ADE writes the file": why the line is shown and not written. */
@@ -184,9 +199,9 @@ export interface Setup {
   done: boolean;
 }
 
-/** What one onboarding answer adds: sets turned on, servers turned on, memory for new projects. */
+/** What one onboarding answer adds: the items of its bundles, servers, memory for new projects. */
 export interface Addition {
-  sets: string[];
+  bundles: string[];
   servers: string[];
   memory: boolean;
 }
@@ -223,7 +238,7 @@ export interface CatalogueState {
   setup: Setup;
   /** `null` without a Rulesync source: there is nothing to add a layer to. */
   layer: Layer | null;
-  sets: ItemSet[];
+  items: CatalogueItem[];
   servers: CatalogueServer[];
   /** Memory in the catalogue: off by default (2.5). */
   memory: boolean;
@@ -258,16 +273,48 @@ export function projectMemory(state: CatalogueState, key: string): boolean {
   return effective(projectChoices(state, key).memory, state.memory);
 }
 
+/**
+ * What memory is for a project: off, on, waiting for his consent to the
+ * Basic Memory project of option A (4.2), or on with no memory mode chosen.
+ * Until consent no project exists, so no launch gets ADE's memory entry.
+ */
+export type MemoryStatus = "off" | "on" | "consent" | "unset";
+
+export function projectMemoryStatus(
+  state: CatalogueState,
+  key: string,
+): MemoryStatus {
+  if (!projectMemory(state, key)) return "off";
+  const mode = state.setup.memory;
+  if (mode === null) return "unset";
+  if (mode === "owner" && projectChoices(state, key).memory_project === null)
+    return "consent";
+  return "on";
+}
+
+/** His homes that have a server of this name (1.3 "MCP server names"). */
+export function ownerHomes(state: CatalogueState, name: string): string[] {
+  return [
+    ...new Set(
+      state.found.servers
+        .filter((own) => own.name === name)
+        .map((own) => own.home),
+    ),
+  ];
+}
+
 /** A «По проектам» server as the project tab shows it. */
 export interface ProjectServer {
   server: CatalogueServer;
   choice: Choice;
+  /** The project's effective value (2.5). */
   on: boolean;
   /**
-   * The home of his that has a server of this name: his wins everywhere, so
-   * the tab shows «из вашей папки» and no switch (2.5 "Names").
+   * His homes with a server of this name. A launch in one of them leaves
+   * ADE's entry out and his runs; every other home gets the effective value
+   * (2.5 "Names"), so the project switch stays.
    */
-  owner: string | null;
+  ownerHomes: string[];
 }
 
 export function projectServers(
@@ -279,20 +326,24 @@ export function projectServers(
     .filter((server) => server.place === "projects")
     .map((server) => {
       const choice = project.servers[server.name] ?? "inherit";
-      const owner =
-        state.found.servers.find((own) => own.name === server.name)?.home ??
-        null;
       return {
         server,
         choice,
-        on: owner === null && effective(choice, server.on),
-        owner,
+        on: effective(choice, server.on),
+        ownerHomes: ownerHomes(state, server.name),
       };
     });
   const everywhere = state.servers
     .filter((server) => server.place === "everywhere" && server.on)
     .map((server) => server.name);
   return { perProject, everywhere };
+}
+
+/** An item of his with the same name and kind: his wins (1.5), so ADE's stays out there. */
+export function shadowed(state: CatalogueState, item: CatalogueItem): boolean {
+  return state.found.items.some(
+    (own) => own.name === item.name && own.kind === item.kind,
+  );
 }
 
 /** What the per-home status says, as tags the strings turn into words. */
@@ -363,6 +414,31 @@ export function homeFacts(state: CatalogueState, home: Home): HomeFacts {
   };
 }
 
+/** A home's state in one word, for its line and the group's summary. */
+export type HomeChip = ProjectionState | "external";
+
+export function homeChip(home: Home): HomeChip {
+  return home.kind === "ade" ? home.projection.state : "external";
+}
+
+/** How many homes are in each state, in the order the summary names them. */
+export function homeCounts(homes: readonly Home[]): [HomeChip, number][] {
+  const order: HomeChip[] = [
+    "paused",
+    "failed",
+    "waiting",
+    "never",
+    "ok",
+    "external",
+  ];
+  return order
+    .map((chip): [HomeChip, number] => [
+      chip,
+      homes.filter((home) => homeChip(home) === chip).length,
+    ])
+    .filter(([, count]) => count > 0);
+}
+
 /** The five conditions of 1.5 "When ADE writes the file", after the owner's choice. */
 export type ConditionId = "no_local" | "own_roots" | "no_global" | "version";
 export const conditionIds: readonly ConditionId[] = [
@@ -424,17 +500,27 @@ export function addition(
   );
   const unique = (values: string[]) => [...new Set(values)];
   return {
-    sets: unique(chosen.flatMap((option) => option.adds.sets)),
+    bundles: unique(chosen.flatMap((option) => option.adds.bundles)),
     servers: unique(chosen.flatMap((option) => option.adds.servers)),
     memory: chosen.some((option) => option.adds.memory),
   };
 }
 
-export const nothing: Addition = { sets: [], servers: [], memory: false };
+export const nothing: Addition = { bundles: [], servers: [], memory: false };
+
+/** The catalogue's items a bundle stands for. */
+export function bundleItems(
+  state: CatalogueState,
+  bundle: string,
+): CatalogueItem[] {
+  return state.items.filter((item) => item.bundle === bundle);
+}
 
 /** Turns on what an answer adds; it never turns anything off. */
 export function applyAddition(state: CatalogueState, adds: Addition): void {
-  for (const set of state.sets) if (adds.sets.includes(set.id)) set.on = true;
+  for (const item of state.items)
+    if (item.bundle !== null && adds.bundles.includes(item.bundle))
+      item.on = true;
   for (const server of state.servers)
     if (adds.servers.includes(server.name)) server.on = true;
   if (adds.memory) state.memory = true;

@@ -22,8 +22,161 @@
 }
 
 /* A switch stays beside its name on the narrowest phone. */
-.catalogue-group .settings-switch {
+:is(.catalogue-group, .catalogue-section) .settings-switch {
   flex-wrap: nowrap;
+}
+
+/* The catalogue's groups start collapsed: a title and a one-line summary
+   each, so the page stays short on a phone. */
+.catalogue-sections {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-section {
+  min-inline-size: 0;
+  border-block-end: 1px solid var(--border);
+}
+
+.catalogue-section:first-child {
+  border-block-start: 1px solid var(--border);
+}
+
+.catalogue-section > h4 {
+  margin: 0;
+  font: inherit;
+}
+
+/* A group's or a row's toggle: a chevron that turns when open, the name and
+   a muted line under it, the whole width a tap target. */
+.catalogue-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 400;
+  text-align: start;
+}
+
+.catalogue-toggle > .icon {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin-block-start: 0.2rem;
+  color: var(--text-muted);
+  transition: rotate 120ms ease;
+}
+
+.catalogue-toggle[aria-expanded="true"] > .icon {
+  rotate: 90deg;
+}
+
+.catalogue-toggle-text {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-section-title {
+  font-weight: 600;
+}
+
+.catalogue-summary {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.catalogue-summary [data-tone="wait"] {
+  color: var(--warn);
+}
+
+.catalogue-summary [data-tone="alert"] {
+  color: var(--danger);
+}
+
+.catalogue-sections > .catalogue-actions {
+  padding-block-start: var(--space-3);
+}
+
+.catalogue-section-body {
+  display: grid;
+  min-inline-size: 0;
+  padding: 0 0 var(--space-2) var(--space-3);
+}
+
+/* A row: its name, which opens its details, and its switch or state. */
+.catalogue-entry {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-entry-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.catalogue-entry-line > :not(.catalogue-toggle) {
+  flex: none;
+}
+
+.catalogue-entry-name {
+  overflow-wrap: anywhere;
+}
+
+.catalogue-entry-details {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: 0 0 var(--space-3) var(--space-6);
+  font-size: var(--text-sm);
+}
+
+.catalogue-entry-details p {
+  margin: 0;
+}
+
+.catalogue-entry-details .dropdown {
+  inline-size: min(100%, 12rem);
+}
+
+:is(.catalogue-section-body, .catalogue-entry-details)[hidden] {
+  display: none;
+}
+
+/* A home's state on its line, coloured when it needs a look. */
+.catalogue-chip {
+  --chip: var(--text-muted);
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chip) 14%, transparent);
+  color: var(--chip);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.catalogue-chip[data-tone="wait"] {
+  --chip: var(--warn);
+}
+
+.catalogue-chip[data-tone="alert"] {
+  --chip: var(--danger);
+}
+
+.catalogue-own {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.catalogue-own li {
+  overflow-wrap: anywhere;
 }
 
 .catalogue-note {
@@ -50,46 +203,9 @@
   font-size: var(--text-sm);
 }
 
-/* A server: its name and switch on one line, where it goes under them; on a
-   wide window all three side by side. */
-.settings-row.catalogue-server {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "text switch"
-    "place place";
-}
-
-.catalogue-server .settings-row-text {
-  grid-area: text;
-}
-
-.catalogue-server .dropdown {
-  grid-area: place;
-  inline-size: min(100%, 12rem);
-}
-
-.catalogue-server input[role="switch"] {
-  grid-area: switch;
-}
-
-@media (min-width: 60rem) {
-  .settings-row.catalogue-server {
-    grid-template-columns: minmax(0, 1fr) 11rem auto;
-    grid-template-areas: "text place switch";
-  }
-
-  .catalogue-server .dropdown {
-    inline-size: auto;
-  }
-}
-
-/* An account folder: its name, then revision, layer and state side by side
-   on a wide window and one under another on a phone. */
+/* An account folder's details: revision, layer and state side by side on a
+   wide window and one under another on a phone. */
 .catalogue-home {
-  display: grid;
-  gap: var(--space-1);
-  padding-block: var(--space-3);
   min-inline-size: 0;
 }
 
@@ -220,6 +336,23 @@
 
 .catalogue-file button {
   justify-self: start;
+}
+
+.catalogue-writes {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.catalogue-writes p {
+  margin: 0;
+}
+
+.catalogue-writes ul {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-6);
+  list-style: disc;
 }
 
 .catalogue-conditions {
