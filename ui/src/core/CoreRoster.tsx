@@ -1,12 +1,25 @@
 // «Агенты» on the real source: the project's live roles from the core, the
-// same terminals the role tabs in «Терминалы» read. The table is the roster's
-// (ADE-73); what a team adds (new members, shares, task links) waits for S3.
-import { For, Show, createMemo, createUniqueId } from "solid-js";
+// same terminals the role tabs in «Терминалы» read, and the roles that wait
+// for their first start (`role.list`, projects.md 5) with «Запустить» and
+// «Убрать». The table is the roster's (ADE-73); what a team adds (new
+// members, shares, task links) waits for S3.
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
-import type { Common_Terminal } from "../ipc/wire.generated";
+import type {
+  Common_AdapterRole,
+  Common_Terminal,
+} from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { agentShort } from "../team/parts";
 import { ChevronRight } from "../team/icons";
+import { ErrorMessage } from "./parts";
 import { roleStateLabel } from "./RoleTabHeader";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
@@ -126,6 +139,128 @@ function RoleRow(props: {
   );
 }
 
+/** A role that never started: no tab yet, started or removed from its row. */
+function WaitingRow(props: {
+  controls: ProjectTerminalActions;
+  role: Common_AdapterRole;
+}) {
+  const nameId = createUniqueId();
+  const live = text.roster.live;
+  const start = () => {
+    const role = props.role;
+    props.controls.mutateRole("agent.start", {
+      project_id: props.controls.projectId(),
+      role: { key: role.key, title: role.title },
+      client: role.client,
+      cwd: { kind: "project" },
+      ...(role.model ? { model: role.model } : {}),
+      ...(role.effort ? { effort: role.effort } : {}),
+    });
+  };
+  return (
+    <div
+      class="agent-row agent-row-waiting"
+      data-state="never_started"
+      data-role-key={props.role.key}
+      role="group"
+      aria-labelledby={nameId}
+    >
+      <span class="agent-mark" data-tone="muted" aria-hidden="true">
+        {agentShort(props.role.title)}
+      </span>
+      <span id={nameId} class="agent-row-name">
+        {props.role.title}
+      </span>
+      <span class="agent-row-details">
+        <span class="agent-row-model">
+          <ClientName client={props.role.client}>
+            {text.clientModel(
+              text.clients[teamClient[props.role.client]],
+              props.role.model ?? role.default,
+            )}
+          </ClientName>
+        </span>
+        <span class="agent-row-state">
+          <span class="agent-state" data-tone="muted">
+            <span class="state-dot" aria-hidden="true" />
+            <span>{live.waiting}</span>
+          </span>
+        </span>
+      </span>
+      <span class="agent-row-actions">
+        <button
+          type="button"
+          class="ov-button"
+          disabled={props.controls.busy()}
+          aria-label={live.start(props.role.title)}
+          onClick={start}
+        >
+          {live.startShort}
+        </button>
+        <button
+          type="button"
+          class="ov-button"
+          disabled={props.controls.busy()}
+          aria-label={live.remove(props.role.title)}
+          onClick={() =>
+            props.controls.mutateRole("role.remove", {
+              role_id: props.role.id,
+            })
+          }
+        >
+          {live.removeShort}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The project's roles that wait for their first start, read again whenever a
+ * role tab comes or goes and after each role action.
+ */
+function createWaitingRoles(controls: ProjectTerminalActions) {
+  const [waiting, setWaiting] = createSignal<readonly Common_AdapterRole[]>([]);
+  const [failed, setFailed] = createSignal(false);
+  let asked = 0;
+  createEffect(
+    () => {
+      const connected = controls.client();
+      if (!connected || !controls.roleAvailable() || controls.action.running())
+        return null;
+      const tabs = controls
+        .terminals()
+        .filter((item) => item.agent)
+        .map((item) => item.id)
+        .join(",");
+      return `${connected.welcome.core.instance_id}|${controls.projectId()}|${tabs}`;
+    },
+    (key) => {
+      const connected = controls.client();
+      if (!key || !connected) return;
+      const turn = ++asked;
+      connected
+        .request("role.list", { project_id: controls.projectId() })
+        .then(({ roles }) => {
+          if (turn !== asked) return;
+          setFailed(false);
+          setWaiting(
+            roles.filter(
+              (item) =>
+                item.state === "never_started" &&
+                !item.terminal_id &&
+                item.removed_at === null,
+            ),
+          );
+        })
+        .catch(() => {
+          if (turn === asked) setFailed(true);
+        });
+    },
+  );
+  return { waiting, failed };
+}
+
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   /** Brings the role's terminal into view. */
@@ -134,16 +269,23 @@ export function CoreRoster(props: {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
   const roles = () => props.controls.terminals().filter((item) => item.agent);
+  const { waiting, failed } = createWaitingRoles(props.controls);
+  const count = () => roles().length + waiting().length;
   return (
     <section class="team-section" aria-labelledby={titleId}>
       <div class="team-section-head">
         <h3 id={titleId} tabindex="-1" data-view-title>
           {text.roster.title}
         </h3>
-        <span class="count">{strings.number(roles().length)}</span>
+        <span class="count">{strings.number(count())}</span>
       </div>
+      <Show when={failed()}>
+        <p class="muted" role="status">
+          {text.roster.live.failed}
+        </p>
+      </Show>
       <Show
-        when={roles().length > 0}
+        when={count() > 0}
         fallback={
           <div class="region-empty">
             <p class="empty-title">{text.roster.live.empty}</p>
@@ -171,8 +313,18 @@ export function CoreRoster(props: {
                 </li>
               )}
             </For>
+            <For each={waiting()} keyed={(item) => item.id}>
+              {(item) => (
+                <li class="roster-item">
+                  <WaitingRow controls={props.controls} role={item()} />
+                </li>
+              )}
+            </For>
           </ul>
         </div>
+      </Show>
+      <Show when={waiting().length > 0 && props.controls.action.error()}>
+        {(error) => <ErrorMessage error={error()} />}
       </Show>
     </section>
   );

@@ -1,4 +1,5 @@
-// The real source registers an existing Git repository by path.
+// The real source registers an existing Git repository by path, on a core
+// without `create_project`; with it «Уже есть репозиторий» in the wizard does.
 import { Show, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
@@ -92,7 +93,11 @@ function NewProjectDialog(props: { core: CoreActions }) {
 export function NewProjectButton(props: { fallback: JSX.Element }) {
   const core = useCore();
   return (
-    <Show when={core} fallback={props.fallback}>
+    // A core with `create_project` adds through «Новый проект» (projects.md).
+    <Show
+      when={core && !core.creation() ? core : null}
+      fallback={props.fallback}
+    >
       {(actions) => <NewProjectDialog core={actions()} />}
     </Show>
   );

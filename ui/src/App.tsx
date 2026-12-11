@@ -30,6 +30,8 @@ import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
 import { language, strings } from "./strings";
+import type { Common_ProjectCreation } from "./ipc/wire.generated";
+import { startDraft } from "./wizard/draft";
 import { NewProject } from "./wizard/NewProject";
 import { createWizardNav, type WizardNav } from "./wizard/wizard-nav";
 
@@ -94,9 +96,11 @@ function NoProject(props: { title: string; text: string; onBack: () => void }) {
 function Shell(props: {
   navigation: Navigation;
   query: string;
-  /** «Новый проект», where the source offers it (the demo for now). */
+  /** «Новый проект», where the source offers it: the demo, or a core with `create_project`. */
   wizard: WizardNav | null;
   onNewProject?: () => void;
+  /** Opens a creation the Projects list shows in the wizard. */
+  onOpenCreation?: (creation: Common_ProjectCreation) => void;
   registerTerminalCommands(commands: TerminalCommands): () => void;
 }) {
   const source = useContext(ProjectsSourceContext);
@@ -144,6 +148,7 @@ function Shell(props: {
         }}
         query={props.query}
         onNewProject={props.onNewProject}
+        onOpenCreation={props.onOpenCreation}
         sandboxAction={
           source.core && (
             <CreateSandbox
@@ -235,8 +240,12 @@ export function App(props: {
     }
   });
   const core = useContext(ProjectsSourceContext).core;
-  // The wizard is a concept on demo data; the real source adds by path.
-  const wizard = props.demo && props.demo !== "core" ? createWizardNav() : null;
+  // The wizard is a concept on demo data. On the real source it creates on a
+  // core with `create_project` (projects.md); without it the source adds by path.
+  const wizardNav =
+    (props.demo && props.demo !== "core") || core ? createWizardNav() : null;
+  const wizard = () =>
+    wizardNav && (!core || core.creation()) ? wizardNav : null;
   const sections = createSections();
   const terminalDemo =
     Boolean(props.demo && props.demo !== "core") &&
@@ -251,7 +260,25 @@ export function App(props: {
   const paletteId = createUniqueId();
   const startWizard = () => {
     sections.open("projects");
-    wizard?.start();
+    wizard()?.start();
+    onSettled(() => document.getElementById("wizard-title")?.focus());
+  };
+  /** A creation from the Projects list: its steps, failure and actions. */
+  const openCreation = (creation: Common_ProjectCreation) => {
+    const nav = wizard();
+    if (!nav) return;
+    startDraft({
+      title: creation.name,
+      folder: creation.key,
+      folderTyped: true,
+      code: creation.kind === "folder" ? "existing" : "new",
+      source: creation.kind === "folder" ? creation.path : "",
+      mode: creation.agent_mode,
+      creation: creation.id,
+    });
+    sections.open("projects");
+    nav.start();
+    nav.go("plan");
     onSettled(() => document.getElementById("wizard-title")?.focus());
   };
   const commands = createCommands(
@@ -267,14 +294,14 @@ export function App(props: {
       },
       newProject: {
         title: () =>
-          core
+          core && !core.creation()
             ? strings.core.newProject.title
             : strings.shell.palette.actions.newProject,
         available: () =>
           !terminalDemo &&
-          (wizard !== null || core?.connection().state === "live"),
+          (wizard() !== null || core?.connection().state === "live"),
         run: () => {
-          if (wizard) {
+          if (wizard()) {
             startWizard();
             return;
           }
@@ -344,7 +371,7 @@ export function App(props: {
       if (target && isRendered(target)) target.focus();
     },
   );
-  const wizardOpen = () => Boolean(wizard?.step());
+  const wizardOpen = () => Boolean(wizard()?.step());
   // Leaving the wizard puts focus back on «Новый проект».
   createEffect(
     () => wizardOpen(),
@@ -497,8 +524,9 @@ export function App(props: {
                     <Shell
                       navigation={navigation}
                       query={query()}
-                      wizard={wizard}
-                      onNewProject={wizard ? startWizard : undefined}
+                      wizard={wizard()}
+                      onNewProject={wizard() ? startWizard : undefined}
+                      onOpenCreation={openCreation}
                       registerTerminalCommands={(commands) => {
                         setTerminalCommands(commands);
                         return () =>

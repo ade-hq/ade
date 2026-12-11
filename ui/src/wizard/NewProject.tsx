@@ -1,7 +1,9 @@
 // «Новый проект»: four steps, one
-// question each. The team step uses the same role form as the project's
-// «Агенты» tab (ADE-10m), so a team set here can grow there later. On demo
-// data nothing is created: «Да, создать» says so.
+// question each. On demo data the team step uses the same role form as the
+// project's «Агенты» tab (ADE-10m), and «Да, создать» says that nothing is
+// created. On a core with `create_project` the code step takes a repository
+// folder, the agents step the team or one agent, and the plan step is the
+// core's plan and the creation (CoreCreate.tsx, projects.md).
 import {
   Errored,
   For,
@@ -18,6 +20,7 @@ import {
   useContext,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
+import { useCore } from "../core/parts";
 import { teamClientIcon } from "../clients/marks";
 import type { Project } from "../data/projects-source";
 import { PlusIcon } from "../shell/icons";
@@ -37,35 +40,15 @@ import {
   type ClientId,
   type RoleOptions,
 } from "../team/team-source";
+import { CoreAgentsStep, CorePlanStep } from "./CoreCreate";
+import { changeDraft, clearDraft, draft, type Draft } from "./draft";
 import { wizardSteps, type WizardNav, type WizardStep } from "./wizard-nav";
 import "../team/team.css";
 import "./wizard.css";
 
 const text = strings.wizard;
-const draftKey = "ade.newProject";
 const maxFolder = 40;
 const folderRule = /^[a-z0-9][a-z0-9-]*$/;
-
-type CodeKind = "new" | "existing";
-
-interface Draft {
-  title: string;
-  folder: string;
-  /** The owner typed the folder; the title no longer changes it. */
-  folderTyped: boolean;
-  code: CodeKind;
-  source: string;
-  roles: RoleChoice[];
-}
-
-const emptyDraft: Draft = {
-  title: "",
-  folder: "",
-  folderTyped: false,
-  code: "new",
-  source: "",
-  roles: [],
-};
 
 const latin: Record<string, string> = {
   а: "a",
@@ -114,16 +97,6 @@ export function folderFor(title: string): string {
     .replace(/-+$/, "");
 }
 
-function readDraft(): Draft {
-  try {
-    const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey) ?? "");
-    if (typeof saved !== "object" || saved === null) return emptyDraft;
-    return { ...emptyDraft, ...(saved as Partial<Draft>) };
-  } catch {
-    return emptyDraft;
-  }
-}
-
 /** The fixed roles of every team: the PM and the development lead. */
 interface FixedRole {
   name: string;
@@ -170,13 +143,16 @@ export function NewProject(props: {
   step: WizardStep;
   projects: readonly Project[];
   projectHref: (projectId: string, tab: "agents") => string;
-  /** Leave for a project that already has the folder, on its roles. */
-  onOpenProject: (projectId: string, tab: "agents") => void;
+  /** Leave for a project: the one that has the folder, or the one made. */
+  onOpenProject: (projectId: string, tab: "agents" | "overview") => void;
 }) {
   const notice = useNotice();
   const source = useContext(TeamSourceContext);
+  // Demo role options; the real core's steps read the core's accounts.
   const options = createMemo(() => source.getRoleOptions());
-  const [draft, setDraft] = createSignal<Draft>(readDraft());
+  const core = useCore();
+  /** The core's creation operations; null on demo data. */
+  const creation = () => core?.creation() ?? null;
   const [checked, setChecked] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const ids = {
@@ -193,15 +169,7 @@ export function NewProject(props: {
   };
   let card: HTMLElement | undefined;
 
-  createEffect(
-    () => JSON.stringify(draft()),
-    (saved) => {
-      sessionStorage.setItem(draftKey, saved);
-    },
-  );
-
-  const change = (patch: Partial<Draft>) =>
-    setDraft((current) => ({ ...current, ...patch }));
+  const change = (patch: Partial<Draft>) => changeDraft(patch);
 
   const titleError = () =>
     draft().title.trim() ? null : text.name.errors.empty;
@@ -217,14 +185,19 @@ export function NewProject(props: {
   };
   const sourceError = () =>
     draft().code === "existing" && !draft().source.trim()
-      ? text.code.errors.source
+      ? creation()
+        ? text.core.pathError
+        : text.code.errors.source
       : null;
+  // A creation under way is past every question.
   const stepValid = (step: WizardStep) =>
-    step === "name"
-      ? !titleError() && !folderError()
-      : step === "code"
-        ? !sourceError()
-        : true;
+    draft().creation
+      ? true
+      : step === "name"
+        ? !titleError() && !folderError()
+        : step === "code"
+          ? !sourceError()
+          : true;
 
   // A new step puts focus on its question, however it came: «Далее»,
   // «Назад», «Изменить» or the browser's back.
@@ -269,7 +242,7 @@ export function NewProject(props: {
   };
 
   const cancel = () => {
-    sessionStorage.removeItem(draftKey);
+    clearDraft();
     props.nav.close();
   };
 
@@ -397,7 +370,7 @@ export function NewProject(props: {
                         )
                           return;
                         event.preventDefault();
-                        sessionStorage.removeItem(draftKey);
+                        clearDraft();
                         props.onOpenProject(project().id, "agents");
                       }}
                     >
@@ -426,7 +399,17 @@ export function NewProject(props: {
                       name={ids.code}
                       value={kind}
                       checked={draft().code === kind}
-                      onChange={() => change({ code: kind })}
+                      onChange={() => {
+                        const root = core?.projectsRoot();
+                        change(
+                          kind === "existing" &&
+                            creation() &&
+                            root &&
+                            !draft().source.trim()
+                            ? { code: kind, source: `${root}/` }
+                            : { code: kind },
+                        );
+                      }}
                     />
                     <span class="choice-text">
                       <span class="choice-label">
@@ -435,16 +418,30 @@ export function NewProject(props: {
                       <span class="choice-detail">
                         {kind === "new"
                           ? text.code.newHint
-                          : text.code.existingHint}
+                          : creation()
+                            ? text.core.existingHint
+                            : text.code.existingHint}
                       </span>
                     </span>
                   </label>
                 )}
               </For>
+              {/* Clone waits for its own card (projects.md 3). */}
+              <Show when={creation()}>
+                <label class="choice">
+                  <input type="radio" name={ids.code} value="clone" disabled />
+                  <span class="choice-text">
+                    <span class="choice-label">{text.core.clone}</span>
+                    <span class="choice-detail">{text.core.cloneHint}</span>
+                  </span>
+                </label>
+              </Show>
             </div>
             <Show when={draft().code === "existing"}>
               <div class="role-field">
-                <label for={ids.source}>{text.code.source}</label>
+                <label for={ids.source}>
+                  {creation() ? text.core.path : text.code.source}
+                </label>
                 <input
                   id={ids.source}
                   class="role-input mono"
@@ -491,22 +488,93 @@ export function NewProject(props: {
             <h3 id={ids.question} tabindex="-1">
               {text.agents.question}
             </h3>
-            <Errored
-              fallback={(_error, reset) => (
-                <div class="region-empty" role="alert">
-                  <p>{text.agents.loadFailed}</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      refresh(options).catch(() => undefined);
-                      reset();
+            <Show when={creation()}>
+              <CoreAgentsStep accounts={core?.accounts() ?? null} />
+            </Show>
+            <Show when={!creation()}>
+              <Errored
+                fallback={(_error, reset) => (
+                  <div class="region-empty" role="alert">
+                    <p>{text.agents.loadFailed}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        refresh(options).catch(() => undefined);
+                        reset();
+                      }}
+                    >
+                      {text.agents.retry}
+                    </button>
+                  </div>
+                )}
+              >
+                <Loading
+                  fallback={
+                    <p class="muted" role="status">
+                      {text.agents.loading}
+                    </p>
+                  }
+                >
+                  <TeamStep
+                    options={options()}
+                    roles={draft().roles}
+                    adding={adding()}
+                    formId={ids.form}
+                    onAdding={(open) => {
+                      setAdding(open);
+                      onSettled(() =>
+                        document
+                          .getElementById(
+                            open ? `${ids.form}-title` : `${ids.form}-add`,
+                          )
+                          ?.focus(),
+                      );
                     }}
-                  >
-                    {text.agents.retry}
-                  </button>
-                </div>
+                    onAdd={(role) => {
+                      change({ roles: [...draft().roles, role] });
+                      setAdding(false);
+                      notice.say(text.agents.joined(role.name));
+                      onSettled(() =>
+                        document.getElementById(`${ids.form}-add`)?.focus(),
+                      );
+                    }}
+                    onRemove={(name) => {
+                      change({
+                        roles: draft().roles.filter(
+                          (role) => role.name !== name,
+                        ),
+                      });
+                      notice.say(text.agents.removed(name));
+                      onSettled(() =>
+                        document.getElementById(`${ids.form}-add`)?.focus(),
+                      );
+                    }}
+                  />
+                </Loading>
+              </Errored>
+            </Show>
+          </Match>
+
+          <Match when={props.step === "plan"}>
+            <h3 id={ids.question} tabindex="-1">
+              {text.plan.question(draft().title.trim())}
+            </h3>
+            <Show when={core && creation()}>
+              {(actions) => (
+                <CorePlanStep
+                  creation={actions()}
+                  accounts={core?.accounts() ?? null}
+                  register={(path) => core!.registerProject(path)}
+                  questionId={ids.question}
+                  onStep={(step) => props.nav.go(step)}
+                  onBack={back}
+                  onOpenProject={props.onOpenProject}
+                  onDone={props.onOpenProject}
+                  onClose={() => props.nav.close()}
+                />
               )}
-            >
+            </Show>
+            <Show when={!creation()}>
               <Loading
                 fallback={
                   <p class="muted" role="status">
@@ -514,65 +582,23 @@ export function NewProject(props: {
                   </p>
                 }
               >
-                <TeamStep
+                <PlanStep
                   options={options()}
-                  roles={draft().roles}
-                  adding={adding()}
-                  formId={ids.form}
-                  onAdding={(open) => {
-                    setAdding(open);
-                    onSettled(() =>
-                      document
-                        .getElementById(
-                          open ? `${ids.form}-title` : `${ids.form}-add`,
-                        )
-                        ?.focus(),
-                    );
-                  }}
-                  onAdd={(role) => {
-                    change({ roles: [...draft().roles, role] });
-                    setAdding(false);
-                    notice.say(text.agents.joined(role.name));
-                    onSettled(() =>
-                      document.getElementById(`${ids.form}-add`)?.focus(),
-                    );
-                  }}
-                  onRemove={(name) => {
-                    change({
-                      roles: draft().roles.filter((role) => role.name !== name),
-                    });
-                    notice.say(text.agents.removed(name));
-                    onSettled(() =>
-                      document.getElementById(`${ids.form}-add`)?.focus(),
-                    );
-                  }}
+                  draft={draft()}
+                  folderPath={folderPath()}
+                  onChange={(step) => props.nav.go(step)}
                 />
               </Loading>
-            </Errored>
-          </Match>
-
-          <Match when={props.step === "plan"}>
-            <h3 id={ids.question} tabindex="-1">
-              {text.plan.question(draft().title.trim())}
-            </h3>
-            <Loading
-              fallback={
-                <p class="muted" role="status">
-                  {text.agents.loading}
-                </p>
-              }
-            >
-              <PlanStep
-                options={options()}
-                draft={draft()}
-                folderPath={folderPath()}
-                onChange={(step) => props.nav.go(step)}
-              />
-            </Loading>
+            </Show>
           </Match>
         </Switch>
 
-        <Show when={!(props.step === "agents" && adding())}>
+        <Show
+          when={
+            !(props.step === "agents" && adding()) &&
+            !(props.step === "plan" && creation())
+          }
+        >
           <div class="wizard-actions">
             <Show when={props.step !== "name"}>
               <button type="button" onClick={back}>

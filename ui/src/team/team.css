@@ -1789,3 +1789,51 @@ textarea.role-input {
     margin-inline-end: var(--space-1);
   }
 }
+
+/* S5a: a role that waits for its first start has its actions where a role
+   tab's row has its chevron (projects.md 5). */
+.agent-row-waiting {
+  grid-template-areas:
+    "mark name actions"
+    "mark details actions";
+}
+
+.agent-row-actions {
+  grid-area: actions;
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@container (max-width: 24rem) {
+  .agent-row-waiting {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "mark name"
+      "mark details"
+      "actions actions";
+  }
+
+  .agent-row-actions {
+    justify-content: flex-start;
+  }
+}
+
+@container (min-width: 52rem) {
+  .roster-table[data-live] .agent-row-waiting {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .roster-table[data-live] .agent-row-waiting > .agent-row-name {
+    flex: 0 1 12rem;
+  }
+
+  .roster-table[data-live] .agent-row-waiting > .agent-row-details {
+    display: flex;
+    flex: 1 1 14rem;
+  }
+}

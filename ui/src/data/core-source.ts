@@ -16,6 +16,7 @@ import {
   buildRemedy,
   type AccountActions,
   type CoreActions,
+  type CreationActions,
   type CoreConnection,
   type DesktopBuild,
   type Project,
@@ -35,6 +36,9 @@ export function toProject(project: Common_Project): Project {
     canonical_path: project.canonical_path,
     ...(project.sandbox ? { sandbox: project.sandbox } : {}),
     ...(project.agent_mode ? { agent_mode: project.agent_mode } : {}),
+    ...(project.creation && project.creation.state !== "done"
+      ? { creation: project.creation }
+      : {}),
     default_branch: project.default_branch,
     state: project.state,
     summary: {
@@ -111,6 +115,9 @@ export interface CoreSource extends ProjectsSource {
   start(): void;
   stop(): void;
 }
+
+/** The feature of the creation operations (core-ipc 15.1). */
+const CREATE_FEATURE = "create_project";
 
 /** How long a starting core may take to become ready before the attempt fails. */
 const READY_BOUND_MS = 60_000;
@@ -201,6 +208,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       if (client === connected) showLocalIcons([]);
     }
   }
+  /** The creations the core keeps (projects.md 2.6), once per connection. */
+  async function readCreations(connected: CoreClient): Promise<void> {
+    if (!connected.welcome.features.includes(CREATE_FEATURE)) return;
+    try {
+      const { creations } = await connected.request("project.list", {});
+      if (client === connected) store.listedCreations(creations ?? []);
+    } catch {
+      // The events still bring every creation that changes from now on.
+    }
+  }
   let client: CoreClient | undefined;
   let started = false;
   let stopped = false;
@@ -246,6 +263,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         firstLive.resolve();
         void readDesktop();
         void readClientIcons(connected);
+        void readCreations(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(
@@ -375,6 +393,28 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       live().request("account.project.get", { project_id: projectId }),
     async setProject(args) {
       return (await live().request("account.project.set", args)).settings;
+    },
+  };
+
+  const creation: CreationActions = {
+    list: () => store.creations(),
+    plan: async (args) => live().request("project.plan", args),
+    create: async (args, opId) =>
+      prepareOperation("project.create", args, opId).attempt(live()),
+    chooseAccount: async (args, opId) =>
+      prepareOperation("project.create_choose_account", args, opId).attempt(
+        live(),
+      ),
+    async cancel(creationId) {
+      const { creation } = await perform("project.create_cancel", {
+        creation_id: creationId,
+      });
+      return creation;
+    },
+    async dismiss(creationId) {
+      await live().request("project.creation_dismiss", {
+        creation_id: creationId,
+      });
     },
   };
 
@@ -564,6 +604,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     accounts: () =>
       connection().state === "live" && store.accountsLive() ? accounts : null,
+    creation: () =>
+      connection().state === "live" &&
+      client?.welcome.features.includes(CREATE_FEATURE)
+        ? creation
+        : null,
+    async listRoles(projectId) {
+      const { roles } = await live().request("role.list", {
+        project_id: projectId,
+      });
+      return roles;
+    },
   };
 
   return {

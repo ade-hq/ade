@@ -59,7 +59,8 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function uuidV7(): string {
+/** A new UUIDv7, the form of every `op_id` (core-ipc 2.8). */
+export function newOpId(): string {
   const bytes = new Uint8Array(16);
   // getRandomValues is available on the LAN HTTP stand as well as secure origins.
   crypto.getRandomValues(bytes);
@@ -82,8 +83,12 @@ function uuidV7(): string {
 }
 
 /** Retain this operation across connections until its outcome is settled. */
-export function prepareOperation<K extends Mutation>(op: K, args: Args<K>) {
-  const opId = uuidV7();
+export function prepareOperation<K extends Mutation>(
+  op: K,
+  args: Args<K>,
+  /** An id the caller kept, so a resend after a reload is the same operation. */
+  opId: string = newOpId(),
+) {
   const saved = JSON.stringify(args);
   return {
     opId,

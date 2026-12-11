@@ -1065,3 +1065,38 @@ input[type="checkbox"][role="switch"]:disabled {
   font-size: var(--text-sm);
   text-underline-offset: 0.2em;
 }
+
+/* S5a: creations on Projects, and a project whose creation is not done. */
+.creation-rows {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.creation-rows-title {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+button.creation-item {
+  font: inherit;
+  cursor: pointer;
+}
+
+.project-item-creation {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--warn);
+  font-size: var(--text-xs);
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-item:has(.project-item-creation) .project-item-text {
+  grid-template-rows: repeat(4, 1.25rem);
+}
+
+.creation-item .project-item-text {
+  grid-template-rows: repeat(3, 1.25rem);
+}

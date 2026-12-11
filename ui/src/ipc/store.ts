@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { CoreClient, CoreError } from "./client";
 import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
-import type { Wire } from "./wire.generated";
+import type { Common_ProjectCreation, Wire } from "./wire.generated";
 
 type Snapshot = NonNullable<Result<"events.subscribe">["snapshot"]>;
 type Cursor = Wire["cursor"];
@@ -60,6 +60,11 @@ export function createCoreStore(
   >([]);
   const [accounts, setAccounts] = createSignal<
     Readonly<NonNullable<Snapshot["accounts"]>>
+  >([]);
+  // Creations not done nor dismissed (projects.md 2.6): `project.list` brings
+  // them, the `projects` topic keeps them; the snapshot has none.
+  const [creations, setCreations] = createSignal<
+    readonly Common_ProjectCreation[]
   >([]);
   // Whether the live subscription carries the accounts topic.
   const [accountsLive, setAccountsLive] = createSignal(false);
@@ -119,6 +124,8 @@ export function createCoreStore(
     setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
     setAccounts(snapshot.accounts ?? []);
+    // A fresh picture: the core lists its creations again after it.
+    setCreations([]);
     setProjectAccountChanges(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -144,6 +151,15 @@ export function createCoreStore(
       case "project.removed":
         setProjects((items) =>
           items.filter(({ id }) => id !== event.data.project_id),
+        );
+        break;
+      case "project.creation.added":
+      case "project.creation.updated":
+        setCreations((items) => upsert(items, event.data.creation, id));
+        break;
+      case "project.creation.removed":
+        setCreations((items) =>
+          items.filter(({ id }) => id !== event.data.creation_id),
         );
         break;
       case "project.ci.updated":
@@ -341,6 +357,22 @@ export function createCoreStore(
     terminals,
     operations,
     accounts,
+    creations,
+    /**
+     * The creations `project.list` names, merged with what events already
+     * brought: the newer of two records of one creation stays.
+     */
+    listedCreations(listed: readonly Common_ProjectCreation[]) {
+      setCreations((known) => {
+        const merged = new Map(listed.map((item) => [item.id, item]));
+        for (const item of known) {
+          const other = merged.get(item.id);
+          if (other && other.updated_at < item.updated_at)
+            merged.set(item.id, item);
+        }
+        return [...merged.values()];
+      });
+    },
     accountsLive,
     clientVersions,
     installs,

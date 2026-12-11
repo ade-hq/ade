@@ -317,3 +317,110 @@
   display: inline-flex;
   align-items: center;
 }
+
+/* S5a on the real core (projects.md): each role's client, account and model
+   open under its row; the plan's writes and problems; the creation's steps. */
+.wizard-member > .wizard-agent-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2) var(--space-3);
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.wizard-member > .wizard-agent-fields[hidden] {
+  display: none;
+}
+
+.wizard-modes {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-2);
+}
+
+.wizard-writes li[data-state="done"] > span:first-child {
+  color: var(--text-muted);
+}
+
+.wizard-writes li > .muted {
+  grid-column: 2;
+  font-size: var(--text-sm);
+}
+
+.wizard-problems,
+.wizard-failure {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: var(--radius);
+  background: var(--canvas);
+  overflow-wrap: anywhere;
+}
+
+.wizard-problems h4,
+.wizard-failure-title {
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.wizard-problems ul,
+.wizard-progress-steps,
+.wizard-progress-items,
+.wizard-left {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wizard-problems li {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.wizard-problem-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.wizard-progress-steps > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.wizard-progress-state {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-progress-steps > li[data-state="done"] .wizard-progress-state {
+  color: var(--ok);
+}
+
+.wizard-progress-steps > li[data-state="running"] .wizard-progress-state {
+  color: var(--accent-text);
+}
+
+.wizard-progress-steps > li[data-state="failed"] .wizard-progress-state {
+  color: var(--danger);
+}
+
+.wizard-progress-items {
+  grid-column: 1 / -1;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.wizard-left {
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}

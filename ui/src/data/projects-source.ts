@@ -10,7 +10,10 @@ import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountInstall,
+  Common_AdapterRole,
   Common_AdapterState,
+  Common_ProjectCreation,
+  Common_ProjectCreationRef,
   Common_Terminal,
   Common_Worktree,
 } from "../ipc/wire.generated";
@@ -47,6 +50,8 @@ export interface Project {
   sandbox?: true;
   /** adapters.md 9; a core before S2 sends none. */
   agent_mode?: "single" | "team";
+  /** Its creation while that is not done (projects.md 2.6). */
+  creation?: Common_ProjectCreationRef;
   default_branch: string | null;
   state: ProjectState;
   summary: ProjectSummary;
@@ -269,6 +274,28 @@ export interface CoreActions {
   phase(opId: string): string | null;
   /** Account operations (accounts.md); null while the core has not negotiated them. */
   accounts(): AccountActions | null;
+  /** «Новый проект» on this core (projects.md); null without `create_project`. */
+  creation(): CreationActions | null;
+  /** The project's roles (adapters.md 8), the waiting ones included. */
+  listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
+}
+
+/** The creation operations (projects.md 2), on a core with `create_project`. */
+export interface CreationActions {
+  /** Creations in progress, failed or cancelled, live from the `projects` topic. */
+  list(): readonly Common_ProjectCreation[];
+  plan(args: Args<"project.plan">): Promise<Result<"project.plan">>;
+  /** `opId` is the one the wizard keeps, so a resend is the same creation. */
+  create(
+    args: Args<"project.create">,
+    opId: string,
+  ): Promise<Result<"project.create">>;
+  chooseAccount(
+    args: Args<"project.create_choose_account">,
+    opId: string,
+  ): Promise<Result<"project.create_choose_account">>;
+  cancel(creationId: string): Promise<Common_ProjectCreation>;
+  dismiss(creationId: string): Promise<void>;
 }
 
 /** The core's accounts (accounts.md 6.2), live from the `accounts` topic. */

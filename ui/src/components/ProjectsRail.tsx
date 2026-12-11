@@ -12,7 +12,9 @@ import { ClientMark } from "../clients/ClientMark";
 import { initial } from "../format";
 import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
+import type { Common_ProjectCreation } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { creationLine, stepName } from "../wizard/creation";
 
 const text = strings.projects;
 const filterText = strings.shell.filter;
@@ -203,6 +205,15 @@ function ProjectItem(props: {
         </span>
         <ProjectLine project={props.project} />
         <ProjectCounts project={props.project} id={detailsId} />
+        <Show when={props.project.creation}>
+          {(creation) => (
+            <span class="project-item-creation">
+              {strings.wizard.core.unfinished(
+                stepName(creation().step, props.project.agent_mode ?? "single"),
+              )}
+            </span>
+          )}
+        </Show>
         <Show when={outsideRoot()}>
           <span id={rootLabelId} class="project-item-root-label">
             {text.outsideRoot}
@@ -247,8 +258,15 @@ export function ProjectsRail(props: {
   query: string;
   /** Opens «Новый проект»; without it the button waits for its card. */
   onNewProject?: () => void;
+  /** Opens a creation in «Новый проект». */
+  onOpenCreation?: (creation: Common_ProjectCreation) => void;
   sandboxAction?: JSX.Element;
 }) {
+  const core = useCore();
+  const creationsId = createUniqueId();
+  // Creations not done (projects.md 2.6), until the owner dismisses them.
+  const creations = () =>
+    (core?.creation()?.list() ?? []).filter((item) => item.state !== "done");
   const [filter, setFilter] = createSignal<ProjectFilter>("all");
   const found = createMemo(() =>
     props.projects.filter((project) => matches(project, props.query)),
@@ -289,6 +307,50 @@ export function ProjectsRail(props: {
       </div>
       {props.sandboxAction}
       <FirstRun projects={props.projects} />
+      <Show when={creations().length > 0}>
+        <section class="creation-rows" aria-labelledby={creationsId}>
+          <h3 id={creationsId} class="creation-rows-title">
+            {strings.wizard.core.rows}
+          </h3>
+          <ul class="project-list">
+            <For each={creations()} keyed={(item) => item.id}>
+              {(creation) => (
+                <li>
+                  <button
+                    type="button"
+                    class="project-item creation-item"
+                    data-creation-id={creation().id}
+                    data-state={creation().state}
+                    onClick={() => props.onOpenCreation?.(creation())}
+                  >
+                    <ProjectIcon name={creation().name} />
+                    <span class="project-item-text">
+                      <span class="project-item-name">{creation().name}</span>
+                      <span class="project-item-line" translate="no">
+                        {creation().path}
+                      </span>
+                      <span class="project-item-creation">
+                        {creationLine(creation())}
+                      </span>
+                    </span>
+                    <span
+                      class="project-dot"
+                      data-tone={
+                        creation().state === "failed"
+                          ? "danger"
+                          : creation().state === "cancelled"
+                            ? "idle"
+                            : "warn"
+                      }
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
       <Show
         when={props.projects.length > 0}
         fallback={
