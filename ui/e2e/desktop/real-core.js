@@ -1840,6 +1840,149 @@
     );
   }
 
+  /**
+   * ADE-114: «Новый проект» on the real core, after the single-agent run made
+   * a Claude Code account. The four steps with a key per width (the second
+   * run never meets the first one's folder), the core's plan with ADE's own
+   * identity (the scratch home sets none), one «Да», then «Агенты» with ПМ
+   * working and Разработка waiting, read from `role.list`. The window notes
+   * the target; scripts/desktop-e2e.sh then checks its one commit and trailer.
+   */
+  async function newProject(width) {
+    const name = `E2E new ${width}`;
+    const key = `e2e-new-${width}`;
+    const wizard = () => document.querySelector("section.wizard");
+    const field = (label) => {
+      const found = all("label", wizard() ?? document).find(
+        (item) => text(item) === label,
+      );
+      return found ? document.getElementById(found.htmlFor) : null;
+    };
+    const question = (words) =>
+      all("h3", wizard() ?? document).find(
+        (item) => shown(item) && text(item) === words,
+      );
+    async function answered(words, name) {
+      await until(`the question «${words}»`, () => question(words));
+      await shot(`new-project-${width}-${name}`);
+      await press("Далее", wizard());
+    }
+    const agentsPanel = () => {
+      const tab = all('[role="tab"]').find(
+        (item) =>
+          text(item) === "Агенты" &&
+          item.getAttribute("aria-selected") === "true",
+      );
+      const panel =
+        tab && document.getElementById(tab.getAttribute("aria-controls"));
+      return shown(panel) ? panel : null;
+    };
+    const pmRow = () =>
+      all("button.agent-row", agentsPanel() ?? document).find(
+        (row) => text(row.querySelector(".agent-row-name")) === "ПМ",
+      );
+    const leadWaits = () =>
+      text(
+        agentsPanel()?.querySelector(
+          '.agent-row-waiting[data-role-key="lead"]',
+        ),
+      ).includes("Ждёт запуска");
+
+    await check(`${width}: «Новый проект» opens the wizard`, async () => {
+      if (!shown(document.getElementById("projects")))
+        await press("Все проекты");
+      await press("Новый проект", document.getElementById("projects"));
+      await until("the wizard", () => shown(wizard()));
+    });
+    await check(`${width}: the name, code and agents steps`, async () => {
+      fill(await until("the name field", () => field("Название")), name);
+      const folder = field("Имя папки латиницей")?.value;
+      if (folder !== key) throw new Error(`the folder is ${folder}`);
+      await answered("Как назовём проект?", "1-name");
+      await answered("Где лежит код?", "2-code");
+      await answered("Кто будет в команде?", "3-agents");
+    });
+    let target = "";
+    await check(`${width}: the core's plan with ADE's identity`, async () => {
+      const lines = await until("the plan's writes", () => {
+        const found = all(".wizard-writes li", wizard() ?? document).map(text);
+        return found.some((line) => line.startsWith("Запустит «ПМ»"))
+          ? found
+          : null;
+      });
+      const problems = wizard()?.querySelector(".wizard-problems");
+      if (problems) throw new Error(`the plan has problems: ${text(problems)}`);
+      target =
+        lines
+          .find((line) => line.startsWith("Создаст папку /"))
+          ?.replace("Создаст папку ", "") ?? "";
+      if (!target.endsWith(`/${key}`))
+        throw new Error(`the target is «${target}»`);
+      if (
+        !lines.some((line) =>
+          line.startsWith("Сделает пустой первый коммит от ADE <"),
+        )
+      )
+        throw new Error(`the first commit's author: ${lines.join(" | ")}`);
+      await shot(`new-project-${width}-4-plan`);
+      await call("e2e_note", { name: `new-project-${width}`, text: target });
+      await press("Да, создать", wizard());
+    });
+    await check(`${width}: the steps run and «Агенты» opens`, async () => {
+      await until(
+        "the creation's steps or the new project",
+        () =>
+          shown(wizard()?.querySelector(".wizard-progress")) || agentsPanel(),
+      );
+      if (shown(wizard()?.querySelector(".wizard-progress")))
+        await shot(`new-project-${width}-5-progress`);
+      await until(
+        `«Агенты» of ${name}`,
+        () =>
+          text(document.getElementById("project-title")) === name &&
+          agentsPanel(),
+        60_000,
+      );
+      await until(
+        "ПМ started and Разработка waiting",
+        () =>
+          ["running", "waiting_input"].includes(pmRow()?.dataset.state) &&
+          leadWaits(),
+        60_000,
+      );
+    });
+    await check(`${width}: ПМ works, Разработка waits`, async () => {
+      if (pmRow()?.dataset.state !== "running") {
+        // The fixture waits for a first line after its SessionStart; the
+        // PM's terminal is the project's only one.
+        const input = await until("the PM's terminal", () => {
+          const panel = terminalPanel();
+          const box = panel?.querySelector("textarea.xterm-helper-textarea");
+          return button("Отключить", panel) && shown(box) ? box : null;
+        });
+        command(input, "hello");
+        (
+          await until("the Agents tab", () =>
+            all('[role="tab"]').find((tab) => text(tab) === "Агенты"),
+          )
+        ).click();
+      }
+      await until(
+        "ПМ working",
+        () => pmRow()?.dataset.state === "running" && leadWaits(),
+        30_000,
+      );
+      agentsPanel().scrollIntoView({ block: "start" });
+      await shot(`new-project-${width}-6-agents`);
+    });
+    await check(`${width}: the project is in Projects`, async () => {
+      if (!shown(document.getElementById("projects")))
+        await press("Все проекты");
+      await until(`${name} in the list`, () => railNames().includes(name));
+      await shot(`new-project-${width}-7-projects`);
+    });
+  }
+
   const lanSection = () => document.querySelector("section.lan");
 
   async function enableTerminalScreenReader() {
@@ -1970,7 +2113,8 @@
     ) {
       await enableTerminalScreenReader();
     }
-    if (globalThis.ADE_E2E_SINGLE) await singleAgent(window.innerWidth);
+    if (globalThis.ADE_E2E_NEW_PROJECT) await newProject(window.innerWidth);
+    else if (globalThis.ADE_E2E_SINGLE) await singleAgent(window.innerWidth);
     else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);
     else if (messagesRun) await messages();

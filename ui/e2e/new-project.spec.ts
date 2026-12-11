@@ -1006,7 +1006,9 @@ for (const width of [320, 390, 1440]) {
       box.getByText("Создаст папку /home/owner/project/magazin"),
     ).toBeVisible();
     await expect(
-      box.getByText("Сделает пустой первый коммит от ADE <ade@example.invalid>"),
+      box.getByText(
+        "Сделает пустой первый коммит от ADE <ade@example.invalid>",
+      ),
     ).toBeVisible();
     await expect(
       box.getByText(

@@ -535,4 +535,60 @@ else
     status=1
   fi
 fi
+
+# ADE-114: «Новый проект» on the real core at 1440 and 390, with a key per width and the account the
+# single-agent run made. The window notes the folder the plan names; this checks that it holds
+# `.git` with exactly one commit, by ADE's fallback identity (the scratch home sets none), carrying
+# the creation's trailer (docs/contracts/projects.md 3).
+check_new_project() {
+  local width=$1 path count body who
+  path=$(cat "$out/lan/new-project-$width" 2>/dev/null) || path=
+  if [[ -z $path || ! -d $path/.git ]]; then
+    echo "FAIL: new project at ${width}px: no repository at «$path»" >&2
+    status=1
+    return
+  fi
+  count=$(git -C "$path" rev-list --count HEAD)
+  body=$(git -C "$path" log -1 --format=%B)
+  who=$(git -C "$path" log -1 --format='%an <%ae> / %cn <%ce>')
+  if ((count != 1)); then
+    echo "FAIL: new project at ${width}px: $count commits" >&2
+    status=1
+  elif ! grep -Eq '^ADE-Create: [0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$' <<<"$body"; then
+    echo "FAIL: new project at ${width}px: no ADE-Create trailer in «$body»" >&2
+    status=1
+  elif [[ ! $who =~ ^ADE\ \<[^\>]+\.invalid\>\ /\ ADE\ \<[^\>]+\.invalid\>$ ]]; then
+    echo "FAIL: new project at ${width}px: the first commit is by $who" >&2
+    status=1
+  else
+    echo "pass: new project at ${width}px: one commit by ADE's identity with its trailer"
+  fi
+}
+if ((status != 0)); then
+  echo "Skipping the new-project runs after an earlier failure"
+else
+  new_project="$work/new-project.js"
+  {
+    printf '%s\n' 'globalThis.ADE_E2E_NEW_PROJECT = true;'
+    cat "$ADE_E2E_SCRIPT"
+  } >"$new_project"
+  for width in 1440 390; do
+    height=900
+    [[ $width != 390 ]] || height=844
+    if ! command -v weston >/dev/null || ! command -v weston-screenshooter >/dev/null; then
+      ADE_E2E_SCRIPT="$new_project" window "$out/new-project-$width.log" \
+        xvfb-run --auto-servernum --server-args="-screen 0 ${width}x${height}x24" \
+        env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
+    elif start_weston "$width" "$height" "ade-e2e-new-$width"; then
+      ADE_E2E_SCRIPT="$new_project" ADE_E2E_SHOT="$repo/scripts/desktop-shot.sh" \
+        window "$out/new-project-$width.log" env -u DISPLAY "${russian[@]}" \
+        WAYLAND_DISPLAY="ade-e2e-new-$width" GDK_BACKEND=wayland "$desktop"
+      stop_weston
+    else
+      echo "Weston did not start for the new-project run at ${width}px" >&2
+      status=1
+    fi
+    check_new_project "$width"
+  done
+fi
 exit "$status"
