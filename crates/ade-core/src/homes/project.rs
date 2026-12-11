@@ -762,6 +762,8 @@ impl Engine<'_> {
             .collect();
         drop_servers(&input, &protected)?;
         cut_hooks(&input, request)?;
+        // Imported rules keep their bytes in the source; Rulesync gets the front matter it needs.
+        super::import::shape_rules(&input)?;
 
         let mut input_roots = vec![input];
         input_roots.extend(snapshots.iter().map(|snapshot| snapshot.dir.clone()));

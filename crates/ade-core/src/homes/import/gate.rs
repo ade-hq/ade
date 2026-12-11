@@ -21,11 +21,11 @@ pub(super) enum Want {
     /// A regular file with this name directly in an approved root (`settings.json`, `CLAUDE.md`,
     /// `config.toml`, `.claude.json`, `.mcp.json`).
     RootFile(&'static str),
-    /// A regular Markdown file directly in a folder named `rules`.
+    /// A regular Markdown file directly in `<approved root>/rules`.
     Rule,
-    /// A folder with this name (`rules`, `skills`).
+    /// The folder `<approved root>/<name>` (`rules`, `skills`).
     Folder(&'static str),
-    /// A folder directly in a folder named `skills`, whatever it holds.
+    /// A folder directly in `<approved root>/skills`, whatever it holds.
     SkillFolder,
     /// A `SkillFolder` that holds a regular `SKILL.md`.
     Skill,
@@ -133,11 +133,15 @@ impl<'a> Gate<'a> {
             return Err(Refusal::NotAllowlisted);
         }
         let parent = resolved.parent().ok_or(Refusal::NotAllowlisted)?;
+        // Compared as resolved paths, never by a folder's basename: the parent must be exactly
+        // `<approved root>/rules` or `<approved root>/skills`.
         let placed = match want {
             Want::RootFile(_) => self.roots.iter().any(|root| root == parent),
-            Want::Rule => file_name(parent) == Some("rules"),
-            Want::SkillFolder | Want::Skill => file_name(parent) == Some("skills"),
-            Want::Folder(_) => true,
+            Want::Rule => self.roots.iter().any(|root| parent == root.join("rules")),
+            Want::SkillFolder | Want::Skill => {
+                self.roots.iter().any(|root| parent == root.join("skills"))
+            }
+            Want::Folder(folder) => self.roots.iter().any(|root| resolved == root.join(folder)),
         };
         if !placed {
             return Err(Refusal::NotAllowlisted);

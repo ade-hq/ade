@@ -701,14 +701,15 @@ fn a_linked_home_of_another_manager_is_imported_and_boots_with_the_manager_absen
         fs::read_to_string(tree.join("skills/linked/SKILL.md")).unwrap(),
         "---\nname: linked\n---\nlinked body\n"
     );
-    // A rule with no front matter gets Rulesync's block in front; its own text follows unchanged.
-    let wrapped = |name: &str, text: &str| {
-        let copy = fs::read_to_string(tree.join(name)).unwrap();
-        assert!(copy.starts_with("---\nroot: false\n"), "{name}");
-        assert!(copy.ends_with(&format!("---\n{text}")), "{name}");
-    };
-    wrapped("rules/shared.md", "Shared rule\n");
-    wrapped("rules/claude-md.md", "Plain rules\n");
+    // The rules keep their bytes exactly; a root file is stored as itself.
+    assert_eq!(
+        fs::read_to_string(tree.join("rules/shared.md")).unwrap(),
+        "Shared rule\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("rules/claude-md.md")).unwrap(),
+        "Plain rules\n"
+    );
     assert!(!has_link(&tree));
     let revision = repo.head().unwrap();
     let checkout = world.paths.dirs().state.join("boot-check");
@@ -1011,8 +1012,24 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
     );
     put(&plain, "skills/nofile/readme.txt", "no skill file\n");
     put(&plain, "projects/p/SKILL.md", "---\nname: p\n---\nbody\n");
+    // Another project's own `rules` and `skills` folders below the approved home: the parent is
+    // named right but is not `<approved home>/rules` or `<approved home>/skills`.
+    put(&plain, "projects/q/rules/nested.md", "nested\n");
+    put(
+        &plain,
+        "projects/q/skills/inner/SKILL.md",
+        "---\nname: inner\n---\nbody\n",
+    );
     fs::create_dir_all(plain.join("CLAUDE.md")).unwrap();
     let profile = user.join("manager/p1");
+    link_file(
+        &plain.join("projects/q/rules/nested.md"),
+        &profile.join("rules/nested.md"),
+    );
+    link_dir(
+        &plain.join("projects/q/skills/inner"),
+        &profile.join("skills/inner"),
+    );
     link_file(&plain.join("rules/ok.md"), &profile.join("rules/ok.md"));
     link_file(
         &plain.join("notes/elsewhere.md"),
@@ -1059,6 +1076,8 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
         "rules/elsewhere.md",
         "skills/nofile",
         "skills/projp",
+        "rules/nested.md",
+        "skills/inner",
     ] {
         assert!(listed.contains(item), "{item} is not listed: {listed:?}");
     }
@@ -1067,8 +1086,8 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
     let preview = prepare(
         &request,
         &everything(
-            &["good", "nofile", "projp"],
-            &["ok.md", "elsewhere.md"],
+            &["good", "nofile", "projp", "inner"],
+            &["ok.md", "elsewhere.md", "nested.md"],
             true,
         ),
         &catalogue,
@@ -1101,6 +1120,8 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
         "rules/elsewhere.md",
         "skills/nofile",
         "skills/projp",
+        "rules/nested.md",
+        "skills/inner",
     ] {
         assert!(skipped.contains(item), "{item} is not skipped: {skipped:?}");
     }
@@ -1110,9 +1131,9 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
             .iter()
             .any(|problem| problem.file == "settings.json" && problem.code == Code::NotAllowlisted)
     );
-    // The rule, the skill file, and the one file of the folder with no skill file (a folder is
-    // read before its entry point is known to be missing); nothing else was opened.
-    assert_eq!(world.fs.opened().len() - before, 3);
+    // The rule and the skill file only: the folder with no entry point was refused from its
+    // entries, and nothing of it was opened.
+    assert_eq!(world.fs.opened().len() - before, 2);
 }
 
 #[test]
@@ -1267,6 +1288,31 @@ fn the_executable_bit_survives_the_source_and_a_directory_that_becomes_a_file_is
     third.commit(&world.fs, &repo, &approval).unwrap();
     let data = repo.dir().join(".rulesync/skills/demo/assets/x/data.txt");
     assert_eq!(fs::read_to_string(data).unwrap(), "data again\n");
+
+    // An ordinary update drops the whole `assets` subfolder: no empty folder stays in the source
+    // worktree itself (a fresh checkout would not show one).
+    fs::remove_dir_all(claude.join("skills/demo/assets")).unwrap();
+    put(&claude, "skills/demo/assets2/deep/er/note.txt", "note\n");
+    let fourth = prepare(&request, &selection, &catalogue, &repo).unwrap();
+    let mut approval = Approval::all_new(&fourth);
+    approval.items.insert("skills/demo".to_owned());
+    approval.replace.insert("skills/demo".to_owned());
+    fourth.commit(&world.fs, &repo, &approval).unwrap();
+    let skill = repo.dir().join(".rulesync/skills/demo");
+    assert!(
+        fs::symlink_metadata(skill.join("assets")).is_err(),
+        "an emptied folder stayed in the source worktree"
+    );
+    assert!(skill.join("assets2/deep/er/note.txt").is_file());
+    // And a later update that drops the nested folders from the deepest up leaves none either.
+    fs::remove_dir_all(claude.join("skills/demo/assets2")).unwrap();
+    let fifth = prepare(&request, &selection, &catalogue, &repo).unwrap();
+    let mut approval = Approval::all_new(&fifth);
+    approval.items.insert("skills/demo".to_owned());
+    approval.replace.insert("skills/demo".to_owned());
+    fifth.commit(&world.fs, &repo, &approval).unwrap();
+    assert!(fs::symlink_metadata(skill.join("assets2")).is_err());
+    assert!(skill.join("bin/run.sh").is_file());
 }
 
 #[test]
@@ -1314,11 +1360,8 @@ fn a_skill_that_is_refused_whole_still_lists_every_path_refused_inside_it() {
         ])
     );
     assert!(
-        world
-            .fs
-            .opened()
-            .iter()
-            .all(|path| path.file_name().unwrap() == "readme.txt")
+        world.fs.opened().is_empty(),
+        "a file of a folder with no entry point was opened"
     );
 }
 
@@ -1433,6 +1476,7 @@ fn the_imported_source_generates_a_home_that_a_fake_client_boots_with_the_manage
     }
     let script = r#"set -eu
 cd "$CLAUDE_CONFIG_DIR"
+grep -q "Plain rules" CLAUDE.md && echo "root:CLAUDE.md"
 for f in rules/*.md; do echo "rule:$f"; done
 for d in skills/*/; do
   test -f "${d}SKILL.md"
@@ -1454,7 +1498,7 @@ done"#;
         String::from_utf8_lossy(&output.stderr)
     );
     for line in [
-        "rule:rules/claude-md.md",
+        "root:CLAUDE.md",
         "rule:rules/shared.md",
         "skill:linked",
         "run:booted-from-source",
@@ -1464,6 +1508,8 @@ done"#;
             "{line} is missing in {stdout}"
         );
     }
+    // The root file stays the root file: it is not among the generated rules.
+    assert!(!stdout.contains("rules/claude-md.md"), "{stdout}");
     assert!(!plain.exists() && !profile.exists());
 }
 
@@ -1494,4 +1540,81 @@ fn rulesync_words(repo: &SourceRepo<'_>, revision: &str, world: &World) -> Strin
         String::from_utf8_lossy(&output.stderr)
     );
     text.chars().take(2000).collect()
+}
+
+#[test]
+fn a_project_mode_source_with_an_output_root_at_the_user_home_hides_the_plain_home() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    let detection_for = |config: String| {
+        put(&user, ".config/rulesync/rulesync.jsonc", &config);
+        put(
+            &user,
+            ".config/rulesync/.rulesync/rules/overview.md",
+            "rule\n",
+        );
+        let plain = user.join(".claude");
+        put(&plain, "settings.json", "{\"showTurnDuration\": true}");
+        let homes = [HomeSpec {
+            client: Client::ClaudeCode,
+            class: HomeClass::AdoptedPlain,
+            root: plain.clone(),
+            user_home: user.clone(),
+        }];
+        detect::detect(&DetectInput {
+            fs: &world.fs,
+            user_home: &user,
+            xdg_config_home: None,
+            extra_source_dirs: &[],
+            homes: &homes,
+            manifests: &[],
+        })
+    };
+    let plain = user.join(".claude");
+    let root = user.to_string_lossy().into_owned();
+    for (config, hinted) in [
+        // Project mode, the output root is the user's home: Claude's folders land in the plain home.
+        (
+            format!(
+                r#"{{ "targets": ["claudecode"], "features": ["skills"], "global": false, "outputRoots": ["{root}"] }}"#
+            ),
+            true,
+        ),
+        // The same root for another target only.
+        (
+            format!(
+                r#"{{ "targets": ["claudecode"], "features": ["skills"], "global": false, "outputRoots": {{ "codexcli": ["{root}"] }} }}"#
+            ),
+            false,
+        ),
+        // Project mode with an output root elsewhere.
+        (
+            format!(
+                r#"{{ "targets": ["claudecode"], "features": ["skills"], "global": false, "outputRoots": ["{root}/some-project"] }}"#
+            ),
+            false,
+        ),
+        // Project mode that names a different client.
+        (
+            format!(
+                r#"{{ "targets": ["codexcli"], "features": ["skills"], "global": false, "outputRoots": ["{root}"] }}"#
+            ),
+            false,
+        ),
+    ] {
+        let detection = detection_for(config.clone());
+        assert_eq!(detection.sources.len(), 1);
+        assert_eq!(
+            has_rulesync_hint(&world.fs, &detection, &plain, Client::ClaudeCode, &user),
+            hinted,
+            "{config}"
+        );
+        let mut case = Case::new(&world, Client::ClaudeCode, &plain);
+        case.detection = detection;
+        let request = case.request(&user);
+        assert_eq!(inventory(&request).is_err(), hinted, "{config}");
+    }
 }

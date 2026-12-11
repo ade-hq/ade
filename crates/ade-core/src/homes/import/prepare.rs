@@ -13,6 +13,7 @@ use super::{
     gate::{Gate, Want},
     inventory::{claude_json_path, root_rules_name, shared_skills_dir},
     parse::{self, Settings},
+    shape::{has_front_matter, root_item},
 };
 use crate::homes::{
     Client, HomeFs, Reason,
@@ -55,8 +56,6 @@ pub struct ItemPreview {
     /// The name in the home.
     pub from: String,
     pub bytes: usize,
-    /// The file had no front matter, so the source copy has a block in front of its text.
-    pub wrapped: bool,
     /// The source already holds this item.
     pub collides: bool,
 }
@@ -93,21 +92,6 @@ struct Staged {
     bytes: Vec<u8>,
     /// The bits the source file is written with: an executable file stays executable.
     mode: u32,
-}
-
-/// Rulesync v46.0.0 refuses a rule file that does not begin with a front matter block ("Missing
-/// frontmatter"), and a client's own rule file often has none, so one run over the source would
-/// fail for every item. A rule without a block gets this one in front; its own text follows it
-/// unchanged. A rule with a block is copied as it is.
-const FRONT_MATTER: &str =
-    "---\nroot: false\ntargets: [\"*\"]\ndescription: Imported rule\nglobs: [\"**/*\"]\n---\n";
-
-fn has_front_matter(bytes: &[u8]) -> bool {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    bytes
-        .split(|&byte| byte == b'\n')
-        .next()
-        .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"---")
 }
 
 const EXECUTABLE: u32 = 0o755;
@@ -271,12 +255,6 @@ impl Builder<'_> {
             }
         };
         let rel = format!(".rulesync/{item}");
-        let wrapped = !has_front_matter(&bytes);
-        let bytes = if wrapped {
-            [FRONT_MATTER.as_bytes(), &bytes].concat()
-        } else {
-            bytes
-        };
         let refused = check_item(&rel, &bytes);
         if !refused.is_empty() {
             self.preview
@@ -288,7 +266,6 @@ impl Builder<'_> {
             item: item.clone(),
             from: from.to_owned(),
             bytes: bytes.len(),
-            wrapped,
             collides: source_item_exists(self.home.fs, self.repo, &item),
         });
         self.stage(&item, rel, bytes, PLAIN);
@@ -318,16 +295,28 @@ impl Builder<'_> {
         let guard = Guard::new(fs, &resolved);
         let mut copied: Vec<Copied> = Vec::new();
         let mut skipped: Vec<RefusedItem> = Vec::new();
-        skill_folder(
-            &guard,
-            fs,
-            &resolved,
-            &item,
-            0,
-            super::FILE_LIMIT as usize,
-            &mut copied,
-            &mut skipped,
-        );
+        // The entry point comes first, from the folder's entries alone. A folder without a
+        // regular `SKILL.md` is refused whole, and its refused paths are named from names and
+        // kinds only: no file of it is opened.
+        let has_entry = fs.read_dir(&resolved).is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::File && entry.text() == "SKILL.md")
+        });
+        if has_entry {
+            skill_folder(
+                &guard,
+                fs,
+                &resolved,
+                &item,
+                0,
+                super::FILE_LIMIT as usize,
+                &mut copied,
+                &mut skipped,
+            );
+        } else {
+            named_refusals(&guard, fs, &resolved, &item, 0, &mut skipped);
+        }
         let main = format!("{item}/SKILL.md");
         let verdict = match copied.iter().find(|file| file.rel == main) {
             // A skill file with no front matter has no name or description to generate from.
@@ -451,10 +440,7 @@ pub fn prepare(
 
     if selection.root_rules {
         let name = root_rules_name(request.client);
-        let item = match request.client {
-            Client::Codex => "rules/agents-md.md",
-            _ => "rules/claude-md.md",
-        };
+        let item = root_item(request.client);
         builder.rule(
             &gate,
             &home.join(name),
@@ -487,9 +473,11 @@ pub fn prepare(
         }
         // The folder the owner selected is approved for its own entries.
         let shared = shared_skills_dir(request.user_home);
+        // Its root is `~/.agents`, so the folder is exactly `<root>/skills`.
+        let agents = request.user_home.join(".agents");
         let shared_gate = Gate::new(
             fs,
-            std::iter::once(shared.as_path())
+            std::iter::once(agents.as_path())
                 .chain(request.approved_roots.iter().map(PathBuf::as_path)),
         );
         for name in &selection.shared_skills {
@@ -609,14 +597,17 @@ impl Preview {
                 let (mut files, mut dirs) = (Vec::new(), Vec::new());
                 entries_below(fs, &repo.dir().join(&base), &base, 0, &mut files, &mut dirs);
                 let kept = |rel: &String| put.iter().any(|(path, _)| path == rel);
-                // Files the new folder lacks go first. A folder that the new one has a file in
-                // place of goes after them, so the file can be written where it stood.
+                // Files the new folder lacks go first. Then each folder with nothing of the new
+                // folder below it, and each folder the new one has a file in place of, from the
+                // deepest up (the walk lists a folder after what is in it): no empty folder is
+                // left in the source worktree, and a file can be written where a folder stood.
                 change
                     .remove
                     .extend(files.iter().filter(|rel| !kept(rel)).cloned());
-                change
-                    .remove
-                    .extend(dirs.into_iter().filter(|rel| kept(rel)));
+                change.remove.extend(dirs.into_iter().filter(|rel| {
+                    let below = format!("{rel}/");
+                    kept(rel) || !put.iter().any(|(path, _)| path.starts_with(&below))
+                }));
             }
             change.put.extend(put);
         }
@@ -652,6 +643,41 @@ impl Preview {
             copied,
             settings,
         })
+    }
+}
+
+/// What the walk of a skill folder would refuse, told from names and kinds alone: a link, a
+/// credential name, an entry that is neither file nor folder. Nothing is opened.
+fn named_refusals(
+    guard: &Guard<'_>,
+    fs: &dyn HomeFs,
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<RefusedItem>,
+) {
+    let Ok(entries) = fs.read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let item = format!("{prefix}/{}", entry.text());
+        let path = dir.join(&entry.name);
+        let why = match entry.kind {
+            EntryKind::Link => Some(RefusedWhy::Link),
+            EntryKind::Other => Some(RefusedWhy::Invalid),
+            EntryKind::File => guard.admit(&path).err().map(RefusedWhy::Credential),
+            EntryKind::Dir => match guard.admit(&path) {
+                Err(rule) => Some(RefusedWhy::Credential(rule)),
+                Ok(_) if depth < 16 => {
+                    named_refusals(guard, fs, &path, &item, depth + 1, out);
+                    None
+                }
+                Ok(_) => Some(RefusedWhy::TooLarge),
+            },
+        };
+        if let Some(why) = why {
+            out.push(RefusedItem { item, why });
+        }
     }
 }
 

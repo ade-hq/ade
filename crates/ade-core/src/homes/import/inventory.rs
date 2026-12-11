@@ -264,9 +264,11 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
         // The folder the owner selects is approved for its own entries; a link out of it is
         // judged against the approved roots as any other.
         let shared = shared_skills_dir(user_home);
+        // Its root is `~/.agents`, so the folder is exactly `<root>/skills`.
+        let agents = user_home.join(".agents");
         let shared_gate = Gate::new(
             fs,
-            std::iter::once(shared.as_path()).chain(approved_roots.iter().map(PathBuf::as_path)),
+            std::iter::once(agents.as_path()).chain(approved_roots.iter().map(PathBuf::as_path)),
         );
         found.shared_skills = skill_candidates(shared, ".agents/skills", &shared_gate);
     }

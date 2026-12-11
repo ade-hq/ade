@@ -18,6 +18,7 @@ mod gate;
 mod inventory;
 mod parse;
 mod prepare;
+mod shape;
 
 use std::{
     fmt,
@@ -39,6 +40,7 @@ pub use prepare::{
     Approval, Catalogue, FilePreview, Imported, ItemPreview, Preview, Problem, Selection,
     SkillPreview, prepare,
 };
+pub use shape::shape_rules;
 
 /// The home the owner selected, and the roots the owner approved for links that lead out of it.
 pub struct Home<'a> {
@@ -203,8 +205,9 @@ impl From<RefusedItem> for Skipped {
 /// place through the snapshot (1.6) and is not offered for import.
 ///
 /// Three things make a hint. First, a source that names the client's target writes that client's
-/// plain home (global mode, which a source without `global: false` may be run in), so the plain
-/// home is hinted before any generated file exists. Second, a link of `home` that resolves into
+/// plain home, so the plain home is hinted before any generated file exists: in global mode
+/// (which a source without `global: false` may be run in), or in project mode with an output root
+/// that resolves to the parent of the plain home. Second, a link of `home` that resolves into
 /// such a plain home: a profile of another manager reading the same files. Third, the detector's
 /// evidence on a target of the home: a line naming "Rulesync source", the Rulesync fence line in a
 /// root rules file, or the hooks lock file beside a hooks file. The tests derive these lines from
@@ -232,14 +235,23 @@ pub fn has_rulesync_hint(
     if evidence {
         return true;
     }
-    let named = detection
-        .sources
-        .iter()
-        .any(|source| source.global != Some(false) && source.targets.contains(&client));
+    let plain = resolve(&user_home.join(client.plain_home()));
+    // In project mode a source writes below its output roots, so a root that resolves to the
+    // parent of the plain home (the user's home) lands the client's folders in it.
+    let plain_parent = user_home.join(client.plain_home()).parent().map(resolve);
+    let named = detection.sources.iter().any(|source| {
+        source.targets.contains(&client)
+            && (source.global != Some(false)
+                || source.output_roots_by_target.iter().any(|(target, root)| {
+                    target.is_none_or(|target| target == client)
+                        && plain_parent
+                            .as_deref()
+                            .is_some_and(|parent| resolve(root) == parent)
+                }))
+    });
     if !named {
         return false;
     }
-    let plain = resolve(&user_home.join(client.plain_home()));
     resolved == plain
         || LINKED.iter().any(|name| {
             let path = home.join(name);
