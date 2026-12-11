@@ -458,15 +458,32 @@ fn publish(layer: &LayerPaths, files: &[OutFile]) -> Result<Vec<String>, Project
         std::fs::write(&path, &file.bytes).map_err(|_| io_error(&file.rel))?;
         ade_platform::set_permission_bits(&path, file.mode).map_err(|_| io_error(&file.rel))?;
     }
-    swap_in(&layer.next, &layer.layer)
+    let result = swap_in(&layer.next, &layer.layer);
+    if result.is_err() {
+        let _ = remove_tree(&layer.next);
+    }
+    result
 }
 
+/// The item of the error for an update on a file system without an atomic swap, on an OS that has
+/// one: shown as "update needs a filesystem with atomic swap".
+pub const NEEDS_ATOMIC_SWAP: &str = "update needs a filesystem with atomic swap";
+
 /// Makes `next` the live folder. A live folder that is a link is refused (ADE never writes through
-/// one). Linux and macOS exchange the two folders in one step. Elsewhere, until that platform's
+/// one). Linux and macOS exchange the two folders in one step, and a file system that cannot is
+/// refused with the live folder in place. Elsewhere, until that platform's
 /// card, the live folder is renamed aside and `next` renamed into its place, which leaves a moment
 /// without the folder; every error is returned, and a failed second rename puts the old tree
 /// back.
 fn swap_in(next: &Path, live: &Path) -> Result<Vec<String>, ProjectionError> {
+    swap_in_with(next, live, ade_platform::exchange_directories)
+}
+
+fn swap_in_with(
+    next: &Path,
+    live: &Path,
+    exchange: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<Vec<String>, ProjectionError> {
     let io_error = |what: &str| ProjectionError::new(Reason::Io, what.to_owned());
     match std::fs::symlink_metadata(live) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -483,9 +500,17 @@ fn swap_in(next: &Path, live: &Path) -> Result<Vec<String>, ProjectionError> {
         Ok(meta) if !meta.is_dir() => return Err(io_error("layer")),
         Ok(_) => {}
     }
-    let leftover = match ade_platform::exchange_directories(next, live) {
+    let leftover = match exchange(next, live) {
         // `next` now holds the previous layer.
         Ok(()) => next.to_owned(),
+        // Linux and macOS have the exchange, so a file system without it is refused with the live
+        // tree untouched: a run of his Rulesync must never find its first root missing.
+        Err(error)
+            if error.kind() == io::ErrorKind::Unsupported
+                && ade_platform::has_atomic_exchange() =>
+        {
+            return Err(ProjectionError::new(Reason::Io, NEEDS_ATOMIC_SWAP));
+        }
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             let old: PathBuf = live.with_extension("old");
             remove_tree(&old).map_err(|_| io_error("layer.old"))?;
@@ -555,5 +580,30 @@ mod tests {
         // A front matter that never closes, and bytes that are not text, are not rules.
         assert!(with_marker(b"---\nroot: false\nbody\n", "m").is_none());
         assert!(with_marker(&[0xff, 0xfe], "m").is_none());
+    }
+
+    #[test]
+    fn an_exchange_a_file_system_cannot_do_leaves_the_live_tree_in_place() {
+        // Where the OS has the exchange, a volume without it is refused, not replaced by renames.
+        if !ade_platform::has_atomic_exchange() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (live, next) = (dir.path().join("live"), dir.path().join("next"));
+        std::fs::create_dir_all(live.join("rules")).unwrap();
+        std::fs::write(live.join("rules/old.md"), "old").unwrap();
+        std::fs::create_dir_all(&next).unwrap();
+        std::fs::write(next.join("new.md"), "new").unwrap();
+        let error = swap_in_with(&next, &live, |_, _| {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        })
+        .unwrap_err();
+        assert_eq!(error.item.as_deref(), Some(NEEDS_ATOMIC_SWAP));
+        assert_eq!(
+            std::fs::read_to_string(live.join("rules/old.md")).unwrap(),
+            "old"
+        );
+        assert!(!live.with_extension("old").exists());
+        assert!(next.join("new.md").exists());
     }
 }

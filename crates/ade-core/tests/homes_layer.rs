@@ -362,6 +362,7 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
     );
     let silent = ("alt.jsonc", r#"{ "silent": true }"#);
     let unreadable = ("broken.jsonc", "{ not json");
+    let plain_alternate = ("rulesync-work.json", r#"{ "targets": ["claudecode"] }"#);
     let plain_json = ("package.json", r#"{ "name": "x", "version": "1.0.0" }"#);
     let local = ("rulesync.local.jsonc", r#"{ "targets": ["claudecode"] }"#);
     let local_global = ("rulesync.local.jsonc", r#"{ "global": false }"#);
@@ -396,6 +397,13 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
             vec![silent],
             Some("43.20.0"),
             vec![Blocker::SecondBaseFile("alt.jsonc".into())],
+        ),
+        (
+            "a second base in a plain JSON file",
+            Box::new(absolute_roots),
+            vec![plain_alternate],
+            Some("43.20.0"),
+            vec![Blocker::SecondBaseFile("rulesync-work.json".into())],
         ),
         (
             "a candidate file that cannot be read",

@@ -156,7 +156,9 @@ pub struct ConfigKeys {
     pub roots_invalid: bool,
 }
 
-/// A list of names: a text, a list of texts, or `true` for everything.
+/// A list of names: a text, a list of texts, the keys set `true` in an object like
+/// `{"skills": true, "rules": false}`, or `true` for everything. An empty result is a choice of
+/// nothing, not of everything.
 fn names(value: &Value) -> Vec<String> {
     match value {
         Value::String(text) => vec![text.clone()],
@@ -164,16 +166,20 @@ fn names(value: &Value) -> Vec<String> {
             .iter()
             .filter_map(|item| item.as_str().map(str::to_owned))
             .collect(),
+        Value::Object(map) => map
+            .iter()
+            .filter(|(_, enabled)| enabled.as_bool() == Some(true))
+            .map(|(key, _)| key.clone())
+            .collect(),
         Value::Bool(true) => vec!["*".to_owned()],
         _ => Vec::new(),
     }
 }
 
-/// The object form of `targets` or `features`: each target with its list.
+/// The object form of `targets` or `features`: each target with its list, an empty one kept.
 fn by_target(map: &serde_json::Map<String, Value>) -> BTreeMap<String, Vec<String>> {
     map.iter()
         .map(|(target, value)| (target.clone(), names(value)))
-        .filter(|(_, list)| !list.is_empty())
         .collect()
 }
 
@@ -314,10 +320,11 @@ impl LayerSource {
             .map_err(|_| ProjectionError::new(Reason::Io, "the Rulesync folder"))?
         {
             let name = entry.text();
-            // Any other `.jsonc` file of the folder could be a base file a wrapper passes with
-            // `--config`, and one ADE cannot read cannot be ruled out: either way the line is
-            // only shown (1.5 condition 3). `rulesync.json` is the alternate name of the base.
-            let candidate = name.ends_with(".jsonc") || name == "rulesync.json";
+            // Any other `.jsonc` file of the folder, and any `rulesync*.json`, could be a base file
+            // a wrapper passes with `--config`, and one ADE cannot read cannot be ruled out:
+            // either way the line is only shown (1.5 condition 3). Nothing is read.
+            let candidate = name.ends_with(".jsonc")
+                || (name.starts_with("rulesync") && name.ends_with(".json"));
             if !matches!(entry.kind, EntryKind::File | EntryKind::Link)
                 || !candidate
                 || Some(&entry.name) == base_name.as_ref()
@@ -377,8 +384,9 @@ impl LayerSource {
                     .or(keys.features.as_ref())
                     .cloned()
             })
-            .unwrap_or_default();
-        if names.is_empty() || names.iter().any(|name| name == "*") {
+            // Nothing chosen anywhere is all features; an explicit empty choice is none.
+            .unwrap_or_else(|| vec!["*".to_owned()]);
+        if names.iter().any(|name| name == "*") {
             return Feature::ALL.to_vec();
         }
         names
@@ -826,5 +834,34 @@ mod tests {
             after.owner_roots(Path::new(LAYER)),
             [PathBuf::from("/a/.rulesync"), PathBuf::from("/b/.rulesync")]
         );
+    }
+
+    #[test]
+    fn a_feature_map_enables_its_true_keys_and_an_empty_choice_is_none() {
+        let mut map = source(ConfigKeys::default());
+        map.base.targets = Some(vec![
+            "claudecode".into(),
+            "codexcli".into(),
+            "qwencode".into(),
+        ]);
+        map.base.target_features = BTreeMap::from([
+            (
+                "claudecode".to_owned(),
+                names(&json!({"skills": true, "rules": false})),
+            ),
+            ("codexcli".to_owned(), names(&json!([]))),
+            ("qwencode".to_owned(), names(&json!({}))),
+        ]);
+        assert_eq!(map.features_for(Client::ClaudeCode), [Feature::Skills]);
+        assert_eq!(map.features_for(Client::Codex), []);
+        assert_eq!(map.features_for(Client::QwenCode), []);
+        // A target the map does not name, with no plain list, takes all of them.
+        assert_eq!(map.features_for(Client::Antigravity), Feature::ALL.to_vec());
+
+        let mut plain = source(ConfigKeys::default());
+        plain.base.features = Some(Vec::new());
+        assert_eq!(plain.features_for(Client::Codex), []);
+        plain.base.features = Some(names(&json!({"rules": true, "mcp": false})));
+        assert_eq!(plain.features_for(Client::Codex), [Feature::Rules]);
     }
 }

@@ -157,6 +157,13 @@ pub fn set_permission_bits(path: &std::path::Path, bits: u32) -> std::io::Result
     }
 }
 
+/// Whether this OS has an atomic exchange of two directories (Linux, macOS). Where it does and a
+/// file system still answers `Unsupported`, the caller leaves the live tree alone; the two-rename
+/// replacement is only for the other OS.
+pub fn has_atomic_exchange() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos"))
+}
+
 /// Exchanges two existing directories in one step, so a reader that opens either path sees the old
 /// tree or the new one and never a missing path: `renameat2` with `RENAME_EXCHANGE` on Linux
 /// (renameat2(2)), `renamex_np` with `RENAME_SWAP` on macOS (renamex_np(3)).
