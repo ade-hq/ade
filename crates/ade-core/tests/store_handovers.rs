@@ -14,7 +14,8 @@ use ade_core::wire::agents::{
 use ade_core::wire::projects::{ProjectOrigin, ProjectState};
 use ade_platform::fake::{self, FakeConfig};
 use ade_platform::{InstanceGuard, Platform};
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use std::path::Path;
 use tempfile::TempDir;
 
 const NOW: Millis = 1_800_000_000_000;
@@ -745,7 +746,17 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
         .unwrap();
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
-    let backup = Connection::open(&backups[0].2).unwrap();
+    // The row holds the file's name; the file is in the backups folder.
+    let backup_path = fixture
+        .platform
+        .paths
+        .dirs()
+        .state
+        .join("backups")
+        .join(&backups[0].2);
+    assert!(backup_path.is_file(), "{backup_path:?}");
+    let backup =
+        Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let backup_version: u32 = backup
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
@@ -759,8 +770,9 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
         .unwrap();
     assert_eq!(kept, "Draw the screens");
     assert!(backup.prepare("SELECT 1 FROM role_handovers").is_err());
+    let last = store.status().unwrap().last_backup.unwrap();
     assert_eq!(
-        store.status().unwrap().last_backup.as_deref(),
-        Some(backups[0].2.as_str())
+        Path::new(&last).file_name().unwrap().to_str().unwrap(),
+        backups[0].2
     );
 }
