@@ -22,21 +22,25 @@ use std::{
 
 use ade_memory::{
     bundled::write_atomic,
-    entry::suppressed_by,
-    project::{Switch, effective, launch_for_project},
+    entry::MemoryLaunch,
+    project::{Switch, effective},
 };
-use ade_platform::{Interaction, SecretKey, SecretStore};
+use ade_platform::{Interaction, Paths, SecretKey, SecretStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
     claude::LaunchPlan,
-    memory::{HomeFacts, owner_names, qwen_owner_defaults},
+    memory::{QwenRefusal, owner_names, qwen_owner_defaults},
 };
+
+pub use super::memory::HomeFacts;
 use crate::{
     homes::{
+        ProjectionError, Reason,
         hashing::value_hash,
-        mcp_record::{CodexReach, McpCatalogue, McpServer, Place, Transport},
+        mcp_record::{CodexReach, McpCatalogue, McpServer, Place, Snapshot, Transport},
+        source::{SourceGit, SourceRepo},
     },
     wire::agents::AccountClient,
 };
@@ -129,7 +133,17 @@ impl HomeKind {
 /// The servers a launch carries, and the hash of the set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSet {
+    /// What the client is given: entries of the per-launch file, or Codex's `ADE_MCP_ON`.
     pub servers: Vec<McpServer>,
+    /// Effective «Везде» servers of a created home. Its generated files already hold them, so
+    /// they are in no per-launch file, but the launch supplies their variables.
+    pub generated: Vec<McpServer>,
+    /// The memory entry's variables when memory is attached: the entry is part of the set.
+    pub memory: Option<Vec<(String, String)>>,
+    /// The committed revision of the catalogue the set was read from. A Codex launch hands it to
+    /// the wrapper, which reads that same revision.
+    pub revision: Option<String>,
+    /// The hash of the set as planned. A launch records the hash of what it attached.
     pub hash: String,
 }
 
@@ -140,6 +154,21 @@ impl LaunchSet {
             .map(|server| server.name.as_str())
             .collect()
     }
+}
+
+/// The hash of a launch set: canonical JSON of the servers and the memory entry's variables.
+pub fn hash_of<'a>(
+    servers: impl IntoIterator<Item = &'a McpServer>,
+    memory: Option<&[(String, String)]>,
+) -> String {
+    let mut memory: Option<Vec<&(String, String)>> = memory.map(|env| env.iter().collect());
+    if let Some(memory) = memory.as_mut() {
+        memory.sort();
+    }
+    value_hash(&json!({
+        "servers": servers.into_iter().map(McpServer::canonical).collect::<Vec<_>>(),
+        "memory": memory.map(|env| env.iter().map(|(n, v)| json!([n, v])).collect::<Vec<_>>()),
+    }))
 }
 
 /// The effective value of one catalogue server for a project: its choice, else the catalogue's
@@ -157,8 +186,7 @@ pub fn effective_on(server: &McpServer, switches: &BTreeMap<String, Switch>) -> 
 /// Build the launch set of a project for one client.
 ///
 /// `owner_names` are the names in the home's own MCP map: his server wins (2.5 "Names"), so ADE
-/// leaves its entry out. `memory_env` is the memory entry's variables when memory is attached: the
-/// memory entry is part of the launch set, so the hash changes when it does.
+/// leaves its entry out. `memory_env` is the memory entry's variables when memory is attached.
 pub fn launch_set(
     catalogue: &McpCatalogue,
     switches: &BTreeMap<String, Switch>,
@@ -167,10 +195,11 @@ pub fn launch_set(
     owner_names: &[String],
     memory_env: Option<&[(String, String)]>,
 ) -> LaunchSet {
+    let free = |server: &&McpServer| !owner_names.contains(&server.name);
     let servers: Vec<McpServer> = catalogue
         .servers
         .iter()
-        .filter(|server| !owner_names.contains(&server.name))
+        .filter(free)
         .filter(|server| match client {
             AccountClient::ClaudeCode | AccountClient::QwenCode => match server.place {
                 Place::PerProject => effective_on(server, switches),
@@ -188,15 +217,24 @@ pub fn launch_set(
         })
         .cloned()
         .collect();
-    let mut memory: Vec<&(String, String)> = memory_env.iter().flat_map(|env| env.iter()).collect();
-    memory.sort();
-    let document = json!({
-        "servers": servers.iter().map(McpServer::canonical).collect::<Vec<_>>(),
-        "memory": memory_env.map(|_| memory.iter().map(|(n, v)| json!([n, v])).collect::<Vec<_>>()),
-    });
+    let generated: Vec<McpServer> = catalogue
+        .servers
+        .iter()
+        .filter(free)
+        .filter(|server| {
+            client != AccountClient::Antigravity
+                && home == HomeKind::WrittenByAde
+                && server.place == Place::Everywhere
+                && server.on
+        })
+        .cloned()
+        .collect();
     LaunchSet {
-        hash: value_hash(&document),
+        hash: hash_of(&servers, memory_env),
         servers,
+        generated,
+        memory: memory_env.map(<[(String, String)]>::to_vec),
+        revision: None,
     }
 }
 
@@ -217,6 +255,9 @@ pub enum McpAttach {
     Nothing,
     /// A Qwen launch with no defaults file to carry the entries.
     NoDefaultsFile,
+    /// A Qwen launch whose owner's defaults hold a literal credential: his file stays as it is and
+    /// the launch gets no overlay.
+    OwnerDefaultsCredential,
     /// Antigravity: after S11-c.
     NotYet,
 }
@@ -244,9 +285,16 @@ fn qwen_entry(server: &McpServer) -> Value {
     }
 }
 
+/// `ADE_MCP_ON` of a Codex launch: the committed revision of the catalogue, then the names on.
+/// Codex passes the wrapper only the variables its entry names, so the revision rides in this one.
+pub fn on_value(revision: &str, names: &[&str]) -> String {
+    format!("{revision}:{}", names.join(","))
+}
+
 impl LaunchPlan {
-    /// Pass the launch set and record its hash. `qwen_defaults` is the owner's own Qwen defaults
-    /// file, as for memory (`attach_memory`).
+    /// Pass the launch set and record the hash of what was passed (the servers the client really
+    /// got, and the memory entry's variables). `qwen_defaults` is the owner's own Qwen defaults
+    /// file, as for memory (`attach_memory`). An entry never replaces one that is already there.
     pub fn attach_catalogue(
         &mut self,
         set: &LaunchSet,
@@ -254,39 +302,62 @@ impl LaunchPlan {
         generation_dir: &Path,
         qwen_defaults: Option<Value>,
     ) -> McpAttach {
-        self.recorded[HASH_KEY] = Value::String(set.hash.clone());
         let client = self.generation.binding.client;
+        let mut attached: Vec<&McpServer> = Vec::new();
+        let mut refused = None;
         if client == AccountClient::Antigravity {
+            self.recorded[HASH_KEY] = Value::String(hash_of([], None));
             return McpAttach::NotYet;
         }
-        if set.servers.is_empty() {
-            return McpAttach::Nothing;
-        }
-        match client {
-            AccountClient::ClaudeCode => {
-                let servers = self.claude_servers(generation_dir);
-                for server in &set.servers {
-                    servers.insert(server.name.clone(), claude_entry(server));
+        if !set.servers.is_empty() {
+            match client {
+                AccountClient::ClaudeCode => {
+                    let servers = self.claude_servers(generation_dir);
+                    for server in &set.servers {
+                        if !servers.contains_key(&server.name) {
+                            servers.insert(server.name.clone(), claude_entry(server));
+                            attached.push(server);
+                        }
+                    }
                 }
-            }
-            AccountClient::QwenCode => {
-                let Some(servers) = self.qwen_servers(generation_dir, qwen_defaults) else {
-                    return McpAttach::NoDefaultsFile;
-                };
-                for server in &set.servers {
-                    servers.insert(server.name.clone(), qwen_entry(server));
+                AccountClient::QwenCode => match self.qwen_servers(generation_dir, qwen_defaults) {
+                    Ok(servers) => {
+                        for server in &set.servers {
+                            if !servers.contains_key(&server.name) {
+                                servers.insert(server.name.clone(), qwen_entry(server));
+                                attached.push(server);
+                            }
+                        }
+                    }
+                    Err(why) => refused = Some(why),
+                },
+                AccountClient::Codex => {
+                    // Without a committed revision there is nothing the wrapper could read.
+                    if let Some(revision) = &set.revision {
+                        self.spec
+                            .env
+                            .set(ON_VARIABLE, on_value(revision, &set.names()));
+                        self.note_env_name(ON_VARIABLE);
+                        attached.extend(&set.servers);
+                    }
                 }
+                AccountClient::Antigravity => {}
             }
-            AccountClient::Codex => {
-                self.spec.env.set(ON_VARIABLE, set.names().join(","));
-                self.note_env_name(ON_VARIABLE);
-            }
-            AccountClient::Antigravity => return McpAttach::NotYet,
         }
-        let missing = self.pass_variables(set, variables);
-        McpAttach::Attached {
-            names: set.names().into_iter().map(str::to_owned).collect(),
-            missing,
+        self.recorded[HASH_KEY] = Value::String(hash_of(
+            attached.iter().copied(),
+            set.memory.as_deref().filter(|_| refused.is_none()),
+        ));
+        let missing =
+            self.pass_variables(attached.iter().copied().chain(&set.generated), variables);
+        match refused {
+            Some(QwenRefusal::NoFile) => McpAttach::NoDefaultsFile,
+            Some(QwenRefusal::OwnerCredential) => McpAttach::OwnerDefaultsCredential,
+            None if attached.is_empty() && missing.is_empty() => McpAttach::Nothing,
+            None => McpAttach::Attached {
+                names: attached.iter().map(|server| server.name.clone()).collect(),
+                missing,
+            },
         }
     }
 
@@ -302,8 +373,12 @@ impl LaunchPlan {
     /// Qwen Code) or `ade-mcp` (Codex's `env_vars`) can expand them. A variable the launch
     /// environment already has is left as it is, and so is an `ADE_` name, which is ADE's own.
     /// Returns the names that have no value anywhere.
-    fn pass_variables(&mut self, set: &LaunchSet, variables: &dyn Variables) -> Vec<String> {
-        let names: BTreeSet<String> = set.servers.iter().flat_map(McpServer::variables).collect();
+    fn pass_variables<'a>(
+        &mut self,
+        servers: impl IntoIterator<Item = &'a McpServer>,
+        variables: &dyn Variables,
+    ) -> Vec<String> {
+        let names: BTreeSet<String> = servers.into_iter().flat_map(McpServer::variables).collect();
         let mut missing = Vec::new();
         for name in names {
             if name.to_ascii_uppercase().starts_with("ADE_") {
@@ -341,32 +416,61 @@ impl Variables for StoreVariables<'_> {
     }
 }
 
-/// The ordinary role launch's step: read the catalogue record of the source repository and the
-/// project's switches, build the launch set, pass it and record its hash. A problem with the
-/// catalogue never stops the role: the launch goes on without the catalogue servers.
+/// The catalogue at the latest committed revision of the source repository, and that revision.
+/// `None` when the machine has no source repository yet. The revision's snapshot is kept for the
+/// `ade-mcp` wrapper of a Codex entry, so it reads exactly this catalogue. Never reads the
+/// working tree.
+pub fn catalogue_at_head(
+    paths: &dyn Paths,
+    git: &dyn SourceGit,
+) -> Result<Option<(String, McpCatalogue)>, ProjectionError> {
+    let Some(repo) = SourceRepo::existing(paths, git)? else {
+        return Ok(None);
+    };
+    let revision = repo.head()?;
+    let data = &paths.dirs().data;
+    let snapshot = match Snapshot::load(data, &revision) {
+        Some(snapshot) => snapshot,
+        None => {
+            let snapshot = Snapshot::of(&repo, &revision)?;
+            snapshot
+                .keep(data)
+                .map_err(|_| ProjectionError::new(Reason::Io, "mcp-revisions"))?;
+            snapshot
+        }
+    };
+    Ok(Some((revision, snapshot.catalogue())))
+}
+
+/// The ordinary role launch's step: with the catalogue of the committed revision and the project's
+/// switches, build the launch set, pass it and record the hash of what was passed. `memory` is the
+/// memory entry when it was attached. A problem with the catalogue never stops the role.
+#[allow(clippy::too_many_arguments)]
 pub fn attach_for_project(
     plan: &mut LaunchPlan,
     data_dir: &Path,
     project_id: &str,
+    catalogue: &McpCatalogue,
+    revision: Option<&str>,
+    memory: Option<&MemoryLaunch>,
     home: &HomeFacts<'_>,
     generation_dir: &Path,
     variables: &dyn Variables,
 ) -> McpAttach {
     let client = plan.generation.binding.client;
-    let catalogue = McpCatalogue::read(&data_dir.join("source"));
-    let switches = load_switches(data_dir, project_id);
-    let names = owner_names(client, home);
-    let memory_env = launch_for_project(data_dir, project_id)
-        .filter(|_| client != AccountClient::Antigravity && !suppressed_by(&names))
-        .map(|memory| memory.env());
-    let set = launch_set(
-        &catalogue,
-        &switches,
+    let names = owner_names(plan, home);
+    let memory_env = memory
+        .filter(|_| client != AccountClient::Antigravity)
+        .map(MemoryLaunch::env);
+    let mut set = launch_set(
+        catalogue,
+        &load_switches(data_dir, project_id),
         client,
         HomeKind::of(data_dir, home.account_home),
         &names,
         memory_env.as_deref(),
     );
+    set.revision = revision.map(str::to_owned);
     let defaults = qwen_owner_defaults(plan, home);
     plan.attach_catalogue(&set, variables, generation_dir, defaults)
 }

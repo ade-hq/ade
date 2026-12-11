@@ -7,10 +7,14 @@ use std::{collections::BTreeMap, path::Path};
 
 use ade_core::{
     claude::{LaunchAccount, LaunchPlan, LaunchRequest},
-    homes::mcp_record::McpCatalogue,
+    homes::{
+        Reason,
+        mcp_record::McpCatalogue,
+        source::{Change, SourceGit, SourceRepo},
+    },
     mcp::{
-        HASH_KEY, HomeKind, McpAttach, ON_VARIABLE, Variables, launch_set, load_switches,
-        save_switch,
+        HASH_KEY, HomeFacts, HomeKind, McpAttach, ON_VARIABLE, Variables, attach_for_project,
+        catalogue_at_head, hash_of, launch_set, load_switches, on_value, save_switch,
     },
     wire::{
         accounts::{AccountKind, ResolvedBy},
@@ -28,6 +32,7 @@ const TERMINAL: &str = "01a254bc-f780-7001-8001-5eed00000001";
 const ROLE: &str = "01a254bc-f780-7002-8002-5eed00000002";
 const NOW: i64 = 1_796_855_000_000;
 const CORE: &str = env!("CARGO_BIN_EXE_ade-core");
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 const SERVERS: &str = r#"{"mcpServers": {
   "docs": {"command": "docs-mcp", "args": ["--stdio"], "env": {"DOCS_TOKEN": "${DOCS_TOKEN}"}},
@@ -115,8 +120,16 @@ fn codex(root: &Path) -> LaunchPlan {
     .unwrap()
 }
 
+const EVERYWHERE: &str = r#"{"mcpServers": {
+  "wiki": {"command": "wiki-mcp", "env": {"WIKI_TOKEN": "${WIKI_TOKEN}"}}
+}}"#;
+
 fn catalogue() -> McpCatalogue {
     McpCatalogue::parse(Some(SERVERS.as_bytes()), None, None)
+}
+
+fn full_catalogue() -> McpCatalogue {
+    McpCatalogue::parse(Some(SERVERS.as_bytes()), Some(EVERYWHERE.as_bytes()), None)
 }
 
 fn switches(pairs: &[(&str, Switch)]) -> BTreeMap<String, Switch> {
@@ -359,8 +372,17 @@ fn codex_gets_the_names_on_in_its_variable_and_the_variables_the_servers_referen
         &[],
         None,
     );
+    let mut off = off;
+    off.revision = Some(REVISION.to_owned());
     plan.attach_catalogue(&off, &values(), &dir, None);
     assert!(plan.spec.env.get(ON_VARIABLE.as_ref()).is_none());
+    // No committed revision, nothing the wrapper could read: no variable and no claim in the hash.
+    let mut plan = codex(root.path());
+    let mut none = set.clone();
+    none.revision = None;
+    plan.attach_catalogue(&none, &values(), &dir, None);
+    assert!(plan.spec.env.get(ON_VARIABLE.as_ref()).is_none());
+    assert_eq!(plan.recorded[HASH_KEY], hash_of([], None));
 }
 
 #[test]
@@ -423,4 +445,292 @@ fn the_switches_of_a_project_are_kept_and_change_the_hash_exactly_with_the_set()
         hash("p1"),
         "on where the catalogue already has it on changes nothing"
     );
+}
+
+fn homes(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let owner = root.join("owner");
+    let data = root.join("data");
+    std::fs::create_dir_all(&owner).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    (owner, data)
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn facts<'a>(root: &'a Path, owner: &'a Path, account: Option<&'a Path>) -> HomeFacts<'a> {
+    HomeFacts {
+        cwd: root,
+        owner_home: owner,
+        account_home: account,
+    }
+}
+
+#[test]
+fn a_qwen_launch_skips_the_name_any_settings_layer_has_and_never_replaces_a_defaults_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let (owner, data) = homes(root.path());
+    // The user settings are JSON with comments, as Qwen reads them; the workspace file and the
+    // system defaults each have another name.
+    write(
+        &owner.join(".qwen/settings.json"),
+        "{\n  // my docs server\n  \"mcpServers\": {\"docs\": {\"command\": \"mine\"}}\n}\n",
+    );
+    write(
+        &root.path().join(".qwen/settings.json"),
+        r#"{"mcpServers": {"wiki": {"command": "workspace"}}}"#,
+    );
+    let defaults = root.path().join("defaults.json");
+    write(
+        &defaults,
+        r#"{"ui": {"theme": "dark"}, "mcpServers": {"search": {"command": "kept"}}}"#,
+    );
+    let account = account(root.path(), "qwen", "0.29.8");
+    let mut env = Environment::new();
+    env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", defaults.as_os_str());
+    let mut plan = LaunchPlan::build_qwen(
+        request(root.path(), &account, None, &root.path().join("generation")),
+        env,
+        NOW,
+    )
+    .unwrap();
+    save_switch(&data, "p1", "search", Switch::On).unwrap();
+    let attached = attach_for_project(
+        &mut plan,
+        &data,
+        "p1",
+        &full_catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, None),
+        &root.path().join("generation"),
+        &values(),
+    );
+    // `docs` is his (user settings), `wiki` is his (workspace), `search` is already in the
+    // defaults: nothing is added and nothing is replaced.
+    assert_eq!(attached, McpAttach::Nothing);
+    assert!(
+        plan.files.is_empty(),
+        "no overlay is needed: {:?}",
+        plan.files
+    );
+    assert_eq!(plan.recorded[HASH_KEY], hash_of([], None));
+}
+
+#[test]
+fn a_codex_launch_skips_a_name_in_his_config_toml_but_not_adess_own_wrapper_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let (owner, data) = homes(root.path());
+    write(
+        &owner.join(".codex/config.toml"),
+        "[mcp_servers.docs]\ncommand = \"mine\"\n\n[mcp_servers.search]\ncommand = \"/d/bin/ade-mcp\"\nargs = [\"search\"]\n",
+    );
+    save_switch(&data, "p1", "search", Switch::On).unwrap();
+    let mut plan = codex(root.path());
+    attach_for_project(
+        &mut plan,
+        &data,
+        "p1",
+        &catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, None),
+        &root.path().join("generation"),
+        &values(),
+    );
+    let on = plan
+        .spec
+        .env
+        .get(ON_VARIABLE.as_ref())
+        .and_then(|v| v.to_str());
+    // `docs` is his own server, so it is left out; `search` is ADE's wrapper key and stays on.
+    assert_eq!(on, Some(on_value(REVISION, &["search"]).as_str()));
+}
+
+#[test]
+fn a_hooks_off_qwen_launch_whose_defaults_hold_a_literal_credential_gets_no_overlay() {
+    let root = tempfile::tempdir().unwrap();
+    let (owner, data) = homes(root.path());
+    let defaults = root.path().join("defaults.json");
+    write(
+        &defaults,
+        r#"{"mcpServers": {"mine": {"url": "https://x.example.com/mcp", "headers": {"Authorization": "Bearer fake-literal-token"}}}}"#,
+    );
+    let account = account(root.path(), "qwen", "0.29.8");
+    let mut env = Environment::new();
+    env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", defaults.as_os_str());
+    let build = |env: Environment| {
+        LaunchPlan::build_qwen(
+            request(root.path(), &account, None, &root.path().join("generation")),
+            env,
+            NOW,
+        )
+        .unwrap()
+    };
+    let mut plan = build(env.clone());
+    let attached = attach_for_project(
+        &mut plan,
+        &data,
+        "p1",
+        &catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, None),
+        &root.path().join("generation"),
+        &values(),
+    );
+    assert_eq!(attached, McpAttach::OwnerDefaultsCredential);
+    // His file is as it was, and no generation file carries the credential or points at one.
+    assert!(plan.files.is_empty());
+    assert_eq!(
+        plan.spec.env.get("QWEN_CODE_SYSTEM_DEFAULTS_PATH".as_ref()),
+        Some(defaults.as_os_str())
+    );
+    assert!(!format!("{:?}", plan.files).contains("fake-literal-token"));
+    // The hash is of what was attached: nothing, whatever the project's switches.
+    let before = plan.recorded[HASH_KEY].clone();
+    save_switch(&data, "p1", "search", Switch::On).unwrap();
+    let mut other = build(env);
+    attach_for_project(
+        &mut other,
+        &data,
+        "p1",
+        &catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, None),
+        &root.path().join("generation"),
+        &values(),
+    );
+    assert_eq!(before, other.recorded[HASH_KEY]);
+    assert_eq!(before, hash_of([], None));
+}
+
+#[test]
+fn a_stored_secret_reaches_the_launch_of_a_created_home_whose_everywhere_server_is_generated() {
+    let root = tempfile::tempdir().unwrap();
+    let (owner, data) = homes(root.path());
+    let created = data.join("accounts/claude-code/0193f0e8-1111-7222-8333-444455556666");
+    std::fs::create_dir_all(&created).unwrap();
+    let mut plan = claude(root.path(), None);
+    let attached = attach_for_project(
+        &mut plan,
+        &data,
+        "p1",
+        &full_catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, Some(&created)),
+        &root.path().join("generation"),
+        &Values(BTreeMap::from([(
+            "WIKI_TOKEN".to_owned(),
+            "wiki-secret-value".to_owned(),
+        )])),
+    );
+    // `wiki` is not in the per-launch file: the created home's generated files have it.
+    assert!(
+        !plan
+            .files
+            .iter()
+            .any(|(_, file)| file.to_string().contains("wiki"))
+    );
+    // But its variable is in the launch environment, taken from the store.
+    assert_eq!(
+        plan.spec
+            .env
+            .get("WIKI_TOKEN".as_ref())
+            .and_then(|v| v.to_str()),
+        Some("wiki-secret-value")
+    );
+    assert!(
+        matches!(attached, McpAttach::Attached { ref names, .. } if names == &["docs".to_owned()])
+    );
+    assert!(!plan.recorded.to_string().contains("wiki-secret-value"));
+    // A kept home has no generated file: there `wiki` is in the per-launch file.
+    let mut plan = claude(root.path(), None);
+    attach_for_project(
+        &mut plan,
+        &data,
+        "p1",
+        &full_catalogue(),
+        Some(REVISION),
+        None,
+        &facts(root.path(), &owner, None),
+        &root.path().join("generation"),
+        &values(),
+    );
+    assert!(plan.files[0].1["mcpServers"].get("wiki").is_some());
+}
+
+struct StdGit;
+
+impl SourceGit for StdGit {
+    fn run(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, ade_core::homes::ProjectionError> {
+        let output = std::process::Command::new("git")
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(args)
+            .output()
+            .map_err(|_| ade_core::homes::ProjectionError::new(Reason::Source, "git"))?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(ade_core::homes::ProjectionError::new(Reason::Source, "git"))
+        }
+    }
+}
+
+#[test]
+fn the_catalogue_is_read_at_the_committed_revision_and_a_working_tree_edit_is_not_seen() {
+    let root = tempfile::tempdir().unwrap();
+    let paths =
+        ade_platform::fake::test_paths(&root.path().canonicalize().unwrap(), "mcp1").unwrap();
+    let data = paths.dirs().data.clone();
+    // No repository yet: nothing, and nothing is created.
+    assert!(catalogue_at_head(&*paths, &StdGit).unwrap().is_none());
+    assert!(!data.join("source").exists());
+
+    let repo = SourceRepo::open(&*paths, &StdGit).unwrap();
+    let first = repo
+        .revise(&Change {
+            put: vec![
+                ("catalogue/mcp.jsonc".into(), SERVERS.as_bytes().to_vec()),
+                (".rulesync/mcp.jsonc".into(), EVERYWHERE.as_bytes().to_vec()),
+                (
+                    "catalogue/record.json".into(),
+                    br#"{"servers": {"search": {"oauth": true}}}"#.to_vec(),
+                ),
+            ],
+            remove: vec![],
+            message: "Servers".into(),
+        })
+        .unwrap();
+    let (revision, catalogue) = catalogue_at_head(&*paths, &StdGit).unwrap().unwrap();
+    assert_eq!(revision, first);
+    let names: Vec<&str> = catalogue.servers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["docs", "search", "wiki"]);
+    assert!(catalogue.get("search").unwrap().oauth);
+    // The reader of ADE-108's adapter: the same catalogue at a named revision.
+    let at = ade_core::homes::mcp_record::McpCatalogue::at_revision(&repo, &first).unwrap();
+    assert_eq!(at, catalogue);
+
+    // A half-written change on disk (an edit not committed) is not the revision.
+    write(
+        &data.join("source/catalogue/mcp.jsonc"),
+        r#"{"mcpServers": {"docs": {"command": "changed"}}}"#,
+    );
+    let (again, same) = catalogue_at_head(&*paths, &StdGit).unwrap().unwrap();
+    assert_eq!(again, first);
+    assert_eq!(same, catalogue);
+    // The revision's snapshot is kept for the wrapper, and is the committed content.
+    let snapshot = ade_core::homes::mcp_record::Snapshot::load(&data, &first).unwrap();
+    assert!(snapshot.per_project.unwrap().contains("docs-mcp"));
 }

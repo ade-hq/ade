@@ -20,16 +20,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
-    path::Path,
+    io::{self, Read},
+    path::{Path, PathBuf},
 };
 
 use ade_memory::entry::SERVER_NAME as MEMORY_NAME;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    jsonc,
-    source::{CATALOGUE_MCP, CATALOGUE_RECORD, RefusedItem, RefusedWhy, TEXT_LIMIT},
+    ProjectionError, jsonc, secrets,
+    source::{CATALOGUE_MCP, CATALOGUE_RECORD, RefusedItem, RefusedWhy, SourceRepo, TEXT_LIMIT},
 };
 
 /// The shared server map of the owner-facing source tree.
@@ -178,17 +179,12 @@ impl McpCatalogue {
         self.servers.iter().find(|server| server.name == name)
     }
 
-    /// Read the record of the source repository's working tree at `<data>/source`. A missing file
-    /// is an empty part; a file that does not parse is one problem named by its path.
-    pub fn read(source_dir: &Path) -> Self {
-        let per_project = read_part(&source_dir.join(CATALOGUE_MCP));
-        let everywhere = read_part(&source_dir.join(SHARED_MCP));
-        let record = read_part(&source_dir.join(CATALOGUE_RECORD));
-        Self::parse(
-            per_project.as_deref(),
-            everywhere.as_deref(),
-            record.as_deref(),
-        )
+    /// The catalogue at one committed revision of the source repository (`revision` is a full
+    /// commit id, `SourceRepo::head()` for a new launch). The files are read from the object
+    /// database, never from the working tree. This is the reader the ADE-108 `CatalogueRecord`
+    /// adapter calls with the revision it projects.
+    pub fn at_revision(source: &SourceRepo<'_>, revision: &str) -> Result<Self, ProjectionError> {
+        Ok(Snapshot::of(source, revision)?.catalogue())
     }
 
     pub fn parse(
@@ -309,14 +305,72 @@ pub fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn read_part(path: &Path) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(TEXT_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= TEXT_LIMIT).then_some(bytes)
+/// The three files of a revision's record, as text. Kept under `<data>/mcp-revisions/<revision>.json`,
+/// written once per revision and never changed, so a process that is handed the revision (the
+/// `ade-mcp` wrapper of a Codex entry) reads the same catalogue the core launched with, without
+/// Git. It holds definitions and references only, never a secret value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub revision: String,
+    pub per_project: Option<String>,
+    pub everywhere: Option<String>,
+    pub record: Option<String>,
+}
+
+impl Snapshot {
+    pub fn of(source: &SourceRepo<'_>, revision: &str) -> Result<Self, ProjectionError> {
+        let text = |rel: &str| -> Result<Option<String>, ProjectionError> {
+            Ok(source
+                .read_at(revision, rel)?
+                .and_then(|bytes| String::from_utf8(bytes).ok()))
+        };
+        Ok(Snapshot {
+            revision: revision.to_owned(),
+            per_project: text(CATALOGUE_MCP)?,
+            everywhere: text(SHARED_MCP)?,
+            record: text(CATALOGUE_RECORD)?,
+        })
+    }
+
+    pub fn catalogue(&self) -> McpCatalogue {
+        McpCatalogue::parse(
+            self.per_project.as_deref().map(str::as_bytes),
+            self.everywhere.as_deref().map(str::as_bytes),
+            self.record.as_deref().map(str::as_bytes),
+        )
+    }
+
+    pub fn path(data_dir: &Path, revision: &str) -> Option<PathBuf> {
+        super::source::is_revision(revision).then(|| {
+            data_dir
+                .join("mcp-revisions")
+                .join(format!("{revision}.json"))
+        })
+    }
+
+    /// Keep the snapshot of its revision: one write, and an existing file is left as it is.
+    pub fn keep(&self, data_dir: &Path) -> io::Result<()> {
+        let path = Self::path(data_dir, &self.revision)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "revision"))?;
+        if path.exists() {
+            return Ok(());
+        }
+        fs::create_dir_all(path.parent().unwrap_or(data_dir))?;
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        ade_memory::bundled::write_atomic(&path, &bytes)
+    }
+
+    /// The snapshot of a revision, when it was kept and is the one it says.
+    pub fn load(data_dir: &Path, revision: &str) -> Option<Self> {
+        let mut bytes = Vec::new();
+        fs::File::open(Self::path(data_dir, revision)?)
+            .ok()?
+            .take(3 * TEXT_LIMIT as u64 + 4096)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let snapshot: Snapshot = serde_json::from_slice(&bytes).ok()?;
+        (snapshot.revision == revision).then_some(snapshot)
+    }
 }
 
 fn string_map(value: Option<&Value>) -> Result<BTreeMap<String, String>, &'static str> {
@@ -348,6 +402,11 @@ fn server_from(
     let Some(map) = definition.as_object() else {
         return Err("the definition is not an object");
     };
+    // Every record a launch reads passes the reference guard of section 5, not only a revision
+    // being made: a literal credential is never carried into a file or an argument.
+    if secrets::literal_field(map).is_some() {
+        return Err("a field holds a literal credential, not a reference");
+    }
     let text = |key: &str| map.get(key).and_then(Value::as_str);
     let transport = match (text("command"), text("url")) {
         (Some(command), None) if !command.is_empty() => Transport::Stdio {
@@ -535,6 +594,32 @@ mod tests {
         );
         assert!(catalogue.servers.is_empty());
         assert_eq!(catalogue.problems.len(), 2);
+    }
+
+    #[test]
+    fn a_literal_credential_in_a_record_a_launch_reads_is_refused_by_name_and_never_carried() {
+        let catalogue = McpCatalogue::parse(
+            Some(
+                br#"{"mcpServers": {
+                  "env": {"command": "a", "env": {"TOKEN": "fake-literal-value"}},
+                  "header": {"url": "https://x.example.com/mcp", "headers": {"Authorization": "Bearer fake-literal-value"}},
+                  "query": {"url": "https://x.example.com/mcp?api_key=fake-literal-value"},
+                  "clean": {"command": "c", "env": {"TOKEN": "${TOKEN}"}}
+                }}"#,
+            ),
+            None,
+            None,
+        );
+        let names: Vec<&str> = catalogue.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["clean"]);
+        let mut refused: Vec<&str> = catalogue
+            .problems
+            .iter()
+            .map(|p| p.server.as_str())
+            .collect();
+        refused.sort();
+        assert_eq!(refused, ["env", "header", "query"]);
+        assert!(!format!("{catalogue:?}").contains("fake-literal-value"));
     }
 
     #[test]

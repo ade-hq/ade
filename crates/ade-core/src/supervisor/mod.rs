@@ -152,6 +152,11 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    /// The core's Git runner, for the source repository's reads (homes.md 1.6).
+    pub(crate) fn git_runner(&self) -> &GitRunner {
+        &self.git
+    }
+
     /// Whether the core offers feature `create_project` (projects.md 2). Only a test service does
     /// until S5a-1b makes `project.create` work: the wire and the planner are in, and a window or
     /// a phone browser must never show the wizard against a core that answers `unsupported`.

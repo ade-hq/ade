@@ -314,8 +314,41 @@ impl<'a> SourceRepo<'a> {
         Ok(repo)
     }
 
+    /// Opens the source repository only when it exists and has a revision: nothing is created,
+    /// so a launch that only reads the catalogue leaves a machine without one as it is. `None`
+    /// when there is no repository yet or its HEAD does not resolve.
+    pub fn existing(
+        paths: &dyn Paths,
+        git: &'a dyn SourceGit,
+    ) -> Result<Option<Self>, ProjectionError> {
+        let dir = paths.dirs().data.join("source");
+        if !dir.join(".git").exists() {
+            return Ok(None);
+        }
+        let repo = SourceRepo { dir, git };
+        Ok(repo.head().is_ok().then_some(repo))
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// One file of a committed revision, or `None` when the revision does not have it. Reads the
+    /// object database, never the working tree, so a revision being written is not seen half done.
+    pub fn read_at(&self, revision: &str, rel: &str) -> Result<Option<Vec<u8>>, ProjectionError> {
+        if !is_revision(revision) || !is_plain_relative(rel) {
+            return Err(ProjectionError::new(Reason::Source, "revision path"));
+        }
+        let spec = format!("{revision}:{rel}");
+        let listed = self.git(&["ls-tree", "--name-only", revision, "--", rel])?;
+        if listed.is_empty() {
+            return Ok(None);
+        }
+        let bytes = self.git(&["cat-file", "blob", &spec])?;
+        if bytes.len() > TEXT_LIMIT {
+            return Err(ProjectionError::new(Reason::Source, rel));
+        }
+        Ok(Some(bytes))
     }
 
     fn git(&self, args: &[&str]) -> Result<Vec<u8>, ProjectionError> {

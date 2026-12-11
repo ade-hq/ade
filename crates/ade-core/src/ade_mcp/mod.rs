@@ -3,8 +3,9 @@
 //! or as `ade-core --ade-mcp <data dir> <name>`.
 //!
 //! Codex's home entry names the server and nothing else, so the same entry serves every project of
-//! the home, and the launch decides what it does through `ADE_MCP_ON`, the names of the servers on
-//! for the role's project:
+//! the home, and the launch decides what it does through `ADE_MCP_ON`, `<revision>:<names>`: the
+//! committed revision of the catalogue the launch was made from (the wrapper reads that revision's
+//! kept snapshot, never the live source) and the names of the servers on for the role's project:
 //!
 //! - its name is in `ADE_MCP_ON`: a local server is started in place of `ade-mcp`, with its
 //!   command, arguments and environment from the catalogue record and the variables the launch
@@ -35,7 +36,7 @@ use ade_platform::{HostOs, host_os, replace_process};
 
 use crate::{
     agents::mcp::ON_VARIABLE,
-    homes::mcp_record::{McpCatalogue, Transport, is_variable_name, valid_name},
+    homes::mcp_record::{Snapshot, Transport, is_variable_name, valid_name},
 };
 
 /// The name of the launcher file under `<data>/bin/`.
@@ -48,6 +49,8 @@ pub enum NoToolsReason {
     /// Not in `ADE_MCP_ON`: the server is off for the project, or this is not an ADE launch.
     NotOn,
     BadName,
+    /// `ADE_MCP_ON` is set but is not `<revision>:<names>`, or the revision has no kept snapshot.
+    BadRevision,
     /// The catalogue record has no usable server of that name.
     UnknownServer,
     /// A server that needs the client's own sign-in cannot pass the relay.
@@ -63,6 +66,7 @@ impl fmt::Display for NoToolsReason {
         match self {
             Self::NotOn => formatter.write_str("the server is not on for this launch"),
             Self::BadName => formatter.write_str("the server name is not usable"),
+            Self::BadRevision => formatter.write_str("the catalogue revision is not usable"),
             Self::UnknownServer => formatter.write_str("the catalogue has no such server"),
             Self::OAuthServer => formatter
                 .write_str("the server needs the client's own sign-in and cannot be relayed"),
@@ -125,14 +129,26 @@ pub fn decide(name: &str, env: &EnvMap, data_dir: &Path) -> Decision {
     if !valid_name(name) {
         return Decision::NoTools(NoToolsReason::BadName);
     }
-    let on = env
+    // `ADE_MCP_ON` is `<revision>:<name>,<name>`: the committed revision of the catalogue the
+    // launch was made from, and the names on. The wrapper reads that revision's kept snapshot,
+    // never the live source, so it starts the definition the launch hashed and supplied variables for.
+    let Some(value) = env
         .get(OsStr::new(ON_VARIABLE))
         .and_then(|value| value.to_str())
-        .is_some_and(|list| list.split(',').any(|item| item == name));
-    if !on {
+        .filter(|value| !value.is_empty())
+    else {
+        return Decision::NoTools(NoToolsReason::NotOn);
+    };
+    let Some((revision, list)) = value.split_once(':') else {
+        return Decision::NoTools(NoToolsReason::BadRevision);
+    };
+    if !list.split(',').any(|item| item == name) {
         return Decision::NoTools(NoToolsReason::NotOn);
     }
-    let catalogue = McpCatalogue::read(&data_dir.join("source"));
+    let Some(snapshot) = Snapshot::load(data_dir, revision) else {
+        return Decision::NoTools(NoToolsReason::BadRevision);
+    };
+    let catalogue = snapshot.catalogue();
     let Some(server) = catalogue.get(name) else {
         return Decision::NoTools(NoToolsReason::UnknownServer);
     };
@@ -277,15 +293,24 @@ mod tests {
             .collect()
     }
 
+    const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// A data folder whose kept snapshot of `REVISION` holds these files.
     fn data_with(per_project: &str, record: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let catalogue = dir.path().join("source").join("catalogue");
-        std::fs::create_dir_all(&catalogue).unwrap();
-        std::fs::write(catalogue.join("mcp.jsonc"), per_project).unwrap();
-        if let Some(record) = record {
-            std::fs::write(catalogue.join("record.json"), record).unwrap();
+        Snapshot {
+            revision: REVISION.to_owned(),
+            per_project: Some(per_project.to_owned()),
+            everywhere: None,
+            record: record.map(str::to_owned),
         }
+        .keep(dir.path())
+        .unwrap();
         dir
+    }
+
+    fn on(names: &str) -> String {
+        format!("{REVISION}:{names}")
     }
 
     const SERVERS: &str = r#"{"mcpServers": {
@@ -301,8 +326,8 @@ mod tests {
         for variable in [
             env(&[]),
             env(&[("ADE_MCP_ON", "")]),
-            env(&[("ADE_MCP_ON", "search,remote")]),
-            env(&[("ADE_MCP_ON", "docs2")]),
+            env(&[("ADE_MCP_ON", &on("search,remote"))]),
+            env(&[("ADE_MCP_ON", &on("docs2"))]),
         ] {
             assert_eq!(
                 decide("docs", &variable, data.path()),
@@ -312,10 +337,40 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_that_is_not_a_revision_and_names_or_has_no_kept_snapshot_has_no_tools() {
+        let data = data_with(SERVERS, Some(RECORD));
+        assert_eq!(
+            decide("docs", &env(&[("ADE_MCP_ON", "docs")]), data.path()),
+            Decision::NoTools(NoToolsReason::BadRevision)
+        );
+        let other = format!("{}:docs", "f".repeat(40));
+        assert_eq!(
+            decide("docs", &env(&[("ADE_MCP_ON", &other)]), data.path()),
+            Decision::NoTools(NoToolsReason::BadRevision)
+        );
+        // The live source is not read: a worktree file that differs is not seen.
+        std::fs::create_dir_all(data.path().join("source/catalogue")).unwrap();
+        std::fs::write(
+            data.path().join("source/catalogue/mcp.jsonc"),
+            r#"{"mcpServers": {"docs": {"command": "/changed/after/launch"}}}"#,
+        )
+        .unwrap();
+        let launch = env(&[
+            ("ADE_MCP_ON", &on("docs")),
+            ("DOCS_ROOT", "/n"),
+            ("DOCS_TOKEN", "t"),
+        ]);
+        let Decision::Run(spawn) = decide("docs", &launch, data.path()) else {
+            panic!("a server to start");
+        };
+        assert_eq!(spawn.program, Path::new("/fake/docs-server"));
+    }
+
+    #[test]
     fn with_its_name_it_replaces_itself_with_the_servers_command_and_the_launch_variables() {
         let data = data_with(SERVERS, Some(RECORD));
         let launch = env(&[
-            ("ADE_MCP_ON", "remote,docs"),
+            ("ADE_MCP_ON", &on("remote,docs")),
             ("DOCS_ROOT", "/notes"),
             ("DOCS_TOKEN", "t0ken"),
             ("PATH", "/bin"),
@@ -337,7 +392,7 @@ mod tests {
     #[test]
     fn a_missing_variable_is_named_and_the_server_is_not_started() {
         let data = data_with(SERVERS, Some(RECORD));
-        let launch = env(&[("ADE_MCP_ON", "docs"), ("DOCS_ROOT", "/notes")]);
+        let launch = env(&[("ADE_MCP_ON", &on("docs")), ("DOCS_ROOT", "/notes")]);
         assert_eq!(
             decide("docs", &launch, data.path()),
             Decision::NoTools(NoToolsReason::MissingVariable("DOCS_TOKEN".into()))
@@ -347,7 +402,7 @@ mod tests {
     #[test]
     fn a_remote_server_is_relayed_with_its_headers_from_the_named_variables() {
         let data = data_with(SERVERS, Some(RECORD));
-        let launch = env(&[("ADE_MCP_ON", "remote"), ("REMOTE_TOKEN", "abc")]);
+        let launch = env(&[("ADE_MCP_ON", &on("remote")), ("REMOTE_TOKEN", "abc")]);
         assert_eq!(
             decide("remote", &launch, data.path()),
             Decision::Relay(relay::RelayPlan {
@@ -360,7 +415,7 @@ mod tests {
     #[test]
     fn an_oauth_server_and_an_unknown_one_are_not_served() {
         let data = data_with(SERVERS, Some(RECORD));
-        let launch = env(&[("ADE_MCP_ON", "signed,nothing")]);
+        let launch = env(&[("ADE_MCP_ON", &on("signed,nothing"))]);
         assert_eq!(
             decide("signed", &launch, data.path()),
             Decision::NoTools(NoToolsReason::OAuthServer)

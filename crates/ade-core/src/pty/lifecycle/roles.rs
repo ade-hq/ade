@@ -994,7 +994,7 @@ pub(super) fn plan_role(
         _ => internal(),
     })?;
     if scenario.is_none() {
-        attach_memory(
+        let memory = attach_memory(
             service,
             &mut plan,
             &role.project_id,
@@ -1008,6 +1008,7 @@ pub(super) fn plan_role(
             service,
             &mut plan,
             &role.project_id,
+            memory.as_ref(),
             &forwarder,
             cwd,
             owner_home,
@@ -1055,14 +1056,14 @@ fn attach_memory(
     owner_home: &Path,
     account: &LaunchAccount,
     row: &TerminalRecord,
-) {
-    use crate::agents::memory::{HomeFacts, MemoryAttach, attach_for_project};
+) -> Option<ade_memory::entry::MemoryLaunch> {
+    use crate::agents::memory::{HomeFacts, MemoryAttach, attach_with_entry};
     let home = HomeFacts {
         cwd,
         owner_home,
         account_home: account.home.as_deref(),
     };
-    let reason = match attach_for_project(
+    let (outcome, memory) = match attach_with_entry(
         plan,
         &service.platform.paths.dirs().data,
         project_id,
@@ -1070,16 +1071,27 @@ fn attach_memory(
         &home,
         &generation_directory(service, row),
     ) {
-        Ok(MemoryAttach::Attached | MemoryAttach::Off) => return,
-        Ok(MemoryAttach::LeftOutOwnerName) => "memory.left_out_owner_name",
-        Ok(MemoryAttach::NoDefaultsFile) => "memory.no_defaults_file",
-        Ok(MemoryAttach::NotYet) => "memory.not_yet",
-        Err(_) => "memory.attach_failed",
+        Ok(done) => done,
+        Err(_) => {
+            service.platform.trace.emit(
+                &plan.spec.tag,
+                None,
+                ade_platform::Stage::Core("memory.attach_failed"),
+            );
+            return None;
+        }
+    };
+    let reason = match outcome {
+        MemoryAttach::Attached | MemoryAttach::Off => return memory,
+        MemoryAttach::LeftOutOwnerName => "memory.left_out_owner_name",
+        MemoryAttach::NoDefaultsFile => "memory.no_defaults_file",
+        MemoryAttach::NotYet => "memory.not_yet",
     };
     service
         .platform
         .trace
         .emit(&plan.spec.tag, None, ade_platform::Stage::Core(reason));
+    None
 }
 
 /// The catalogue MCP servers of the project (homes.md 2.5): the launch set of its switches, passed
@@ -1090,15 +1102,15 @@ fn attach_catalogue(
     service: &Service,
     plan: &mut LaunchPlan,
     project_id: &str,
+    memory: Option<&ade_memory::entry::MemoryLaunch>,
     forwarder: &Path,
     cwd: &Path,
     owner_home: &Path,
     account: &LaunchAccount,
     row: &TerminalRecord,
 ) {
-    use crate::agents::{
-        mcp::{McpAttach, StoreVariables, attach_for_project},
-        memory::HomeFacts,
+    use crate::agents::mcp::{
+        HomeFacts, McpAttach, StoreVariables, attach_for_project, catalogue_at_head,
     };
     let data_dir = &service.platform.paths.dirs().data;
     // A Codex home's key runs `<data>/bin/ade-mcp` whatever the project's set is, so the link
@@ -1111,10 +1123,25 @@ fn attach_catalogue(
         owner_home,
         account_home: account.home.as_deref(),
     };
+    // The catalogue of the committed revision at launch, never the working tree.
+    let (revision, catalogue) = match catalogue_at_head(
+        service.platform.paths.as_ref(),
+        &crate::homes::source::RunnerGit(service.git_runner()),
+    ) {
+        Ok(Some((revision, catalogue))) => (Some(revision), catalogue),
+        Ok(None) => (None, Default::default()),
+        Err(_) => {
+            reason = reason.or(Some("mcp.catalogue_unreadable"));
+            (None, Default::default())
+        }
+    };
     let attached = attach_for_project(
         plan,
         data_dir,
         project_id,
+        &catalogue,
+        revision.as_deref(),
+        memory,
         &home,
         &generation_directory(service, row),
         &StoreVariables(service.platform.secrets.as_ref()),
@@ -1122,6 +1149,7 @@ fn attach_catalogue(
     reason = reason.or(match attached {
         McpAttach::Attached { missing, .. } if !missing.is_empty() => Some("mcp.variables_missing"),
         McpAttach::NoDefaultsFile => Some("mcp.no_defaults_file"),
+        McpAttach::OwnerDefaultsCredential => Some("mcp.owner_defaults_credential"),
         // Antigravity waits for S11-c's recording of the workspace plugin, as memory does.
         McpAttach::Attached { .. } | McpAttach::Nothing | McpAttach::NotYet => None,
     });

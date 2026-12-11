@@ -254,9 +254,28 @@ pub(crate) fn owner_defaults(
         .map(|settings| settings.unwrap_or_else(|| json!({})))
 }
 
-/// The folder of the settings file of a Qwen home: `QWEN_HOME`, else `~/.qwen`.
-pub(crate) fn home_settings_file(owner_home: &Path, account_home: Option<&Path>) -> PathBuf {
-    global_dir(owner_home, account_home).join("settings.json")
+/// The names of the MCP servers any of Qwen's four settings layers defines (system settings,
+/// workspace, user, system defaults), read as Qwen reads them: comments allowed. A higher layer
+/// that has a name wins over ADE's entry of that name, so the name rule (homes.md 2.5) looks at all.
+pub(crate) fn mcp_names(
+    env: &Environment,
+    cwd: &Path,
+    owner_home: &Path,
+    account_home: Option<&Path>,
+) -> Vec<String> {
+    let sources = Sources::new(env, cwd, &global_dir(owner_home, account_home));
+    sources
+        .layers()
+        .into_iter()
+        .flatten()
+        .filter_map(|layer| {
+            layer
+                .get("mcpServers")
+                .and_then(Value::as_object)
+                .map(|servers| servers.keys().cloned().collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect()
 }
 
 /// The owner's system defaults, if any, with ADE's hooks appended to theirs and the requested

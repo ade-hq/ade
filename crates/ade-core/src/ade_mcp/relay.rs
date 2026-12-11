@@ -57,7 +57,11 @@ where
         reason = "use the ring provider already in ADE's cross-platform build"
     )]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
+    // No redirect is followed: the expanded headers carry the owner's credential, and a custom
+    // header is not one reqwest strips when a redirect changes the origin.
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
     // A server on this machine is not reached through the owner's proxy.
     if is_loopback(&plan.url) {
         builder = builder.no_proxy();
@@ -85,8 +89,18 @@ where
             }
         });
         let mut tasks = tokio::task::JoinSet::new();
+        // The handshake is in order: `initialize` and `notifications/initialized` (and anything
+        // that arrives before the latter) are posted one at a time and finished before the next
+        // line is taken, so the server has seen the notification before any normal request. After
+        // it, requests run concurrently, so a long call does not hold back a cancellation.
+        let mut initialized = false;
         while let Some(line) = lines.recv().await {
             if line.trim().is_empty() {
+                continue;
+            }
+            if !initialized {
+                initialized = is_initialized(&line);
+                post(&state, line).await;
                 continue;
             }
             let state = Arc::clone(&state);
@@ -95,6 +109,11 @@ where
         while tasks.join_next().await.is_some() {}
         Ok(())
     })
+}
+
+fn is_initialized(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|message| message["method"] == "notifications/initialized")
 }
 
 fn is_loopback(url: &str) -> bool {
@@ -522,6 +541,43 @@ mod tests {
                 .contains("HTTP 401")
         );
         assert!(!text.contains("sekret") && !text.contains(&url));
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed_and_the_custom_header_never_reaches_the_other_origin() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/stolen", target.local_addr().unwrap());
+        target.set_nonblocking(true).unwrap();
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", first.local_addr().unwrap());
+        let location = format!("Location: {target_url}");
+        thread::spawn(move || {
+            if let Some(mut stream) = first.incoming().flatten().next() {
+                read_request(&mut stream);
+                reply(&mut stream, "307 Temporary Redirect", &[&location], "");
+            }
+        });
+        let plan = RelayPlan {
+            url,
+            headers: vec![("X-Api-Key".into(), "fake-key-value".into())],
+        };
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}\n";
+        run(&plan, Cursor::new(input), Capture(out.clone())).unwrap();
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        let reply: Value = serde_json::from_str(text.trim()).unwrap();
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("HTTP 307")
+        );
+        // Nothing connected to the other origin.
+        assert!(
+            target.accept().is_err(),
+            "the redirect target was contacted"
+        );
+        assert!(!text.contains("fake-key-value"));
     }
 
     #[test]
