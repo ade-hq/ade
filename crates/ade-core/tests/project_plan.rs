@@ -1,11 +1,8 @@
 //! `project.plan` and the stored pieces of a new local project (ADE-102, projects.md 2.1, 4 and
 //! 7.2), driven over the socket of the built core against fixture folders.
 
-#![cfg(unix)]
-
 use std::{
     fs,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -542,7 +539,7 @@ fn a_taken_key_and_the_state_of_the_target_are_problems() {
     let (plan, _) = core.plan(team("shop"));
     assert_eq!(problem(&plan, "folder_taken")["details"]["kind"], "file");
     fs::remove_file(&target).unwrap();
-    symlink(&existing, &target).unwrap();
+    ade_platform::fixture_fs::link_directory(&existing, &target).unwrap();
     let (plan, _) = core.plan(team("shop"));
     assert_eq!(problem(&plan, "folder_taken")["details"]["kind"], "link");
     assert_eq!(
