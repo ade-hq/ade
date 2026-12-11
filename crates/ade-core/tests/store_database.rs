@@ -456,7 +456,7 @@ fn recovered_unconfirmed_backup_is_reported_and_does_not_stand_in_for_new_backup
     let actual = PathBuf::from(store.status().unwrap().last_backup.unwrap());
     assert_ne!(actual, old);
     assert_eq!(version(&old), 1);
-    assert_eq!(version(&actual), 6);
+    assert_eq!(version(&actual), 7);
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     fs::write(&unrelated, b"keep").unwrap();
     let mut expected = snapshots[1..].to_vec();
     let (_guard, _store) = fixture.open().unwrap();
-    for version_before in 1..=6 {
+    for version_before in 1..=7 {
         let prefix = format!("ade-v{version_before}-");
         let backup = fixture
             .backup_files()
