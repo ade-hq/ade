@@ -2412,9 +2412,13 @@ fn an_owner_input_is_checked_against_the_folder_the_owner_approved() {
         Reason::Guard
     );
     assert!(!machine.root.join("moved").exists());
-    // Approved as the place it resolves to, the same input is accepted: the approval decides.
-    assert!(take(&approved.join("moved"), &outside, "moved-ok").is_ok());
-    // A listed path that is not under the approved folder is refused whatever it resolves to.
+    // The listed path must lie under the approved folder as well, whatever it resolves to.
+    assert_eq!(
+        take(&approved.join("moved"), &outside, "moved-ok")
+            .unwrap_err()
+            .reason,
+        Reason::Guard
+    );
     assert_eq!(
         take(
             &approved.join("tree"),
@@ -2423,7 +2427,7 @@ fn an_owner_input_is_checked_against_the_folder_the_owner_approved() {
         )
         .unwrap_err()
         .reason,
-        Reason::Source
+        Reason::Guard
     );
     let other = machine.root.join("other");
     fs::create_dir_all(&other).unwrap();

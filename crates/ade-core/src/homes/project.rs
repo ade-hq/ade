@@ -578,7 +578,9 @@ fn place(
     // handed it over), never an I/O abort of the independent targets.
     let (resolved, link) = match fs.canonicalize(&placement.listed) {
         Ok(resolved) => {
-            let link = resolved != expected;
+            // A link whose destination is missing may resolve as a missing name on some
+            // platforms, so the components are looked at as well.
+            let link = resolved != expected || has_link_below(fs, &placement.base, below);
             (resolved, link)
         }
         Err(_) if has_link_below(fs, &placement.base, below) => (expected, true),
