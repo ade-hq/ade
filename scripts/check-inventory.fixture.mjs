@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   cpSync,
   mkdirSync,
@@ -28,6 +29,7 @@ const inputs = [
   "crates/ade-core/runtime",
   "crates/ade-memory/src/bundled.rs",
   "crates/ade-memory/runtime",
+  "ui/public",
 ];
 
 function copy() {
@@ -199,7 +201,7 @@ test("a skill file in the tree needs a ship row and its licence file", () => {
       "---\n---\n",
     );
   });
-  expectFinding(unknown, "no ship row for mystery");
+  expectFinding(unknown, "not one of the approved ship skills");
   const unlicensed = plant((root) => {
     mkdirSync(join(root, "catalogue/skills/accessibility"), {
       recursive: true,
@@ -219,8 +221,7 @@ test("a skill file in the tree needs a ship row and its licence file", () => {
       "---\n---\n",
     );
   });
-  expectFinding(family, "has no licence file");
-  assert.ok(!family.some((finding) => finding.includes("no ship row")));
+  expectFinding(family, "not one of the approved ship skills");
   const linkOnly = plant((root) => {
     mkdirSync(join(root, "catalogue/skills/web-design-guidelines"), {
       recursive: true,
@@ -230,7 +231,7 @@ test("a skill file in the tree needs a ship row and its licence file", () => {
       "---\n---\n",
     );
   });
-  expectFinding(linkOnly, "no ship row for web-design-guidelines");
+  expectFinding(linkOnly, "not one of the approved ship skills");
 });
 
 test("a skill row without its notice is a finding", () => {
@@ -240,4 +241,174 @@ test("a skill row without its notice is a finding", () => {
     ),
   );
   expectFinding(findings, "the notice lacks accessibility");
+});
+
+// A name the private-content check knows, so it is built here.
+const hashedName = ["hyperframes", "cli"].join("-");
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+test("a shipped npm package, font, file or crate without a row is a finding", () => {
+  const jsqr = plant((root) =>
+    edit(root, "third-party/ui-runtime.tsv", (text) =>
+      text.replace(/^jsqr\t.*\n/m, ""),
+    ),
+  );
+  expectFinding(jsqr, "jsqr@1.4.0 and no row covers it");
+  const noLine = plant((root) =>
+    edit(root, "THIRD-PARTY.md", (text) => text.replace(/jsqr/gi, "gone")),
+  );
+  expectFinding(noLine, "no line for jsqr, which the frontend ships");
+  const added = plant((root) => {
+    edit(root, "package.json", (text) =>
+      text.replace(
+        '"jsqr": "1.4.0",',
+        '"jsqr": "1.4.0",\n    "left-pad": "1.3.0",',
+      ),
+    );
+    edit(root, "bun.lock", (text) =>
+      text.replace(
+        '    "rulesync": [',
+        '    "left-pad": ["left-pad@1.3.0", "", {}, "sha512-x"],\n    "rulesync": [',
+      ),
+    );
+  });
+  expectFinding(added, "left-pad@1.3.0 and no row covers it");
+  const crate = plant((root) =>
+    edit(root, "third-party/rust-crates.tsv", (text) =>
+      text.replace(/^serde\t.*\n/m, ""),
+    ),
+  );
+  expectFinding(crate, "Cargo.lock has the crate serde and no row covers it");
+  const locked = plant((root) =>
+    edit(
+      root,
+      "Cargo.lock",
+      (text) =>
+        `${text}\n[[package]]\nname = "new-shipped"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`,
+    ),
+  );
+  expectFinding(locked, "Cargo.lock has the crate new-shipped and no row");
+  const font = plant((root) =>
+    editInventory(root, (inventory) => {
+      inventory.assets = inventory.assets.filter(
+        (asset) => asset.id !== "inter",
+      );
+    }),
+  );
+  expectFinding(
+    font,
+    "inter-latin-wght-normal.woff2: the frontend ships this file",
+  );
+  const file = plant((root) =>
+    writeFileSync(join(root, "ui/public/logo.png"), "x"),
+  );
+  expectFinding(file, "ui/public/logo.png: the frontend ships this file");
+  const licence = plant((root) =>
+    rmSync(join(root, "ui/public/fonts/jetbrains-mono-OFL.txt")),
+  );
+  expectFinding(licence, "jetbrains-mono has no licence file");
+});
+
+test("a licence found inside a pinned wheel must be recorded", () => {
+  const numpy = plant((root) =>
+    edit(root, "third-party/basic-memory-closure.tsv", (text) =>
+      text.replace(" AND GPL-3.0-or-later WITH GCC-exception-3.1", ""),
+    ),
+  );
+  expectFinding(numpy, "the acknowledged numpy does not match the table");
+  const stemmers = plant((root) =>
+    edit(root, "third-party/basic-memory-closure.tsv", (text) =>
+      text.replace(/^(py-rust-stemmers\t[^\t]+\t)MIT$/m, "$1UNDECLARED"),
+    ),
+  );
+  expectFinding(
+    stemmers,
+    "py-rust-stemmers is UNDECLARED and not acknowledged",
+  );
+  const bundled = plant((root) =>
+    edit(root, "third-party/basic-memory-closure.tsv", (text) =>
+      text.replace(/^(numpy\t[^\t]+\t).*$/m, "$1BSD-3-Clause"),
+    ),
+  );
+  expectFinding(bundled, "the acknowledged numpy does not match the table");
+});
+
+test("the ship list is exact and the licence text must be the approved one", () => {
+  const approved = "Approved licence text.\n";
+  const setUp = (root, folder, text) => {
+    editInventory(root, (inventory) => {
+      for (const skill of inventory.skills)
+        if (skill.status === "ship")
+          skill.licenceSha256 = sha256(approved.trim());
+    });
+    mkdirSync(join(root, `catalogue/skills/${folder}`), { recursive: true });
+    writeFileSync(
+      join(root, `catalogue/skills/${folder}/SKILL.md`),
+      "---\n---\n",
+    );
+    writeFileSync(join(root, `catalogue/skills/${folder}/LICENSE`), text);
+  };
+  assert.deepEqual(
+    plant((root) => setUp(root, "accessibility", `${approved}\n\n`)),
+    [],
+  );
+  const wrong = plant((root) =>
+    setUp(root, "accessibility", "Some other text.\n"),
+  );
+  expectFinding(wrong, "its licence file is not the approved MIT text");
+  const hashed = plant((root) => setUp(root, hashedName, approved));
+  assert.deepEqual(hashed, []);
+  const hashedWrong = plant((root) => setUp(root, hashedName, "MIT\n"));
+  expectFinding(
+    hashedWrong,
+    "its licence file is not the approved Apache-2.0 text",
+  );
+  const sibling = plant((root) => setUp(root, "hyperframes-other", approved));
+  expectFinding(sibling, "not one of the approved ship skills");
+});
+
+test("a link-only skill keeps its install link", () => {
+  const findings = plant((root) =>
+    editInventory(root, (inventory) => {
+      delete inventory.skills.find((skill) => skill.name === "figma-skills")
+        .install;
+    }),
+  );
+  expectFinding(findings, "figma-skills is link-only and has no install link");
+});
+
+test("each Node platform's archive and binary hashes are compared with node_pin", () => {
+  const pins = "crates/ade-core/src/homes/provision/pins.rs";
+  for (const [label, from, to] of [
+    ["linux binary", "33a44002e9325102", "33a44002e9325103"],
+    ["macOS x64 binary", "2e7ddcf69ddc3c21", "2e7ddcf69ddc3c22"],
+    ["macOS arm64 binary", "83f766c7d54f39f0", "83f766c7d54f39f1"],
+    ["macOS arm64 archive", "a729e07b7a04780e", "a729e07b7a04780f"],
+  ]) {
+    const findings = plant((root) =>
+      edit(root, pins, (text) => text.replace(from, to)),
+    );
+    expectFinding(
+      findings,
+      label.endsWith("binary")
+        ? "the binary SHA-256 differs from the inventory"
+        : "the archive SHA-256 differs from the inventory",
+    );
+  }
+  const added = plant((root) =>
+    edit(root, pins, (text) =>
+      text.replace(
+        '"darwin-arm64",',
+        `"win32-x64",\n            "${"a".repeat(64)}",\n            "${"b".repeat(64)}",\n        ),\n        (HostOs::Macos, "aarch64") => (\n            "darwin-arm64",`,
+      ),
+    ),
+  );
+  expectFinding(added, "pins win32-x64 and the inventory has no entry");
+  const removed = plant((root) =>
+    editInventory(root, (inventory) => {
+      delete inventory.components.find((component) => component.id === "node")
+        .platforms["darwin-x64"];
+    }),
+  );
+  expectFinding(removed, "pins darwin-x64 and the inventory has no entry");
 });

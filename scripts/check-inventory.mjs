@@ -16,8 +16,12 @@ import { fileURLToPath } from "node:url";
 // - a component or skill has no line in THIRD-PARTY.md, or a fetched program
 //   has no notice file with its name, version and licence;
 // - an embedded package is not in Cargo.lock or bun.lock at the version named;
-// - a SKILL.md in the tree has no `ship` row (a row with `family: true` also
-//   covers folders whose name contains its name), or no licence file beside it.
+// - the build inputs ship something with no row, whatever the inventory lists:
+//   a font or other file below ui/public, a package of the production closure
+//   of package.json in bun.lock, a registry crate of Cargo.lock;
+// - Node's platforms, archive hashes or binary hashes differ from `node_pin`;
+// - a SKILL.md in the tree is not one of the exact approved `ship` skills, or
+//   its licence file is not the approved text (SHA-256 of the normalised text).
 //
 // A finding names the file and the rule. It never prints file content beyond
 // the package names and versions that are public already.
@@ -86,6 +90,68 @@ function bunPackages(lock) {
     packages.push([match[1], match[2]]);
   return packages;
 }
+
+// Registry crates of a Cargo.lock: the packages that have a `source`.
+function cargoRegistryNames(lock) {
+  const names = new Set();
+  for (const match of lock.matchAll(
+    /^name = "([^"]+)"\nversion = "[^"]+"\nsource = /gm,
+  ))
+    names.add(match[1].toLowerCase().replaceAll("_", "-"));
+  return names;
+}
+
+// The production closure of package.json in bun.lock: `dependencies` and
+// `optionalDependencies` of each package, resolved from the package's own
+// nested folder outwards, as Bun installs them.
+function shippedNpmPackages(packageJson, lock) {
+  const entries = new Map();
+  for (const match of lock.matchAll(
+    /^ {4}"([^"]+)": \["(@?[^"@]+)@([^"]+)", "[^"]*", (.*)$/gm,
+  )) {
+    const dependencies = new Set();
+    for (const kind of ["dependencies", "optionalDependencies"]) {
+      const block = match[4].match(new RegExp(`"${kind}": \\{([^}]*)\\}`));
+      for (const name of block?.[1].matchAll(/"([^"]+)":/g) ?? [])
+        dependencies.add(name[1]);
+    }
+    entries.set(match[1], {
+      name: match[2],
+      version: match[3],
+      dependencies,
+    });
+  }
+  const resolve = (from, name) => {
+    for (let scope = from; ;) {
+      const key = scope ? `${scope}/${name}` : name;
+      if (entries.has(key)) return key;
+      if (!scope) return undefined;
+      const cut = scope.lastIndexOf("/");
+      scope =
+        cut < 0 || (scope.startsWith("@") && scope.indexOf("/") === cut)
+          ? ""
+          : scope.slice(0, cut);
+    }
+  };
+  const seen = new Set();
+  const todo = Object.keys(packageJson.dependencies ?? {}).map((name) =>
+    resolve("", name),
+  );
+  while (todo.length > 0) {
+    const key = todo.pop();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    for (const name of entries.get(key).dependencies)
+      todo.push(resolve(key, name));
+  }
+  return [...seen].map((key) => entries.get(key));
+}
+
+const normaliseText = (text) =>
+  text
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+$/gm, "")
+    .trim();
 
 const closureReaders = {
   // One `install path<TAB>name@version<TAB>integrity` line each.
@@ -255,7 +321,48 @@ export function checkInventory(root) {
         );
     }
 
+    if (component.platforms) checkPlatforms(component);
     if (component.closure) checkClosure(component);
+  }
+
+  // Node's platforms and both hashes of each (the archive and the binary in
+  // it) as `node_pin` holds them, in both directions.
+  function checkPlatforms(component) {
+    const file = component.platformsFile;
+    const source = isText(file) ? readText(file) : undefined;
+    if (source === undefined) {
+      fail(file ?? INVENTORY, `${component.id} platforms: no source file`);
+      return;
+    }
+    const found = new Map();
+    for (const match of source.matchAll(
+      /"((?:linux|darwin|win32|windows)-[a-z0-9]+)",\s*"([0-9a-f]{64})",\s*"([0-9a-f]{64})"/g,
+    ))
+      found.set(match[1], { archive: match[2], binary: match[3] });
+    if (found.size === 0) fail(file, "no platform pins found");
+    const listed = component.platforms ?? {};
+    for (const [platform, hashes] of found) {
+      const row = listed[platform];
+      if (!row) fail(file, `pins ${platform} and the inventory has no entry`);
+      else {
+        if (row.archive !== hashes.archive)
+          fail(
+            file,
+            `${platform}: the archive SHA-256 differs from the inventory`,
+          );
+        if (row.binary !== hashes.binary)
+          fail(
+            file,
+            `${platform}: the binary SHA-256 differs from the inventory`,
+          );
+      }
+    }
+    for (const platform of Object.keys(listed))
+      if (!found.has(platform))
+        fail(
+          file,
+          `the inventory lists ${platform} and the source does not pin it`,
+        );
   }
 
   function checkClosure(component) {
@@ -294,10 +401,15 @@ export function checkInventory(root) {
           `${id} closure: ${key} has a row and is not locked`,
         );
 
-    const acknowledged = component.acknowledged ?? [];
+    checkLicences(closure.table, rows, component.acknowledged ?? [], id);
+  }
+
+  // Every licence that is copyleft, or not declared, is acknowledged by name
+  // and licence with a reason, and every acknowledgement still matches a row.
+  function checkLicences(table, rows, acknowledged, label) {
     for (const [pkg, , pkgLicence] of rows) {
       if (!isText(pkgLicence)) {
-        fail(closure.table, `${id} closure: ${pkg} has no licence`);
+        fail(table, `${label}: ${pkg} has no licence`);
         continue;
       }
       const known = acknowledged.some(
@@ -305,8 +417,8 @@ export function checkInventory(root) {
       );
       if (COPYLEFT.test(pkgLicence) && !known)
         fail(
-          closure.table,
-          `${id} closure: ${pkg} is ${pkgLicence} and not acknowledged in the inventory`,
+          table,
+          `${label}: ${pkg} is ${pkgLicence} and not acknowledged in the inventory`,
         );
     }
     for (const entry of acknowledged) {
@@ -314,12 +426,138 @@ export function checkInventory(root) {
       if (!row || row[2] !== entry.licence || !isText(entry.why))
         fail(
           INVENTORY,
-          `${id}: the acknowledged ${entry.name} does not match the table or has no reason`,
+          `${label}: the acknowledged ${entry.name} does not match the table or has no reason`,
         );
     }
   }
 
-  // Skills.
+  // What the build inputs ship, whatever the inventory lists.
+  function checkShipped() {
+    // Files below ui/public (the fonts) are served by the frontend as they are.
+    const assets = Array.isArray(inventory.assets) ? inventory.assets : [];
+    for (const asset of assets) {
+      for (const field of ["id", "name", "licence", "mention", "prefix"]) {
+        if (!isText(asset?.[field]))
+          fail(INVENTORY, `an asset has no ${field} (${asset?.id})`);
+      }
+      if (thirdParty !== undefined && !thirdParty.includes(asset?.mention))
+        fail(THIRD_PARTY, `no line for ${asset?.id} (${asset?.mention})`);
+      const text = isText(asset?.notice) ? readText(asset.notice) : undefined;
+      if (text === undefined)
+        fail(asset?.notice ?? INVENTORY, `${asset?.id} has no licence file`);
+      else
+        for (const needed of asset.noticeContains ?? [])
+          if (!text.includes(needed))
+            fail(
+              asset.notice,
+              `the licence file of ${asset.id} lacks "${needed}"`,
+            );
+    }
+    if (existsSync(join(root, "ui/public"))) {
+      walk(root, "ui/public", (path) => {
+        if (
+          !assets.some(
+            (asset) => isText(asset?.prefix) && path.startsWith(asset.prefix),
+          )
+        )
+          fail(path, "the frontend ships this file and no asset row covers it");
+      });
+    }
+    if (existsSync(join(root, "ui/src"))) {
+      walk(root, "ui/src", (path) => {
+        if (/\.(?:woff2?|ttf|otf)$/i.test(path))
+          fail(path, "a font in the frontend sources has no asset row");
+      });
+    }
+
+    // The production closure of package.json: the Rulesync tables cover their
+    // own packages, the shipped table covers the rest.
+    const npm = inventory.shipped?.npm;
+    let packageJson;
+    try {
+      packageJson = JSON.parse(readText("package.json") ?? "{}");
+    } catch {
+      fail("package.json", "not JSON");
+      return;
+    }
+    const covered = new Set();
+    const rows = [];
+    for (const table of [npm?.table, ...(npm?.alsoListedIn ?? [])]) {
+      const text = isText(table) ? readText(table) : undefined;
+      if (text === undefined) {
+        fail(INVENTORY, `no table of shipped npm packages (${table})`);
+        continue;
+      }
+      for (const row of readTable(text)) {
+        covered.add(`${row[0]}@${row[1]}`);
+        if (table === npm.table) rows.push(row);
+      }
+    }
+    const shipped = shippedNpmPackages(packageJson, readText("bun.lock") ?? "");
+    for (const { name: pkg, version: ver } of shipped) {
+      if (!covered.has(`${pkg}@${ver}`))
+        fail(
+          npm?.table ?? INVENTORY,
+          `the frontend's production closure has ${pkg}@${ver} and no row covers it`,
+        );
+    }
+    const shippedKeys = new Set(
+      shipped.map((entry) => `${entry.name}@${entry.version}`),
+    );
+    for (const [pkg, ver] of rows) {
+      if (!shippedKeys.has(`${pkg}@${ver}`))
+        fail(
+          npm.table,
+          `${pkg}@${ver} has a row and is not in the production closure`,
+        );
+      else if (
+        thirdParty !== undefined &&
+        !thirdParty.toLowerCase().includes(pkg)
+      )
+        fail(THIRD_PARTY, `no line for ${pkg}, which the frontend ships`);
+    }
+    checkLicences(
+      npm?.table ?? INVENTORY,
+      rows,
+      npm?.acknowledged ?? [],
+      "frontend packages",
+    );
+
+    // The registry crates of Cargo.lock, a superset of what the binaries hold.
+    const cargoShipped = inventory.shipped?.cargo;
+    const crateText = isText(cargoShipped?.table)
+      ? readText(cargoShipped.table)
+      : undefined;
+    if (crateText === undefined) {
+      fail(INVENTORY, "no table of the Rust crates");
+      return;
+    }
+    const crateRows = readTable(crateText);
+    const listedCrates = new Set(crateRows.map(([name]) => name));
+    const lockedCrates = cargoRegistryNames(readText("Cargo.lock") ?? "");
+    for (const crate of lockedCrates)
+      if (!listedCrates.has(crate))
+        fail(
+          cargoShipped.table,
+          `Cargo.lock has the crate ${crate} and no row covers it`,
+        );
+    for (const crate of listedCrates)
+      if (!lockedCrates.has(crate))
+        fail(
+          cargoShipped.table,
+          `the crate ${crate} has a row and is not in Cargo.lock`,
+        );
+    checkLicences(
+      cargoShipped.table,
+      crateRows,
+      cargoShipped.acknowledged ?? [],
+      "Rust crates",
+    );
+  }
+  checkShipped();
+
+  // Skills. The ship list is exact: a folder is approved by its own name, or
+  // by the SHA-256 of its name where the row carries `nameSha256`.
   const skillNames = new Set();
   const skillNotice = readText("third-party/notices/skills.md");
   for (const skill of skills) {
@@ -339,7 +577,14 @@ export function checkInventory(root) {
     }
     if (thirdParty !== undefined && !thirdParty.includes(skillName))
       fail(THIRD_PARTY, `no line for the skill ${skillName}`);
+    if (skill.status === "link-only" && !isText(skill.install))
+      fail(
+        INVENTORY,
+        `skill ${skillName} is link-only and has no install link`,
+      );
     if (skill.status === "ship") {
+      if (!/^[0-9a-f]{64}$/.test(skill.licenceSha256 ?? ""))
+        fail(INVENTORY, `skill ${skillName} has no approved licence text hash`);
       if (skillNotice === undefined)
         fail(INVENTORY, "skills are shipped and there is no skills notice");
       else if (
@@ -367,20 +612,33 @@ export function checkInventory(root) {
       if (parts.at(-1) !== "SKILL.md") return;
       if (parts.some((part) => FIXTURE_FOLDERS.has(part))) return;
       const skillName = parts.at(-2) ?? "";
-      const row =
-        skills.find((skill) => skill?.name === skillName) ??
-        skills.find(
-          (skill) => skill?.family === true && skillName.includes(skill.name),
+      const row = skills.find(
+        (skill) =>
+          skill?.name === skillName ||
+          (isText(skill?.nameSha256) && skill.nameSha256 === sha256(skillName)),
+      );
+      if (!row || row.status !== "ship") {
+        fail(
+          path,
+          "a skill in the tree is not one of the approved ship skills",
         );
-      if (!row || row.status !== "ship")
-        fail(path, `a skill in the tree has no ship row for ${skillName}`);
-      else {
-        const folder = parts.slice(0, -1).join("/");
-        const licenceFile = readdirSync(join(root, folder)).some((entry) =>
-          /^(?:LICENSE|LICENCE|COPYING)/i.test(entry),
-        );
-        if (!licenceFile) fail(folder, "the skill folder has no licence file");
+        return;
       }
+      const folder = parts.slice(0, -1).join("/");
+      const texts = readdirSync(join(root, folder))
+        .filter((entry) => /^(?:LICENSE|LICENCE|COPYING)/i.test(entry))
+        .map((entry) =>
+          sha256(
+            normaliseText(readFileSync(join(root, folder, entry), "utf8")),
+          ),
+        );
+      if (texts.length === 0)
+        fail(folder, "the skill folder has no licence file");
+      else if (!texts.includes(row.licenceSha256))
+        fail(
+          folder,
+          `its licence file is not the approved ${row.licence} text`,
+        );
     });
   }
   return findings;

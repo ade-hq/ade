@@ -1,6 +1,6 @@
 # Notice: skills
 
-Skills are separate files with their own licences. ADE's licence does not restrict anyone's rights in them. A skill folder that ADE ships keeps its licence file (`LICENSE`) and an attribution line, and a changed copy says so. The list of skills and their status is in `third-party/inventory.json` and in `THIRD-PARTY.md`.
+Skills are separate files with their own licences. ADE's licence does not restrict anyone's rights in them. The ship list is exact: the skills named here and in the inventory. A skill folder that ADE ships keeps its licence file (`LICENSE`), whose text must be the approved one, and an attribution line, and a changed copy says so. The list of skills and their status is in `third-party/inventory.json` and in `THIRD-PARTY.md`.
 
 ## Trail of Bits skills: CC-BY-SA-4.0
 
@@ -28,10 +28,11 @@ The Apache-2.0 text travels with each skill as its `LICENSE`. Apache-2.0 grants 
 | Skill | Source and commit |
 | --- | --- |
 | `frontend-design` | https://github.com/anthropics/skills, folder `skills/frontend-design` ([pinned commit](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0)) |
-| `hyperframes` and the other skills of the same upstream folder | https://github.com/heygen-com/hyperframes, folder `skills/` ([pinned commit](https://github.com/heygen-com/hyperframes/tree/2d4e0195934deb46324444862b3433f9550ba47c)) |
+| `hyperframes`, and `hyperframes skill 2 of 4 (by hash)`, `hyperframes skill 3 of 4 (by hash)`, `hyperframes skill 4 of 4 (by hash)` (the other three approved skills of the same upstream folder, named in the inventory by the SHA-256 of the folder name) | https://github.com/heygen-com/hyperframes, folder `skills/` ([pinned commit](https://github.com/heygen-com/hyperframes/tree/2d4e0195934deb46324444862b3433f9550ba47c)) |
 | `chrome-devtools-cli` | https://github.com/ChromeDevTools/chrome-devtools-mcp, folder `skills/` ([pinned commit](https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/8581652e14b9a69bf55d46e06c637c53846d6d64)) |
 
 ## Not shipped
 
 - Install link only, until the upstream repository carries a licence text and a holder: `web-design-guidelines`, `vercel-react-best-practices` (vercel-labs/agent-skills), and the OpenAI game-studio skills.
-- Left out: the Figma skills (no licence, or the Figma Developer Terms), and every skill whose public source could not be established, including ADE's own team skills.
+- Install link only, by Figma's own route (the official server at https://mcp.figma.com/mcp and its guide): the Figma skills. Their licence is none, or the Figma Developer Terms, so no Figma file ships.
+- Left out: every skill whose public source could not be established, including ADE's own team skills.

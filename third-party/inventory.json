@@ -18,23 +18,23 @@
           "file": "crates/ade-core/src/homes/provision/pins.rs",
           "pattern": "pub const NODE_VERSION: &str = \"([^\"]+)\";",
           "value": "24.24.0"
-        },
-        {
-          "file": "crates/ade-core/src/homes/provision/pins.rs",
-          "pattern": "\"linux-x64\",\\s*\"([0-9a-f]{64})\"",
-          "value": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"
-        },
-        {
-          "file": "crates/ade-core/src/homes/provision/pins.rs",
-          "pattern": "\"darwin-x64\",\\s*\"([0-9a-f]{64})\"",
-          "value": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
-        },
-        {
-          "file": "crates/ade-core/src/homes/provision/pins.rs",
-          "pattern": "\"darwin-arm64\",\\s*\"([0-9a-f]{64})\"",
-          "value": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
         }
-      ]
+      ],
+      "platforms": {
+        "linux-x64": {
+          "archive": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+          "binary": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f"
+        },
+        "darwin-x64": {
+          "archive": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+          "binary": "2e7ddcf69ddc3c213d7bf1e9d01cfa979e8b2d55473968f74c3f2f8d7de987b1"
+        },
+        "darwin-arm64": {
+          "archive": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+          "binary": "83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37"
+        }
+      },
+      "platformsFile": "crates/ade-core/src/homes/provision/pins.rs"
     },
     {
       "id": "rulesync",
@@ -170,9 +170,9 @@
           "why": "fetched by the owner's machine, unmodified"
         },
         {
-          "name": "py-rust-stemmers",
-          "licence": "UNDECLARED",
-          "why": "PyPI declares no licence; fetched by the owner's machine, never conveyed by ADE; open item for the release review"
+          "name": "numpy",
+          "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 AND GPL-3.0-or-later WITH GCC-exception-3.1",
+          "why": "the pinned Linux wheel bundles OpenBLAS, which statically links libgfortran under GPL-3.0-or-later WITH GCC-exception-3.1 (its own licence file in the wheel says so); source at https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran. Basic Memory runs as a separate program fetched by the owner's machine and is never linked into ADE, so this is a notice, not a blocker"
         }
       ]
     },
@@ -373,7 +373,8 @@
       "licence": "CC-BY-SA-4.0",
       "holder": "Trail of Bits",
       "source": "https://github.com/trailofbits/skills",
-      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "licenceSha256": "da89f9867822be4b8adb1e601d9e9226c195016c6508015eb7593e68ead0c98a"
     },
     {
       "name": "sharp-edges",
@@ -381,7 +382,8 @@
       "licence": "CC-BY-SA-4.0",
       "holder": "Trail of Bits",
       "source": "https://github.com/trailofbits/skills",
-      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "licenceSha256": "da89f9867822be4b8adb1e601d9e9226c195016c6508015eb7593e68ead0c98a"
     },
     {
       "name": "property-based-testing",
@@ -389,7 +391,8 @@
       "licence": "CC-BY-SA-4.0",
       "holder": "Trail of Bits",
       "source": "https://github.com/trailofbits/skills",
-      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "licenceSha256": "da89f9867822be4b8adb1e601d9e9226c195016c6508015eb7593e68ead0c98a"
     },
     {
       "name": "agentic-actions-auditor",
@@ -397,7 +400,8 @@
       "licence": "CC-BY-SA-4.0",
       "holder": "Trail of Bits",
       "source": "https://github.com/trailofbits/skills",
-      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+      "licenceSha256": "da89f9867822be4b8adb1e601d9e9226c195016c6508015eb7593e68ead0c98a"
     },
     {
       "name": "supabase-postgres-best-practices",
@@ -405,7 +409,8 @@
       "licence": "MIT",
       "holder": "Supabase",
       "source": "https://github.com/supabase/agent-skills",
-      "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7"
+      "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7",
+      "licenceSha256": "b8097fb5fedfb4356894d9f33a64b0f85ad5f2ad2dbd25527abdfa4ee95addf6"
     },
     {
       "name": "accessibility",
@@ -413,7 +418,8 @@
       "licence": "MIT",
       "holder": "Addy Osmani",
       "source": "https://github.com/addyosmani/web-quality-skills",
-      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00"
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00",
+      "licenceSha256": "6496859a08b2a93896d4fe526899a65ba6def9b61e7edcabe2a9c320fbd6217d"
     },
     {
       "name": "agent-reach",
@@ -421,7 +427,8 @@
       "licence": "MIT",
       "holder": "Agent Eyes",
       "source": "https://github.com/Panniantong/Agent-Reach",
-      "commit": "8d9ecc1f5521fe7d223cde782aaa4005695e2671"
+      "commit": "8d9ecc1f5521fe7d223cde782aaa4005695e2671",
+      "licenceSha256": "5af4074eee1f383c93908944987511a39241e68eba2897827fdf97e530651ff3"
     },
     {
       "name": "frontend-design",
@@ -429,7 +436,8 @@
       "licence": "Apache-2.0",
       "holder": "",
       "source": "https://github.com/anthropics/skills",
-      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "licenceSha256": "4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe"
     },
     {
       "name": "hyperframes",
@@ -438,8 +446,37 @@
       "holder": "",
       "source": "https://github.com/heygen-com/hyperframes",
       "commit": "2d4e0195934deb46324444862b3433f9550ba47c",
-      "family": true,
-      "note": "also covers the other skills of the same upstream folder, whose folder names contain this name"
+      "licenceSha256": "4e98933a683f3798758d2804c37ab5ff35286279f85b05ac578afb77c84f6364"
+    },
+    {
+      "name": "hyperframes skill 2 of 4 (by hash)",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/heygen-com/hyperframes",
+      "commit": "2d4e0195934deb46324444862b3433f9550ba47c",
+      "licenceSha256": "4e98933a683f3798758d2804c37ab5ff35286279f85b05ac578afb77c84f6364",
+      "nameSha256": "07aa1add49c139aa5816ca5a6d3e5558d787584251bf4b019fb69b6021122b8b"
+    },
+    {
+      "name": "hyperframes skill 3 of 4 (by hash)",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/heygen-com/hyperframes",
+      "commit": "2d4e0195934deb46324444862b3433f9550ba47c",
+      "licenceSha256": "4e98933a683f3798758d2804c37ab5ff35286279f85b05ac578afb77c84f6364",
+      "nameSha256": "43fbd67da7149db1c543b2ddd16573d57cbe161236b75da8139d1861d05d3d0b"
+    },
+    {
+      "name": "hyperframes skill 4 of 4 (by hash)",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/heygen-com/hyperframes",
+      "commit": "2d4e0195934deb46324444862b3433f9550ba47c",
+      "licenceSha256": "4e98933a683f3798758d2804c37ab5ff35286279f85b05ac578afb77c84f6364",
+      "nameSha256": "357c18f88363f83b8ac1204b065ad6233c9cc986671fdd087e9c5276412225ca"
     },
     {
       "name": "chrome-devtools-cli",
@@ -447,7 +484,8 @@
       "licence": "Apache-2.0",
       "holder": "",
       "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-      "commit": "8581652e14b9a69bf55d46e06c637c53846d6d64"
+      "commit": "8581652e14b9a69bf55d46e06c637c53846d6d64",
+      "licenceSha256": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
     },
     {
       "name": "web-design-guidelines",
@@ -455,7 +493,8 @@
       "licence": "none supplied",
       "holder": "",
       "source": "https://github.com/vercel-labs/agent-skills",
-      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "install": "https://github.com/vercel-labs/agent-skills"
     },
     {
       "name": "vercel-react-best-practices",
@@ -463,7 +502,8 @@
       "licence": "none supplied",
       "holder": "",
       "source": "https://github.com/vercel-labs/agent-skills",
-      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+      "install": "https://github.com/vercel-labs/agent-skills"
     },
     {
       "name": "openai-game-studio-skills",
@@ -471,15 +511,86 @@
       "licence": "none supplied",
       "holder": "",
       "source": "https://github.com/openai/plugins",
-      "commit": "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96"
+      "commit": "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96",
+      "install": "https://github.com/openai/plugins"
     },
     {
       "name": "figma-skills",
-      "status": "excluded",
+      "status": "link-only",
       "licence": "none, or the Figma Developer Terms",
       "holder": "",
       "source": "https://github.com/figma/mcp-server-guide",
-      "commit": "fd763fbd"
+      "commit": "fd763fbd",
+      "install": "https://mcp.figma.com/mcp"
     }
-  ]
+  ],
+  "assets": [
+    {
+      "id": "inter",
+      "name": "Inter",
+      "licence": "OFL-1.1",
+      "mention": "Inter",
+      "prefix": "ui/public/fonts/inter-",
+      "notice": "ui/public/fonts/inter-OFL.txt",
+      "noticeContains": [
+        "SIL Open Font License",
+        "The Inter Project Authors"
+      ]
+    },
+    {
+      "id": "jetbrains-mono",
+      "name": "JetBrains Mono",
+      "licence": "OFL-1.1",
+      "mention": "JetBrains Mono",
+      "prefix": "ui/public/fonts/jetbrains-mono-",
+      "notice": "ui/public/fonts/jetbrains-mono-OFL.txt",
+      "noticeContains": [
+        "SIL Open Font License",
+        "The JetBrains Mono Project Authors"
+      ]
+    }
+  ],
+  "shipped": {
+    "npm": {
+      "table": "third-party/ui-runtime.tsv",
+      "alsoListedIn": [
+        "third-party/rulesync-closure.tsv"
+      ]
+    },
+    "cargo": {
+      "table": "third-party/rust-crates.tsv",
+      "acknowledged": [
+        {
+          "name": "option-ext",
+          "licence": "MPL-2.0",
+          "why": "unmodified runtime crate that Tauri pulls in through dirs-sys; allowed by name in deny.toml"
+        },
+        {
+          "name": "cssparser",
+          "licence": "MPL-2.0",
+          "why": "build-only (the Tauri context generator); kept out of the runtime graph by scripts/check-rust-licenses.sh"
+        },
+        {
+          "name": "cssparser-macros",
+          "licence": "MPL-2.0",
+          "why": "build-only, as cssparser"
+        },
+        {
+          "name": "dtoa-short",
+          "licence": "MPL-2.0",
+          "why": "build-only, as cssparser"
+        },
+        {
+          "name": "selectors",
+          "licence": "MPL-2.0",
+          "why": "build-only, as cssparser"
+        },
+        {
+          "name": "r-efi",
+          "licence": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+          "why": "the MIT and Apache-2.0 options are taken; the LGPL option is not"
+        }
+      ]
+    }
+  }
 }
