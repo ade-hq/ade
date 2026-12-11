@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn comments_and_a_byte_order_mark_are_read_as_qwen_reads_them() {
         let text =
-            "\u{feff}{ // line\n \"a\": \"x // y /* z */\", /* block\n */ \"b\": [1, 2] // end";
+            "\u{feff}{ // line\n \"a\": \"x // y /* z */\", /* block\n */ \"b\": [1, 2] } // end";
         let value: Value = serde_json::from_str(&strip_comments(text)).unwrap();
         assert_eq!(value, json!({"a": "x // y /* z */", "b": [1, 2]}));
         // An escaped quote does not end a string, so a comment mark after it stays inside.
