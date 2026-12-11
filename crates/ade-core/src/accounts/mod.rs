@@ -11,7 +11,7 @@ mod launch;
 pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
 pub(crate) mod moves;
-mod probe;
+pub(crate) mod probe;
 pub mod scan;
 use probe::vendor_output;
 mod sign_in;

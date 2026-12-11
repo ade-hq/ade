@@ -126,6 +126,21 @@ impl PlatformConfig {
     }
 }
 
+/// The permission bits of a file (`0o7777`), or 0 on an OS whose files have none. A caller outside
+/// this crate reads them through here and carries no OS-specific code.
+pub fn permission_bits(metadata: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o7777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        0
+    }
+}
+
 /// The implementation for the OS this crate is compiled for.
 pub fn native(config: PlatformConfig) -> Result<Platform, PlatformError> {
     config.check()?;

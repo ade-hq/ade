@@ -1,0 +1,1414 @@
+//! S11-a acceptance (docs/contracts/homes.md section 7): the generation engine reads only. Fixtures
+//! are synthetic; nothing here reads an owner's home or Rulesync source.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use ade_core::homes::{
+    Approval, Client, Feature, HomeFs, Owner, ProjectionError, Reason, RecordingFs, Scope, StdFs,
+    TargetId, TargetKind,
+    detect::{self, DetectInput},
+    drift::{self, DriftKind, State},
+    hashing::{self, parse_document},
+    manifest::{HandedTarget, Manifest, ManifestStore, adopted},
+    plan::{self, Plan},
+    project::{Approvals, Handover, Payload, Projection, TranslateRequest, translate},
+    rows::{HomeClass, HomeSpec},
+};
+use ade_platform::{Paths, fake::test_paths, fixture_fs};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct Machine {
+    _dir: TempDir,
+    root: PathBuf,
+    paths: Arc<dyn Paths>,
+    fs: StdFs,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let paths = test_paths(&root, "homes1").unwrap();
+        fs::create_dir_all(paths.home()).unwrap();
+        let fs = StdFs::new(Arc::clone(&paths));
+        Machine {
+            _dir: dir,
+            root,
+            paths,
+            fs,
+        }
+    }
+
+    /// The fake OS user's home.
+    fn home(&self) -> PathBuf {
+        self.paths.home().to_owned()
+    }
+
+    fn created(&self, client: Client) -> HomeSpec {
+        let root = self
+            .paths
+            .dirs()
+            .data
+            .join("accounts")
+            .join(client.slug())
+            .join("a1");
+        fs::create_dir_all(&root).unwrap();
+        HomeSpec {
+            client,
+            class: HomeClass::Created,
+            root,
+            user_home: self.home(),
+        }
+    }
+
+    fn plain(&self, client: Client) -> HomeSpec {
+        HomeSpec {
+            client,
+            class: HomeClass::AdoptedPlain,
+            root: self.home().join(client.plain_home()),
+            user_home: self.home(),
+        }
+    }
+}
+
+fn put(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn plan_of(files: &[(&str, &str)], extra: Vec<Value>) -> Plan {
+    let mut operations: Vec<Value> = files
+        .iter()
+        .map(|(path, feature)| {
+            json!({"action": "write", "kind": "file", "feature": feature, "path": path})
+        })
+        .collect();
+    operations.extend(extra);
+    plan::read_document(
+        &serde_json::to_vec(&json!({
+            "success": true,
+            "data": {"plan": {"version": 4, "operations": operations}}
+        }))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+const CLAUDE_JSON: &str = r#"{"mcpServers":{"alpha":{"command":"npx","args":["-y","alpha"],"env":{"TOKEN":"${ALPHA_TOKEN}"}},"beta":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${BETA_TOKEN}"}}}}"#;
+const CLAUDE_SETTINGS: &str = r#"{"$schema":"https://json.schemastore.org/claude-code-settings.json","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}"#;
+
+const CLAUDE_FILES: [(&str, &str); 6] = [
+    (".claude.json", "mcp"),
+    (".claude/skills/demo/SKILL.md", "skills"),
+    (".claude/skills/demo/helper.sh", "skills"),
+    (".claude/settings.json", "hooks"),
+    (".claude/CLAUDE.md", "rules"),
+    (".claude/rules/second.md", "rules"),
+];
+
+fn claude_scratch(root: &Path) -> Plan {
+    put(root, ".claude/CLAUDE.md", "Root rule body\n");
+    put(root, ".claude/rules/second.md", "Second rule\n");
+    put(
+        root,
+        ".claude/skills/demo/SKILL.md",
+        "---\nname: demo\n---\nbody\n",
+    );
+    put(root, ".claude/skills/demo/helper.sh", "echo x\n");
+    put(root, ".claude.json", CLAUDE_JSON);
+    put(root, ".claude/settings.json", CLAUDE_SETTINGS);
+    plan_of(&CLAUDE_FILES, vec![])
+}
+
+fn consent() -> Approvals {
+    Approvals {
+        created_home_consent: true,
+        handovers: Vec::new(),
+    }
+}
+
+fn run(
+    machine: &Machine,
+    client: Client,
+    scratch: &Path,
+    plan: &Plan,
+    home: &HomeSpec,
+    approvals: &Approvals,
+) -> Result<Projection, ProjectionError> {
+    translate(
+        &machine.fs,
+        &TranslateRequest {
+            client,
+            features: &Feature::ALL,
+            revision: "r1",
+            scratch,
+            plan,
+            home,
+            approvals,
+            active: None,
+        },
+    )
+}
+
+/// The targets as the root-relative text of their canonical identity.
+fn shown(projection: &Projection, root: &Path) -> BTreeSet<String> {
+    let root = root.to_string_lossy().into_owned();
+    projection
+        .targets
+        .iter()
+        .map(|target| target.id.to_string().replace(&root, ""))
+        .collect()
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let home = machine.created(Client::ClaudeCode);
+    let projection = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        shown(&projection, &home.root),
+        set(&[
+            "/CLAUDE.md",
+            "/rules/second.md",
+            "/skills/demo",
+            "/.claude.json [mcpServers.alpha]",
+            "/.claude.json [mcpServers.beta]",
+            "/settings.json [hooks]",
+        ])
+    );
+    for target in &projection.targets {
+        assert_eq!(target.scope, Scope::CreatedHome);
+        assert_eq!(target.approval, Approval::CreatedHomeConsent);
+        assert!(target.listed.starts_with(&home.root));
+    }
+    let skill = projection
+        .targets
+        .iter()
+        .find(|target| target.kind == TargetKind::Dir)
+        .unwrap();
+    assert_eq!(
+        skill.hash,
+        hashing::dir_hash(&[
+            hashing::FileDigest {
+                path: "SKILL.md".into(),
+                mode: 0o644,
+                sha256: hashing::sha256_hex(b"---\nname: demo\n---\nbody\n"),
+            },
+            hashing::FileDigest {
+                path: "helper.sh".into(),
+                mode: 0o644,
+                sha256: hashing::sha256_hex(b"echo x\n"),
+            },
+        ])
+    );
+    assert!(projection.left_to_writer.is_empty() && projection.deletions.is_empty());
+}
+
+#[test]
+fn a_whole_mcp_servers_key_in_the_plan_becomes_one_target_per_server() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    put(&scratch, ".codex/AGENTS.md", "Root\n\nSecond\n");
+    put(&scratch, ".agents/skills/demo/SKILL.md", "skill\n");
+    put(
+        &scratch,
+        ".codex/config.toml",
+        "[mcp_servers.alpha]\ncommand = \"npx\"\n\n[mcp_servers.alpha.env]\nTOKEN = \"${ALPHA_TOKEN}\"\n\n[mcp_servers.beta]\nurl = \"https://example.com/mcp\"\nbearer_token_env_var = \"BETA_TOKEN\"\n",
+    );
+    put(&scratch, ".codex/hooks.json", "{\"hooks\":{}}");
+    let plan = plan_of(
+        &[
+            (".codex/config.toml", "mcp"),
+            (".agents/skills/demo/SKILL.md", "skills"),
+            (".codex/hooks.json", "hooks"),
+            (".codex/AGENTS.md", "rules"),
+        ],
+        vec![json!({
+            "action": "write", "kind": "key", "feature": "mcp",
+            "path": ".codex/config.toml", "key": "mcp_servers", "keyPath": ["mcp_servers"]
+        })],
+    );
+    let home = machine.created(Client::Codex);
+    let projection = run(&machine, Client::Codex, &scratch, &plan, &home, &consent()).unwrap();
+
+    assert_eq!(
+        shown(&projection, &home.root),
+        set(&[
+            "/AGENTS.md",
+            "/skills/demo",
+            "/config.toml [mcp_servers.alpha]",
+            "/config.toml [mcp_servers.beta]",
+            "/hooks.json",
+        ])
+    );
+    let alpha = projection
+        .targets
+        .iter()
+        .find(|target| target.id.to_string().ends_with("[mcp_servers.alpha]"))
+        .unwrap();
+    assert_eq!(
+        alpha.payload,
+        Payload::Key(json!({"command": "npx", "env": {"TOKEN": "${ALPHA_TOKEN}"}}))
+    );
+}
+
+#[test]
+fn whole_file_outputs_yield_exactly_the_keys_of_their_rows() {
+    let machine = Machine::new();
+
+    // Qwen: `$schema` dropped, `mcpServers` per server, `hooks` whole.
+    let scratch = machine.root.join("qwen");
+    put(&scratch, ".qwen/QWEN.md", "root\n");
+    put(
+        &scratch,
+        ".qwen/settings.json",
+        r#"{"$schema":"x","mcpServers":{"alpha":{"command":"a"}},"hooks":{"SessionStart":[]}}"#,
+    );
+    let plan = plan_of(
+        &[(".qwen/QWEN.md", "rules"), (".qwen/settings.json", "mcp")],
+        vec![],
+    );
+    let home = machine.created(Client::QwenCode);
+    let projection = run(
+        &machine,
+        Client::QwenCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    assert_eq!(
+        shown(&projection, &home.root),
+        set(&[
+            "/QWEN.md",
+            "/settings.json [mcpServers.alpha]",
+            "/settings.json [hooks]"
+        ])
+    );
+
+    // Antigravity: `mcp_config.json` per server and the `rulesync` key of `hooks.json`, in the
+    // adopted plain home, where every row is user-shared except the skills.
+    let scratch = machine.root.join("agy");
+    put(&scratch, ".gemini/GEMINI.md", "root\n");
+    put(&scratch, ".gemini/config/rules/second.md", "second\n");
+    put(
+        &scratch,
+        ".gemini/antigravity-cli/skills/demo/SKILL.md",
+        "s\n",
+    );
+    put(
+        &scratch,
+        ".gemini/config/mcp_config.json",
+        r#"{"mcpServers":{"alpha":{"command":"a"},"beta":{"serverUrl":"https://example.com/mcp"}}}"#,
+    );
+    put(
+        &scratch,
+        ".gemini/config/hooks.json",
+        r#"{"rulesync":{"SessionStart":[{"type":"command","command":"echo hi"}]}}"#,
+    );
+    let plan = plan_of(
+        &[
+            (".gemini/GEMINI.md", "rules"),
+            (".gemini/config/rules/second.md", "rules"),
+            (".gemini/antigravity-cli/skills/demo/SKILL.md", "skills"),
+            (".gemini/config/mcp_config.json", "mcp"),
+            (".gemini/config/hooks.json", "hooks"),
+        ],
+        vec![],
+    );
+    let plain = machine.plain(Client::Antigravity);
+    // Nothing is handed over yet: everything is left to its writer, with the scope it would have.
+    let preview = run(
+        &machine,
+        Client::Antigravity,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals::default(),
+    )
+    .unwrap();
+    assert!(preview.targets.is_empty());
+    let handovers: Vec<Handover> = preview
+        .left_to_writer
+        .iter()
+        .map(|candidate| Handover {
+            target: candidate.id.clone(),
+            scope: candidate.scope,
+        })
+        .collect();
+    let projection = run(
+        &machine,
+        Client::Antigravity,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals {
+            created_home_consent: false,
+            handovers,
+        },
+    )
+    .unwrap();
+    let home = machine.home().to_string_lossy().into_owned();
+    let scopes: BTreeSet<String> = projection
+        .targets
+        .iter()
+        .map(|target| {
+            format!(
+                "{} {}",
+                target.id.to_string().replace(&home, ""),
+                target.scope.name()
+            )
+        })
+        .collect();
+    assert_eq!(
+        scopes,
+        set(&[
+            "/.gemini/GEMINI.md user_shared",
+            "/.gemini/config/rules/second.md user_shared",
+            "/.gemini/antigravity-cli/skills/demo adopted_home",
+            "/.gemini/config/mcp_config.json [mcpServers.alpha] user_shared",
+            "/.gemini/config/mcp_config.json [mcpServers.beta] user_shared",
+            "/.gemini/config/hooks.json [rulesync] user_shared",
+        ])
+    );
+    assert!(
+        projection
+            .targets
+            .iter()
+            .all(|target| target.approval == Approval::Handover)
+    );
+
+    // There is no created Antigravity home: no row has a place there.
+    let created = machine.created(Client::Antigravity);
+    let error = run(
+        &machine,
+        Client::Antigravity,
+        &scratch,
+        &plan,
+        &created,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::NotApproved);
+}
+
+#[test]
+fn an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let plain = machine.plain(Client::ClaudeCode);
+    let sidecar = machine
+        .home()
+        .join(".claude.json")
+        .to_string_lossy()
+        .into_owned();
+    let alpha = TargetId::key(sidecar.clone(), &["mcpServers", "alpha"]);
+    let beta = TargetId::key(sidecar.clone(), &["mcpServers", "beta"]);
+
+    let handed = Approvals {
+        created_home_consent: false,
+        handovers: vec![Handover {
+            target: alpha.clone(),
+            scope: Scope::PlainHomeSidecar,
+        }],
+    };
+    let projection = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &handed,
+    )
+    .unwrap();
+    assert_eq!(
+        projection
+            .targets
+            .iter()
+            .map(|target| (target.id.clone(), target.scope, target.approval))
+            .collect::<Vec<_>>(),
+        vec![(alpha.clone(), Scope::PlainHomeSidecar, Approval::Handover)]
+    );
+    let left: BTreeSet<TargetId> = projection
+        .left_to_writer
+        .iter()
+        .map(|candidate| candidate.id.clone())
+        .collect();
+    assert!(left.contains(&beta));
+    assert!(!left.contains(&alpha));
+    // Every other generated target stays with its writer too.
+    assert_eq!(left.len(), 5);
+
+    // A handover that names another scope than the row's covers nothing.
+    let wrong = Approvals {
+        created_home_consent: false,
+        handovers: vec![Handover {
+            target: alpha,
+            scope: Scope::AdoptedHome,
+        }],
+    };
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &wrong,
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::NotApproved);
+}
+
+#[test]
+fn a_created_home_needs_the_consent_for_created_homes() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let home = machine.created(Client::ClaudeCode);
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &Approvals::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::NotApproved);
+}
+
+#[test]
+fn outputs_s11_does_not_project_stop_with_the_source_item_named() {
+    let machine = Machine::new();
+    let home = machine.created(Client::ClaudeCode);
+    for (rel, item) in [
+        (".claude/loop.md", "claudecode.channel: loop"),
+        (".claude/output-styles/review.md", "rules/review.md"),
+        (".claude/scheduled-tasks/nightly/SKILL.md", "skills/nightly"),
+    ] {
+        let scratch = machine.root.join(format!("scratch-{}", rel.len()));
+        let mut files = CLAUDE_FILES.to_vec();
+        claude_scratch(&scratch);
+        put(&scratch, rel, "x\n");
+        files.push((rel, "rules"));
+        let error = run(
+            &machine,
+            Client::ClaudeCode,
+            &scratch,
+            &plan_of(&files, vec![]),
+            &home,
+            &consent(),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Reason::UnsupportedSource, "{rel}");
+        assert!(error.item.unwrap().contains(item), "{rel}");
+    }
+
+    let scratch = machine.root.join("qwen");
+    put(
+        &scratch,
+        ".qwen/settings.json",
+        r#"{"mcp":{"allowed":["a"]}}"#,
+    );
+    let qwen = machine.created(Client::QwenCode);
+    let error = run(
+        &machine,
+        Client::QwenCode,
+        &scratch,
+        &plan_of(&[(".qwen/settings.json", "mcp")], vec![]),
+        &qwen,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::UnsupportedSource);
+}
+
+#[test]
+fn a_literal_secret_a_link_and_a_stray_output_fail_with_their_reasons() {
+    let machine = Machine::new();
+    let home = machine.created(Client::ClaudeCode);
+
+    // A literal value in an MCP env field: named by server, never logged.
+    let scratch = machine.root.join("secret");
+    let plan = claude_scratch(&scratch);
+    put(
+        &scratch,
+        ".claude.json",
+        r#"{"mcpServers":{"alpha":{"command":"a","env":{"TOKEN":"not-a-reference"}}}}"#,
+    );
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error, ProjectionError::new(Reason::LiteralSecret, "alpha"));
+    assert!(!format!("{error:?} {error}").contains("not-a-reference"));
+
+    // A symbolic link anywhere in the scratch tree.
+    let scratch = machine.root.join("link");
+    let plan = claude_scratch(&scratch);
+    fs::write(machine.root.join("elsewhere.md"), "x").unwrap();
+    fixture_fs::link_file(
+        &machine.root.join("elsewhere.md"),
+        &scratch.join(".claude/rules/linked.md"),
+    )
+    .unwrap();
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Link);
+    assert_eq!(error.item.as_deref(), Some(".claude/rules/linked.md"));
+
+    // Outputs that are neither projected nor bookkeeping.
+    let stray = |name: &str, setup: &dyn Fn(&Path), files: &[(&str, &str)]| {
+        let scratch = machine.root.join(name);
+        claude_scratch(&scratch);
+        setup(&scratch);
+        run(
+            &machine,
+            Client::ClaudeCode,
+            &scratch,
+            &plan_of(files, vec![]),
+            &home,
+            &consent(),
+        )
+        .unwrap_err()
+    };
+    let mut with_notes = CLAUDE_FILES.to_vec();
+    with_notes.push((".claude/notes.md", "rules"));
+    let error = stray(
+        "notes",
+        &|root| put(root, ".claude/notes.md", "n"),
+        &with_notes,
+    );
+    assert_eq!(
+        error,
+        ProjectionError::new(Reason::UnexpectedOutput, ".claude/notes.md")
+    );
+    let error = stray(
+        "unplanned",
+        &|root| put(root, ".claude/rules/extra.md", "n"),
+        &CLAUDE_FILES,
+    );
+    assert_eq!(error.reason, Reason::UnexpectedOutput);
+    let error = stray(
+        "missing",
+        &|root| fs::remove_file(root.join(".claude/rules/second.md")).unwrap(),
+        &CLAUDE_FILES,
+    );
+    assert_eq!(error.reason, Reason::UnexpectedOutput);
+    let error = stray(
+        "extra-key",
+        &|root| put(root, ".claude.json", r#"{"mcpServers":{},"projects":{}}"#),
+        &CLAUDE_FILES,
+    );
+    assert_eq!(error.reason, Reason::UnexpectedOutput);
+
+    // The hooks lock file is bookkeeping: it stops nothing and is never projected.
+    let scratch = machine.root.join("lock");
+    let plan = claude_scratch(&scratch);
+    put(&scratch, ".claude/.rulesync-hooks-lock.json", "{}");
+    let projection = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    assert!(
+        projection
+            .targets
+            .iter()
+            .all(|target| !target.id.path.contains("rulesync-hooks-lock"))
+    );
+}
+
+#[test]
+fn a_target_behind_a_link_is_never_written_through() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let home = machine.created(Client::ClaudeCode);
+    fs::create_dir_all(machine.root.join("shared-skills")).unwrap();
+    fixture_fs::link_directory(
+        &machine.root.join("shared-skills"),
+        &home.root.join("skills"),
+    )
+    .unwrap();
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Link);
+}
+
+#[test]
+fn an_unknown_plan_version_stops_before_anything_is_read() {
+    let error = plan::read_document(
+        &serde_json::to_vec(&json!({
+            "success": true,
+            "data": {"plan": {"version": 5, "operations": []}}
+        }))
+        .unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::PlanVersion);
+}
+
+#[test]
+fn a_target_the_active_manifest_lists_but_the_output_lacks_becomes_a_deletion() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let home = machine.created(Client::ClaudeCode);
+    let first = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    let mut manifest = Manifest::from_projection("a1", 1, "rulesync@46.0.0", &first);
+    let gone = manifest.entries[0].clone();
+    manifest
+        .entries
+        .push(ade_core::homes::manifest::ManifestEntry {
+            path: home
+                .root
+                .join("rules/retired.md")
+                .to_string_lossy()
+                .into_owned(),
+            kind: TargetKind::File,
+            key_path: None,
+            ..gone
+        });
+    let second = translate(
+        &machine.fs,
+        &TranslateRequest {
+            client: Client::ClaudeCode,
+            features: &Feature::ALL,
+            revision: "r2",
+            scratch: &scratch,
+            plan: &plan,
+            home: &home,
+            approvals: &consent(),
+            active: Some(&manifest),
+        },
+    )
+    .unwrap();
+    assert_eq!(second.deletions.len(), 1);
+    assert!(second.deletions[0].path.ends_with("rules/retired.md"));
+}
+
+/// Writes a projection into a fake created home the way S11-b will, to give the drift check live
+/// targets that equal their manifest.
+fn materialize(projection: &Projection) {
+    for target in &projection.targets {
+        match &target.payload {
+            Payload::File { bytes, .. } => {
+                fs::create_dir_all(target.listed.parent().unwrap()).unwrap();
+                fs::write(&target.listed, bytes).unwrap();
+            }
+            Payload::Dir(files) => {
+                for file in files {
+                    let path = target.listed.join(&file.path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, &file.bytes).unwrap();
+                }
+            }
+            Payload::Key(value) => {
+                let mut document = fs::read(&target.listed)
+                    .ok()
+                    .and_then(|bytes| parse_document(&target.listed, &bytes))
+                    .unwrap_or_else(|| json!({}));
+                let key_path = target.id.key_path.as_ref().unwrap();
+                let mut cursor = &mut document;
+                for segment in &key_path[..key_path.len() - 1] {
+                    cursor = cursor
+                        .as_object_mut()
+                        .unwrap()
+                        .entry(segment.clone())
+                        .or_insert_with(|| json!({}));
+                }
+                cursor
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(key_path.last().unwrap().clone(), value.clone());
+                let text = if target.listed.extension().is_some_and(|ext| ext == "toml") {
+                    toml::to_string(&document).unwrap()
+                } else {
+                    serde_json::to_string_pretty(&document).unwrap()
+                };
+                fs::write(&target.listed, text).unwrap();
+            }
+        }
+    }
+}
+
+fn projected_home(machine: &Machine) -> (HomeSpec, Manifest) {
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let home = machine.created(Client::ClaudeCode);
+    let projection = run(
+        machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &home,
+        &consent(),
+    )
+    .unwrap();
+    materialize(&projection);
+    let manifest = Manifest::from_projection("a1", 1, "rulesync@46.0.0", &projection);
+    (home, manifest)
+}
+
+#[test]
+fn drift_check_agrees_with_the_manifest_and_reports_what_changed() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    let report = drift::check(&machine.fs, &manifest);
+    assert_eq!(report.findings, vec![]);
+    assert_eq!(report.state, State::Ok);
+
+    // A changed rule, a removed key, a removed skill file and a target replaced by a link.
+    fs::write(home.root.join("rules/second.md"), "edited by someone\n").unwrap();
+    fs::remove_file(home.root.join("CLAUDE.md")).unwrap();
+    let mut settings: Value =
+        serde_json::from_slice(&fs::read(home.root.join("settings.json")).unwrap()).unwrap();
+    settings.as_object_mut().unwrap().remove("hooks");
+    fs::write(home.root.join("settings.json"), settings.to_string()).unwrap();
+    fs::remove_file(home.root.join("skills/demo/helper.sh")).unwrap();
+    let report = drift::check(&machine.fs, &manifest);
+    assert_eq!(report.state, State::Paused);
+    let by_path = |suffix: &str| {
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.target.to_string().contains(suffix))
+            .unwrap_or_else(|| panic!("no finding for {suffix}"))
+    };
+    assert_eq!(by_path("rules/second.md").drift, DriftKind::Changed);
+    assert!(by_path("rules/second.md").found.is_some());
+    assert_eq!(by_path("CLAUDE.md").drift, DriftKind::Removed);
+    assert_eq!(by_path("[hooks]").drift, DriftKind::Removed);
+    assert_eq!(by_path("skills/demo").drift, DriftKind::Changed);
+    assert_eq!(report.findings.len(), 4);
+
+    // The target itself becomes a link: treated as removed, and never followed.
+    fs::remove_file(home.root.join("rules/second.md")).unwrap();
+    fs::write(machine.root.join("elsewhere.md"), "other\n").unwrap();
+    fixture_fs::link_file(
+        &machine.root.join("elsewhere.md"),
+        &home.root.join("rules/second.md"),
+    )
+    .unwrap();
+    let report = drift::check(&machine.fs, &manifest);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.target.path.ends_with("rules/second.md"))
+        .unwrap();
+    assert_eq!(finding.drift, DriftKind::Removed);
+    assert_eq!(finding.links.len(), 1);
+}
+
+#[test]
+fn an_env_file_and_a_link_in_a_skill_directory_pause_it_by_name_and_are_never_opened() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    let skill = home.root.join("skills/demo");
+    fs::write(skill.join(".env"), "TOKEN=hunter2\n").unwrap();
+    fs::write(machine.root.join("outside-secret.txt"), "hunter3\n").unwrap();
+    fixture_fs::link_file(
+        &machine.root.join("outside-secret.txt"),
+        &skill.join("notes.md"),
+    )
+    .unwrap();
+
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    let report = drift::check(&traced, &manifest);
+
+    assert_eq!(report.state, State::Paused);
+    assert_eq!(report.findings.len(), 1);
+    let finding = &report.findings[0];
+    assert!(finding.target.path.ends_with("skills/demo"));
+    assert_eq!(finding.drift, DriftKind::Blocked);
+    assert_eq!(
+        finding
+            .refused
+            .iter()
+            .map(|refusal| refusal.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![".env"]
+    );
+    assert_eq!(finding.links, vec!["notes.md".to_owned()]);
+    assert_eq!(finding.found, None);
+
+    // The file-access trace: neither entry, nor the link's target, was opened.
+    let opened = traced.opened();
+    assert!(!opened.is_empty(), "the other targets were read");
+    for path in &opened {
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(
+            name != ".env" && name != "notes.md" && name != "outside-secret.txt",
+            "opened {path:?}"
+        );
+    }
+}
+
+#[test]
+fn the_credential_guard_runs_before_every_hash() {
+    let machine = Machine::new();
+    let home = machine.home();
+    for name in [
+        ".credentials.json",
+        "auth.json",
+        ".env.local",
+        "id_rsa",
+        "x.pem",
+    ] {
+        fs::write(home.join(name), "secret").unwrap();
+    }
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    for name in [
+        ".credentials.json",
+        "auth.json",
+        ".env.local",
+        "id_rsa",
+        "x.pem",
+    ] {
+        let probe = hashing::probe_file(&traced, &home.join(name));
+        assert!(
+            matches!(probe, hashing::Probe::Blocked { .. }),
+            "{name} was not refused"
+        );
+    }
+    assert!(traced.opened().is_empty());
+
+    // An ordinary name whose resolved target is a credential file: the link is refused as a link,
+    // and a path whose parent resolves to a credential name is refused by the resolved name.
+    fs::write(home.join("ok.json"), "{}").unwrap();
+    assert!(matches!(
+        hashing::probe_file(&traced, &home.join("ok.json")),
+        hashing::Probe::Present { .. }
+    ));
+    fixture_fs::link_file(&home.join("auth.json"), &home.join("innocent.md")).unwrap();
+    assert_eq!(
+        hashing::probe_file(&traced, &home.join("innocent.md")),
+        hashing::Probe::Link
+    );
+    assert!(
+        traced
+            .opened()
+            .iter()
+            .all(|path| path.file_name().unwrap() == "ok.json")
+    );
+}
+
+#[test]
+fn the_adopted_manifest_records_live_hashes_of_the_handed_over_targets() {
+    let machine = Machine::new();
+    let plain = machine.plain(Client::ClaudeCode);
+    put(&plain.root, "CLAUDE.md", "mine\n");
+    put(&machine.home(), ".claude.json", CLAUDE_JSON);
+    let home = machine.home().to_string_lossy().into_owned();
+    let handed = vec![
+        HandedTarget {
+            id: TargetId::file(format!("{home}/.claude/CLAUDE.md")),
+            kind: TargetKind::File,
+            scope: Scope::AdoptedHome,
+        },
+        HandedTarget {
+            id: TargetId::key(format!("{home}/.claude.json"), &["mcpServers", "alpha"]),
+            kind: TargetKind::Key,
+            scope: Scope::PlainHomeSidecar,
+        },
+    ];
+    let manifest = adopted(&machine.fs, "a2", "abc", "rulesync@46.0.0", &handed).unwrap();
+    assert_eq!(manifest.n, 0);
+    assert_eq!(manifest.entries[0].hash, hashing::sha256_hex(b"mine\n"));
+    assert_eq!(
+        manifest.entries[1].hash,
+        hashing::value_hash(
+            &serde_json::from_str::<Value>(CLAUDE_JSON).unwrap()["mcpServers"]["alpha"]
+        )
+    );
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .all(|entry| entry.owner == Owner::Ade && entry.approval == Approval::Handover)
+    );
+
+    // A target that is not there cannot be recorded.
+    let missing = vec![HandedTarget {
+        id: TargetId::file(format!("{home}/.claude/rules/none.md")),
+        kind: TargetKind::File,
+        scope: Scope::AdoptedHome,
+    }];
+    assert!(adopted(&machine.fs, "a2", "abc", "rulesync@46.0.0", &missing).is_err());
+}
+
+#[test]
+fn manifests_are_stored_atomically_and_pruned_to_five() {
+    let machine = Machine::new();
+    let (_, manifest) = projected_home(&machine);
+    let store = ManifestStore::new(
+        machine.paths.dirs().data.join("projection"),
+        Arc::clone(&machine.paths),
+    );
+    for n in 0..8 {
+        store
+            .write(&Manifest {
+                n,
+                ..manifest.clone()
+            })
+            .unwrap();
+    }
+    assert_eq!(store.list("a1").unwrap(), (0..8).collect::<Vec<_>>());
+    assert_eq!(store.active("a1").unwrap().unwrap().n, 7);
+    assert_eq!(store.read("a1", 2).unwrap().n, 2);
+    // Rewriting an existing manifest is refused: the commit point is written once.
+    assert!(
+        store
+            .write(&Manifest {
+                n: 3,
+                ..manifest.clone()
+            })
+            .is_err()
+    );
+    // A rollback names manifest 1; the last five are kept besides.
+    assert_eq!(store.prune("a1", &[1]).unwrap(), vec![0, 2]);
+    assert_eq!(store.list("a1").unwrap(), vec![1, 3, 4, 5, 6, 7]);
+    let text = fs::read_to_string(machine.paths.dirs().data.join("projection/a1/7.json")).unwrap();
+    assert!(
+        !text.contains("Root rule body"),
+        "a manifest holds hashes, never content"
+    );
+}
+
+// Detection (1.3) fixtures.
+
+fn link_dir(target: &Path, link: &Path) {
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    fixture_fs::link_directory(target, link).unwrap();
+}
+
+struct Reference {
+    machine: Machine,
+}
+
+impl Reference {
+    /// A synthetic version of the setup of section 6: a central Rulesync folder whose
+    /// configuration has no `global` key, the plain homes, and homes made by another manager that
+    /// link into them.
+    fn new() -> Self {
+        let machine = Machine::new();
+        let home = machine.home();
+        put(
+            &home,
+            ".config/rulesync/rulesync.jsonc",
+            r#"{
+              // the owner's wrapper chooses global mode on its command line
+              "targets": ["claudecode", "codexcli", "qwencode", "opencode", "antigravity-cli"],
+              "features": ["rules", "skills", "mcp"],
+              "delete": false,
+              "preserveUnownedHooks": true,
+            }"#,
+        );
+        put(
+            &home,
+            ".config/rulesync/.rulesync/rules/overview.md",
+            "private rule text\n",
+        );
+        put(&home, ".claude/CLAUDE.md", "plain rules\n");
+        put(&home, ".claude/rules/a.md", "a\n");
+        put(&home, ".claude/skills/s1/SKILL.md", "s1\n");
+        put(&home, ".claude/settings.json", "{}");
+        put(&home, ".claude.json", "{}");
+        put(&home, ".codex/AGENTS.md", "codex rules\n");
+        put(&home, ".codex/config.toml", "");
+        put(&home, ".codex/hooks.json", "{}");
+        put(&home, ".agents/skills/s2/SKILL.md", "s2\n");
+        put(&home, ".qwen/QWEN.md", "qwen\n");
+        put(&home, ".qwen/settings.json", "{}");
+        put(&home, ".qwen/skills/s3/SKILL.md", "s3\n");
+        put(&home, ".gemini/GEMINI.md", "gemini\n");
+        put(&home, ".gemini/config/mcp_config.json", "{}");
+        put(&home, ".gemini/config/rules/r.md", "r\n");
+        put(&home, ".gemini/antigravity-cli/skills/s4/SKILL.md", "s4\n");
+        // A Claude Code profile of another manager: links into the plain home, its own files.
+        let profile = home.join("manager/claude1");
+        link_dir(&home.join(".claude/skills"), &profile.join("skills"));
+        link_dir(&home.join(".claude/rules"), &profile.join("rules"));
+        put(&profile, "CLAUDE.md", "own\n");
+        put(&profile, "settings.json", "{}");
+        put(&profile, ".claude.json", "{}");
+        // A Codex account home: `AGENTS.md` links into the plain home, the rest is its own.
+        let codex = home.join("manager/codex1");
+        fs::create_dir_all(&codex).unwrap();
+        fixture_fs::link_file(&home.join(".codex/AGENTS.md"), &codex.join("AGENTS.md")).unwrap();
+        put(&codex, "config.toml", "");
+        put(&codex, "hooks.json", "{}");
+        put(&codex, "skills/s9/SKILL.md", "s9\n");
+        Reference { machine }
+    }
+
+    fn homes(&self) -> Vec<HomeSpec> {
+        let m = &self.machine;
+        let home = m.home();
+        let other = |client, rel: &str| HomeSpec {
+            client,
+            class: HomeClass::AdoptedOther,
+            root: home.join(rel),
+            user_home: home.clone(),
+        };
+        vec![
+            m.plain(Client::ClaudeCode),
+            m.plain(Client::Codex),
+            m.plain(Client::QwenCode),
+            m.plain(Client::Antigravity),
+            other(Client::ClaudeCode, "manager/claude1"),
+            other(Client::Codex, "manager/codex1"),
+        ]
+    }
+}
+
+fn detection(
+    machine: &Machine,
+    fs: &dyn HomeFs,
+    homes: &[HomeSpec],
+    extra: &[PathBuf],
+) -> detect::Detection {
+    let home = machine.home();
+    detect::detect(&DetectInput {
+        fs,
+        user_home: &home,
+        xdg_config_home: None,
+        extra_source_dirs: extra,
+        homes,
+        manifests: &[],
+    })
+}
+
+fn find<'a>(
+    detection: &'a detect::Detection,
+    home: &Path,
+    suffix: &str,
+) -> &'a detect::Attribution {
+    detection
+        .home(home)
+        .unwrap()
+        .targets
+        .iter()
+        .find(|target| target.id.to_string().ends_with(suffix))
+        .unwrap_or_else(|| panic!("no target {suffix} in {home:?}"))
+}
+
+#[test]
+fn a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_profiles() {
+    let reference = Reference::new();
+    let machine = &reference.machine;
+    let home = machine.home();
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    let homes = reference.homes();
+    let found = detection(machine, &traced, &homes, &[]);
+
+    // The source: the configuration's listed keys only.
+    assert_eq!(found.sources.len(), 1);
+    let source = &found.sources[0];
+    assert_eq!(source.global, None);
+    assert_eq!(source.delete, Some(false));
+    assert_eq!(source.preserve_unowned_hooks, Some(true));
+    assert_eq!(
+        source.features,
+        vec![Feature::Rules, Feature::Skills, Feature::Mcp]
+    );
+    assert_eq!(
+        source.targets,
+        vec![
+            Client::ClaudeCode,
+            Client::Codex,
+            Client::QwenCode,
+            Client::Antigravity
+        ]
+    );
+
+    let claude = home.join(".claude");
+    for (suffix, scope) in [
+        ("/.claude/CLAUDE.md", Scope::AdoptedHome),
+        ("/.claude/rules/a.md", Scope::AdoptedHome),
+        ("/.claude/skills/s1", Scope::AdoptedHome),
+        ("/.claude.json [mcpServers]", Scope::PlainHomeSidecar),
+    ] {
+        let target = find(&found, &claude, suffix);
+        assert_eq!(target.owner, Owner::External, "{suffix}");
+        assert_eq!(target.scope, scope, "{suffix}");
+        assert!(target.evidence[0].contains("Rulesync source"), "{suffix}");
+    }
+    // `hooks` is not in the source's features: nobody claims it.
+    assert_eq!(
+        find(&found, &claude, "/.claude/settings.json [hooks]").owner,
+        Owner::Unknown
+    );
+
+    let codex = home.join(".codex");
+    assert_eq!(
+        find(&found, &codex, "/.codex/AGENTS.md").owner,
+        Owner::External
+    );
+    assert_eq!(
+        find(&found, &codex, "/.codex/config.toml [mcp_servers]").owner,
+        Owner::External
+    );
+    let shared = find(&found, &codex, "/.agents/skills/s2");
+    assert_eq!(
+        (shared.owner, shared.scope),
+        (Owner::External, Scope::UserShared)
+    );
+    assert_eq!(
+        find(&found, &codex, "/.codex/hooks.json").owner,
+        Owner::Unknown
+    );
+
+    let qwen = home.join(".qwen");
+    assert_eq!(
+        find(&found, &qwen, "/.qwen/skills/s3").owner,
+        Owner::External
+    );
+    let agy = home.join(".gemini/antigravity-cli");
+    for (suffix, scope) in [
+        ("/.gemini/GEMINI.md", Scope::UserShared),
+        ("/.gemini/config/rules/r.md", Scope::UserShared),
+        (
+            "/.gemini/config/mcp_config.json [mcpServers]",
+            Scope::UserShared,
+        ),
+        ("/.gemini/antigravity-cli/skills/s4", Scope::AdoptedHome),
+    ] {
+        let target = find(&found, &agy, suffix);
+        assert_eq!(
+            (target.owner, target.scope),
+            (Owner::External, scope),
+            "{suffix}"
+        );
+    }
+
+    // The profile: linked targets are the plain home's, external; its own files are unclaimed.
+    let profile = home.join("manager/claude1");
+    for suffix in ["/.claude/skills/s1", "/.claude/rules/a.md"] {
+        let target = find(&found, &profile, suffix);
+        assert_eq!(target.owner, Owner::External, "{suffix}");
+        assert!(
+            target
+                .evidence
+                .iter()
+                .any(|line| line.starts_with("link into the home")),
+            "{suffix}"
+        );
+    }
+    for suffix in [
+        "/claude1/CLAUDE.md",
+        "/claude1/settings.json [hooks]",
+        "/claude1/.claude.json [mcpServers]",
+    ] {
+        assert_eq!(
+            find(&found, &profile, suffix).owner,
+            Owner::Unknown,
+            "{suffix}"
+        );
+    }
+    let account = home.join("manager/codex1");
+    assert_eq!(
+        find(&found, &account, "/.codex/AGENTS.md").owner,
+        Owner::External
+    );
+    for suffix in [
+        "/codex1/config.toml [mcp_servers]",
+        "/codex1/hooks.json",
+        "/codex1/skills/s9",
+    ] {
+        assert_eq!(
+            find(&found, &account, suffix).owner,
+            Owner::Unknown,
+            "{suffix}"
+        );
+    }
+
+    // The trace: the input tree and every settings or skill file stayed closed. Only the
+    // configuration and the root rules files, which are looked at for one fixed line, were opened.
+    for path in traced.opened() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            [
+                "rulesync.jsonc",
+                "CLAUDE.md",
+                "AGENTS.md",
+                "QWEN.md",
+                "GEMINI.md"
+            ]
+            .contains(&name.as_str()),
+            "opened {path:?}"
+        );
+        assert!(
+            !path
+                .components()
+                .any(|part| part.as_os_str() == ".rulesync")
+        );
+    }
+}
+
+#[test]
+fn a_project_mode_source_whose_output_root_is_the_home_attributes_the_paths_in_client_homes() {
+    let machine = Machine::new();
+    let home = machine.home();
+    put(
+        &home,
+        "tools/rulesync.jsonc",
+        r#"{"global": false, "targets": ["codexcli"], "features": ["skills", "hooks", "mcp", "rules"], "outputRoots": [".."]}"#,
+    );
+    fs::create_dir_all(home.join("tools/.rulesync")).unwrap();
+    put(&home, ".codex/config.toml", "");
+    put(&home, ".codex/hooks.json", "{}");
+    put(&home, ".codex/AGENTS.md", "own\n");
+    put(&home, ".agents/skills/s2/SKILL.md", "s2\n");
+    let homes = [machine.plain(Client::Codex)];
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("tools")]);
+
+    assert_eq!(found.sources.len(), 1);
+    assert_eq!(found.sources[0].output_roots, vec![home.clone()]);
+    let codex = home.join(".codex");
+    assert_eq!(
+        find(&found, &codex, "/.codex/config.toml [mcp_servers]").owner,
+        Owner::External
+    );
+    assert_eq!(
+        find(&found, &codex, "/.codex/hooks.json").owner,
+        Owner::External
+    );
+    assert_eq!(
+        find(&found, &codex, "/.agents/skills/s2").owner,
+        Owner::External
+    );
+    // Project mode writes `AGENTS.md` at the root, not into the client home.
+    assert_eq!(
+        find(&found, &codex, "/.codex/AGENTS.md").owner,
+        Owner::Unknown
+    );
+}
+
+#[test]
+fn a_fence_line_and_a_hooks_lock_file_attribute_their_files() {
+    let machine = Machine::new();
+    let home = machine.home();
+    put(
+        &home,
+        ".claude/CLAUDE.md",
+        "<!-- Generated by Rulesync -->\nbody\n",
+    );
+    put(&home, ".claude/settings.json", "{}");
+    put(&home, ".claude/.rulesync-hooks-lock.json", "{}");
+    put(
+        &home,
+        ".codex/AGENTS.md",
+        "plain text that names Rulesync\n",
+    );
+    put(&home, ".codex/hooks.json", "{}");
+    let homes = [
+        machine.plain(Client::ClaudeCode),
+        machine.plain(Client::Codex),
+    ];
+    let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
+    let found = detection(&machine, &traced, &homes, &[]);
+
+    let claude = home.join(".claude");
+    let fenced = find(&found, &claude, "/.claude/CLAUDE.md");
+    assert_eq!(fenced.owner, Owner::External);
+    assert!(fenced.evidence[0].contains("fence"));
+    let hooks = find(&found, &claude, "/.claude/settings.json [hooks]");
+    assert_eq!(hooks.owner, Owner::External);
+    assert!(hooks.evidence[0].contains(".rulesync-hooks-lock.json"));
+    let codex = home.join(".codex");
+    assert_eq!(
+        find(&found, &codex, "/.codex/AGENTS.md").owner,
+        Owner::Unknown
+    );
+    assert_eq!(
+        find(&found, &codex, "/.codex/hooks.json").owner,
+        Owner::Unknown
+    );
+    // The lock file is looked up by name and never opened.
+    assert!(
+        traced
+            .opened()
+            .iter()
+            .all(|path| path.file_name().unwrap() != ".rulesync-hooks-lock.json")
+    );
+}
+
+#[test]
+fn what_ade_already_owns_is_reported_as_ours() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    let homes = [home.clone()];
+    let found = detect::detect(&DetectInput {
+        fs: &machine.fs,
+        user_home: &machine.home(),
+        xdg_config_home: None,
+        extra_source_dirs: &[],
+        homes: &homes,
+        manifests: &[&manifest],
+    });
+    let report = found.home(&home.root).unwrap();
+    assert!(!report.targets.is_empty());
+    assert!(
+        report
+            .targets
+            .iter()
+            .all(|target| target.owner == Owner::Ade)
+    );
+}

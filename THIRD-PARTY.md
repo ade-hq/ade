@@ -7,7 +7,6 @@ GPL and AGPL programs are used only as separate programs started by ADE. They sh
 | Component | Licence | Planned use |
 | --- | --- | --- |
 | Basic Memory | AGPL-3.0 | Separate program, installed on first enablement |
-| Rulesync | MIT | Embedded or separate |
 | Piper | GPL-3.0 | Separate program, downloaded on first voice enablement |
 | sherpa-onnx | Apache-2.0 | Embedded |
 | Supertonic | Its own model licence | Downloaded on first enablement; use limits are shown |
@@ -18,6 +17,14 @@ GPL and AGPL programs are used only as separate programs started by ADE. They sh
 | Component | Licence | Use |
 | --- | --- | --- |
 | SQLite | Public domain | The core's store, built into `ade-core` from the source that `libsqlite3-sys` bundles |
+
+## Bundled npm package
+
+| Component | Licence | Use |
+| --- | --- | --- |
+| Rulesync 46.0.0 (npm package `rulesync`, integrity pinned in `bun.lock`) | [MIT](https://github.com/dyoshikawa/rulesync/blob/v46.0.0/LICENSE) | Generates client files into a scratch directory, run by Node as a separate process with no network; ADE reads its plan and output and never lets it write into a client home |
+| argparse 2.0.1 and 3.0.4 (Rulesync's dependency) | PSF-2.0 and Python-2.0, both permissive | Command-line parsing inside Rulesync; the npm licence check allows these two identifiers for the package named `argparse` only |
+| serde_yaml_ng 0.10 and unsafe-libyaml 0.2 | MIT or Apache-2.0, and MIT | YAML front matter of source rules and skills, read in `ade-core` |
 
 ## Embedded data
 

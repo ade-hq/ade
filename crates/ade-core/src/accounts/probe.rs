@@ -9,7 +9,7 @@ use std::{
 
 use ade_platform::{ExitStatus, LaunchSpec, PipedStdio, Platform, Signal};
 
-pub(super) const STOP_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
 
 pub(super) fn vendor_output(
     platform: &Platform,
@@ -23,7 +23,7 @@ pub(super) fn vendor_output(
 
 // None means spawn failed. A launched process can have no usable exit code
 // when it is interrupted or stdout could not be fully captured within bounds.
-pub(super) fn capture_vendor_output(
+pub(crate) fn capture_vendor_output(
     platform: &Platform,
     spec: &LaunchSpec,
     timeout: Duration,

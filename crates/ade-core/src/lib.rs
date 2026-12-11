@@ -4,6 +4,7 @@ mod ci;
 mod dialogue;
 pub mod events;
 pub mod git;
+pub mod homes;
 pub mod ipc;
 mod lan;
 pub mod projects;

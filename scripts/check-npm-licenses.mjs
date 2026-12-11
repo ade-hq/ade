@@ -14,6 +14,11 @@ const licenseIds = new Set([
   "Unicode-3.0",
   "Unicode-DFS-2016",
 ]);
+// Rulesync (MIT), bundled as ADE's pinned generator (docs/contracts/homes.md 1.11), reaches js-yaml
+// and through it two versions of argparse, which carry the permissive Python Software Foundation
+// licence. It allows redistribution with its notice; no other package may use it.
+const pythonLicensedPackages = new Set(["argparse"]);
+const pythonLicenseIds = new Set(["PSF-2.0", "Python-2.0"]);
 const lightningCssBuildTools = new Set([
   "lightningcss",
   "lightningcss-android-arm64",
@@ -73,7 +78,8 @@ function auditPackage(path) {
       license.split(" OR ").some((id) => licenseIds.has(id))) ||
       (license === "MPL-2.0" &&
         lightningCssBuildTools.has(name) &&
-        !runtime.has(path)));
+        !runtime.has(path)) ||
+      (pythonLicenseIds.has(license) && pythonLicensedPackages.has(name)));
   if (!allowed) {
     console.error(
       `Disallowed npm licence: ${name}@${version} (${license ?? "undeclared"})`,
