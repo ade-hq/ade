@@ -3784,7 +3784,7 @@ fn antigravity_credits_setting_marks_the_overage_possible() {
 
     // With the setting off the owner's answer stands.
     fs::write(home.join("settings.json"), r#"{"useG1Credits":false}"#).unwrap();
-    ok(fx.write("account.update", json!({"account_id":id,"overage":"none"})));
+    ok(fx.read("account.update", json!({"account_id":id,"overage":"none"})));
     let checked = ok(fx.read("account.check_sign_in", json!({"account_id":id})));
     assert_eq!(checked["account"]["overage"], "none");
     for settings in ["{}", "not json", r#"{"useG1Credits":"true"}"#] {
