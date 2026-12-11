@@ -108,6 +108,10 @@ pub fn read_summary(folder: &Path) -> Result<ConfigSummary, ConfigError> {
 }
 
 pub fn parse_summary(bytes: &[u8]) -> Result<ConfigSummary, ConfigError> {
+    // A derived struct also reads a JSON array; a config is an object.
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(ConfigError::Invalid);
+    }
     let raw: Raw = serde_json::from_slice(bytes).map_err(|_| ConfigError::Invalid)?;
     Ok(ConfigSummary {
         projects: raw.projects.map(|projects| projects.0).unwrap_or_default(),
