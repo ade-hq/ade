@@ -49,6 +49,27 @@ const server = createServer(async (request, response) => {
       return;
     }
     // ADE-57: each accounts test pairs anew and starts without accounts.
+    if (
+      request.method === "POST" &&
+      pathname === "/_phone-e2e/accounts/rulesync-handover" &&
+      core &&
+      suite === "accounts"
+    ) {
+      const params = new URL(request.url, "http://localhost").searchParams;
+      const state = [...params.keys()].every((key) =>
+        ["action", "accountId"].includes(key),
+      )
+        ? await core.rulesyncHandover({
+            action: params.get("action"),
+            accountId: params.get("accountId"),
+          })
+        : null;
+      response.writeHead(state ? 200 : 400, {
+        "Content-Type": "application/json",
+      });
+      response.end(JSON.stringify(state));
+      return;
+    }
     if (request.method === "POST" && pathname === "/_phone-e2e/offer" && core) {
       // The size-owner suite keeps two browsers paired at once.
       const link = await core.newOffer(suite !== "size-owner");
