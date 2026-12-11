@@ -271,8 +271,12 @@ impl Events {
         ready
     }
 
-    /// The last event of a stream that ended without its blank line.
+    /// The last event of a stream that ended without its blank line, or without the line's end.
     fn finish(&mut self) -> Option<String> {
+        if !self.pending.is_empty() {
+            self.pending.push(b'\n');
+            self.push(b"");
+        }
         (!self.data.is_empty()).then(|| std::mem::take(&mut self.data).join("\n"))
     }
 }
