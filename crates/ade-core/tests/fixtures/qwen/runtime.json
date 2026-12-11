@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "pid": 543438,
+  "proc_start": "boot:1",
+  "pid_ns": 4026531836,
+  "session_id": "00000000-0000-4000-8000-000000000002",
+  "work_dir": "/project/work",
+  "hostname": "host",
+  "started_at": 1796948118.936,
+  "qwen_version": "0.29.9"
+}
