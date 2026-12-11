@@ -446,9 +446,6 @@ pub(crate) fn build(
         &root_path,
         &evidence,
         record,
-        journal
-            .map(|journal| journal.commit.is_some())
-            .unwrap_or(false),
     );
     let message = commit_message(record);
     let writes = writes
@@ -1068,9 +1065,9 @@ fn writes(
     root: &PlanPath,
     target: &Target,
     record: Option<&CreationRecord>,
-    commit_recorded: bool,
 ) -> Vec<PlanWrite> {
     let journal = record.map(|record| &record.steps);
+    let commit_recorded = journal.is_some_and(|journal| journal.commit.is_some());
     let done = |substep: &str| journal.is_some_and(|journal| journal.done(substep));
     let state = |done: bool| {
         if done {

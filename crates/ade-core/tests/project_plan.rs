@@ -10,13 +10,17 @@ use std::{
 };
 
 use ade_core::{
-    store::{Change, CreationRecord, Journal, Store, Substep},
+    store::{Change, CreationRecord, Journal, ProjectRecord, Store, Substep},
     wire::{
         agents::AdapterAgentMode,
-        projects::{CreateArgs, CreatePlan, CreationKind, CreationState},
+        projects::{
+            CreateArgs, CreatePlan, CreationFailure, CreationKind, CreationState, ProjectOrigin,
+            ProjectState,
+        },
     },
 };
 use ade_platform::{IpcStream, Platform, PlatformConfig};
+use boon::{Compiler, SchemaIndex, Schemas as CompiledSchemas, SchemeUrlLoader};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -42,6 +46,72 @@ enum Root {
     NoParent,
 }
 
+const SCHEMA_ROOT: &str = "https://ade.invalid/core-ipc/v1/";
+
+/// The schemas of `contracts/core-ipc`: every reply of the built core to a creation operation is
+/// valid against the schema the examples are (core-ipc 2.9), not only the codes it carries.
+struct Replies {
+    compiler: Compiler,
+    compiled: CompiledSchemas,
+}
+
+impl Replies {
+    fn new() -> Self {
+        let mut compiler = Compiler::new();
+        compiler.use_loader(Box::new(SchemeUrlLoader::new()));
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/core-ipc");
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if name.ends_with(".schema.json") {
+                let schema: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                compiler
+                    .add_resource(&format!("{SCHEMA_ROOT}{name}"), schema)
+                    .unwrap();
+            }
+        }
+        Self {
+            compiler,
+            compiled: CompiledSchemas::new(),
+        }
+    }
+
+    fn schema(&mut self, reference: &str) -> SchemaIndex {
+        self.compiler
+            .compile(&format!("{SCHEMA_ROOT}{reference}"), &mut self.compiled)
+            .unwrap_or_else(|error| panic!("{reference}: {error}"))
+    }
+
+    /// Check a reply of `op` that has a response schema; others are not checked here.
+    fn check(&mut self, op: &str, response: &Value) {
+        let creation = matches!(
+            op,
+            "project.plan"
+                | "project.create"
+                | "project.create_choose_account"
+                | "project.create_cancel"
+                | "project.creation_dismiss"
+        );
+        let reference = if response["ok"] == false {
+            creation.then_some("envelope.schema.json#/$defs/error_response_v1")
+        } else {
+            match op {
+                "project.plan" => Some("projects.schema.json#/$defs/plan_response"),
+                "project.list" => Some("projects.schema.json#/$defs/list_response"),
+                _ => None,
+            }
+        };
+        if let Some(reference) = reference {
+            let schema = self.schema(reference);
+            self.compiled
+                .validate(response, schema)
+                .unwrap_or_else(|error| {
+                    panic!("{op} reply breaks {reference}: {error:#}\n{response}")
+                });
+        }
+    }
+}
+
 struct PlanCore {
     stream: Box<dyn IpcStream>,
     runtime: Runtime,
@@ -49,15 +119,29 @@ struct PlanCore {
     platform: Platform,
     projects: PathBuf,
     home: PathBuf,
+    replies: Replies,
     _scratch: TempDir,
 }
 
 impl PlanCore {
     fn start() -> Option<Self> {
-        Self::start_with(Root::Existing, |_, _| {})
+        Self::start_with(Root::Existing, |_, _, _| {})
     }
 
-    fn start_with(root: Root, seed: impl FnOnce(&Path, &mut Store)) -> Option<Self> {
+    fn start_with(root: Root, seed: impl FnOnce(&Path, &mut Store, &Platform)) -> Option<Self> {
+        Self::start_full(root, true, seed)
+    }
+
+    /// A core whose login shell finds no Git: the profile files of the scratch home empty the PATH.
+    fn start_without_git(seed: impl FnOnce(&Path, &mut Store, &Platform)) -> Option<Self> {
+        Self::start_full(Root::Existing, false, seed)
+    }
+
+    fn start_full(
+        root: Root,
+        git: bool,
+        seed: impl FnOnce(&Path, &mut Store, &Platform),
+    ) -> Option<Self> {
         if std::env::consts::OS != "linux" {
             return None;
         }
@@ -98,7 +182,15 @@ impl PlanCore {
                 .unwrap();
             let guard = platform.lifetime.acquire_instance().unwrap();
             let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
-            seed(&projects, &mut store);
+            seed(&projects, &mut store, &platform);
+        }
+        if !git {
+            for name in [".bash_profile", ".profile", ".zprofile"] {
+                fs::write(home.join(name), "export PATH=/nonexistent\n").unwrap();
+            }
+            let fish = home.join(".config/fish");
+            fs::create_dir_all(&fish).unwrap();
+            fs::write(fish.join("config.fish"), "set -gx PATH /nonexistent\n").unwrap();
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
             .args(["--service", "--test-loopback"])
@@ -129,6 +221,7 @@ impl PlanCore {
             platform,
             projects,
             home,
+            replies: Replies::new(),
             _scratch: scratch,
         };
         let welcome = core.exchange(json!({
@@ -179,6 +272,7 @@ impl PlanCore {
         }
         let response = self.exchange(frame);
         assert_eq!(response["id"], 1, "{response}");
+        self.replies.check(op, &response);
         response
     }
 
@@ -468,17 +562,37 @@ fn the_arguments_are_checked_and_every_problem_is_listed() {
         .map(|problem| problem["details"]["reason"].as_str().unwrap())
         .collect();
     assert_eq!(reasons, ["duplicate", "team_needs_pm"], "{plan}");
+    // A role key that is no slug stays in the draft and in its problem; no write names it.
+    let mut args = team("shop");
+    args["roles"] = json!([
+        role("pm", "claude_code", "later"),
+        role("Lead ", "claude_code", "later")
+    ]);
+    let (plan, _) = core.plan(args);
+    assert_eq!(plan["roles"][1]["key"], "Lead ", "{plan}");
+    assert_eq!(
+        problem(&plan, "invalid_argument")["pointer"],
+        "/roles/1/key",
+        "{plan}"
+    );
+    let write_keys: Vec<_> = plan["writes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|write| write["key"].as_str())
+        .collect();
+    assert_eq!(write_keys, ["pm"], "{plan}");
     // A path the platform cannot use is an error, not a problem.
     let relative = core.call(
         "project.plan",
         json!({"args": single("shop", json!({"kind": "folder", "path": "relative/dir"}))}),
         None,
     );
-    assert_eq!(relative["ok"], true, "{relative}");
-    assert_eq!(
-        problem(&relative["result"]["plan"], "invalid_argument")["pointer"],
-        "/code/path"
-    );
+    // The plan shows an absolute canonical path, so a relative one is no argument to plan.
+    assert_eq!(relative["ok"], false, "{relative}");
+    assert_eq!(relative["error"]["code"], "invalid_argument");
+    assert_eq!(relative["error"]["details"]["pointer"], "/code/path");
+    assert_eq!(relative["error"]["details"]["reason"], "not_absolute");
     let unsupported = core.call(
         "project.plan",
         json!({"args": single("shop", json!({"kind": "folder", "path": "/a/./b"}))}),
@@ -716,7 +830,10 @@ fn seed_creation(
         steps,
         project_id: None,
         state,
-        failure: None,
+        // A failed creation says what failed (the schema of a creation requires it).
+        failure: (state == CreationState::Failed).then(|| {
+            serde_json::from_value::<CreationFailure>(failure("repository", json!({}))).unwrap()
+        }),
         left_paths: Vec::new(),
         created_at: 1,
         updated_at: 1,
@@ -725,7 +842,7 @@ fn seed_creation(
     store.apply(&[Change::PutCreation(&record)]).unwrap();
 }
 
-fn seed_all(root: &Path, store: &mut Store) {
+fn seed_all(root: &Path, store: &mut Store, _: &Platform) {
     seed_creation(
         store,
         root,
@@ -864,13 +981,15 @@ fn another_creations_key_and_a_finished_or_unknown_creation_are_refused() {
     // A cancelled creation holds nothing, and a continue of it is refused.
     let (plan, _) = core.plan(team("cancelled"));
     assert!(!codes(&plan).contains(&"creation_in_progress"), "{plan}");
+    // `creation_cancelled` is the answer of a mutation that stopped at a cancel; a read gets an
+    // argument error.
     let response = core.plan_continue(CANCELLED_ID);
-    assert_eq!(
-        response["error"]["code"], "creation_cancelled",
-        "{response}"
-    );
+    assert_eq!(response["error"]["code"], "invalid_argument", "{response}");
+    assert_eq!(response["error"]["details"]["pointer"], "/continue");
+    assert_eq!(response["error"]["details"]["reason"], "creation_cancelled");
     let response = core.plan_continue(BUSY_ID);
     assert_eq!(response["error"]["code"], "creation_running", "{response}");
+    assert_eq!(response["error"]["retryable"], true, "{response}");
 
     // Creations show in project.list and not for a connection without the feature.
     let list = core.call("project.list", json!({}), None);
@@ -917,7 +1036,7 @@ fn a_cancelled_creations_folder_is_an_ordinary_occupied_folder() {
 
 #[test]
 fn a_missing_projects_root_is_created_by_the_plan_and_needs_its_parent() {
-    let Some(mut core) = PlanCore::start_with(Root::Default, |_, _| {}) else {
+    let Some(mut core) = PlanCore::start_with(Root::Default, |_, _, _| {}) else {
         return;
     };
     assert!(!core.projects.exists());
@@ -934,7 +1053,7 @@ fn a_missing_projects_root_is_created_by_the_plan_and_needs_its_parent() {
     drop(core);
 
     // Nothing above the root is created: a root whose parent is missing is a problem.
-    let Some(mut core) = PlanCore::start_with(Root::NoParent, |_, _| {}) else {
+    let Some(mut core) = PlanCore::start_with(Root::NoParent, |_, _, _| {}) else {
         return;
     };
     let (plan, _) = core.plan(single("first", json!({"kind": "new"})));
@@ -1088,4 +1207,486 @@ fn removing_a_role_that_never_started_removes_it_with_its_account_row() {
     // A role that is gone cannot be removed again.
     let again = core.mutate("role.remove", json!({"role_id": role_id}));
     assert_eq!(again["ok"], false, "{again}");
+}
+
+const REG_NEW_ID: &str = "01a254c3-1000-7011-8011-5eed00000c11";
+const REG_FOLDER_ID: &str = "01a254c3-1000-7012-8012-5eed00000c12";
+const REFUSED_ID: &str = "01a254c3-1000-7013-8013-5eed00000c13";
+const LOST_ID: &str = "01a254c3-1000-7014-8014-5eed00000c14";
+const ANCESTRY_ID: &str = "01a254c3-1000-7015-8015-5eed00000c15";
+const SURVIVORS_ID: &str = "01a254c3-1000-7016-8016-5eed00000c16";
+const NO_GIT_ID: &str = "01a254c3-1000-7017-8017-5eed00000c17";
+const REFUSED_CHILD: &str = "01a254c3-1000-7021-8021-5eed00000d21";
+const LOST_CHILD: &str = "01a254c3-1000-7022-8022-5eed00000d22";
+
+fn project_id(n: u8) -> String {
+    format!("01a254bc-f780-7001-8001-5eed000000{n:02}")
+}
+
+/// A live project the way `project.register` stores it, for a repository that exists.
+fn put_project(store: &mut Store, platform: &Platform, id: &str, key: &str, dir: &Path) {
+    let common = dir.join(".git");
+    let record = ProjectRecord {
+        id: id.to_owned(),
+        key: key.to_owned(),
+        name: key.to_owned(),
+        path: dir.to_string_lossy().into_owned(),
+        canonical_path: platform.paths.canonicalize(dir).unwrap(),
+        file_id: platform.paths.file_id(dir).unwrap(),
+        common_dir: platform.paths.canonicalize(&common).unwrap(),
+        common_dir_file_id: platform.paths.file_id(&common).unwrap(),
+        default_branch: Some("main".into()),
+        state: ProjectState::Ok,
+        origin: ProjectOrigin::Local,
+        added_at: 1,
+        updated_at: 1,
+        removed_at: None,
+    };
+    store.apply(&[Change::PutProject(&record)]).unwrap();
+}
+
+fn journal(
+    done: &[&str],
+    entered: &[&str],
+    commit: Option<&str>,
+    children: &[(&str, &str)],
+) -> Journal {
+    let mut steps = Journal::default();
+    for substep in done {
+        steps.substeps.insert((*substep).to_owned(), Substep::Done);
+    }
+    for substep in entered {
+        steps
+            .substeps
+            .insert((*substep).to_owned(), Substep::Entered);
+    }
+    steps.commit = commit.map(str::to_owned);
+    for (substep, child) in children {
+        steps
+            .children
+            .insert((*substep).to_owned(), (*child).to_owned());
+    }
+    steps
+}
+
+struct Seed<'a> {
+    id: &'a str,
+    key: &'a str,
+    kind: CreationKind,
+    path: &'a Path,
+    steps: Journal,
+    project_id: Option<String>,
+    args: CreateArgs,
+    plan: CreatePlan,
+    failure: Option<Value>,
+}
+
+fn seed_record(store: &mut Store, seed: Seed<'_>) {
+    let target = seed.path.to_string_lossy().into_owned();
+    let record = CreationRecord {
+        id: seed.id.to_owned(),
+        op_id: seed.id.to_owned(),
+        key: seed.key.to_owned(),
+        name: "Seeded".to_owned(),
+        kind: seed.kind,
+        path: target.clone(),
+        canonical_path: target,
+        agent_mode: seed.args.agent_mode,
+        plan: seed.plan,
+        plan_hash: "0".repeat(64),
+        args: Some(seed.args),
+        steps: seed.steps,
+        project_id: seed.project_id,
+        state: CreationState::Failed,
+        failure: seed
+            .failure
+            .map(|failure| serde_json::from_value::<CreationFailure>(failure).unwrap()),
+        left_paths: Vec::new(),
+        created_at: 1,
+        updated_at: 1,
+        dismissed_at: None,
+    };
+    store.apply(&[Change::PutCreation(&record)]).unwrap();
+}
+
+/// The failure of a start that was refused before it was admitted, or that was admitted and lost.
+fn failure(step: &str, details: Value) -> Value {
+    json!({
+        "step": step,
+        "error": {
+            "code": "interrupted", "message": "The core stopped", "retryable": false,
+            "admitted": true, "details": details
+        },
+        "next": ["retry"]
+    })
+}
+
+fn folder_plan(key: &str, dir: &Path, commit: &str) -> CreatePlan {
+    serde_json::from_value(json!({
+        "root": {"display": dir.parent().unwrap(), "canonical": dir.parent().unwrap()},
+        "target": {"display": dir, "canonical": dir},
+        "root_missing": false, "kind": "folder", "found": "repository", "branch": "main",
+        "repository": {
+            "top_level": dir, "top_level_file_id": "1:1",
+            "common_dir": dir.join(".git"), "common_dir_file_id": "1:2", "head": commit
+        },
+        "key": key, "name": "Seeded", "agent_mode": "single",
+        "roles": [{"key": "agent", "title": "agent", "client": "claude_code", "account_id": null, "start": "later"}],
+        "writes": [], "problems": []
+    }))
+    .unwrap()
+}
+
+fn args_of(value: Value) -> CreateArgs {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Creations that registered their project: a new project and a folder.
+fn seed_registered(root: &Path, store: &mut Store, platform: &Platform) {
+    let dir = root.join("regd");
+    leftover(&dir, REG_NEW_ID);
+    let commit = head(&dir);
+    put_project(store, platform, &project_id(11), "regd", &dir);
+    seed_record(
+        store,
+        Seed {
+            id: REG_NEW_ID,
+            key: "regd",
+            kind: CreationKind::New,
+            path: &dir,
+            steps: journal(
+                &["root", "dir", "init", "commit", "register"],
+                &[],
+                Some(&commit),
+                &[],
+            ),
+            project_id: Some(project_id(11)),
+            args: seeded_args("regd"),
+            plan: seeded_plan("regd", root),
+            failure: Some(failure("roles", json!({}))),
+        },
+    );
+    let dir = root.join("fold");
+    repository(&dir);
+    let commit = head(&dir);
+    put_project(store, platform, &project_id(12), "fold", &dir);
+    seed_record(
+        store,
+        Seed {
+            id: REG_FOLDER_ID,
+            key: "fold",
+            kind: CreationKind::Folder,
+            path: &dir,
+            steps: journal(&["register"], &[], None, &[]),
+            project_id: Some(project_id(12)),
+            args: args_of(single("fold", folder(&dir))),
+            plan: folder_plan("fold", &dir, &commit),
+            failure: Some(failure("roles", json!({}))),
+        },
+    );
+}
+
+#[test]
+fn a_continue_after_its_own_registration_is_no_collision() {
+    let Some(mut core) = PlanCore::start_with(Root::Existing, seed_registered) else {
+        return;
+    };
+    // A new project: its key is taken by its own project, which is not a collision.
+    let response = core.plan_continue(REG_NEW_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["result"]["plan"];
+    assert!(problems(plan).is_empty(), "{plan}");
+    assert_eq!(plan["found"], "own_leftover");
+    assert_eq!(state_of(plan, "register"), "done");
+    assert_eq!(state_of(plan, "commit"), "done");
+    // A folder: the stored evidence stands while the registered project is live.
+    let response = core.plan_continue(REG_FOLDER_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["result"]["plan"];
+    assert!(problems(plan).is_empty(), "{plan}");
+    assert_eq!(plan["found"], "repository");
+    assert_eq!(state_of(plan, "register"), "done");
+    // Any other creation of that key still meets the project.
+    let (fresh, _) = core.plan(team("regd"));
+    assert_eq!(
+        problem(&fresh, "project_key_taken")["details"]["project_id"],
+        project_id(11),
+        "{fresh}"
+    );
+
+    // The registered project is gone: the step is not done, and opening it restores it.
+    for (creation, id, kind) in [(REG_NEW_ID, 11, "new"), (REG_FOLDER_ID, 12, "folder")] {
+        let removed = core.mutate("project.remove", json!({"project_id": project_id(id)}));
+        assert_eq!(removed["ok"], true, "{kind}: {removed}");
+        let response = core.plan_continue(creation);
+        assert_eq!(response["ok"], true, "{kind}: {response}");
+        let plan = &response["result"]["plan"];
+        let found = problem(plan, "registered_before");
+        assert_eq!(
+            found["details"]["project_id"],
+            project_id(id),
+            "{kind}: {plan}"
+        );
+        assert_eq!(found["details"]["outcome"], "restore");
+        assert_eq!(state_of(plan, "register"), "pending", "{kind}: {plan}");
+    }
+}
+
+/// Two failed creations of a single agent that starts now, both stopped at the start. The first
+/// child was refused before admission; the second was admitted and its generation is lost.
+fn seed_starts(root: &Path, store: &mut Store, platform: &Platform) {
+    for (n, id, key, child) in [
+        (21, REFUSED_ID, "refused", REFUSED_CHILD),
+        (22, LOST_ID, "lost", LOST_CHILD),
+    ] {
+        let dir = root.join(key);
+        leftover(&dir, id);
+        let commit = head(&dir);
+        put_project(store, platform, &project_id(n), key, &dir);
+        let mut args = single(key, json!({"kind": "new"}));
+        args["roles"][0]["start"] = json!("now");
+        seed_record(
+            store,
+            Seed {
+                id,
+                key,
+                kind: CreationKind::New,
+                path: &dir,
+                steps: journal(
+                    &["root", "dir", "init", "commit", "register", "role:agent"],
+                    &["start:agent"],
+                    Some(&commit),
+                    &[("start:agent", child)],
+                ),
+                project_id: Some(project_id(n)),
+                args: args_of(args),
+                plan: seeded_plan(key, root),
+                failure: Some(failure("start", json!({}))),
+            },
+        );
+    }
+}
+
+#[test]
+fn a_start_counts_as_made_only_when_its_child_left_a_generation() {
+    let Some(mut core) = PlanCore::start_with(Root::Existing, seed_starts) else {
+        return;
+    };
+    let database = core.platform.paths.dirs().state.join("ade.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        connection
+            .execute(
+                "INSERT INTO generations (terminal_id, n, op_id, state, boot, unit_kind,
+                  cwd_canonical, core_instance, started_at, ended_at, end_reason)
+                 VALUES ('t-lost', 1, ?1, 'ended', 'boot', 'unknown', '/x', 'instance', 1, 2,
+                  'core_crash')",
+                [LOST_CHILD],
+            )
+            .unwrap();
+    }
+    let account = Uuid::now_v7().to_string();
+    let choose = |core: &mut PlanCore, id: &str| {
+        core.call(
+            "project.plan",
+            json!({"continue": id, "choose": {"key": "agent", "account_id": account}}),
+            None,
+        )
+    };
+
+    // Refused before admission: no generation. The start is still to make, so the plan resolves
+    // its account and the owner may choose another one.
+    let response = core.plan_continue(REFUSED_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["result"]["plan"];
+    assert_eq!(
+        problem(plan, "no_account")["pointer"],
+        "/roles/0/account_id",
+        "{plan}"
+    );
+    assert_eq!(state_of(plan, "start"), "pending");
+    let response = choose(&mut core, REFUSED_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(
+        response["result"]["plan"]["roles"][0]["account_id"],
+        account.as_str()
+    );
+
+    // Admitted and lost: the start is never made again and no other account is chosen for it.
+    let response = core.plan_continue(LOST_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    assert!(
+        problems(&response["result"]["plan"]).is_empty(),
+        "{response}"
+    );
+    let response = choose(&mut core, LOST_ID);
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"]["code"], "invalid_argument");
+    assert_eq!(response["error"]["details"]["reason"], "no_such_start");
+}
+
+fn seed_git(root: &Path, store: &mut Store, _: &Platform) {
+    for (id, key, survivors) in [(ANCESTRY_ID, "anc", false), (SURVIVORS_ID, "surv", true)] {
+        let dir = root.join(key);
+        leftover(&dir, id);
+        let commit = head(&dir);
+        seed_record(
+            store,
+            Seed {
+                id,
+                key,
+                kind: CreationKind::New,
+                path: &dir,
+                steps: journal(&["root", "dir", "init", "commit"], &[], Some(&commit), &[]),
+                project_id: None,
+                args: seeded_args(key),
+                plan: seeded_plan(key, root),
+                failure: Some(failure(
+                    "register",
+                    if survivors {
+                        json!({"survivors": "possible"})
+                    } else {
+                        json!({})
+                    },
+                )),
+            },
+        );
+    }
+}
+
+#[test]
+fn a_recorded_commit_must_lead_to_main_and_a_possible_git_process_blocks_recovery() {
+    let Some(mut core) = PlanCore::start_with(Root::Existing, seed_git) else {
+        return;
+    };
+    let dir = core.projects.join("anc");
+    let response = core.plan_continue(ANCESTRY_ID);
+    assert_eq!(
+        response["result"]["plan"]["found"], "own_leftover",
+        "{response}"
+    );
+    assert!(problems(&response["result"]["plan"]).is_empty());
+    // The owner may commit more: the recorded commit still leads to `main`.
+    git(&dir, &["commit", "--allow-empty", "-m", "more"]);
+    let response = core.plan_continue(ANCESTRY_ID);
+    assert_eq!(
+        response["result"]["plan"]["found"], "own_leftover",
+        "{response}"
+    );
+    // `main` moved to a history that does not hold it, though the object is still there.
+    git(&dir, &["checkout", "-q", "--orphan", "other"]);
+    git(&dir, &["commit", "--allow-empty", "-m", "other"]);
+    git(&dir, &["branch", "-M", "other", "main"]);
+    let response = core.plan_continue(ANCESTRY_ID);
+    let plan = &response["result"]["plan"];
+    assert_ne!(plan["found"], "own_leftover", "{plan}");
+    assert_eq!(
+        problem(plan, "folder_not_empty")["details"]["path"],
+        json!(dir)
+    );
+
+    // A Git process of the creation may still write: the plan names it and recovers nothing yet.
+    let response = core.plan_continue(SURVIVORS_ID);
+    let plan = &response["result"]["plan"];
+    let waiting = problem(plan, "creation_in_progress");
+    assert_eq!(waiting["details"]["creation_id"], SURVIVORS_ID, "{plan}");
+    assert_eq!(waiting["details"]["survivors"], "possible");
+}
+
+fn seed_no_git(root: &Path, store: &mut Store, _: &Platform) {
+    let dir = root.join("nogit");
+    fs::create_dir_all(dir.join(".git")).unwrap();
+    seed_record(
+        store,
+        Seed {
+            id: NO_GIT_ID,
+            key: "nogit",
+            kind: CreationKind::New,
+            path: &dir,
+            steps: journal(&["root", "dir"], &["init"], None, &[]),
+            project_id: None,
+            args: seeded_args("nogit"),
+            plan: seeded_plan("nogit", root),
+            failure: Some(failure("repository", json!({}))),
+        },
+    );
+}
+
+#[test]
+fn without_git_the_plan_says_so_and_recovers_nothing() {
+    let Some(mut core) = PlanCore::start_without_git(seed_no_git) else {
+        return;
+    };
+    let git_missing = |plan: &Value| {
+        assert_eq!(
+            problem(plan, "unavailable")["details"]["dependency"],
+            "git",
+            "{plan}"
+        );
+    };
+    // The identity of the first commit needs Git.
+    let (plan, _) = core.plan(team("shop"));
+    git_missing(&plan);
+    // A folder cannot be read as a repository.
+    let existing = core.projects.join("existing");
+    repository(&existing);
+    let (plan, _) = core.plan(single("existing", folder(&existing)));
+    git_missing(&plan);
+    // A `.git` that Git cannot be asked about is unknown, not ADE's own broken one.
+    let response = core.plan_continue(NO_GIT_ID);
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["result"]["plan"];
+    assert_ne!(plan["found"], "own_leftover", "{plan}");
+    assert!(codes(plan).contains(&"folder_not_empty"), "{plan}");
+}
+
+#[test]
+fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
+    let Some(mut core) = PlanCore::start() else {
+        return;
+    };
+    // Git's empty hooks directory is made when the core starts, not by a preview.
+    assert!(core.platform.paths.dirs().data.join("empty").is_dir());
+    // A Claude client that records every time it is run.
+    let bin = core.home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let marker = bin.join("ran");
+    let client = bin.join("claude");
+    fs::write(
+        &client,
+        format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    let chmod = Command::new("chmod")
+        .arg("755")
+        .arg(&client)
+        .status()
+        .unwrap();
+    assert!(chmod.success());
+    let created = core.mutate(
+        "account.create",
+        json!({"client": "claude_code", "label": "Fixture", "kind": "subscription"}),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["result"]["account"]["id"].clone();
+    // A ceiling with no reading of the account's limits: the gate is unknown.
+    let updated = core.mutate(
+        "account.update",
+        json!({"account_id": id, "limit_ceiling_percent": 90}),
+    );
+    assert_eq!(updated["ok"], true, "{updated}");
+    let mut args = single("shop", json!({"kind": "new"}));
+    args["roles"][0]["start"] = json!("now");
+    args["roles"][0]["account_id"] = id;
+    let (plan, _) = core.plan(args);
+    // An unknown ceiling is not a refusal of the plan; the launch reads it.
+    assert!(
+        !problems(&plan)
+            .iter()
+            .any(|problem| problem["details"]["reason"] == "ceiling_unknown"),
+        "{plan}"
+    );
+    thread::sleep(Duration::from_millis(500));
+    assert!(!marker.exists(), "the plan ran the vendor client");
 }
