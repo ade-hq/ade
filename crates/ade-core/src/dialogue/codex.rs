@@ -1,0 +1,263 @@
+//! Codex's rollout: `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`, one
+//! `{timestamp, type, payload}` object per line (adapters.md 13.1). The file is the
+//! one whose `session_meta` id is the bound thread id (5.1).
+
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+
+use serde_json::Value;
+
+use super::{Items, Located, Source, at};
+use crate::{
+    claude::Generation,
+    wire::agents::{DialogueItem, DialogueRole, DialogueUnavailable},
+};
+
+pub(super) struct Codex;
+
+/// Folders and files the search looks at before it gives up.
+const SEARCH_ENTRIES: usize = 20_000;
+const META_BYTES: u64 = 64 * 1024;
+/// Files whose name lacks the id that the search opens (a rollout can carry another
+/// id in its name, adapters.md 5.1).
+const UNNAMED_CHECKS: usize = 2_000;
+
+/// What Codex adds to the conversation that the owner did not type.
+const INJECTED: [&str; 3] = [
+    "<environment_context>",
+    "<user_instructions>",
+    "# AGENTS.md instructions",
+];
+
+impl Source for Codex {
+    fn locate(&self, generation: &Generation) -> Located {
+        let Some(id) = generation.binding.session.id.as_deref() else {
+            return Located::Unavailable(DialogueUnavailable::SessionPending);
+        };
+        match find(&generation.home.join("sessions"), id) {
+            Ok(Some(path)) => Located::Found(path),
+            Ok(None) => Located::Unavailable(DialogueUnavailable::FileMissing),
+            Err(_) => Located::Unavailable(DialogueUnavailable::FileUnreadable),
+        }
+    }
+
+    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem> {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            return Vec::new();
+        };
+        let payload = &row["payload"];
+        let mut items = Items::new(offset, at(&row["timestamp"]));
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("response_item"), Some("message")) => message(payload, &mut items),
+            (Some("response_item"), Some("function_call")) => {
+                let arguments = payload["arguments"].as_str().unwrap_or("");
+                let parsed = serde_json::from_str::<Value>(arguments).unwrap_or(Value::Null);
+                let summary = argument(&parsed).unwrap_or_else(|| arguments.to_owned());
+                items.tool_call(
+                    payload["call_id"].as_str().unwrap_or(""),
+                    payload["name"].as_str().unwrap_or(""),
+                    &summary,
+                );
+            }
+            (Some("response_item"), Some("custom_tool_call")) => {
+                let input = payload["input"].as_str().unwrap_or("");
+                items.tool_call(
+                    payload["call_id"].as_str().unwrap_or(""),
+                    payload["name"].as_str().unwrap_or(""),
+                    input
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or(""),
+                );
+            }
+            (Some("response_item"), Some("local_shell_call")) => {
+                let command = payload["action"]["command"]
+                    .as_array()
+                    .map(|words| join(words))
+                    .unwrap_or_default();
+                items.tool_call(
+                    payload["call_id"]
+                        .as_str()
+                        .or_else(|| payload["id"].as_str())
+                        .unwrap_or(""),
+                    "shell",
+                    &command,
+                );
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                output(payload, &mut items)
+            }
+            (Some("event_msg"), Some("error" | "stream_error")) => {
+                items.error(payload["message"].as_str().unwrap_or("error"));
+            }
+            (Some("event_msg"), Some("task_complete")) => {
+                let error = &payload["error"];
+                if !error.is_null() {
+                    items.error(
+                        error["message"]
+                            .as_str()
+                            .or_else(|| error.as_str())
+                            .unwrap_or("error"),
+                    );
+                }
+            }
+            (Some("event_msg"), Some("turn_aborted")) => {
+                let reason = payload["reason"].as_str().unwrap_or("aborted");
+                items.error(&format!("Turn aborted: {reason}"));
+            }
+            _ => {}
+        }
+        items.finish()
+    }
+}
+
+fn message(payload: &Value, items: &mut Items) {
+    let role = match payload["role"].as_str() {
+        Some("user") => DialogueRole::User,
+        Some("assistant") => DialogueRole::Assistant,
+        _ => return,
+    };
+    let Some(blocks) = payload["content"].as_array() else {
+        return;
+    };
+    let text = blocks
+        .iter()
+        .filter(|block| matches!(block["type"].as_str(), Some("input_text" | "output_text")))
+        .filter_map(|block| block["text"].as_str())
+        .filter(|text| {
+            role == DialogueRole::Assistant
+                || !INJECTED
+                    .iter()
+                    .any(|prefix| text.trim_start().starts_with(prefix))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    items.message(role, &text);
+}
+
+/// A tool's output: text, text blocks, or the JSON envelope `{output, metadata}`.
+fn output(payload: &Value, items: &mut Items) {
+    let call = payload["call_id"].as_str().unwrap_or("");
+    let output = &payload["output"];
+    let raw = match output {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(_) => output["content"].as_str().unwrap_or("").to_owned(),
+        _ => String::new(),
+    };
+    let mut failed = output["success"] == false;
+    let mut text = raw;
+    if let Ok(envelope) = serde_json::from_str::<Value>(&text)
+        && envelope.is_object()
+        && let Some(inner) = envelope["output"].as_str()
+    {
+        failed |= envelope["metadata"]["exit_code"]
+            .as_i64()
+            .is_some_and(|code| code != 0);
+        text = inner.to_owned();
+    }
+    items.tool_result(call, &text, failed);
+}
+
+/// The main argument of a function call's JSON arguments.
+fn argument(arguments: &Value) -> Option<String> {
+    const KEYS: [&str; 5] = ["cmd", "command", "path", "file_path", "query"];
+    let object = arguments.as_object()?;
+    for key in KEYS {
+        match object.get(key) {
+            Some(Value::String(text)) => return Some(text.clone()),
+            Some(Value::Array(words)) => return Some(join(words)),
+            _ => {}
+        }
+    }
+    object.values().find_map(Value::as_str).map(str::to_owned)
+}
+
+fn join(words: &[Value]) -> String {
+    words
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The rollout whose `session_meta` id is `id`, found by the id in the file name
+/// first and by each file's first line after that. A compressed rollout is not read
+/// (adapters.md 5.1).
+fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+    let mut files = Vec::new();
+    let mut budget = SEARCH_ENTRIES;
+    collect(sessions, 0, &mut budget, &mut files)?;
+    let named = |path: &PathBuf| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains(id))
+    };
+    files.sort_by_key(|path| !named(path));
+    let mut unnamed = 0;
+    for path in files {
+        if !named(&path) {
+            unnamed += 1;
+            if unnamed > UNNAMED_CHECKS {
+                break;
+            }
+        }
+        if meta_id(&path).as_deref() == Some(id) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+fn collect(
+    folder: &Path,
+    depth: u32,
+    budget: &mut usize,
+    files: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        if *budget == 0 {
+            return Ok(());
+        }
+        *budget -= 1;
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() && depth < 4 {
+            collect(&path, depth + 1, budget, files)?;
+        } else if kind.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+        {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The id in the file's first line, `session_meta`.
+fn meta_id(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut line = String::new();
+    BufReader::new(file.take(META_BYTES))
+        .read_line(&mut line)
+        .ok()?;
+    let row: Value = serde_json::from_str(&line).ok()?;
+    (row["type"] == "session_meta")
+        .then(|| row["payload"]["id"].as_str().map(str::to_owned))
+        .flatten()
+}

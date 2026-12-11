@@ -218,6 +218,9 @@ fn response(example: &Example) -> Value {
         }
         "agents.schema.json#/$defs/stop_response" => round_trip::<agents::StopResponse>(example),
         "agents.schema.json#/$defs/usage_response" => round_trip::<agents::UsageResponse>(example),
+        "agents.schema.json#/$defs/dialogue_read_response" => {
+            round_trip::<agents::DialogueReadResponse>(example)
+        }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
         }

@@ -1,0 +1,141 @@
+//! Claude Code's transcript: `<home>/projects/<project>/<session-id>.jsonl`, one JSON
+//! object per line (adapters.md 13.1). The path is the one usage reads.
+
+use serde_json::Value;
+
+use super::{Items, Located, Source, at};
+use crate::{
+    claude::Generation,
+    wire::agents::{DialogueItem, DialogueRole, DialogueUnavailable},
+};
+
+pub(super) struct Claude;
+
+impl Source for Claude {
+    fn locate(&self, generation: &Generation) -> Located {
+        match generation.transcript() {
+            Ok(Some(transcript)) => Located::Found(transcript.path),
+            Ok(None) => Located::Unavailable(DialogueUnavailable::FileMissing),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Located::Unavailable(DialogueUnavailable::FileMissing)
+            }
+            Err(_) => Located::Unavailable(DialogueUnavailable::FileUnreadable),
+        }
+    }
+
+    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem> {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            return Vec::new();
+        };
+        if row["isSidechain"] == true || row["isMeta"] == true {
+            return Vec::new();
+        }
+        let mut items = Items::new(offset, at(&row["timestamp"]));
+        match row["type"].as_str() {
+            Some("user") => user(&row["message"]["content"], &mut items),
+            Some("assistant") => assistant(&row, &mut items),
+            Some("system") => {
+                let failed = row["subtype"] == "api_error" || row["level"] == "error";
+                if failed {
+                    let text = ["content", "message"]
+                        .iter()
+                        .find_map(|key| row[*key].as_str())
+                        .or_else(|| row["error"]["message"].as_str())
+                        .or_else(|| row["subtype"].as_str())
+                        .unwrap_or("error");
+                    items.error(text);
+                }
+            }
+            _ => {}
+        }
+        items.finish()
+    }
+}
+
+fn user(content: &Value, items: &mut Items) {
+    match content {
+        Value::String(text) => items.message(DialogueRole::User, text),
+        Value::Array(blocks) => {
+            for block in blocks {
+                match block["type"].as_str() {
+                    Some("text") => {
+                        items.message(DialogueRole::User, block["text"].as_str().unwrap_or(""));
+                    }
+                    Some("tool_result") => {
+                        items.tool_result(
+                            block["tool_use_id"].as_str().unwrap_or(""),
+                            &result_text(&block["content"]),
+                            block["is_error"] == true,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn assistant(row: &Value, items: &mut Items) {
+    let message = &row["message"];
+    if message["model"] == "<synthetic>" && row["isApiErrorMessage"] != true {
+        return;
+    }
+    let Some(blocks) = message["content"].as_array() else {
+        return;
+    };
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("text") => {
+                let text = block["text"].as_str().unwrap_or("");
+                if row["isApiErrorMessage"] == true {
+                    items.error(text);
+                } else {
+                    items.message(DialogueRole::Assistant, text);
+                }
+            }
+            Some("tool_use") => items.tool_call(
+                block["id"].as_str().unwrap_or(""),
+                block["name"].as_str().unwrap_or(""),
+                &argument(&block["input"]),
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// The main argument of a tool call, as text.
+fn argument(input: &Value) -> String {
+    const KEYS: [&str; 9] = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+        "skill",
+    ];
+    let Some(object) = input.as_object() else {
+        return input.as_str().unwrap_or("").to_owned();
+    };
+    KEYS.iter()
+        .find_map(|key| object.get(*key).and_then(Value::as_str))
+        .or_else(|| object.values().find_map(Value::as_str))
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// A tool result's content: a string or text blocks.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}

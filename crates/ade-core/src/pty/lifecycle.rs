@@ -34,7 +34,7 @@ use crate::{
     wire::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
-        agents::{AdapterNote, LaunchResult, StopOutcome, StopResult},
+        agents::{AdapterNote, DialogueUpdated, LaunchResult, StopOutcome, StopResult},
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
@@ -1197,6 +1197,17 @@ fn update_adapter(
             &adapter.binding.role_id,
         );
         service.pty.publish_updated(service, &store, row)?;
+    }
+    if let Some(size) = crate::dialogue::grown(&before, &adapter) {
+        let row = terminal(&store, &session.id)?;
+        service.hub.publish(
+            SubscriptionData::TerminalDialogueUpdated(DialogueUpdated {
+                terminal_id: session.id.clone(),
+                generation: process.generation,
+                size,
+            }),
+            row.project_id,
+        );
     }
     if adapter.binding.usage == before.binding.usage {
         return Ok(None);

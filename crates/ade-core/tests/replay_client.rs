@@ -346,6 +346,48 @@ impl Run {
         terminal
     }
 
+    /// ADE-83: the recorded replay transcript reads back as the dialogue.
+    fn dialogue(&mut self, session: &str, prompt: &str) {
+        let response = self.core.request(
+            &mut *self.stream,
+            6,
+            "dialogue.read",
+            json!({"terminal_id": self.terminal}),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        let result = &response["result"];
+        assert_eq!(result["state"], "available", "{response}");
+        assert_eq!(result["client"], "claude_code");
+        assert_eq!(result["session_id"], session);
+        assert_eq!(result["older"], false);
+        let items = result["items"].as_array().unwrap();
+        let says = |role: &str| {
+            items
+                .iter()
+                .filter(|item| item["kind"] == "message" && item["role"] == role)
+                .count()
+        };
+        assert!(
+            items
+                .iter()
+                .any(|item| item["role"] == "user" && item["text"] == prompt),
+            "the prompt is in the dialogue: {response}"
+        );
+        assert!(
+            says("assistant") > 0,
+            "the replay's reply is in the dialogue"
+        );
+        assert!(result["end"].as_u64().unwrap() <= result["size"].as_u64().unwrap());
+        // A read after the end follows: nothing new.
+        let follow = self.core.request(
+            &mut *self.stream,
+            7,
+            "dialogue.read",
+            json!({"terminal_id": self.terminal, "after": result["end"]}),
+        );
+        assert_eq!(follow["result"]["items"], json!([]), "{follow}");
+    }
+
     fn usage(&mut self, session: &str, expected: (i64, i64, i64, i64)) {
         let totals: (i64, i64, i64, i64) = self.db.query_row(
             "SELECT SUM(input_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(output_tokens)
@@ -525,6 +567,7 @@ fn ordinary_replay_binds_works_waits_for_approval_reaches_idle_and_resumes() {
     let ended = run.exited();
     assert_eq!(ended["agent"]["session"]["verification"], "verified");
     run.usage(&session, (32, 4, 3, 5));
+    run.dialogue(&session, PROMPT);
     assert!(run.output().contains(PROMPT));
     let commit = run.commit(
         "Document sandbox greeting",

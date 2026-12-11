@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     JsonObject,
     accounts::AccountGateStop,
-    common::{Size, Timestamp, Uuid7},
+    common::{Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
     present_nullable,
     terminals::Terminal,
@@ -20,6 +20,7 @@ pub(crate) const OPS: &[&str] = &[
     "agent.usage",
     "role.list",
     "role.remove",
+    "dialogue.read",
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
@@ -366,3 +367,136 @@ pub type StopResponse = Success<StopResult>;
 pub type RoleListResponse = Success<RoleListResult>;
 pub type RoleRemoveResponse = Success<RoleRemoveArgs>;
 pub type UsageResponse = Success<UsageResult>;
+
+wire_enum!(DialogueUnavailable {
+    SessionPending,
+    SessionUnverified,
+    UnsupportedClient,
+    FileMissing,
+    FileUnreadable
+});
+wire_enum!(DialogueState {
+    Available,
+    Unavailable
+});
+wire_enum!(DialogueRole { User, Assistant });
+
+/// One thing the agent CLI's own record says (adapters.md 13.1). `offset` is the
+/// byte offset of the record's line and `n` the item's index within that line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueItem {
+    Message {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        role: DialogueRole,
+        text: String,
+        truncated: bool,
+    },
+    ToolCall {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        call_id: String,
+        name: String,
+        summary: String,
+    },
+    ToolResult {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        call_id: String,
+        text: String,
+        truncated: bool,
+        is_error: bool,
+    },
+    Error {
+        offset: Seq,
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Timestamp>,
+        text: String,
+    },
+}
+
+impl DialogueItem {
+    pub fn offset(&self) -> Seq {
+        match self {
+            Self::Message { offset, .. }
+            | Self::ToolCall { offset, .. }
+            | Self::ToolResult { offset, .. }
+            | Self::Error { offset, .. } => *offset,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueReadArgs {
+    pub terminal_id: Uuid7,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `state` available carries the file's part; unavailable carries `reason` only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueReadResult {
+    pub state: DialogueState,
+    pub client: AccountClient,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DialogueUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<DialogueItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Seq>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<bool>,
+}
+
+impl DialogueReadResult {
+    pub fn unavailable(client: AccountClient, reason: DialogueUnavailable) -> Self {
+        Self {
+            state: DialogueState::Unavailable,
+            client,
+            reason: Some(reason),
+            session_id: None,
+            generation: None,
+            items: None,
+            start: None,
+            end: None,
+            size: None,
+            older: None,
+            more: None,
+        }
+    }
+}
+
+pub type DialogueReadResponse = Success<DialogueReadResult>;
+
+/// `terminal.dialogue_updated` (adapters.md 13.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueUpdated {
+    pub terminal_id: Uuid7,
+    pub generation: u64,
+    pub size: Seq,
+}

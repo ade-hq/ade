@@ -354,6 +354,11 @@ export type Wire = {
       result: Common_adapter_usage_result;
       idempotent: false;
     };
+    "dialogue.read": {
+      args: Common_dialogue_read_args;
+      result: Common_dialogue_read_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -836,6 +841,34 @@ export type Common_adapter_usage_result = {
   next: Common_AdapterUsageKey | null;
 };
 
+export type Common_dialogue_read_args = {
+  terminal_id: Common_Uuid7;
+  before?: Common_Seq;
+  after?: Common_Seq;
+  limit?: number;
+};
+
+export type Common_dialogue_read_result = {
+  state: "available" | "unavailable";
+  client: Common_AccountClient;
+  reason?: Common_DialogueUnavailable;
+  session_id?: string;
+  generation?: number;
+  items?: Common_DialogueItem[];
+  start?: Common_Seq;
+  end?: Common_Seq;
+  size?: Common_Seq;
+  older?: boolean;
+  more?: boolean;
+} & (
+  | {
+      state?: "available";
+    }
+  | {
+      state?: "unavailable";
+    }
+);
+
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
   include_removed?: boolean;
@@ -1178,6 +1211,7 @@ export type Events_subscription_event =
   | Events_worktree_removed
   | Events_terminal_upserted
   | Events_terminal_exited
+  | Events_terminal_dialogue_updated
   | Events_terminal_removed
   | Events_operation_updated
   | Events_role_added
@@ -1469,6 +1503,50 @@ export type Common_AdapterUsageBucket = {
   cost_usd_estimate: number | null;
   source: Common_AdapterUsageSource;
 };
+
+export type Common_DialogueUnavailable =
+  | "session_pending"
+  | "session_unverified"
+  | "unsupported_client"
+  | "file_missing"
+  | "file_unreadable";
+
+export type Common_DialogueItem =
+  | {
+      kind: "message";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      role: "user" | "assistant";
+      text: string;
+      truncated: boolean;
+    }
+  | {
+      kind: "tool_call";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      call_id: string;
+      name: string;
+      summary: string;
+    }
+  | {
+      kind: "tool_result";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      call_id: string;
+      text: string;
+      truncated: boolean;
+      is_error: boolean;
+    }
+  | {
+      kind: "error";
+      offset: Common_Seq;
+      n: Common_U32;
+      at?: Common_Timestamp;
+      text: string;
+    };
 
 export type Common_AccountClientInfo = {
   client: Common_AccountClient;
@@ -1820,6 +1898,11 @@ export type Events_terminal_exited = Envelope_sub_event_base & {
   };
 };
 
+export type Events_terminal_dialogue_updated = Envelope_sub_event_base & {
+  name?: "terminal.dialogue_updated";
+  data?: Common_dialogue_updated_data;
+};
+
 export type Events_terminal_removed = Envelope_sub_event_base & {
   name?: "terminal.removed";
   data?: {
@@ -2073,6 +2156,12 @@ export type Envelope_sub_event_base = {
   ev: Common_Seq;
   name: Common_OpNameSyntax;
   data: Record<string, unknown>;
+};
+
+export type Common_dialogue_updated_data = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  size: Common_Seq;
 };
 
 export type Common_adapter_role_data = {

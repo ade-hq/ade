@@ -63,6 +63,7 @@ requests! {
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
+    DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
     RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";

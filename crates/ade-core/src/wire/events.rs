@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     accounts::{Account, AccountClient, AccountMove, AccountMoveBlocked, AccountProjectSettings},
-    agents::AdapterRole,
+    agents::{AdapterRole, DialogueUpdated},
     common::{CoreInfo, Cursor, EnvInfo, Exit, GitInfo, Operation, Seq, StoreInfo, Uuid7},
     envelope::EventTag,
     projects::Project,
@@ -66,6 +66,8 @@ pub enum SubscriptionData {
         exit: Exit,
         final_seq: Seq,
     },
+    #[serde(rename = "terminal.dialogue_updated")]
+    TerminalDialogueUpdated(DialogueUpdated),
     #[serde(rename = "terminal.removed")]
     TerminalRemoved { terminal_id: Uuid7 },
     #[serde(rename = "operation.updated")]

@@ -70,6 +70,7 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
                 ))
+            && (self.agents || !matches!(&entry.data, SubscriptionData::TerminalDialogueUpdated(_)))
             && (!project_scoped || self.project.is_none() || self.project == entry.project)
     }
 }
@@ -375,7 +376,9 @@ impl Hub {
             TerminalAdded { terminal } | TerminalUpdated { terminal } => {
                 (Topic::Terminals, terminal.project_id.clone())
             }
-            TerminalExited { .. } | TerminalRemoved { .. } => (Topic::Terminals, project),
+            TerminalExited { .. } | TerminalRemoved { .. } | TerminalDialogueUpdated(_) => {
+                (Topic::Terminals, project)
+            }
             OperationUpdated { .. } => (Topic::Operations, None),
             RoleAdded { role } | RoleUpdated { role } => {
                 (Topic::Roles, Some(role.project_id.clone()))

@@ -1,6 +1,7 @@
 mod accounts;
 mod agents;
 mod ci;
+mod dialogue;
 pub mod events;
 pub mod git;
 pub mod ipc;

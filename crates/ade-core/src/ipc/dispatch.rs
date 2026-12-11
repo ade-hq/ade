@@ -488,6 +488,7 @@ impl Service {
                 );
                 object(result)
             }
+            Request::DialogueRead(call) => object(self.read_dialogue(&call.args)?),
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
@@ -553,6 +554,44 @@ impl Service {
             }
         };
         Ok(Execution::Reply(result))
+    }
+
+    /// `dialogue.read` (adapters.md 13.2). The store lock is held for the lookup only;
+    /// the file is read after it is released.
+    fn read_dialogue(
+        &self,
+        args: &crate::wire::agents::DialogueReadArgs,
+    ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
+        if args.before.is_some() && args.after.is_some() {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Pass before or after, not both",
+                false,
+                json!({"pointer": "/args/after"}),
+            ));
+        }
+        let generation = {
+            let store = self.store_handle().ok_or_else(internal)?;
+            let store = store.lock().expect("store poisoned");
+            let terminal = store
+                .terminal(&args.terminal_id)
+                .map_err(|_| internal())?
+                .filter(|terminal| terminal.closed_at.is_none())
+                .ok_or_else(|| not_found("terminal", &args.terminal_id))?;
+            store
+                .claude_generation(&terminal.id, terminal.generation)
+                .map_err(|_| internal())?
+                .ok_or_else(|| not_found("role_tab", &args.terminal_id))?
+        };
+        crate::dialogue::read(&generation, args).map_err(|failure| match failure {
+            crate::dialogue::ReadError::Expired => error(
+                ErrorCode::CursorExpired,
+                "The session file is shorter than the offset",
+                false,
+                json!({}),
+            ),
+            crate::dialogue::ReadError::Io(_) => internal(),
+        })
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, call: &Call) {

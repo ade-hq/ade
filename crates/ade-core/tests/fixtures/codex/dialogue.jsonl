@@ -1,0 +1,17 @@
+{"timestamp":"2026-12-10T11:00:00.000Z","type":"session_meta","payload":{"id":"00000000-0000-7000-8000-000000000031","source":"cli","cli_version":"0.175.0","cwd":"/fixture/project"}}
+{"timestamp":"2026-12-10T11:00:00.100Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<permissions>sandboxed</permissions>"}]}}
+{"timestamp":"2026-12-10T11:00:00.200Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/fixture/project</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-12-10T11:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add a retry to the fetch helper."}]}}
+{"timestamp":"2026-12-10T11:00:01.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-12-10T11:00:02.000Z","type":"response_item","payload":{"type":"reasoning","summary":[],"content":null}}
+{"timestamp":"2026-12-10T11:00:03.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\": [\"bash\", \"-lc\", \"rg fetch src\"], \"workdir\": \"/fixture/project\"}","call_id":"call_fx_1"}}
+{"timestamp":"2026-12-10T11:00:04.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_fx_1","output":"{\"output\": \"src/fetch.ts:3: export function fetchJson\", \"metadata\": {\"exit_code\": 0, \"duration_seconds\": 0.1}}"}}
+{"timestamp":"2026-12-10T11:00:05.000Z","type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"call_fx_2","name":"apply_patch","input":"*** Begin Patch\n*** Update File: src/fetch.ts\n@@\n+retry\n*** End Patch"}}
+{"timestamp":"2026-12-10T11:00:06.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_fx_2","output":[{"type":"input_text","text":"Success. Updated src/fetch.ts"}]}}
+{"timestamp":"2026-12-10T11:00:07.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\": \"npm test\"}","call_id":"call_fx_3"}}
+{"timestamp":"2026-12-10T11:00:12.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_fx_3","output":"{\"output\": \"1 failed, 41 passed\", \"metadata\": {\"exit_code\": 1, \"duration_seconds\": 4.9}}"}}
+{"timestamp":"2026-12-10T11:00:13.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added the retry. One test still fails."}]}}
+{"timestamp":"2026-12-10T11:00:13.100Z","type":"event_msg","payload":{"type":"token_count","info":null}}
+{"timestamp":"2026-12-10T11:00:20.000Z","type":"event_msg","payload":{"type":"error","message":"stream disconnected before completion"}}
+{"timestamp":"2026-12-10T11:00:21.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"You hit your usage limit. Try again later."}}}
+{"timestamp":"2026-12-10T11:00:30.000Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t2","reason":"interrupted"}}
