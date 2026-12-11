@@ -53,6 +53,12 @@ export interface WizardNav {
   close(): void;
   /** Another view took the address (a project opened): forget the step. */
   dismiss(): void;
+  /**
+   * Leave the wizard's own history entries, then run `then` (a project
+   * opened from the wizard): «Все проекты» and the system back from that
+   * project return to where the wizard was opened, not to its last step.
+   */
+  leave(then: () => void): void;
 }
 
 export function createWizardNav(): WizardNav {
@@ -110,6 +116,23 @@ export function createWizardNav(): WizardNav {
     },
     dismiss() {
       setStep(null);
+    },
+    leave(then) {
+      const depth = depthOf(history.state);
+      if (depth > 0) {
+        const after = () => {
+          window.removeEventListener("popstate", after);
+          then();
+        };
+        // Registered after the views' own listeners, so it runs once they
+        // have read the page the wizard was opened from.
+        window.addEventListener("popstate", after);
+        history.go(-depth);
+        return;
+      }
+      history.replaceState(null, "", stepUrl(null));
+      setStep(null);
+      then();
     },
   };
 }

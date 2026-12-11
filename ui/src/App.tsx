@@ -214,8 +214,8 @@ function Shell(props: {
               projects={projects()}
               projectHref={props.navigation.href}
               onOpenProject={(id, tab) => {
-                open().nav.dismiss();
-                props.navigation.open(id, tab);
+                const nav = open().nav;
+                nav.leave(() => props.navigation.open(id, tab));
               }}
             />
           )}
