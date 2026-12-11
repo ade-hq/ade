@@ -228,6 +228,25 @@ impl Manager {
             {
                 return ReportOutcome::Accepted;
             }
+            // An admitted Codex report of a role binds its new session and shows approvals
+            // (homes.md 3.3).
+            if role_client.is_some()
+                && report.source.client() == AccountClient::Codex
+                && let Some(process) = &running
+            {
+                match store.claude_generation(&report.terminal_id, report.generation) {
+                    Ok(Some(mut state)) => {
+                        if crate::agents::codex_binding::observe(&mut state, report, now()) {
+                            if store.save_claude(&report.terminal_id, &state).is_err() {
+                                return ReportOutcome::StoreUnavailable;
+                            }
+                            process.adapter_dirty.store(true, Ordering::Release);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => return ReportOutcome::StoreUnavailable,
+                }
+            }
             // Codex completion reports reach only the notification episode
             // below and the gates of accounts.md 4.4.
             if role_client.is_some()
