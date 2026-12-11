@@ -3297,7 +3297,7 @@ fn the_qwen_sign_in_tab_runs_qwen_in_the_home_and_the_folder_is_read_when_it_end
         "sign_in_tab"
     );
     // A key account has no tab: the owner follows the vendor's steps (1.8).
-    ok(fx.write(
+    ok(fx.read(
         "account.update",
         json!({"account_id":account["id"],"kind":"api_key"}),
     ));
