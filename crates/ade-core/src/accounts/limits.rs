@@ -8,7 +8,7 @@ use std::{
 use chrono::DateTime;
 use serde_json::{Number, Value};
 
-use super::{Result, agy_usage, claude_usage, codex, get, store_error};
+use super::{Result, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
     store::{AccountRecord, Store, StoreError},
@@ -49,7 +49,7 @@ impl Policy {
         lock
     }
 
-    fn reading(
+    pub(super) fn reading(
         &self,
         source: LimitSource,
         windows: Vec<AccountLimitWindow>,
@@ -133,6 +133,12 @@ impl Service {
             (row, source)
         };
 
+        if source == LimitSource::AgyUsage {
+            // The one run that checks the sign-in also gives the reading, and both are stored
+            // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
+            let result = self.probe_sign_in(row, None, false)?;
+            return Ok(self.limit_result(id, result.account.limits, now()));
+        }
         let timeout = self.accounts.vendor_timeout;
         let (windows, block_probe) = match source {
             LimitSource::ClaudeUsageCommand => {
@@ -142,13 +148,6 @@ impl Service {
                     None => (None, false),
                 }
             }
-            // A report that cannot be read is a reading with no windows; a client that could not
-            // be run at all leaves no reading (accounts.md 4.1).
-            LimitSource::AgyUsage => match agy_usage::read(&self.platform, &row, timeout) {
-                Some(agy_usage::Outcome::Reading(windows)) => (Some(Some(windows)), false),
-                Some(_) => (Some(None), false),
-                None => (None, false),
-            },
             _ => (
                 Some(
                     codex::read_limits(&self.platform, &row, timeout).filter(|windows| {

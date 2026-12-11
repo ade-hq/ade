@@ -19,8 +19,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            Account, AccountClient, AccountKind, AccountOverage, AccountResult, AccountSignIn,
-            HomeState, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
+            Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
+            AccountSignIn, HomeState, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource,
+            SignInState,
         },
         common::{ErrorCode, Principal},
     },
@@ -153,13 +154,19 @@ impl Service {
     }
 
     /// `after_tab` is true for the check that follows a registration or a sign-in tab.
-    fn probe_sign_in(
+    pub(super) fn probe_sign_in(
         &self,
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after_tab: bool,
     ) -> Result<AccountResult> {
-        let sign_in = self.read_sign_in(&snapshot, false, after_tab);
+        // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
+        let (sign_in, agy_windows) = if snapshot.account.client == AccountClient::Antigravity {
+            let (sign_in, windows) = agy_probe(self, &snapshot, now());
+            (sign_in, Some(windows))
+        } else {
+            (self.read_sign_in(&snapshot, false, after_tab), None)
+        };
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
         let _pass = principal
@@ -197,7 +204,18 @@ impl Service {
         {
             row.account.overage = AccountOverage::Possible;
         }
-        if changed {
+        if let Some(windows) = agy_windows {
+            // The reading of this run replaces the stored one, and without a readable report no
+            // reading is kept: the other sign-in's quota is never shown for this one.
+            let reading = windows.map(|windows| {
+                self.accounts
+                    .limits
+                    .reading(LimitSource::AgyUsage, windows, true, at)
+            });
+            store
+                .save_account_limits(&mut row, reading, at)
+                .map_err(store_error)?;
+        } else if changed {
             store
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;
@@ -222,7 +240,7 @@ impl Service {
                 codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => agy_sign_in(self, row, at),
+            AccountClient::Antigravity => Some(agy_probe(self, row, at).0),
         }
         .unwrap_or_else(|| AccountSignIn {
             checked_at: Some(timestamp(at)),
@@ -393,22 +411,34 @@ fn reads_sign_in(client: AccountClient) -> bool {
     checks_sign_in(client) || client == AccountClient::QwenCode
 }
 
-/// Antigravity's sign-in from `agy usage --json` (accounts.md 1.5): a complete report is
-/// `signed_in`, the documented `authentication required` error is `signed_out`, and anything
-/// else, a client that is missing or too old included, leaves the state `unknown`. The report
-/// names no account, so no identity, plan or expiry is kept.
-fn agy_sign_in(service: &Service, row: &AccountRecord, at: i64) -> Option<AccountSignIn> {
-    let state = match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout)? {
-        agy_usage::Outcome::Reading(_) => SignInState::SignedIn,
-        agy_usage::Outcome::SignedOut => SignInState::SignedOut,
-        agy_usage::Outcome::Failed => return None,
-    };
-    Some(AccountSignIn {
-        state,
-        source: SignInSource::VendorStatus,
-        checked_at: Some(timestamp(at)),
-        ..AccountSignIn::default()
-    })
+/// Antigravity's sign-in and reading from one run of `agy usage --json` (accounts.md 1.5, 4.1):
+/// a complete report is `signed_in` with its windows, and anything else, a client that is missing
+/// or too old included, leaves the state `unknown` with no windows. No failure text makes the
+/// account signed out. The report names no account, so no identity, plan or expiry is kept.
+fn agy_probe(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+) -> (AccountSignIn, Option<Vec<AccountLimitWindow>>) {
+    let checked_at = Some(timestamp(at));
+    match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout) {
+        Some(windows) => (
+            AccountSignIn {
+                state: SignInState::SignedIn,
+                source: SignInSource::VendorStatus,
+                checked_at,
+                ..AccountSignIn::default()
+            },
+            Some(windows),
+        ),
+        None => (
+            AccountSignIn {
+                checked_at,
+                ..AccountSignIn::default()
+            },
+            None,
+        ),
+    }
 }
 
 /// Qwen Code's sign-in from the files alone (accounts.md 1.5): `configured` while the home holds

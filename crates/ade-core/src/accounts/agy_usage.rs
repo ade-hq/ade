@@ -3,10 +3,9 @@
 //!
 //! The command prints one JSON envelope on stdout. Its shape was recorded on this workstation
 //! (`tests/fixtures/antigravity/README.md`, ADE-106): `status`, `num_turns`, `usage`, and
-//! `command.data.groups[].buckets[]` with `window`, `remaining_fraction` and `reset_time`. The
-//! failure envelope is not recorded: the headless page documents a non-zero exit with `status`
-//! `ERROR` and an `error` text, and the `authentication required` error for a run that is not
-//! signed in. A reader that sees anything else leaves the state `unknown`.
+//! `command.data.groups[].buckets[]` with `window`, `remaining_fraction` and `reset_time`. No
+//! failure was recorded, so every failure is read as "unknown": a text such as `authentication
+//! required` never makes the account signed out (accounts.md 1.5, review B1).
 
 use std::{
     fs,
@@ -37,20 +36,9 @@ const MAX_NAME_CHARS: usize = 64;
 const WEEK_MINUTES: u64 = 10_080;
 const FIVE_HOURS_MINUTES: u64 = 300;
 
-#[derive(Debug, PartialEq)]
-pub(super) enum Outcome {
-    /// Exit 0 and a complete zero-turn quota report: the home is signed in.
-    Reading(Vec<AccountLimitWindow>),
-    /// The documented `authentication required` failure: the home is signed out.
-    SignedOut,
-    /// Anything else: no state, no reading.
-    Failed,
-}
-
 #[derive(Deserialize)]
 struct Envelope {
     status: String,
-    error: Option<String>,
     num_turns: Option<u64>,
     usage: Option<Tokens>,
     command: Option<Command>,
@@ -85,12 +73,16 @@ struct Bucket {
     reset_time: Option<String>,
 }
 
-/// The sign-in and the limit reading from one run of `agy usage --json`, or `None` when it could
-/// not be run (the client is missing or older than `MIN_VERSION`, the home is gone, the spawn
-/// failed). The command runs from an empty directory, in the base environment minus the variables
+/// The windows of one run of `agy usage --json`, or `None` when it could not be run (the client
+/// is missing or older than `MIN_VERSION`, the home is gone, the spawn failed) or its answer is
+/// not a complete report. One run gives the sign-in and the reading together (accounts.md 1.5). The command runs from an empty directory, in the base environment minus the variables
 /// that send the CLI to a key or to Cloud credentials (accounts.md 1.7): it is the Google
 /// sign-in that is being asked.
-pub(super) fn read(platform: &Platform, row: &AccountRecord, timeout: Duration) -> Option<Outcome> {
+pub(super) fn read(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+) -> Option<Vec<AccountLimitWindow>> {
     if !eligible(row) {
         return None;
     }
@@ -113,7 +105,7 @@ pub(super) fn read(platform: &Platform, row: &AccountRecord, timeout: Duration) 
         until.checked_duration_since(Instant::now())?,
         OUTPUT_BYTES,
     )?;
-    Some(parse(code, &bytes))
+    parse(code, &bytes)
 }
 
 fn launch_spec(
@@ -139,23 +131,11 @@ fn eligible(row: &AccountRecord) -> bool {
         && home_state(row.canonical.as_path()) == HomeState::Ok
 }
 
-pub(super) fn parse(code: u32, bytes: &[u8]) -> Outcome {
-    let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) else {
-        return Outcome::Failed;
-    };
-    match (code, envelope.status.as_str()) {
-        (0, "SUCCESS") => windows(&envelope).map_or(Outcome::Failed, Outcome::Reading),
-        (1.., "ERROR")
-            if envelope.error.as_deref().is_some_and(|error| {
-                error
-                    .to_ascii_lowercase()
-                    .contains("authentication required")
-            }) =>
-        {
-            Outcome::SignedOut
-        }
-        _ => Outcome::Failed,
-    }
+pub(super) fn parse(code: u32, bytes: &[u8]) -> Option<Vec<AccountLimitWindow>> {
+    let envelope = serde_json::from_slice::<Envelope>(bytes).ok()?;
+    (code == 0 && envelope.status == "SUCCESS")
+        .then(|| windows(&envelope))
+        .flatten()
 }
 
 fn windows(envelope: &Envelope) -> Option<Vec<AccountLimitWindow>> {
@@ -239,7 +219,7 @@ pub(super) fn credits_on(row: &AccountRecord) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, parse};
+    use super::parse;
 
     /// Recorded on 2026-12-11 10:51 UTC: stdout of `agy usage --json`, exit 0, stderr empty.
     const RECORDED: &str = include_str!("../../tests/fixtures/antigravity/usage/recorded.json");
@@ -250,15 +230,13 @@ mod tests {
     const OTHER_ERROR: &str =
         include_str!("../../tests/fixtures/antigravity/usage/derived-other-error.json");
 
-    fn names(outcome: &Outcome) -> Vec<(&str, Option<f64>, bool)> {
-        let Outcome::Reading(windows) = outcome else {
-            panic!("a reading was expected: {outcome:?}");
-        };
-        windows
-            .iter()
+    fn names(bytes: &[u8]) -> Vec<(String, Option<f64>, bool)> {
+        parse(0, bytes)
+            .expect("a reading was expected")
+            .into_iter()
             .map(|window| {
                 (
-                    window.name.as_str(),
+                    window.name,
                     window.used_percent.as_ref().and_then(|used| used.as_f64()),
                     window.reached,
                 )
@@ -268,19 +246,20 @@ mod tests {
 
     #[test]
     fn the_recorded_report_gives_one_window_per_group_and_limit() {
-        let outcome = parse(0, RECORDED.as_bytes());
         assert_eq!(
-            names(&outcome),
+            names(RECORDED.as_bytes()),
             [
-                ("Gemini Models.weekly", Some(99.3), false),
-                ("Gemini Models.5h", Some(0.74), false),
-                ("Claude and GPT models.weekly", Some(44.95), false),
-                ("Claude and GPT models.5h", Some(42.51), false),
+                ("Gemini Models.weekly".to_owned(), Some(99.3), false),
+                ("Gemini Models.5h".to_owned(), Some(0.74), false),
+                (
+                    "Claude and GPT models.weekly".to_owned(),
+                    Some(44.95),
+                    false
+                ),
+                ("Claude and GPT models.5h".to_owned(), Some(42.51), false),
             ]
         );
-        let Outcome::Reading(windows) = outcome else {
-            unreachable!()
-        };
+        let windows = parse(0, RECORDED.as_bytes()).unwrap();
         assert_eq!(windows[0].window_minutes, Some(10_080));
         assert_eq!(windows[1].window_minutes, Some(300));
         assert_eq!(
@@ -291,9 +270,11 @@ mod tests {
 
     #[test]
     fn a_window_with_nothing_left_is_reached() {
-        let outcome = parse(0, RECORDED.replace("0.007009710650891066", "0").as_bytes());
-        let seen = names(&outcome);
-        assert_eq!(seen[0], ("Gemini Models.weekly", Some(100.0), true));
+        let seen = names(RECORDED.replace("0.007009710650891066", "0").as_bytes());
+        assert_eq!(
+            seen[0],
+            ("Gemini Models.weekly".to_owned(), Some(100.0), true)
+        );
         assert!(!seen[1].2);
     }
 
@@ -314,23 +295,22 @@ mod tests {
             String::new(),
         ] {
             assert_ne!(broken, RECORDED);
-            assert_eq!(parse(0, broken.as_bytes()), Outcome::Failed, "{broken}");
+            assert_eq!(parse(0, broken.as_bytes()), None, "{broken}");
         }
-        // A zero exit with the failure envelope, and a failure exit with the report, are neither.
-        assert_eq!(parse(1, RECORDED.as_bytes()), Outcome::Failed);
-        assert_eq!(parse(0, AUTH_REQUIRED.as_bytes()), Outcome::Failed);
+        // A failure exit with the report, and a zero exit with a failure envelope, are no reading.
+        assert_eq!(parse(1, RECORDED.as_bytes()), None);
+        assert_eq!(parse(0, AUTH_REQUIRED.as_bytes()), None);
     }
 
+    /// Review B1: no failure text, `authentication required` included, is a reading or a sign-in
+    /// state of its own: the reader has nothing to give for it.
     #[test]
-    fn only_the_documented_authentication_error_means_signed_out() {
-        assert_eq!(parse(1, AUTH_REQUIRED.as_bytes()), Outcome::SignedOut);
-        // The exit code is the vendor's, whatever number it is.
-        assert_eq!(parse(2, AUTH_REQUIRED.as_bytes()), Outcome::SignedOut);
-        assert_eq!(parse(1, OTHER_ERROR.as_bytes()), Outcome::Failed);
-        assert_eq!(
-            parse(1, br#"{"status":"ERROR","response":""}"#),
-            Outcome::Failed
-        );
-        assert_eq!(parse(1, b"authentication required"), Outcome::Failed);
+    fn every_failure_envelope_is_no_reading_whatever_the_exit_code() {
+        for body in [AUTH_REQUIRED, OTHER_ERROR] {
+            for code in [0, 1, 2, 255] {
+                assert_eq!(parse(code, body.as_bytes()), None, "{code} {body}");
+            }
+        }
+        assert_eq!(parse(1, b"authentication required"), None);
     }
 }

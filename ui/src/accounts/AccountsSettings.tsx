@@ -347,12 +347,18 @@ function AccountItem(props: {
     const principal = props.core.terminalClient()?.welcome.principal.kind;
     return principal !== undefined && principal !== "owner";
   };
+  // Antigravity is checked by its usage command (accounts.md 1.5) but has no
+  // sign-in tab: the owner signs in with the vendor's own `agy` (1.8).
   const canCheckSignIn = () =>
-    account().client === "claude_code" || account().client === "codex";
+    account().client === "claude_code" ||
+    account().client === "codex" ||
+    account().client === "antigravity";
   // Qwen Code has a sign-in tab but no status command to check (accounts.md
   // 1.5, 1.8): the core reads its folder after the tab ends.
   const canSignIn = () =>
-    (canCheckSignIn() || account().client === "qwen_code") &&
+    (account().client === "claude_code" ||
+      account().client === "codex" ||
+      account().client === "qwen_code") &&
     account().kind === "subscription" &&
     !["apiKey", "api_key", "api_key_helper", "third_party"].includes(
       account().sign_in.method ?? "",

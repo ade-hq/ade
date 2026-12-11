@@ -539,6 +539,11 @@ impl Service {
         if let Some(overage) = args.overage {
             row.account.overage = overage;
         }
+        // The owner's `none` does not outlast the setting that spends credits (1.4); with the
+        // setting off the owner's word stands.
+        if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
+            row.account.overage = AccountOverage::Possible;
+        }
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }

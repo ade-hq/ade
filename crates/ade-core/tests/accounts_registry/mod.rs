@@ -3626,7 +3626,11 @@ fn a_created_codex_home_that_lost_its_list_entry_is_still_a_store_home() {
 }
 
 /// What the fake `agy usage --json` answers: its exit code and its stdout.
-type AgyAnswer = Arc<Mutex<(u32, &'static str)>>;
+type AgyAnswer = Arc<Mutex<(u32, String)>>;
+
+fn agy_answer(code: u32, body: &str) -> AgyAnswer {
+    Arc::new(Mutex::new((code, body.to_owned())))
+}
 
 fn agy_answering(fx: &Fixture, version: &'static str, answer: &AgyAnswer) -> Arc<AtomicUsize> {
     let runs = Arc::new(AtomicUsize::new(0));
@@ -3641,22 +3645,33 @@ fn agy_answering(fx: &Fixture, version: &'static str, answer: &AgyAnswer) -> Arc
                 "{variable}"
             );
         }
-        let (code, body) = *answer.lock().unwrap();
+        let (code, body) = answer.lock().unwrap().clone();
         ctx.write_out(body.as_bytes()).unwrap();
         ctx.exit(code);
     });
     runs
 }
 
+fn listed_account(fx: &mut Fixture, id: &Value) -> Value {
+    let listed = ok(fx.read("account.list", json!({"client":"antigravity"})));
+    listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == *id)
+        .unwrap()
+        .clone()
+}
+
 #[test]
-fn antigravity_sign_in_and_limits_come_from_the_recorded_agy_usage() {
+fn antigravity_registration_fills_sign_in_and_limits_from_one_recorded_run() {
     let mut fx = Fixture::new();
     fx.environment
         .set("GEMINI_API_KEY", "synthetic-gemini-value");
     fx.environment.set("AGY_ADC_AUTH", "true");
     fx.restart();
     let home = fx.dir(".gemini/antigravity-cli");
-    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let answer = agy_answer(0, AGY_USAGE_RECORDED);
     let runs = agy_answering(&fx, "agy 1.5.28", &answer);
 
     let account = fx.register("antigravity", &home);
@@ -3666,12 +3681,9 @@ fn antigravity_sign_in_and_limits_come_from_the_recorded_agy_usage() {
         assert!(account["sign_in"][kept_nothing].is_null(), "{kept_nothing}");
     }
     assert_eq!(account["overage"], "unknown");
-    assert_eq!(runs.load(Ordering::SeqCst), 1);
-
-    let args = json!({"account_id":account["id"]});
-    let reading = ok(fx.read("account.read_limits", args.clone()));
-    let reading = &reading["reading"];
-    assert_eq!(reading["source"], "agy_usage");
+    // Review B2: the same run filled the limits.
+    let reading = &account["limits"];
+    assert_eq!(reading["source"], "agy_usage", "{account}");
     // The Gemini weekly limit is 99.3 percent used.
     assert_eq!(reading["verdict"], "full");
     let windows = reading["windows"].as_array().unwrap();
@@ -3692,69 +3704,74 @@ fn antigravity_sign_in_and_limits_come_from_the_recorded_agy_usage() {
     assert_eq!(windows[1]["window_minutes"], 300);
     assert_eq!(windows[0]["resets_at"], "2026-12-12T21:52:04.000Z");
     assert_eq!(windows[0]["reached"], false);
-    assert_eq!(runs.load(Ordering::SeqCst), 2);
-    // A second read inside the minimum interval is served from the stored reading.
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // A read inside the minimum interval is served from the stored reading: no second run.
+    let args = json!({"account_id":account["id"]});
     assert_eq!(
         ok(fx.read("account.read_limits", args))["reading"],
         *reading
     );
-    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn antigravity_failures_are_signed_out_only_for_the_documented_error() {
+fn antigravity_sign_in_refresh_replaces_the_reading_and_drops_it_without_a_report() {
     let mut fx = Fixture::new();
     let home = fx.dir(".gemini/antigravity-cli");
-    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
-    let runs = agy_answering(&fx, "agy 1.5.28", &answer);
+    let answer = agy_answer(0, AGY_USAGE_RECORDED);
+    agy_answering(&fx, "agy 1.5.28", &answer);
     let account = fx.register("antigravity", &home);
     let args = json!({"account_id":account["id"]});
-    let read = ok(fx.read("account.read_limits", args.clone()));
-    assert_eq!(read["reading"]["source"], "agy_usage");
-
-    let check = |fx: &mut Fixture, code: u32, body: &'static str| {
-        *answer.lock().unwrap() = (code, body);
+    let check = |fx: &mut Fixture, code: u32, body: &str| {
+        *answer.lock().unwrap() = (code, body.to_owned());
         ok(fx.read("account.check_sign_in", args.clone()))["account"].clone()
     };
-    // Derived from the vendor's headless page: `authentication required` is signed out, and
-    // the reading of the other sign-in is dropped (accounts.md 4.3).
-    let account = check(&mut fx, 1, AGY_USAGE_AUTH_REQUIRED);
-    assert_eq!(account["sign_in"]["state"], "signed_out");
-    assert!(account["limits"].is_null());
-    // Any other failure, even the same text on a zero exit, tells nothing.
+    assert_eq!(account["limits"]["windows"][0]["used_percent"], 99.3);
+
+    // Another Google account signed in under the same home reports other quotas, and no
+    // identity tells the two apart: the new reading replaces the old one.
+    let other = AGY_USAGE_RECORDED.replace("0.007009710650891066", "0.5");
+    let refreshed = check(&mut fx, 0, &other);
+    assert_eq!(refreshed["sign_in"]["state"], "signed_in");
+    assert!(refreshed["sign_in"]["identity"].is_null());
+    assert_eq!(refreshed["limits"]["windows"][0]["used_percent"], 50.0);
+    assert_eq!(
+        listed_account(&mut fx, &account["id"])["limits"],
+        refreshed["limits"]
+    );
+
+    // Review B1 and B2: the derived `authentication required` error, a failure exit with the
+    // report, any other failure, and nothing at all are unknown, and none keeps a reading.
     for (code, body) in [
-        (1, AGY_USAGE_OTHER_ERROR),
+        (1, AGY_USAGE_AUTH_REQUIRED),
         (0, AGY_USAGE_AUTH_REQUIRED),
+        (1, AGY_USAGE_OTHER_ERROR),
+        (1, AGY_USAGE_RECORDED),
         (2, "not json"),
         (1, ""),
     ] {
+        check(&mut fx, 0, &other);
         let account = check(&mut fx, code, body);
         assert_eq!(account["sign_in"]["state"], "unknown", "{code} {body}");
         assert_eq!(account["sign_in"]["source"], "none");
+        assert!(account["limits"].is_null(), "{code} {body}");
     }
+    // An unknown sign-in does not block a launch, and a read keeps no reading either.
+    let resolved = ok(fx.read("account.resolve", json!({"client":"antigravity"})));
     assert_eq!(
-        check(&mut fx, 0, AGY_USAGE_RECORDED)["sign_in"]["state"],
-        "signed_in"
+        resolved["binding"]["account_id"], account["id"],
+        "{resolved}"
     );
-    assert!(runs.load(Ordering::SeqCst) >= 7);
-
-    // A signed-out account fails the launch of a role on it, an unknown one does not.
-    check(&mut fx, 1, AGY_USAGE_AUTH_REQUIRED);
-    let unusable = refusal(
-        fx.read("account.resolve", json!({"client":"antigravity"})),
-        "account_unusable",
-    );
-    assert_eq!(
-        unusable,
-        json!({"account_id":account["id"],"reason":"signed_out"})
-    );
+    let read = ok(fx.read("account.read_limits", json!({"account_id":account["id"]})));
+    assert!(read["reading"].is_null(), "{read}");
 }
 
 #[test]
 fn antigravity_older_than_the_usage_command_stays_unknown_and_is_not_asked() {
     let mut fx = Fixture::new();
     let home = fx.dir(".gemini/antigravity-cli");
-    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let answer = agy_answer(0, AGY_USAGE_RECORDED);
     let runs = agy_answering(&fx, "agy 1.5.21", &answer);
     let account = fx.register("antigravity", &home);
     assert_eq!(account["sign_in"]["state"], "unknown");
@@ -3764,7 +3781,7 @@ fn antigravity_older_than_the_usage_command_stays_unknown_and_is_not_asked() {
 }
 
 #[test]
-fn antigravity_credits_setting_marks_the_overage_possible() {
+fn antigravity_credits_setting_keeps_the_overage_possible_until_it_is_off() {
     let mut fx = Fixture::new();
     let home = fx.dir(".gemini/antigravity-cli");
     fs::write(
@@ -3772,24 +3789,42 @@ fn antigravity_credits_setting_marks_the_overage_possible() {
         r#"{"useG1Credits":true,"modelProvider":"","apiKey":"never-read"}"#,
     )
     .unwrap();
-    let answer: AgyAnswer = Arc::new(Mutex::new((0, AGY_USAGE_RECORDED)));
+    let answer = agy_answer(0, AGY_USAGE_RECORDED);
     agy_answering(&fx, "agy 1.5.28", &answer);
     // An owner's `none` does not outlast the evidence against it.
     let mut args = register_args("antigravity", &home);
     args["overage"] = json!("none");
     let registered = ok(fx.write("account.register", args));
     let id = registered["account"]["id"].clone();
-    let listed = ok(fx.read("account.list", json!({"client":"antigravity"})));
-    assert_eq!(listed["accounts"][0]["overage"], "possible", "{listed}");
+    assert_eq!(listed_account(&mut fx, &id)["overage"], "possible");
 
-    // With the setting off the owner's answer stands.
-    fs::write(home.join("settings.json"), r#"{"useG1Credits":false}"#).unwrap();
-    ok(fx.read("account.update", json!({"account_id":id,"overage":"none"})));
+    // Review B3: saving `none` in the editor with the setting still on keeps `possible`.
+    let saved = ok(fx.read(
+        "account.update",
+        json!({"account_id":id,"overage":"none","label":"Edited"}),
+    ));
+    assert_eq!(saved["account"]["overage"], "possible");
+    assert_eq!(saved["account"]["label"], "Edited");
+    assert_eq!(listed_account(&mut fx, &id)["overage"], "possible");
     let checked = ok(fx.read("account.check_sign_in", json!({"account_id":id})));
-    assert_eq!(checked["account"]["overage"], "none");
-    for settings in ["{}", "not json", r#"{"useG1Credits":"true"}"#] {
+    assert_eq!(checked["account"]["overage"], "possible");
+
+    // With the setting off the owner's answer is accepted and stands, whatever the file says
+    // when it cannot be read as the setting being on.
+    for settings in [
+        r#"{"useG1Credits":false}"#,
+        "{}",
+        "not json",
+        r#"{"useG1Credits":"true"}"#,
+    ] {
         fs::write(home.join("settings.json"), settings).unwrap();
+        let saved = ok(fx.read("account.update", json!({"account_id":id,"overage":"none"})));
+        assert_eq!(saved["account"]["overage"], "none", "{settings}");
         let checked = ok(fx.read("account.check_sign_in", json!({"account_id":id})));
         assert_eq!(checked["account"]["overage"], "none", "{settings}");
+        ok(fx.read(
+            "account.update",
+            json!({"account_id":id,"overage":"possible"}),
+        ));
     }
 }
