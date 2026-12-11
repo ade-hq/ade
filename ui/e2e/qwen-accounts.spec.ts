@@ -4,6 +4,7 @@
 // session history of each folder lives. The core here is a bridge in the page
 // (as in client-icons.spec.ts): no real core, client or account is involved.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type { Common_Account, Common_Project } from "../src/ipc/wire.generated";
 
 const projectId = "01a254bc-f780-7001-8001-1c0000000001";
@@ -166,15 +167,13 @@ type Setup = {
   accounts: Common_Account[];
   epoch: string;
   at: string;
-};
+} & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
 function coreBridge(setup: Setup) {
   const core = {
     version: "0.1.0",
-    // The window's own build (`desktop_build` below), so that no banner about
-    // a core from another build covers the screen.
-    build: "0.1.0",
+    build: setup.build,
     instance_id: setup.epoch,
     boot: "fixture",
     state: "ready",
@@ -273,7 +272,7 @@ function coreBridge(setup: Setup) {
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return setup.desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -349,7 +348,7 @@ function coreBridge(setup: Setup) {
 
 async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await page.addInitScript(coreBridge, { project, accounts, epoch, at });
+  await addCoreBridge(page, coreBridge, { project, accounts, epoch, at });
   await page.goto("/?section=settings&settings=accounts");
 }
 
@@ -430,7 +429,7 @@ for (const width of [390, 1440]) {
     await personal.evaluate((element) =>
       element.scrollIntoView({ block: "center" }),
     );
-    await personal.screenshot({
+    await shot(personal, {
       path: info.outputPath(`qwen-accounts-row-${width}.png`),
       animations: "disabled",
     });
@@ -448,7 +447,7 @@ for (const width of [390, 1440]) {
     // The desktop layout scrolls inside the window, so the window is made as
     // tall as the closed list for this one picture.
     if (width === 1440) await page.setViewportSize({ width, height: 1500 });
-    await page.screenshot({
+    await shot(page, {
       path: info.outputPath(`qwen-accounts-${width}.png`),
       fullPage: true,
       animations: "disabled",
