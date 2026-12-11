@@ -1067,7 +1067,7 @@ fn shared_session(service: &Service, id: &str) -> std::result::Result<PathBuf, F
 /// The resumed Qwen Code generation uses the session's record in the shared runtime directory
 /// (accounts.md 5.4): the one regular file `<runtime>/projects/<project>/chats/<session id>.jsonl`
 /// that the usage reader finds there. The reported path must be that very file, by canonical
-/// path: a directory with the file's name, a same-named file under a nested `projects` folder, or
+/// path, and the file must lie under the canonical runtime root: a directory with the file's name, a same-named file under a nested `projects` folder, or
 /// a path outside the runtime directory is not.
 fn check_shared(
     reported: Option<&Path>,
@@ -1079,8 +1079,14 @@ fn check_shared(
         .flatten()
         .and_then(|found| found.path.canonicalize().ok());
     let reported = reported.and_then(|path| path.canonicalize().ok());
-    match (reported, expected) {
-        (Some(reported), Some(expected)) if reported == expected && reported.is_file() => Ok(()),
+    // The file must also lie under the canonical runtime root: a `projects` folder that is a
+    // link to somewhere else resolves both paths to the same outside file.
+    match (reported, expected, runtime.canonicalize()) {
+        (Some(reported), Some(expected), Ok(root))
+            if reported == expected && reported.starts_with(&root) && reported.is_file() =>
+        {
+            Ok(())
+        }
         _ => Err(not_resumable("unverified")),
     }
 }
@@ -1192,6 +1198,35 @@ mod tests {
             .join("projects/-work/chats/../../../../other/projects/-work/chats")
             .join(&name);
         assert!(check_shared(Some(&sneaky), &runtime, id).is_err());
+    }
+
+    /// ADE-95 review 2 B3: a `projects` folder linked to another disk resolves lookup and hook
+    /// to the same file outside the runtime root, which is not the shared record.
+    #[test]
+    fn a_qwen_transcript_behind_a_linked_projects_folder_is_outside_the_runtime_root() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let moved = root.path().join("other-disk/projects/-work/chats");
+        std::fs::create_dir_all(&moved).unwrap();
+        let file = moved.join(format!("{id}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        let runtime = root.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+        platform
+            .paths
+            .link_directory(
+                &root.path().join("other-disk/projects"),
+                &runtime.join("projects"),
+            )
+            .unwrap();
+        let through_link = runtime
+            .join("projects/-work/chats")
+            .join(format!("{id}.jsonl"));
+        assert!(through_link.is_file());
+        assert!(check_shared(Some(&through_link), &runtime, id).is_err());
+        assert!(check_shared(Some(&file), &runtime, id).is_err());
     }
 
     /// ADE-95 review B4: the hook path must be the one regular file at the runtime root.

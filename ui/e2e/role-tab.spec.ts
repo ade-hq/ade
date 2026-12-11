@@ -981,10 +981,24 @@ test.describe("account move", () => {
 
   // ADE-95 review N1: an account the owner already had keeps its sessions in its own
   // folder, so the core refuses it; the dialog does not offer it.
-  test("a Qwen Code move dialog leaves out accounts the owner already had", async ({
+  test("a Qwen Code move dialog leaves out accounts the owner already had and ones that cannot sign in", async ({
     page,
   }) => {
     const thirdAccountId = "c3b7b3b0-6a2d-4f4a-9d51-000000000003";
+    const fourthAccountId = "c3b7b3b0-6a2d-4f4a-9d51-000000000004";
+    const fifthAccountId = "c3b7b3b0-6a2d-4f4a-9d51-000000000005";
+    const withSignIn = (
+      id: string,
+      label: string,
+      state: "expired" | "signed_out",
+    ): Common_Account => {
+      const account = qwenAccount(id, label, false);
+      return { ...account, sign_in: { ...account.sign_in, state } };
+    };
+    const expired = (id: string, label: string) =>
+      withSignIn(id, label, "expired");
+    const signedOut = (id: string, label: string) =>
+      withSignIn(id, label, "signed_out");
     const adopted = (id: string, label: string): Common_Account => {
       const account = qwenAccount(id, label, false);
       return { ...account, home: { ...account.home, origin: "adopted" } };
@@ -998,6 +1012,8 @@ test.describe("account move", () => {
         qwenAccount(accountId, "Рабочий Qwen", true),
         adopted(secondAccountId, "Старый Qwen"),
         qwenAccount(thirdAccountId, "Резервный Qwen", false),
+        expired(fourthAccountId, "Вышедший Qwen"),
+        signedOut(fifthAccountId, "Без входа Qwen"),
       ],
     });
     await page.goto(

@@ -745,6 +745,32 @@ fn a_subscription_launch_pins_the_subscription_auth_type_and_another_kind_does_n
     assert!(!pinned(&plan));
 }
 
+/// ADE-95 review 2 B2: the flag also switches off Qwen's startup model fallback, so it is left
+/// out when the home's settings already select the subscription (adapters.md 4.4).
+#[test]
+fn the_auth_type_flag_is_left_out_when_the_home_already_selects_the_subscription() {
+    let pinned = |selected: Option<&str>| {
+        let root = tempfile::tempdir().unwrap();
+        if let Some(selected) = selected {
+            let home = root.path().join(".qwen");
+            fs::create_dir_all(&home).unwrap();
+            fs::write(
+                home.join("settings.json"),
+                json!({"security": {"auth": {"selectedType": selected}}}).to_string(),
+            )
+            .unwrap();
+        }
+        let plan = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+        plan.spec.args.iter().any(|arg| arg == "--auth-type")
+    };
+    // Nothing selected, or another provider selected: the launch is routed to the subscription.
+    assert!(pinned(None));
+    assert!(pinned(Some("openai")));
+    assert!(pinned(Some("qwen-oauth")));
+    // The subscription is selected already: the launch is as it was before the flag.
+    assert!(!pinned(Some("qwen-subscription")));
+}
+
 /// ADE-95 review B1: the quiet belongs to the failure that proves the 402, and any report after
 /// that failure, delayed evidence included, ends it.
 #[test]

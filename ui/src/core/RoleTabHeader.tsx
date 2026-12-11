@@ -119,7 +119,8 @@ export function RoleTabHeader(props: {
   // A move goes to another account of the client whose plan has no overage:
   // the core refuses any other (accounts.md 5.3). A Qwen Code home the owner
   // already had keeps its sessions in its own folder, so it is neither a source
-  // nor a target (accounts.md 5.1, `plain_home`).
+  // nor a target (accounts.md 5.1, `plain_home`). One that is signed out or whose
+  // sign-in expired is refused at admission (5.3 check 1), so it is not offered.
   const plainHome = (account: Common_Account) =>
     agent().client === "qwen_code" && account.home.origin !== "created";
   const moveTargets = () => {
@@ -132,6 +133,8 @@ export function RoleTabHeader(props: {
         account.id !== currentAccount() &&
         account.kind === "subscription" &&
         account.overage === "none" &&
+        account.sign_in.state !== "signed_out" &&
+        account.sign_in.state !== "expired" &&
         !plainHome(account),
     );
   };

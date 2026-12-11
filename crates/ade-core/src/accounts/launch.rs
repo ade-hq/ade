@@ -332,20 +332,30 @@ impl Service {
             .ensure_private_dir(&homes.join(account_id))
     }
 
-    /// Whether the account is a Codex home that was made with the store's links. A home made
-    /// before the store is not on the store's list and keeps its own folders; any other account
-    /// is not the store's either.
-    fn codex_store_home(&self, row: &AccountRecord) -> bool {
+    /// Whether the account is a Codex home that was made with the store's links: it is on the
+    /// store's list, or one of its session folders is a link, so a list entry lost with a
+    /// restore does not make a home with links an old one. A home made before the store has
+    /// neither and keeps its own folders; any other account is not the store's either. `Err`:
+    /// the list cannot be read for a reason other than the entry being absent.
+    fn codex_store_home(&self, row: &AccountRecord) -> std::result::Result<bool, ()> {
         let account = &row.account;
-        account.client == AccountClient::Codex
-            && account.home.origin == HomeOrigin::Created
-            && std::fs::symlink_metadata(
-                self.accounts_dir()
-                    .join(CODEX_STORE_FOLDER)
-                    .join(CODEX_HOMES_FOLDER)
-                    .join(&account.id),
-            )
-            .is_ok()
+        if account.client != AccountClient::Codex || account.home.origin != HomeOrigin::Created {
+            return Ok(false);
+        }
+        let listed = self
+            .accounts_dir()
+            .join(CODEX_STORE_FOLDER)
+            .join(CODEX_HOMES_FOLDER)
+            .join(&account.id);
+        match std::fs::symlink_metadata(listed) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
+        }
+        Ok(CODEX_LINKED.into_iter().any(|folder| {
+            std::fs::symlink_metadata(row.canonical.as_path().join(folder))
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+        }))
     }
 
     /// Both session links of a store home resolve to the shared folders: a link that is gone,
@@ -369,10 +379,10 @@ impl Service {
     /// refused with `store_unavailable`: it would otherwise run on its own database and split
     /// the history.
     pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
-        if !self.codex_store_home(row) {
+        let unavailable = || unusable(&row.account.id, "store_unavailable");
+        if !self.codex_store_home(row).map_err(|()| unavailable())? {
             return Ok(None);
         }
-        let unavailable = || unusable(&row.account.id, "store_unavailable");
         if !self.codex_links_intact(row) {
             return Err(unavailable());
         }

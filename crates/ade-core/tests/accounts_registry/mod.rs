@@ -3547,3 +3547,50 @@ fn a_created_codex_home_with_a_missing_dangling_or_replaced_link_refuses_to_laun
         assert_eq!(fx.launches.lock().unwrap().len(), before, "{damage}");
     }
 }
+
+/// ADE-95 review 2 B1: a list entry lost in a restore does not turn a home with its links into an
+/// old one, and a list that cannot be read is not read as "not listed".
+#[test]
+fn a_created_codex_home_that_lost_its_list_entry_is_still_a_store_home() {
+    let mut fx = Fixture::new();
+    let account = create_codex(&mut fx, "Codex one");
+    let store = fx.data.join("accounts").join("codex-shared");
+    let canonical_store = fx.core.client.paths.canonicalize(&store).unwrap();
+    let homes = store.join("homes");
+    fs::remove_dir(homes.join(account["id"].as_str().unwrap())).unwrap();
+    let cwd = json!({"kind":"path","path":fx.home});
+    let launch = |fx: &mut Fixture| {
+        fx.write(
+            "terminal.create",
+            json!({"cwd":cwd,"accounts":[codex_binding(&account)]}),
+        )
+    };
+    // The links are intact: the launch still gets the shared database.
+    let before = fx.launches.lock().unwrap().len();
+    ok(launch(&mut fx));
+    {
+        let launches = fx.launches.lock().unwrap();
+        let launch = launches[before..]
+            .iter()
+            .find(|launch| launch.env.get(OsStr::new("CODEX_HOME")).is_some())
+            .expect("the shell tab's launch names the home");
+        assert_eq!(
+            launch.env.get(OsStr::new("CODEX_SQLITE_HOME")),
+            Some(canonical_store.as_path().join("sqlite").as_os_str()),
+        );
+    }
+    // A link broken as well: refused, not launched on a database of its own.
+    let details = json!({"account_id":account["id"],"reason":"store_unavailable"});
+    let home = fx.canonical_home(&account);
+    fs::remove_file(home.join("archived_sessions")).unwrap();
+    let before = fx.launches.lock().unwrap().len();
+    assert_eq!(refusal(launch(&mut fx), "account_unusable"), details);
+    assert_eq!(fx.launches.lock().unwrap().len(), before);
+    // A list that cannot be read at all (a file stands where its folder belongs) is refused too.
+    fs::remove_file(home.join("sessions")).unwrap();
+    fs::create_dir(home.join("sessions")).unwrap();
+    fs::create_dir(home.join("archived_sessions")).unwrap();
+    fs::remove_dir(&homes).unwrap();
+    fs::write(&homes, b"").unwrap();
+    assert_eq!(refusal(launch(&mut fx), "account_unusable"), details);
+}

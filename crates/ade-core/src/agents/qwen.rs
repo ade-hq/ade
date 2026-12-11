@@ -140,7 +140,12 @@ pub(crate) fn launch(
     // A subscription account's launch is routed to the subscription sign-in, whatever provider the
     // home's `settings.json` selected: the flag outranks `security.auth.selectedType` (qw-src
     // `config.ts` `selectedAuthType`, `parse-arguments.ts` `auth-type`; adapters.md 4.4).
-    if account.kind == AccountKind::Subscription {
+    // The flag is left out when the home's settings already select the subscription: the launch
+    // is then as before, and Qwen's startup model fallback keeps working, which a flag turns off.
+    // `settings.json` is settings, not a credential.
+    let selects_subscription = load(&sources.user)
+        .is_some_and(|settings| settings["security"]["auth"]["selectedType"] == SUBSCRIPTION_AUTH);
+    if account.kind == AccountKind::Subscription && !selects_subscription {
         args.extend(["--auth-type".into(), SUBSCRIPTION_AUTH.into()]);
     }
     if let Some(home) = &account.home {
