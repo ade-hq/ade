@@ -419,8 +419,11 @@ for (const width of [390, 1440]) {
 
     await noSideScroll(page, width);
     await page.evaluate(() => document.fonts.ready);
-    await screen.screenshot({
+    // The whole page, so that the sticky top bar sits once at the top and
+    // covers no row.
+    await page.screenshot({
       path: info.outputPath(`qwen-accounts-${width}.png`),
+      fullPage: true,
       animations: "disabled",
     });
   });
