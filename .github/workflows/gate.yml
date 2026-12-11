@@ -107,6 +107,7 @@ jobs:
           bun run lint
           bun run types
           node scripts/check-policy.mjs
+          node scripts/check-inventory.mjs
 
   browser-webkit:
     name: Browser e2e (WebKit)

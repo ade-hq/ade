@@ -1,0 +1,485 @@
+{
+  "$comment": "The component and skill licence inventory (homes.md S11-h). scripts/check-inventory.mjs checks it against the pins in the source, the lock files, THIRD-PARTY.md and the notices; edit it together with the pin it names.",
+  "components": [
+    {
+      "id": "node",
+      "name": "Node.js",
+      "version": "24.24.0",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "Node.js 24.24.0",
+      "notice": "third-party/notices/node.md",
+      "noticeContains": [
+        "https://nodejs.org/dist/v24.24.0/",
+        "LICENSE"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/homes/provision/pins.rs",
+          "pattern": "pub const NODE_VERSION: &str = \"([^\"]+)\";",
+          "value": "24.24.0"
+        },
+        {
+          "file": "crates/ade-core/src/homes/provision/pins.rs",
+          "pattern": "\"linux-x64\",\\s*\"([0-9a-f]{64})\"",
+          "value": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"
+        },
+        {
+          "file": "crates/ade-core/src/homes/provision/pins.rs",
+          "pattern": "\"darwin-x64\",\\s*\"([0-9a-f]{64})\"",
+          "value": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
+        },
+        {
+          "file": "crates/ade-core/src/homes/provision/pins.rs",
+          "pattern": "\"darwin-arm64\",\\s*\"([0-9a-f]{64})\"",
+          "value": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+        }
+      ]
+    },
+    {
+      "id": "rulesync",
+      "name": "Rulesync",
+      "version": "46.0.0",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "Rulesync 46.0.0",
+      "notice": "third-party/notices/rulesync.md",
+      "noticeContains": [
+        "Copyright (c) 2024 dyoshikawa",
+        "argparse",
+        "Python-2.0",
+        "PSF-2.0"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/homes/rulesync.rs",
+          "pattern": "PINNED_VERSION: &str = \"([^\"]+)\";",
+          "value": "46.0.0"
+        },
+        {
+          "file": "crates/ade-core/src/homes/rulesync.rs",
+          "pattern": "PINNED_INTEGRITY: &str = \"(sha512-[^\"]+)\";",
+          "value": "sha512-lHcbg2ERQzAiLMou/fDLCuOyK0iY7sHT2/FK+Zzt5EfvDRnGjV/nmVExLTWKnkxNmWH1ukMEANdFgwKN0N8sXg=="
+        },
+        {
+          "file": "crates/ade-core/src/homes/rulesync.rs",
+          "pattern": "PINNED_LICENSE: &str = \"([^\"]+)\";",
+          "value": "MIT"
+        },
+        {
+          "file": "crates/ade-core/src/homes/rulesync.rs",
+          "pattern": "PINNED_TREE_DIGEST: &str =\\s*\"([0-9a-f]{64})\"",
+          "value": "d3933a49f17fdc256823420026b797e8b3545c918e0fd35dd4b86a35ab14af7a"
+        },
+        {
+          "file": "crates/ade-core/src/homes/provision/pins.rs",
+          "pattern": "NODE_MODULES_DIGEST: &str =\\s*\"([0-9a-f]{64})\"",
+          "value": "bce84c35f3502428147a6e8e0d3b4cde8a538e8dd59c277f5f749457329dc0c5"
+        },
+        {
+          "file": "bun.lock",
+          "pattern": "\"rulesync\": \\[\"rulesync@([^\"]+)\"",
+          "value": "46.0.0"
+        },
+        {
+          "file": "bun.lock",
+          "pattern": "\"rulesync\": \\[\"rulesync@[^\"]+\".*\"(sha512-[^\"]+)\"\\],",
+          "value": "sha512-lHcbg2ERQzAiLMou/fDLCuOyK0iY7sHT2/FK+Zzt5EfvDRnGjV/nmVExLTWKnkxNmWH1ukMEANdFgwKN0N8sXg=="
+        },
+        {
+          "file": "package.json",
+          "pattern": "\"rulesync\": \"([^\"]+)\"",
+          "value": "46.0.0"
+        }
+      ],
+      "closure": {
+        "kind": "npm",
+        "lock": "crates/ade-core/runtime/rulesync-46.0.0.lock",
+        "lockSha256": "2d5805786ccb541e0dbbeca97c5dcbe2000dc9c281e7a738c381ec03c3f78052",
+        "table": "third-party/rulesync-closure.tsv"
+      }
+    },
+    {
+      "id": "basic-memory",
+      "name": "Basic Memory",
+      "version": "1.1.0",
+      "licence": "AGPL-3.0-or-later",
+      "delivery": "fetched",
+      "mention": "Basic Memory 1.1.0",
+      "notice": "third-party/notices/basic-memory.md",
+      "noticeContains": [
+        "separate program",
+        "https://github.com/basicmachines-co/basic-memory/tree/v1.1.0",
+        "unidecode",
+        "psycopg",
+        "py-rust-stemmers"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-memory/src/bundled.rs",
+          "pattern": "BUNDLED_VERSION: &str = \"([^\"]+)\";",
+          "value": "1.1.0"
+        },
+        {
+          "file": "crates/ade-memory/src/bundled.rs",
+          "pattern": "UPSTREAM_INDEX: &str = \"([^\"]+)\";",
+          "value": "https://pypi.org/simple"
+        },
+        {
+          "file": "crates/ade-memory/runtime/basic-memory-1.1.0.lock",
+          "flags": "m",
+          "pattern": "^basic-memory==([^\\s]+)",
+          "value": "1.1.0"
+        }
+      ],
+      "closure": {
+        "kind": "pip",
+        "lock": "crates/ade-memory/runtime/basic-memory-1.1.0.lock",
+        "lockSha256": "eaf836056d1bcf36173b36ba612208c527897cfbc8e69d8e77478ee7d1a8987d",
+        "table": "third-party/basic-memory-closure.tsv"
+      },
+      "acknowledged": [
+        {
+          "name": "basic-memory",
+          "licence": "AGPL-3.0-or-later",
+          "why": "the program itself, run only as a separate program with its licence and a source link"
+        },
+        {
+          "name": "unidecode",
+          "licence": "GPL-2.0-or-later",
+          "why": "runs inside Basic Memory's own environment, never linked into ADE"
+        },
+        {
+          "name": "psycopg",
+          "licence": "LGPL-3.0-only",
+          "why": "runs inside Basic Memory's own environment, never linked into ADE"
+        },
+        {
+          "name": "certifi",
+          "licence": "MPL-2.0",
+          "why": "fetched by the owner's machine, unmodified"
+        },
+        {
+          "name": "pathspec",
+          "licence": "MPL-2.0",
+          "why": "fetched by the owner's machine, unmodified"
+        },
+        {
+          "name": "tqdm",
+          "licence": "MPL-2.0 AND MIT",
+          "why": "fetched by the owner's machine, unmodified"
+        },
+        {
+          "name": "py-rust-stemmers",
+          "licence": "UNDECLARED",
+          "why": "PyPI declares no licence; fetched by the owner's machine, never conveyed by ADE; open item for the release review"
+        }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "version": "",
+      "licence": "Public domain",
+      "delivery": "embedded",
+      "mention": "SQLite",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "libsqlite3-sys",
+          "version": "0.40"
+        }
+      ]
+    },
+    {
+      "id": "serde-yaml-ng",
+      "name": "serde_yaml_ng",
+      "version": "0.10",
+      "licence": "MIT OR Apache-2.0",
+      "delivery": "embedded",
+      "mention": "serde_yaml_ng 0.10",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "serde_yaml_ng",
+          "version": "0.10"
+        },
+        {
+          "ecosystem": "cargo",
+          "name": "unsafe-libyaml",
+          "version": "0.2"
+        }
+      ]
+    },
+    {
+      "id": "tar",
+      "name": "tar",
+      "version": "0.4",
+      "licence": "MIT OR Apache-2.0",
+      "delivery": "embedded",
+      "mention": "tar 0.4",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "tar",
+          "version": "0.4"
+        },
+        {
+          "ecosystem": "cargo",
+          "name": "filetime",
+          "version": "0.2"
+        }
+      ]
+    },
+    {
+      "id": "flate2",
+      "name": "flate2",
+      "version": "1",
+      "licence": "MIT OR Apache-2.0",
+      "delivery": "embedded",
+      "mention": "flate2 1",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "flate2",
+          "version": "1"
+        }
+      ]
+    },
+    {
+      "id": "webpki-roots",
+      "name": "webpki-roots",
+      "version": "1.0.12",
+      "licence": "CDLA-Permissive-2.0",
+      "delivery": "embedded",
+      "mention": "webpki-roots 1.0.12",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "webpki-roots",
+          "version": "1.0.12"
+        }
+      ]
+    },
+    {
+      "id": "iroh",
+      "name": "iroh",
+      "version": "1.6.0",
+      "licence": "MIT OR Apache-2.0",
+      "delivery": "embedded",
+      "mention": "iroh 1.6.0",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "iroh",
+          "version": "1.6.0"
+        },
+        {
+          "ecosystem": "cargo",
+          "name": "iroh-relay",
+          "version": "1.6.0"
+        }
+      ]
+    },
+    {
+      "id": "jsqr",
+      "name": "jsQR",
+      "version": "1.4.0",
+      "licence": "Apache-2.0",
+      "delivery": "embedded",
+      "mention": "jsQR 1.4.0",
+      "locks": [
+        {
+          "ecosystem": "npm",
+          "name": "jsqr",
+          "version": "1.4.0"
+        }
+      ]
+    },
+    {
+      "id": "ws-stream-wasm",
+      "name": "ws_stream_wasm",
+      "version": "0.7.5",
+      "licence": "Unlicense",
+      "delivery": "embedded",
+      "mention": "ws_stream_wasm 0.7.5",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "ws_stream_wasm",
+          "version": "0.7.5"
+        }
+      ]
+    },
+    {
+      "id": "pharos",
+      "name": "pharos",
+      "version": "0.5.3",
+      "licence": "Unlicense",
+      "delivery": "embedded",
+      "mention": "pharos 0.5.3",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "pharos",
+          "version": "0.5.3"
+        }
+      ]
+    },
+    {
+      "id": "async-io-stream",
+      "name": "async_io_stream",
+      "version": "0.3.3",
+      "licence": "Unlicense",
+      "delivery": "embedded",
+      "mention": "async_io_stream 0.3.3",
+      "locks": [
+        {
+          "ecosystem": "cargo",
+          "name": "async_io_stream",
+          "version": "0.3.3"
+        }
+      ]
+    },
+    {
+      "id": "piper",
+      "name": "Piper",
+      "version": "",
+      "licence": "GPL-3.0",
+      "delivery": "planned",
+      "mention": "Piper"
+    },
+    {
+      "id": "sherpa-onnx",
+      "name": "sherpa-onnx",
+      "version": "",
+      "licence": "Apache-2.0",
+      "delivery": "planned",
+      "mention": "sherpa-onnx"
+    },
+    {
+      "id": "supertonic",
+      "name": "Supertonic",
+      "version": "",
+      "licence": "Its own model licence",
+      "delivery": "planned",
+      "mention": "Supertonic"
+    }
+  ],
+  "skills": [
+    {
+      "name": "differential-review",
+      "status": "ship",
+      "licence": "CC-BY-SA-4.0",
+      "holder": "Trail of Bits",
+      "source": "https://github.com/trailofbits/skills",
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+    },
+    {
+      "name": "sharp-edges",
+      "status": "ship",
+      "licence": "CC-BY-SA-4.0",
+      "holder": "Trail of Bits",
+      "source": "https://github.com/trailofbits/skills",
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+    },
+    {
+      "name": "property-based-testing",
+      "status": "ship",
+      "licence": "CC-BY-SA-4.0",
+      "holder": "Trail of Bits",
+      "source": "https://github.com/trailofbits/skills",
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+    },
+    {
+      "name": "agentic-actions-auditor",
+      "status": "ship",
+      "licence": "CC-BY-SA-4.0",
+      "holder": "Trail of Bits",
+      "source": "https://github.com/trailofbits/skills",
+      "commit": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5"
+    },
+    {
+      "name": "supabase-postgres-best-practices",
+      "status": "ship",
+      "licence": "MIT",
+      "holder": "Supabase",
+      "source": "https://github.com/supabase/agent-skills",
+      "commit": "c9be0e931b7930f7d02126d04774d904c381e7d7"
+    },
+    {
+      "name": "accessibility",
+      "status": "ship",
+      "licence": "MIT",
+      "holder": "Addy Osmani",
+      "source": "https://github.com/addyosmani/web-quality-skills",
+      "commit": "afa8da942115f2961fdbfa80807ea0b232ff6c00"
+    },
+    {
+      "name": "agent-reach",
+      "status": "ship",
+      "licence": "MIT",
+      "holder": "Agent Eyes",
+      "source": "https://github.com/Panniantong/Agent-Reach",
+      "commit": "8d9ecc1f5521fe7d223cde782aaa4005695e2671"
+    },
+    {
+      "name": "frontend-design",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+    },
+    {
+      "name": "hyperframes",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/heygen-com/hyperframes",
+      "commit": "2d4e0195934deb46324444862b3433f9550ba47c",
+      "family": true,
+      "note": "also covers the other skills of the same upstream folder, whose folder names contain this name"
+    },
+    {
+      "name": "chrome-devtools-cli",
+      "status": "ship",
+      "licence": "Apache-2.0",
+      "holder": "",
+      "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "commit": "8581652e14b9a69bf55d46e06c637c53846d6d64"
+    },
+    {
+      "name": "web-design-guidelines",
+      "status": "link-only",
+      "licence": "none supplied",
+      "holder": "",
+      "source": "https://github.com/vercel-labs/agent-skills",
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+    },
+    {
+      "name": "vercel-react-best-practices",
+      "status": "link-only",
+      "licence": "none supplied",
+      "holder": "",
+      "source": "https://github.com/vercel-labs/agent-skills",
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+    },
+    {
+      "name": "openai-game-studio-skills",
+      "status": "link-only",
+      "licence": "none supplied",
+      "holder": "",
+      "source": "https://github.com/openai/plugins",
+      "commit": "31d70cc1dabdeb08f4e12e9b2209de4d262e7f96"
+    },
+    {
+      "name": "figma-skills",
+      "status": "excluded",
+      "licence": "none, or the Figma Developer Terms",
+      "holder": "",
+      "source": "https://github.com/figma/mcp-server-guide",
+      "commit": "fd763fbd"
+    }
+  ]
+}

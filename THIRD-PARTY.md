@@ -4,6 +4,8 @@ GPL and AGPL programs are used only as separate programs started by ADE. They sh
 
 Third-party components keep their own licences. ADE's licence does not restrict anyone's rights in them.
 
+The machine-readable inventory is `third-party/inventory.json`, and the notices are in `third-party/notices/`. `scripts/check-inventory.mjs` runs in CI and fails when a pinned or shipped component has no inventory row, no line here, or (for a program ADE fetches) no notice, when a pin in the source differs from the inventory, or when a copyleft licence appears in a locked package list without being acknowledged.
+
 ## Planned pack
 
 | Component | Licence | Planned use |
@@ -29,9 +31,24 @@ ADE does not host or ship these files. The core downloads them from the upstream
 
 | Component | Licence | Use |
 | --- | --- | --- |
+| Basic Memory 1.1.0 (PyPI package `basic-memory`, every file checked against the hashes in `crates/ade-memory/runtime/basic-memory-1.1.0.lock`) and its 151 Python dependencies, from the upstream PyPI index | [AGPL-3.0-or-later](https://github.com/basicmachines-co/basic-memory/blob/v1.1.0/LICENSE); the dependencies are mostly permissive, and the exceptions are `unidecode` (GPL-2.0-or-later), `psycopg` (LGPL-3.0-only), `certifi`, `pathspec` and `tqdm` (MPL-2.0), and `py-rust-stemmers` (no licence declared on PyPI). The per-package table is `third-party/basic-memory-closure.tsv`, the notice is `third-party/notices/basic-memory.md` | Memory server, started as a separate program over standard input and output in a private Python environment in ADE's data folder (`runtime/basic-memory/1.1.0/`). ADE never imports or links its code, never changes it, and hosts no wheel or mirror. Its source is at https://github.com/basicmachines-co/basic-memory/tree/v1.1.0. ADE needs Python 3.12 or newer on the machine and does not ship it. The embedding model is never bundled or fetched by ADE |
 | Node.js 24.24.0 (release archive from nodejs.org, SHA-256 from the release's `SHASUMS256.txt`) | [MIT, with the licences of its bundled components](https://github.com/nodejs/node/blob/v24.24.0/LICENSE) | Runs Rulesync. ADE keeps the `node` binary and the release's `LICENSE` file beside it; a Node that the owner installed is never used or changed |
 | Rulesync 46.0.0 (npm package `rulesync`, registry integrity pinned in `bun.lock`) and its dependencies from the npm registry | [MIT](https://github.com/dyoshikawa/rulesync/blob/v46.0.0/LICENSE); the dependencies are permissive (MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, Python-2.0, PSF-2.0), none is copyleft (ADE-105 section 4.2) | Generates client files into a scratch directory, run by Node as a separate process with no network; ADE reads its plan and output and never lets it write into a client home. ADE's own reader writes the packages, so no install script runs. Each package folder keeps its own licence file |
 | argparse 2.0.1 (Python-2.0, through `js-yaml` 4.3.2) and argparse 3.0.4 (PSF-2.0, through `js-yaml` 5.5.0), both Rulesync dependencies | Python-2.0 and PSF-2.0, both permissive | Command-line parsing inside Rulesync; the npm licence check allows these two identifiers for the package named `argparse` only |
+
+The notices for these three are `third-party/notices/node.md`, `rulesync.md` and `basic-memory.md`; the table of Rulesync's 164 packages and their licences is `third-party/rulesync-closure.tsv`.
+
+## Skills
+
+The starter catalogue's decisions, from the licence review of each source. No skill file is in the tree yet. A skill file added later needs a `ship` row in `third-party/inventory.json`, its licence file beside it, and its entry in `third-party/notices/skills.md`; the CI check fails without them. The notice with the attribution for each source is `third-party/notices/skills.md`.
+
+| Skills | Licence | Status |
+| --- | --- | --- |
+| `differential-review`, `sharp-edges`, `property-based-testing`, `agentic-actions-auditor` (Trail of Bits) | CC-BY-SA-4.0 | May ship unmodified, as separate files with attribution |
+| `supabase-postgres-best-practices`, `accessibility`, `agent-reach` | MIT | May ship with the holder's licence text |
+| `frontend-design`, `hyperframes` and the other skills of its upstream folder, `chrome-devtools-cli` | Apache-2.0 | May ship with the licence text; trademarks are not licensed |
+| `web-design-guidelines`, `vercel-react-best-practices`, `openai-game-studio-skills` | The upstream repository supplies no licence text or holder | Install link only |
+| `figma-skills` | None, or the Figma Developer Terms | Not shipped |
 
 ## Embedded data
 
