@@ -1,0 +1,422 @@
+//! `usage.limits` (usage.md 2): the reading state, windows, relations, shares and the next change.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Number;
+
+use super::{Fail, client_rank};
+use crate::{
+    accounts::{gate, limits as account_limits},
+    store::{AccountRecord, Store},
+    supervisor::timestamp,
+    wire::{
+        accounts::{
+            AccountClient, AccountKind, AccountLimitGate, AccountLimitReading, AccountLimitWindow,
+            LimitGateState, LimitSource, LimitVerdict, SignInState, parse_limit_timestamp,
+        },
+        usage::{
+            UsageBasis, UsageCompleteness, UsageEndsBy, UsageLimitShare, UsageLimitWindow,
+            UsageLimitsAccount, UsageLimitsProject, UsageLimitsReading, UsageLimitsResult,
+            UsageNoneWhy, UsagePlace, UsageReadingWindows, UsageRelation, UsageWindowClass,
+            UsageWindowState,
+        },
+    },
+};
+
+const HOUR_MS: i64 = 3_600_000;
+/// The 720 bucket hours of the `30d` period: the span of the `used` relation (usage.md 2.4).
+const USED_HOURS: i64 = 720;
+
+/// The class of a window by its length (usage.md 2.3).
+pub(super) fn window_class(window: &AccountLimitWindow) -> UsageWindowClass {
+    match window.window_minutes {
+        Some(300) => UsageWindowClass::FiveHour,
+        Some(10_080) => UsageWindowClass::Week,
+        Some(_) => UsageWindowClass::Other,
+        None => match window.name.as_str() {
+            "five_hour" => UsageWindowClass::FiveHour,
+            name if name == "seven_day" || name.starts_with("seven_day_scoped.") => {
+                UsageWindowClass::Week
+            }
+            _ => UsageWindowClass::Other,
+        },
+    }
+}
+
+/// A window as stored, with its class, its end and whether the end has passed (usage.md 2.3).
+pub(super) fn window_view(
+    window: &AccountLimitWindow,
+    read_at: Option<i64>,
+    as_of: i64,
+) -> UsageLimitWindow {
+    let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    let length_end = read_at
+        .zip(gate::length_ms(window))
+        .map(|(read_at, length)| read_at + length);
+    let (ends_at, ends_by) = match (reset, length_end) {
+        (Some(reset), _) => (Some(reset), UsageEndsBy::Reset),
+        (None, Some(end)) => (Some(end), UsageEndsBy::Length),
+        (None, None) => (None, UsageEndsBy::None),
+    };
+    let passed = ends_at.is_some_and(|end| end <= as_of);
+    let state = match (ends_by, passed) {
+        (UsageEndsBy::Reset, true) => UsageWindowState::Reset,
+        (UsageEndsBy::Length, true) => UsageWindowState::Ended,
+        _ => UsageWindowState::Current,
+    };
+    UsageLimitWindow {
+        name: window.name.clone(),
+        class: window_class(window),
+        used_percent: window.used_percent.clone(),
+        reached: window.reached,
+        resets_at: window.resets_at.clone(),
+        window_minutes: window.window_minutes,
+        ends_at: ends_at.map(timestamp),
+        ends_by,
+        state,
+    }
+}
+
+fn percent_of(window: &UsageLimitWindow) -> Option<f64> {
+    window.used_percent.as_ref().and_then(Number::as_f64)
+}
+
+/// The `name` of the current window that ranks highest (usage.md 2.3).
+pub(super) fn headline(windows: &[UsageLimitWindow]) -> Option<String> {
+    let mut best: Option<(&UsageLimitWindow, (bool, f64))> = None;
+    for window in windows
+        .iter()
+        .filter(|window| window.state == UsageWindowState::Current)
+    {
+        let percent = percent_of(window);
+        if !window.reached && percent.is_none() {
+            continue;
+        }
+        let rank = (window.reached, percent.unwrap_or(0.0));
+        let better =
+            best.is_none_or(|(_, held)| rank.0 & !held.0 || (rank.0 == held.0 && rank.1 > held.1));
+        if better {
+            best = Some((window, rank));
+        }
+    }
+    best.map(|(window, _)| window.name.clone())
+}
+
+pub(super) fn completeness(
+    reading: &AccountLimitReading,
+    read_at: Option<i64>,
+) -> UsageCompleteness {
+    match reading.verdict {
+        LimitVerdict::Room => UsageCompleteness::Complete,
+        LimitVerdict::Unknown
+            if reading
+                .windows
+                .iter()
+                .all(|window| window.used_percent.is_some())
+                && !reading.windows.iter().any(|window| {
+                    window.resets_at.as_deref().is_some_and(|reset| {
+                        parse_limit_timestamp(reset)
+                            .zip(read_at)
+                            .is_none_or(|(reset, read_at)| reset < read_at)
+                    })
+                }) =>
+        {
+            UsageCompleteness::Incomplete
+        }
+        _ => UsageCompleteness::Unknown,
+    }
+}
+
+/// What the store shows of why an account has no stored reading (usage.md 2.2), first match.
+fn none_why(store: &Store, row: &AccountRecord, live_claude: bool) -> Result<UsageNoneWhy, Fail> {
+    let account = &row.account;
+    if matches!(
+        account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    ) {
+        return Ok(UsageNoneWhy::SignedOut);
+    }
+    match account.client {
+        AccountClient::QwenCode => return Ok(UsageNoneWhy::QuotaOnly),
+        AccountClient::ClaudeCode if !live_claude => {
+            if account_limits::claude_probe_blocked(store, &account.id)? {
+                return Ok(UsageNoneWhy::ProbeBlocked);
+            }
+            if !account_limits::claude_probe_eligible(row) {
+                return Ok(UsageNoneWhy::ProbeNotEligible);
+            }
+        }
+        AccountClient::Antigravity
+            if account.sign_in.state == SignInState::Unknown
+                && account.sign_in.checked_at.is_some() =>
+        {
+            return Ok(UsageNoneWhy::AgyNoWindows);
+        }
+        _ => {}
+    }
+    Ok(UsageNoneWhy::NoReading)
+}
+
+/// The reading of an account and the instants at which it changes by itself (usage.md 2.7).
+pub(super) fn reading_view(
+    store: &Store,
+    row: &AccountRecord,
+    as_of: i64,
+    fresh_ms: i64,
+) -> Result<(UsageLimitsReading, Vec<i64>), Fail> {
+    let mut changes = Vec::new();
+    let Some(reading) = &row.account.limits else {
+        let live_claude = row.account.client == AccountClient::ClaudeCode
+            && store.has_live_claude_account(&row.account.id)?;
+        let why = none_why(store, row, live_claude)?;
+        let checked_at = (why == UsageNoneWhy::AgyNoWindows)
+            .then(|| row.account.sign_in.checked_at.clone())
+            .flatten();
+        return Ok((UsageLimitsReading::None { why, checked_at }, changes));
+    };
+    if reading.windows.is_empty() {
+        return Ok((
+            UsageLimitsReading::Empty {
+                source: reading.source,
+                read_at: reading.read_at.clone(),
+            },
+            changes,
+        ));
+    }
+    let read_at = parse_limit_timestamp(&reading.read_at);
+    let quota_error = reading.source == LimitSource::QwenQuotaError;
+    let fresh =
+        quota_error || read_at.is_some_and(|read_at| as_of.saturating_sub(read_at) <= fresh_ms);
+    if fresh
+        && !quota_error
+        && let Some(read_at) = read_at
+    {
+        changes.push(read_at + fresh_ms + 1);
+    }
+    let windows: Vec<UsageLimitWindow> = reading
+        .windows
+        .iter()
+        .map(|window| window_view(window, read_at, as_of))
+        .collect();
+    for window in &windows {
+        if window.state == UsageWindowState::Current
+            && window.ends_by != UsageEndsBy::None
+            && let Some(end) = window.ends_at.as_deref().and_then(parse_limit_timestamp)
+        {
+            changes.push(end);
+        }
+    }
+    let body = UsageReadingWindows {
+        source: reading.source,
+        read_at: reading.read_at.clone(),
+        completeness: completeness(reading, read_at),
+        headline: headline(&windows),
+        windows,
+    };
+    let view = if fresh {
+        UsageLimitsReading::Fresh(body)
+    } else {
+        UsageLimitsReading::Stale(body)
+    };
+    Ok((view, changes))
+}
+
+/// An owner's limit with its gate and what the gate's percent rests on (usage.md 2.5).
+pub(super) fn share_view(
+    limit: Option<u8>,
+    gate: AccountLimitGate,
+    reading: Option<&AccountLimitReading>,
+) -> UsageLimitShare {
+    let named = gate.window.as_deref().and_then(|name| {
+        reading.and_then(|reading| reading.windows.iter().find(|window| window.name == name))
+    });
+    let basis = if limit == Some(0) && gate.state == LimitGateState::At && gate.percent.is_none() {
+        UsageBasis::ZeroLimit
+    } else if let Some(window) = named {
+        if window.reached {
+            UsageBasis::Reached
+        } else {
+            UsageBasis::Observed
+        }
+    } else if gate.percent.is_some() {
+        UsageBasis::NoCurrentWindow
+    } else {
+        UsageBasis::Unknown
+    };
+    let inferred_end = gate.state == LimitGateState::At
+        && gate.resets_at.is_some()
+        && named
+            .is_some_and(|window| window.resets_at.is_none() && gate::length_ms(window).is_some());
+    UsageLimitShare {
+        limit_percent: limit,
+        gate,
+        basis,
+        inferred_end,
+    }
+}
+
+/// Place, allowed position, client, non-default, then `account.list` order (usage.md 2.4).
+type SortKey = (u8, usize, u8, bool, usize);
+
+const PLACES: [UsageRelation; 4] = [
+    UsageRelation::Allowed,
+    UsageRelation::Bound,
+    UsageRelation::Saved,
+    UsageRelation::Used,
+];
+
+fn place_rank(place: UsagePlace) -> u8 {
+    match place {
+        UsagePlace::Allowed => 0,
+        UsagePlace::Bound => 1,
+        UsagePlace::Saved => 2,
+        UsagePlace::Used => 3,
+        UsagePlace::Other => 4,
+    }
+}
+
+fn place_of(relation: UsageRelation) -> UsagePlace {
+    match relation {
+        UsageRelation::Allowed => UsagePlace::Allowed,
+        UsageRelation::Bound => UsagePlace::Bound,
+        UsageRelation::Saved => UsagePlace::Saved,
+        UsageRelation::Used => UsagePlace::Used,
+    }
+}
+
+pub(super) fn compute(
+    store: &Store,
+    project: Option<&str>,
+    as_of: i64,
+    fresh_ms: i64,
+) -> Result<UsageLimitsResult, Fail> {
+    if let Some(id) = project
+        && !store
+            .project(id)?
+            .is_some_and(|row| row.removed_at.is_none())
+    {
+        return Err(Fail::NotFound("project", id.to_owned()));
+    }
+    let accounts = store.accounts()?;
+    let projects = store.projects(false)?;
+    let hour = as_of.div_euclid(HOUR_MS) * HOUR_MS;
+
+    let mut allowed: HashMap<(&str, String), usize> = HashMap::new();
+    let mut share_limits: HashMap<&str, Option<u8>> = HashMap::new();
+    for project in &projects {
+        let settings = store.project_accounts(&project.id)?;
+        share_limits.insert(&project.id, settings.limit_share_percent);
+        for (position, entry) in settings.allowed.iter().enumerate() {
+            allowed.insert((&project.id, entry.account_id.clone()), position);
+        }
+    }
+    let bound: HashSet<(String, String)> = store.usage_bound_pairs()?.into_iter().collect();
+    let saved: HashSet<(String, String)> = store.usage_saved_pairs()?.into_iter().collect();
+    let used: HashMap<(String, String), i64> = store
+        .usage_used_pairs(hour - (USED_HOURS - 1) * HOUR_MS)?
+        .into_iter()
+        .map(|(project, account, newest)| ((project, account), newest))
+        .collect();
+
+    let mut changes = Vec::new();
+    let mut rows: Vec<(SortKey, UsageLimitsAccount)> = Vec::new();
+    for (index, row) in accounts.iter().enumerate() {
+        let account = &row.account;
+        let reading = account.limits.as_ref();
+        let (view, mut reading_changes) = reading_view(store, row, as_of, fresh_ms)?;
+        changes.append(&mut reading_changes);
+        let subscription = account.kind == AccountKind::Subscription;
+        let ceiling = gate::ceiling(account.limit_ceiling_percent, reading, as_of)
+            .map(|gate| share_view(account.limit_ceiling_percent, gate, reading));
+
+        let mut related = Vec::new();
+        let mut place = UsagePlace::Other;
+        let mut allowed_position = 0;
+        for project_row in &projects {
+            let key = (project_row.id.clone(), account.id.clone());
+            let held = [
+                allowed.contains_key(&(project_row.id.as_str(), account.id.clone())),
+                bound.contains(&key),
+                saved.contains(&key),
+                used.contains_key(&key),
+            ];
+            let relations: Vec<UsageRelation> = PLACES
+                .iter()
+                .zip(held)
+                .filter_map(|(relation, held)| held.then_some(*relation))
+                .collect();
+            if relations.is_empty() {
+                continue;
+            }
+            if let Some(newest) = used.get(&key) {
+                changes.push(newest + USED_HOURS * HOUR_MS);
+            }
+            if project == Some(project_row.id.as_str()) {
+                place = place_of(relations[0]);
+                if let Some(position) = allowed.get(&(project_row.id.as_str(), account.id.clone()))
+                {
+                    allowed_position = *position;
+                }
+            }
+            let share = if subscription {
+                let limit = share_limits.get(project_row.id.as_str()).copied().flatten();
+                let gate = gate::project_share(store, row, &project_row.id, limit, as_of)?;
+                Some(share_view(limit, gate, reading))
+            } else {
+                None
+            };
+            related.push(UsageLimitsProject {
+                project_id: project_row.id.clone(),
+                name: project_row.name.clone(),
+                relations,
+                share,
+            });
+        }
+        let entry = UsageLimitsAccount {
+            account_id: account.id.clone(),
+            client: account.client,
+            label: account.label.clone(),
+            kind: account.kind,
+            is_default: account.is_default,
+            sign_in: account.sign_in.state,
+            place: project.map(|_| place),
+            reading: view,
+            ceiling,
+            projects: related,
+        };
+        let rank = if project.is_some() {
+            place_rank(place)
+        } else {
+            0
+        };
+        let position = if place == UsagePlace::Allowed {
+            allowed_position
+        } else {
+            0
+        };
+        rows.push((
+            (
+                rank,
+                position,
+                client_rank(account.client),
+                !account.is_default,
+                index,
+            ),
+            entry,
+        ));
+    }
+    rows.sort_by_key(|(key, _)| *key);
+    Ok(UsageLimitsResult {
+        as_of: timestamp(as_of),
+        fresh_ms,
+        next_change_at: changes
+            .into_iter()
+            .filter(|change| *change > as_of)
+            .min()
+            .map(timestamp),
+        accounts: rows.into_iter().map(|(_, entry)| entry).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

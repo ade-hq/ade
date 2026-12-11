@@ -1,0 +1,170 @@
+//! The usage feature (usage.md): `usage.limits`, `usage.spend`, `usage.models` and
+//! `usage.changed`.
+
+use std::sync::{Arc, Weak};
+
+use crate::{
+    ipc::{internal, not_found},
+    store::{Store, StoreError, UsageCommit},
+    supervisor::{Service, now},
+    wire::{
+        accounts::AccountClient,
+        common::{Error, ErrorCode},
+        events::SubscriptionData,
+        usage::{
+            UsageLimitsArgs, UsageLimitsResult, UsageModelsArgs, UsageModelsResult, UsageSpendArgs,
+            UsageSpendResult,
+        },
+    },
+};
+
+pub(crate) mod events;
+mod limits;
+pub(crate) mod rates;
+mod spend;
+
+/// A read of the views that failed.
+#[derive(Debug)]
+pub(crate) enum Fail {
+    Store,
+    NotFound(&'static str, String),
+}
+
+impl From<StoreError> for Fail {
+    fn from(_: StoreError) -> Self {
+        Self::Store
+    }
+}
+
+impl Fail {
+    fn into_error(self) -> Error<ErrorCode> {
+        match self {
+            Self::Store => internal(),
+            Self::NotFound(kind, id) => not_found(kind, id),
+        }
+    }
+}
+
+/// The order of clients in every list of the views (usage.md 2.4).
+pub(crate) fn client_rank(client: AccountClient) -> u8 {
+    match client {
+        AccountClient::ClaudeCode => 0,
+        AccountClient::Codex => 1,
+        AccountClient::QwenCode => 2,
+        AccountClient::Antigravity => 3,
+    }
+}
+
+/// What the core keeps for the usage views.
+pub(crate) struct Usage {
+    pub(crate) rates: rates::RateTable,
+    /// The shipped rate file failed its check: nothing is priced (usage.md 5.11).
+    pub(crate) rates_invalid: bool,
+    pub(crate) events: Arc<events::Coalescer>,
+}
+
+impl Usage {
+    pub(crate) fn load() -> Self {
+        let (rates, rates_invalid) = rates::RateTable::shipped();
+        Self {
+            rates,
+            rates_invalid,
+            events: Arc::default(),
+        }
+    }
+}
+
+impl Service {
+    pub(crate) fn usage_limits(
+        &self,
+        args: &UsageLimitsArgs,
+    ) -> Result<UsageLimitsResult, Error<ErrorCode>> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let as_of = now();
+        let fresh_ms = self.accounts.limits.fresh_ms;
+        store
+            .read_snapshot(|store: &Store| {
+                limits::compute(store, args.project_id.as_deref(), as_of, fresh_ms)
+            })
+            .map_err(Fail::into_error)
+    }
+
+    pub(crate) fn usage_spend(
+        &self,
+        args: &UsageSpendArgs,
+    ) -> Result<UsageSpendResult, Error<ErrorCode>> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let as_of = now();
+        store
+            .read_snapshot(|store: &Store| spend::spend(store, &self.usage.rates, args, as_of))
+            .map_err(Fail::into_error)
+    }
+
+    pub(crate) fn usage_models(
+        &self,
+        args: &UsageModelsArgs,
+    ) -> Result<UsageModelsResult, Error<ErrorCode>> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let as_of = now();
+        store
+            .read_snapshot(|store: &Store| spend::models(store, &self.usage.rates, args, as_of))
+            .map_err(Fail::into_error)
+    }
+
+    /// The sink the store calls after it commits usage buckets (usage.md 5.6).
+    pub(crate) fn usage_sink(self: &Arc<Self>) -> crate::store::UsageSink {
+        let service: Weak<Service> = Arc::downgrade(self);
+        Arc::new(move |commit| {
+            if let Some(service) = service.upgrade() {
+                service.usage_committed(&commit);
+            }
+        })
+    }
+
+    fn usage_committed(self: &Arc<Self>, commit: &UsageCommit) {
+        match self.usage.events.commit(commit, now()) {
+            events::Commit::Publish(data) => {
+                self.hub.publish(SubscriptionData::UsageChanged(data), None);
+            }
+            events::Commit::Held => self.ensure_usage_flusher(),
+        }
+    }
+
+    /// Run the thread that publishes held events when their slots come.
+    fn ensure_usage_flusher(self: &Arc<Self>) {
+        let events = self.usage.events.clone();
+        if !events.claim_flusher() {
+            return;
+        }
+        let service = Arc::downgrade(self);
+        let worker = events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ade-usage-events".into())
+            .spawn(move || {
+                while worker.wait(now).is_some() {
+                    let due = worker.take_due(now());
+                    if due.is_empty() {
+                        if service.strong_count() == 0 {
+                            break;
+                        }
+                        continue;
+                    }
+                    let Some(service) = service.upgrade() else {
+                        break;
+                    };
+                    for data in due {
+                        service
+                            .hub
+                            .publish(SubscriptionData::UsageChanged(data), None);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            events.release_flusher_after_failure();
+            self.trace("usage.events_flusher_failed");
+        }
+    }
+}

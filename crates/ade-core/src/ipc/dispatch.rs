@@ -125,6 +125,7 @@ impl Service {
         agents: bool,
         accounts: bool,
         create_project: bool,
+        usage: bool,
         sandbox: bool,
     ) -> Result<Call, Fault> {
         let received_at = Instant::now();
@@ -150,7 +151,7 @@ impl Service {
         let decoded = self
             .decoder
             .requests
-            .decode_with_all(message, agents, accounts, create_project)
+            .decode_with_all(message, agents, accounts, create_project, usage)
             .and_then(|request| {
                 if !sandbox
                     && matches!(
@@ -164,6 +165,7 @@ impl Service {
                     && let Some(index) = call.args.topics.iter().position(|topic| {
                         (*topic == Topic::Roles && !agents)
                             || (*topic == Topic::Accounts && !accounts)
+                            || (*topic == Topic::Usage && !usage)
                     })
                 {
                     return Err(DecodeError::InvalidArgument {
@@ -556,6 +558,9 @@ impl Service {
                         .map_err(|_| internal())?,
                 )
             }
+            Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
+            Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
+            Request::UsageModels(call) => object(self.usage_models(&call.args)?),
             Request::TerminalList(request) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let mut list = self.pty.list(self, &store, &request.args)?;

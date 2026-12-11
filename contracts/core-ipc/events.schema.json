@@ -304,6 +304,13 @@
         }
       }
     },
+    "usage_changed": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "usage.changed" },
+        "data": { "$ref": "common.schema.json#/$defs/usage_changed_data" }
+      }
+    },
     "subscription_event": {
       "oneOf": [
         { "$ref": "#/$defs/core_updated" },
@@ -323,6 +330,7 @@
         { "$ref": "#/$defs/role_added" },
         { "$ref": "#/$defs/role_updated" },
         { "$ref": "#/$defs/role_removed" },
+        { "$ref": "#/$defs/usage_changed" },
         { "$ref": "#/$defs/account_added" },
         { "$ref": "#/$defs/account_updated" },
         { "$ref": "#/$defs/account_removed" },

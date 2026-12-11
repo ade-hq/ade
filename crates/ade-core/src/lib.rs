@@ -14,6 +14,7 @@ pub mod pty;
 mod remote;
 pub mod store;
 pub mod supervisor;
+mod usage;
 pub mod wire;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

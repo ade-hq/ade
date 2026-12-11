@@ -302,7 +302,13 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 }
 
 /// The grants `welcome` announces; `granted` enforces the same lists.
-fn grants(principal: &Principal, agents: bool, accounts: bool, create_project: bool) -> Vec<Grant> {
+fn grants(
+    principal: &Principal,
+    agents: bool,
+    accounts: bool,
+    create_project: bool,
+    usage: bool,
+) -> Vec<Grant> {
     let ops: &[&str] = match principal.kind {
         PrincipalKind::Owner => &["*"],
         PrincipalKind::Phone => PHONE_OPS,
@@ -325,9 +331,16 @@ fn grants(principal: &Principal, agents: bool, accounts: bool, create_project: b
     } else {
         &[]
     };
+    // A paired phone that negotiated `usage` gets its three read operations (usage.md 5.1).
+    let usage_ops = if usage && principal.kind == PrincipalKind::Phone {
+        crate::wire::usage::OPS
+    } else {
+        &[]
+    };
     vec![Grant {
         ops: ops
             .iter()
+            .chain(usage_ops)
             .chain(account_ops)
             .chain(agent_ops)
             .chain(create_ops)
@@ -350,6 +363,7 @@ pub(crate) fn welcome(
         agents_requested,
         accounts_requested,
         false,
+        false,
     )
 }
 
@@ -359,6 +373,7 @@ pub(crate) fn welcome_with(
     agents_requested: bool,
     accounts_requested: bool,
     create_project_requested: bool,
+    usage_requested: bool,
 ) -> Welcome {
     // The owner's paired phone and browsers run agents as the window does (adapters.md 9).
     let owner = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
@@ -367,6 +382,8 @@ pub(crate) fn welcome_with(
     // The core offers `create_project` only with `agents` and `accounts` (projects.md 2).
     let create_project =
         create_project_requested && agents && accounts && service.offers_create_project();
+    // The core offers `usage` only with `agents` and `accounts`, as its results carry their types (usage.md 5.1).
+    let usage = usage_requested && agents && accounts;
     Welcome {
         t: WelcomeTag::Welcome,
         protocol: 1,
@@ -376,10 +393,11 @@ pub(crate) fn welcome_with(
             .into_iter()
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
+            .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
-        grants: grants(principal, agents, accounts, create_project),
+        grants: grants(principal, agents, accounts, create_project, usage),
         session: None,
     }
 }
@@ -393,6 +411,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
                 || crate::wire::accounts::OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
+                || crate::wire::usage::OPS.contains(&op)
         }
         PrincipalKind::Pairing => pairing_ops(principal).contains(&op),
         _ => false,
@@ -528,8 +547,8 @@ pub(crate) async fn connection(
         Authentication::Peer(parent) => *parent,
         _ => None,
     };
-    let (principal, agents, accounts, create_project, sandbox, size_owner) =
-        match hello.and_then(|hello| {
+    let (principal, agents, accounts, create_project, usage, sandbox, size_owner) = match hello
+        .and_then(|hello| {
             let agents = hello
                 .features
                 .iter()
@@ -542,6 +561,10 @@ pub(crate) async fn connection(
                 .features
                 .iter()
                 .any(|feature| feature == crate::wire::projects::CREATE_FEATURE);
+            let usage = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::usage::FEATURE);
             let sandbox = local
                 && agents
                 && hello.features.iter().any(|feature| feature == "sandbox")
@@ -556,19 +579,27 @@ pub(crate) async fn connection(
                     agents,
                     accounts,
                     create_project,
+                    usage,
                     sandbox,
                     size_owner,
                 )
             })
         }) {
-            Ok(negotiated) => negotiated,
-            Err(fault) => {
-                let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
-                return;
-            }
-        };
+        Ok(negotiated) => negotiated,
+        Err(fault) => {
+            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+            return;
+        }
+    };
 
-    let mut welcome = welcome_with(&service, &principal, agents, accounts, create_project);
+    let mut welcome = welcome_with(
+        &service,
+        &principal,
+        agents,
+        accounts,
+        create_project,
+        usage,
+    );
     if sandbox {
         welcome.features.push("sandbox".into());
     }
@@ -592,6 +623,10 @@ pub(crate) async fn connection(
         .features
         .iter()
         .any(|feature| feature == crate::wire::projects::CREATE_FEATURE);
+    let usage = welcome
+        .features
+        .iter()
+        .any(|feature| feature == crate::wire::usage::FEATURE);
     let (id, wake) = service.hub.attach_with_features(agents, accounts);
     if create_project {
         service.hub.enable_create_project(id);
@@ -725,14 +760,20 @@ pub(crate) async fn connection(
                 }
             }
             Some("req") => {
-                let call =
-                    match service.decode_call(message, agents, accounts, create_project, sandbox) {
-                        Ok(call) => call,
-                        Err(fault) => {
-                            service.hub.close(id, fault);
-                            continue;
-                        }
-                    };
+                let call = match service.decode_call(
+                    message,
+                    agents,
+                    accounts,
+                    create_project,
+                    usage,
+                    sandbox,
+                ) {
+                    Ok(call) => call,
+                    Err(fault) => {
+                        service.hub.close(id, fault);
+                        continue;
+                    }
+                };
                 match service.hub.begin_request(id, call.id) {
                     RequestSlot::Tracked if call.may_wait_on_platform() => {
                         // Independent repository turns share the connection's in-flight limit.

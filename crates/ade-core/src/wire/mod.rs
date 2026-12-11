@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident),+ $(,)? }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+        )]
         #[serde(rename_all = "snake_case")]
         pub enum $name { $($variant),+ }
     };
@@ -25,6 +27,7 @@ pub mod requests;
 pub mod session;
 pub mod telemetry;
 pub mod terminals;
+pub mod usage;
 pub mod worktrees;
 
 pub use decoder::{DecodeError, RequestDecoder};

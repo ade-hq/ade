@@ -55,6 +55,7 @@
      "message": { "t": "evt", "sub": 1, "ev": 44, "name": "agent.started", "data": { "agent": {} } }},
     {"name": "event name outside the syntax at envelope level", "ref": "envelope.schema.json", "why": "names follow the op name syntax",
      "message": { "t": "evt", "sub": 1, "ev": 44, "name": "Project Updated", "data": {} }},
-    {"name":"terminal.dialogue_updated invalid: no size","ref":"events.schema.json#/$defs/terminal_dialogue_updated","message":{"t":"evt","sub":1,"ev":95,"name":"terminal.dialogue_updated","data":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","generation":1}},"why":"size is required"}
+    {"name":"terminal.dialogue_updated invalid: no size","ref":"events.schema.json#/$defs/terminal_dialogue_updated","message":{"t":"evt","sub":1,"ev":95,"name":"terminal.dialogue_updated","data":{"terminal_id":"01a254bc-f780-7006-8006-5eed00000006","generation":1}},"why":"size is required"},
+    {"name":"usage.changed invalid: hour in place of first_hour and last_hour","ref":"events.schema.json#/$defs/usage_changed","message":{"t":"evt","sub":3,"ev":403,"name":"usage.changed","data":{"project_id":"01a254bc-f780-7001-8001-5eed00000001","account_ids":["01a254bc-f780-700a-800a-5eed0000000a"],"hour":"2026-12-12T07:00:00.000Z"}},"why":"an event covers a range of hours"}
   ]
 }

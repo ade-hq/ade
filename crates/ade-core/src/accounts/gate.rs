@@ -130,7 +130,7 @@ struct Windows<'a> {
     unknown: bool,
 }
 
-fn length_ms(window: &AccountLimitWindow) -> Option<i64> {
+pub(crate) fn length_ms(window: &AccountLimitWindow) -> Option<i64> {
     let minutes = match window.window_minutes {
         Some(minutes) => i64::try_from(minutes).ok()?,
         None => match window.name.as_str() {
@@ -352,7 +352,7 @@ fn output_weight(client: AccountClient) -> i64 {
 }
 
 /// The project's share gate on one account, computed from the ledger.
-fn project_share(
+pub(crate) fn project_share(
     store: &Store,
     row: &AccountRecord,
     project: &str,

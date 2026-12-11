@@ -19,6 +19,20 @@ use crate::{
     },
 };
 
+/// Whether the Claude `/usage` probe is blocked for the account's CLI version (usage.md 2.2).
+pub(crate) fn claude_probe_blocked(
+    store: &crate::store::Store,
+    id: &str,
+) -> std::result::Result<bool, crate::store::StoreError> {
+    store.claude_usage_probe_blocked(id, claude_usage::VERSION)
+}
+
+/// What the probe tests before it runs anything: the platform, the sign-in method, the home
+/// and the managed settings files (usage.md 2.2).
+pub(crate) fn claude_probe_eligible(row: &crate::store::AccountRecord) -> bool {
+    claude_usage::eligible(row)
+}
+
 pub(crate) struct Policy {
     pub(crate) room_percent: u8,
     pub(crate) fresh_ms: i64,

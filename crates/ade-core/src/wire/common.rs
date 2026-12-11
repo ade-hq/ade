@@ -20,7 +20,8 @@ wire_enum!(Topic {
     Operations,
     Machine,
     Roles,
-    Accounts
+    Accounts,
+    Usage
 });
 
 wire_enum!(ErrorCode {

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     accounts, agents, common::Uuid7, envelope::RequestTag, lan, projects, remote, session,
-    telemetry, terminals, worktrees,
+    telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +77,9 @@ requests! {
     AgentHandoverConfirm(IdempotentCall<agents::HandoverConfirmArgs>) => "agent.handover_confirm", "agents", "handover_confirm_request";
     RoleList(Call<agents::RoleListArgs>) => "role.list", "agents", "role_list_request";
     RoleRemove(IdempotentCall<agents::RoleRemoveArgs>) => "role.remove", "agents", "role_remove_request";
+    UsageLimits(Call<usage::UsageLimitsArgs>) => "usage.limits", "usage", "limits_request";
+    UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
+    UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
     CoreReloadEnvironment(Call<EmptyArgs>) => "core.reload_environment", "session", "reload_env_request";

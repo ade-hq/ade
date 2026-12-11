@@ -60,7 +60,7 @@ impl Subscription {
     fn matches(&self, entry: &Entry) -> bool {
         let project_scoped = matches!(
             entry.topic,
-            Topic::Worktrees | Topic::Terminals | Topic::Roles
+            Topic::Worktrees | Topic::Terminals | Topic::Roles | Topic::Usage
         ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
         self.topics.contains(&entry.topic)
             && (self.accounts
@@ -406,6 +406,7 @@ impl Hub {
                 (Topic::Roles, Some(role.project_id.clone()))
             }
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
+            UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }
             | AccountClientVersionUpdated { .. }

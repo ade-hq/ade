@@ -12,6 +12,7 @@ use super::{
     projects::{Project, ProjectCreation},
     telemetry::{MachineLoad, ProjectCi},
     terminals::Terminal,
+    usage::UsageChangedData,
     worktrees::Worktree,
 };
 
@@ -112,6 +113,8 @@ pub enum SubscriptionData {
     RoleUpdated { role: AdapterRole },
     #[serde(rename = "role.removed")]
     RoleRemoved { role_id: Uuid7, project_id: Uuid7 },
+    #[serde(rename = "usage.changed")]
+    UsageChanged(UsageChangedData),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

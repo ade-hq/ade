@@ -26,6 +26,7 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/remote.schema.json"),
     include_str!("../../../../contracts/core-ipc/session.schema.json"),
     include_str!("../../../../contracts/core-ipc/terminals.schema.json"),
+    include_str!("../../../../contracts/core-ipc/usage.schema.json"),
     include_str!("../../../../contracts/core-ipc/worktrees.schema.json"),
 ];
 
@@ -91,6 +92,7 @@ enum Feature {
     Agents,
     Accounts,
     CreateProject,
+    Usage,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +148,7 @@ impl RequestDecoder {
                     _ if super::projects::CREATE_OPS.contains(&op) => Some(Feature::CreateProject),
                     Some(("agents", _)) => Some(Feature::Agents),
                     Some(("accounts", _)) => Some(Feature::Accounts),
+                    Some(("usage", _)) => Some(Feature::Usage),
                     _ => None,
                 };
                 compile(reference).map(|index| (op, (index, feature)))
@@ -177,7 +180,7 @@ impl RequestDecoder {
         agents: bool,
         accounts: bool,
     ) -> Result<Request, DecodeError> {
-        self.decode_with_all(message, agents, accounts, false)
+        self.decode_with_all(message, agents, accounts, false, false)
     }
 
     /// Decode with every optional feature the connection negotiated.
@@ -187,6 +190,7 @@ impl RequestDecoder {
         agents: bool,
         accounts: bool,
         create_project: bool,
+        usage: bool,
     ) -> Result<Request, DecodeError> {
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
@@ -197,6 +201,7 @@ impl RequestDecoder {
             Some(Feature::Agents) => agents,
             Some(Feature::Accounts) => accounts,
             Some(Feature::CreateProject) => create_project,
+            Some(Feature::Usage) => usage,
             None => true,
         }) else {
             return Err(DecodeError::UnknownOp {

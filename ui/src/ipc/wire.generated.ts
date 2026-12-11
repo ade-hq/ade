@@ -551,6 +551,21 @@ export type Wire = {
       result: Common_account_projection_resolve_result;
       idempotent: false;
     };
+    "usage.limits": {
+      args: Common_usage_limits_args;
+      result: Common_usage_limits_result;
+      idempotent: false;
+    };
+    "usage.spend": {
+      args: Common_usage_spend_args;
+      result: Common_usage_spend_result;
+      idempotent: false;
+    };
+    "usage.models": {
+      args: Common_usage_models_args;
+      result: Common_usage_models_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -1314,6 +1329,55 @@ export type Common_account_projection_resolve_result = {
   outcome: "resolved" | "refused";
 };
 
+export type Common_usage_limits_args = {
+  project_id?: Common_Uuid7;
+};
+
+export type Common_usage_limits_result = {
+  as_of: Common_Timestamp;
+  fresh_ms: number;
+  next_change_at: Common_Timestamp | null;
+  accounts: Common_UsageLimitsAccount[];
+};
+
+export type Common_usage_spend_args = {
+  period: Common_UsagePeriod;
+  by: Common_UsageDimension;
+  filter?: Common_UsageSpendFilter;
+  limit?: number;
+};
+
+export type Common_usage_spend_result = {
+  as_of: Common_Timestamp;
+  period: Common_UsagePeriod;
+  from: Common_Timestamp;
+  to: Common_Timestamp;
+  by: Common_UsageDimension;
+  total: Common_UsageSpendTotals;
+  rows: Common_UsageSpendRow[];
+  unallocated: Common_UsageSpendRow[];
+  coverage: Common_UsageCoverage;
+  rates: Common_UsageRate[];
+};
+
+export type Common_usage_models_args = {
+  period: Common_UsagePeriod;
+  filter?: {
+    project_id: Common_Uuid7;
+  };
+};
+
+export type Common_usage_models_result = {
+  as_of: Common_Timestamp;
+  period: Common_UsagePeriod;
+  from: Common_Timestamp;
+  to: Common_Timestamp;
+  models: Common_UsageModelRow[];
+  coverage: Common_UsageCoverage;
+  outcomes: Common_UsageOutcomes;
+  rates: Common_UsageRate[];
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -1455,7 +1519,8 @@ export type Common_Cursor = {
 export type Common_Topic =
   | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
   | Common_AdapterTopic
-  | Common_AccountTopic;
+  | Common_AccountTopic
+  | Common_UsageTopic;
 
 export type Events_stream_event =
   | Events_stream_snapshot
@@ -1483,6 +1548,7 @@ export type Events_subscription_event =
   | Events_role_added
   | Events_role_updated
   | Events_role_removed
+  | Events_usage_changed
   | Events_account_added
   | Events_account_updated
   | Events_account_removed
@@ -2144,12 +2210,7 @@ export type Common_AccountInstall = {
 };
 
 export type Common_AccountLimitReading = {
-  source:
-    | "claude_statusline"
-    | "claude_usage_command"
-    | "codex_app_server"
-    | "agy_usage"
-    | "qwen_quota_error";
+  source: Common_AccountLimitSource;
   read_at: Common_Timestamp;
   verdict: "room" | "full" | "unknown";
   windows: Common_AccountLimitWindow[];
@@ -2181,6 +2242,87 @@ export type Common_AccountProjectionState = {
   reason: Common_AccountProjectionReason | null;
   paths: Common_AbsPath[];
   pause?: Common_AccountProjectionPause;
+};
+
+export type Common_UsageLimitsAccount = {
+  account_id: Common_Uuid7;
+  client: Common_AccountClient;
+  label: string;
+  kind: Common_AccountKind;
+  is_default: boolean;
+  sign_in: "signed_in" | "signed_out" | "expired" | "configured" | "unknown";
+  place?: "allowed" | "bound" | "saved" | "used" | "other";
+  reading: Common_UsageLimitsReading;
+  ceiling?: Common_UsageLimitShare;
+  projects: Common_UsageLimitsProject[];
+};
+
+export type Common_UsagePeriod = "24h" | "7d" | "30d";
+
+export type Common_UsageDimension = "project" | "account" | "model" | "role";
+
+export type Common_UsageSpendFilter = {
+  project_id?: Common_Uuid7;
+  account_id?: Common_Uuid7 | null;
+  client?: Common_AccountClient;
+  model?: string;
+  role_id?: Common_Uuid7;
+};
+
+export type Common_UsageSpendTotals = {
+  tokens: Common_AdapterTokens;
+  counted_tokens: number;
+  sessions: number;
+  equivalent: Common_UsageEquivalent;
+};
+
+export type Common_UsageSpendRow = {
+  key: Common_UsageSpendKey;
+  rate_ids: Common_UsageRateIds;
+  charges?: Common_UsageCharges;
+} & Common_UsageSpendTotals;
+
+export type Common_UsageCoverage = {
+  model_filter_ignored: boolean;
+  clients: {
+    client: Common_AccountClient;
+    intake: "supported" | "not_built";
+    launches: number;
+    with_usage: number;
+  }[];
+};
+
+export type Common_UsageRate = {
+  id: Common_UsageRateId;
+  client: Common_AccountClient;
+  model: string;
+  from: string;
+  currency: "USD";
+  source: string;
+  read_on: string;
+  evidence: string;
+  id_source?: string;
+  archive?: string;
+  archived_on?: string;
+  lower_bound: boolean;
+  note?: string;
+  micros_per_mtok: {
+    input: number;
+    cache_write: number;
+    cache_read: number;
+    output: number;
+  };
+};
+
+export type Common_UsageModelRow = {
+  client: Common_AccountClient;
+  model: string | null;
+  kinds: Common_UsageModelKind[];
+} & Common_UsageModelMeasures;
+
+export type Common_UsageOutcomes = {
+  state: "unavailable";
+  reason: "no_task_journal";
 };
 
 export type Session_Feature = string;
@@ -2326,6 +2468,8 @@ export type Common_AdapterReportSource =
 export type Common_AdapterTopic = "roles";
 
 export type Common_AccountTopic = "accounts";
+
+export type Common_UsageTopic = "usage";
 
 export type Events_stream_snapshot = Envelope_stream_event_base & {
   name?: "stream.snapshot";
@@ -2485,6 +2629,11 @@ export type Events_role_updated = Envelope_sub_event_base & {
 export type Events_role_removed = Envelope_sub_event_base & {
   name?: "role.removed";
   data?: Common_adapter_role_removed_data;
+};
+
+export type Events_usage_changed = Envelope_sub_event_base & {
+  name?: "usage.changed";
+  data?: Common_usage_changed_data;
 };
 
 export type Events_account_added = Envelope_sub_event_base & {
@@ -2866,6 +3015,13 @@ export type Common_ClientIconId =
   | "copilot_cli"
   | "cursor";
 
+export type Common_AccountLimitSource =
+  | "claude_statusline"
+  | "claude_usage_command"
+  | "codex_app_server"
+  | "agy_usage"
+  | "qwen_quota_error";
+
 export type Common_AccountLimitWindow = {
   name: string;
   used_percent: number | null;
@@ -2897,6 +3053,116 @@ export type Common_AccountProjectionReason =
 export type Common_AccountProjectionPause = {
   pause_id: Common_Uuid7;
   targets: Common_AccountPausedTarget[];
+};
+
+export type Common_UsageLimitsReading =
+  | {
+      state: "none";
+      why:
+        | "signed_out"
+        | "quota_only"
+        | "probe_blocked"
+        | "probe_not_eligible"
+        | "agy_no_windows"
+        | "no_reading";
+      checked_at?: Common_Timestamp;
+    }
+  | {
+      state: "empty";
+      source: Common_AccountLimitSource;
+      read_at: Common_Timestamp;
+    }
+  | {
+      state: "fresh" | "stale";
+      source: Common_AccountLimitSource;
+      read_at: Common_Timestamp;
+      completeness: "complete" | "incomplete" | "unknown";
+      headline: string | null;
+      windows: Common_UsageLimitWindow[];
+    };
+
+export type Common_UsageLimitShare = {
+  limit_percent: number | null;
+  gate: Common_AccountLimitGate;
+  basis:
+    "zero_limit" | "reached" | "observed" | "no_current_window" | "unknown";
+  inferred_end: boolean;
+};
+
+export type Common_UsageLimitsProject = {
+  project_id: Common_Uuid7;
+  name: string;
+  relations: ("allowed" | "bound" | "saved" | "used")[];
+  share?: Common_UsageLimitShare;
+};
+
+export type Common_UsageEquivalent = {
+  state: "priced" | "partial" | "none";
+  amount_micros: number;
+  currency: "USD";
+  unpriced_tokens: number;
+  lower_bound: boolean;
+};
+
+export type Common_UsageSpendKey =
+  | {
+      kind: "project";
+      id: Common_Uuid7;
+      label: string;
+      removed: boolean;
+    }
+  | {
+      kind: "account";
+      id: Common_Uuid7;
+      label: string;
+      client: Common_AccountClient;
+      removed: boolean;
+    }
+  | {
+      kind: "model";
+      client: Common_AccountClient;
+      model: string;
+    }
+  | {
+      kind: "role";
+      id: Common_Uuid7;
+      key: Common_Slug;
+      label: string;
+      project_id: Common_Uuid7;
+      project_label: string;
+      removed: boolean;
+    }
+  | {
+      kind: "no_account" | "no_model";
+      client: Common_AccountClient;
+    }
+  | {
+      kind: "rest";
+      rows: number;
+    };
+
+export type Common_UsageRateIds = Common_UsageRateId[];
+
+export type Common_UsageCharges = {
+  state: "unavailable";
+  reason: "no_supported_read";
+};
+
+export type Common_UsageRateId = string;
+
+export type Common_UsageModelKind = {
+  kind: Common_UsageKind;
+} & Common_UsageModelMeasures;
+
+export type Common_UsageModelMeasures = {
+  sessions: number;
+  usage_hours: number;
+  roles: number;
+  projects: number;
+  tokens: Common_AdapterTokens;
+  counted_tokens: number;
+  equivalent: Common_UsageEquivalent;
+  rate_ids: Common_UsageRateIds;
 };
 
 export type Common_Scope =
@@ -2954,6 +3220,13 @@ export type Common_adapter_role_data = {
 export type Common_adapter_role_removed_data = {
   role_id: Common_Uuid7;
   project_id: Common_Uuid7;
+};
+
+export type Common_usage_changed_data = {
+  project_id: Common_Uuid7;
+  first_hour: Common_Timestamp;
+  last_hour: Common_Timestamp;
+  account_ids: Common_Uuid7[];
 };
 
 export type Common_account_data = {
@@ -3111,6 +3384,23 @@ export type Common_AccountPausedTarget = {
   take_changes: boolean;
 };
 
+export type Common_UsageLimitWindow = {
+  name: string;
+  class: Common_UsageWindowClass;
+  used_percent: number | null;
+  reached: boolean;
+  resets_at: Common_Timestamp | null;
+  window_minutes: number | null;
+  ends_at: Common_Timestamp | null;
+  ends_by: "reset" | "length" | "none";
+  state: "current" | "reset" | "ended";
+};
+
+export type Common_UsageKind = {
+  source: "role_key";
+  key: Common_Slug;
+};
+
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -3172,6 +3462,8 @@ export type Common_AdapterHandoverInstructionFile = {
     | "over_limit";
   bytes?: Common_Seq;
 };
+
+export type Common_UsageWindowClass = "five_hour" | "week" | "other";
 
 export type Common_AccountMoveSkip = {
   account_id: Common_Uuid7;

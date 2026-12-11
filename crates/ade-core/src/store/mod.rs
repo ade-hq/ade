@@ -31,6 +31,7 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
+pub(crate) use usage::{AccountScope, LaunchRow, LedgerFilter, LedgerRow, UsageCommit, UsageSink};
 
 use crate::NotImplemented;
 use crate::lan::Fence;
@@ -397,4 +398,6 @@ pub struct Store {
     fence: Option<Arc<Fence>>,
     /// Cursors that moved over bytes without usage records, not yet stored.
     pending_cursors: std::collections::HashMap<claude::CursorKey, (u64, std::time::Instant)>,
+    /// Hears of each commit of usage buckets (usage.md 5.6).
+    usage_sink: Option<UsageSink>,
 }

@@ -142,6 +142,7 @@ pub(crate) struct Service {
     pub(crate) accounts: crate::accounts::Registry,
     pub(crate) note_submit: Duration,
     pub(crate) handover_build: Duration,
+    pub(crate) usage: crate::usage::Usage,
     pub(crate) handover_confirm_default: crate::handover::ConfirmDefault,
     /// The owner's own client icons, read once at start (core-ipc 14).
     pub(crate) client_icons: Vec<crate::wire::accounts::ClientIcon>,
@@ -243,6 +244,7 @@ impl Service {
             remote,
             notifications,
             accounts: crate::accounts::Registry::default(),
+            usage: crate::usage::Usage::load(),
             handover_confirm_default: Default::default(),
             note_submit: Duration::from_secs(15),
             handover_build: Duration::from_secs(30),
@@ -420,12 +422,16 @@ impl Service {
         }
     }
 
-    fn open(&self) {
+    fn open(self: &Arc<Self>) {
         self.trace("store.open");
+        if self.usage.rates_invalid {
+            self.trace("usage.rates_invalid");
+        }
         let opened = Store::open(self.platform.paths.as_ref(), &self.guard);
         let _ = self.reload_environment(false);
         let opened = opened.and_then(|mut store| {
             store.fence_admissions(self.lan.fence.clone());
+            store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
             let installation_id = store.installation_id();
             // Store recovery observes the same opened connection later lent to the dispatcher.
@@ -470,6 +476,7 @@ struct Config {
     limit_room_percent: u8,
     limit_fresh_ms: i64,
     reading_min_interval_ms: i64,
+    usage_event_ms: i64,
     move_turn_wait_ms: i64,
     move_confirm_ms: i64,
     handover_confirm: crate::handover::ConfirmDefault,
@@ -488,6 +495,7 @@ const CONFIG_KEYS: &[&str] = &[
     "limit_room_percent",
     "limit_fresh_ms",
     "reading_min_interval_ms",
+    "usage_event_ms",
     "move_turn_wait_ms",
     "move_confirm_ms",
     "handover_confirm",
@@ -613,6 +621,7 @@ impl Config {
             limit_room_percent: number("limit_room_percent", 90, 0, 100)? as u8,
             limit_fresh_ms: number("limit_fresh_ms", 300_000, 1, i64::MAX)?,
             reading_min_interval_ms: number("reading_min_interval_ms", 60_000, 1, i64::MAX)?,
+            usage_event_ms: number("usage_event_ms", 10_000, 1, i64::MAX)?,
             move_turn_wait_ms: number("move_turn_wait_ms", 600_000, 1, i64::MAX)?,
             move_confirm_ms: number("move_confirm_ms", 120_000, 1, i64::MAX)?,
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
@@ -759,6 +768,7 @@ pub(crate) fn run_service(
     service.accounts.limits.room_percent = config.limit_room_percent;
     service.accounts.limits.fresh_ms = config.limit_fresh_ms;
     service.accounts.limits.min_interval_ms = config.reading_min_interval_ms;
+    service.usage.events.set_interval(config.usage_event_ms);
     service.accounts.moves.turn_wait = Duration::from_millis(config.move_turn_wait_ms as u64);
     service.accounts.moves.confirm = Duration::from_millis(config.move_confirm_ms as u64);
     service.handover_confirm_default = config.handover_confirm;

@@ -1,0 +1,436 @@
+//! Protocol types for the optional usage feature (usage.md 5).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Number;
+
+use super::{
+    accounts::{AccountClient, AccountKind, AccountLimitGate, LimitSource, SignInState},
+    agents::AdapterTokens,
+    common::{Timestamp, Uuid7},
+    present_nullable,
+};
+
+pub const FEATURE: &str = "usage";
+pub(crate) const OPS: &[&str] = &["usage.limits", "usage.spend", "usage.models"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsagePeriod {
+    #[serde(rename = "24h")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+}
+
+impl UsagePeriod {
+    pub fn hours(self) -> i64 {
+        match self {
+            Self::Day => 24,
+            Self::Week => 168,
+            Self::Month => 720,
+        }
+    }
+}
+
+wire_enum!(UsageDimension {
+    Project,
+    Account,
+    Model,
+    Role
+});
+wire_enum!(UsageWindowClass {
+    FiveHour,
+    Week,
+    Other
+});
+wire_enum!(UsageEndsBy {
+    Reset,
+    Length,
+    None
+});
+wire_enum!(UsageWindowState {
+    Current,
+    Reset,
+    Ended
+});
+wire_enum!(UsageNoneWhy {
+    SignedOut,
+    QuotaOnly,
+    ProbeBlocked,
+    ProbeNotEligible,
+    AgyNoWindows,
+    NoReading
+});
+wire_enum!(UsageCompleteness {
+    Complete,
+    Incomplete,
+    Unknown
+});
+wire_enum!(UsageBasis {
+    ZeroLimit,
+    Reached,
+    Observed,
+    NoCurrentWindow,
+    Unknown
+});
+wire_enum!(UsageRelation {
+    Allowed,
+    Bound,
+    Saved,
+    Used
+});
+wire_enum!(UsagePlace {
+    Allowed,
+    Bound,
+    Saved,
+    Used,
+    Other
+});
+wire_enum!(UsageEquivalentState {
+    Priced,
+    Partial,
+    None
+});
+wire_enum!(UsageIntake {
+    Supported,
+    NotBuilt
+});
+wire_enum!(UsageChargesState { Unavailable });
+wire_enum!(UsageChargesReason { NoSupportedRead });
+wire_enum!(UsageOutcomesState { Unavailable });
+wire_enum!(UsageOutcomesReason { NoTaskJournal });
+wire_enum!(UsageKindSource { RoleKey });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsageCurrency {
+    #[serde(rename = "USD")]
+    Usd,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitWindow {
+    pub name: String,
+    pub class: UsageWindowClass,
+    pub used_percent: Option<Number>,
+    pub reached: bool,
+    pub resets_at: Option<Timestamp>,
+    pub window_minutes: Option<u64>,
+    pub ends_at: Option<Timestamp>,
+    pub ends_by: UsageEndsBy,
+    pub state: UsageWindowState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageReadingWindows {
+    pub source: LimitSource,
+    pub read_at: Timestamp,
+    pub completeness: UsageCompleteness,
+    pub headline: Option<String>,
+    pub windows: Vec<UsageLimitWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UsageLimitsReading {
+    None {
+        why: UsageNoneWhy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked_at: Option<Timestamp>,
+    },
+    Empty {
+        source: LimitSource,
+        read_at: Timestamp,
+    },
+    Fresh(UsageReadingWindows),
+    Stale(UsageReadingWindows),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitShare {
+    pub limit_percent: Option<u8>,
+    pub gate: AccountLimitGate,
+    pub basis: UsageBasis,
+    pub inferred_end: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitsProject {
+    pub project_id: Uuid7,
+    pub name: String,
+    pub relations: Vec<UsageRelation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<UsageLimitShare>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitsAccount {
+    pub account_id: Uuid7,
+    pub client: AccountClient,
+    pub label: String,
+    pub kind: AccountKind,
+    pub is_default: bool,
+    pub sign_in: SignInState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<UsagePlace>,
+    pub reading: UsageLimitsReading,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<UsageLimitShare>,
+    pub projects: Vec<UsageLimitsProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageLimitsArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimitsResult {
+    pub as_of: Timestamp,
+    pub fresh_ms: i64,
+    pub next_change_at: Option<Timestamp>,
+    pub accounts: Vec<UsageLimitsAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UsageSpendKey {
+    Project {
+        id: Uuid7,
+        label: String,
+        removed: bool,
+    },
+    Account {
+        id: Uuid7,
+        label: String,
+        client: AccountClient,
+        removed: bool,
+    },
+    Model {
+        client: AccountClient,
+        model: String,
+    },
+    Role {
+        id: Uuid7,
+        key: String,
+        label: String,
+        project_id: Uuid7,
+        project_label: String,
+        removed: bool,
+    },
+    NoAccount {
+        client: AccountClient,
+    },
+    NoModel {
+        client: AccountClient,
+    },
+    Rest {
+        rows: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageEquivalent {
+    pub state: UsageEquivalentState,
+    pub amount_micros: u64,
+    pub currency: UsageCurrency,
+    pub unpriced_tokens: u64,
+    pub lower_bound: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCharges {
+    pub state: UsageChargesState,
+    pub reason: UsageChargesReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSpendTotals {
+    pub tokens: AdapterTokens,
+    pub counted_tokens: u64,
+    pub sessions: u64,
+    pub equivalent: UsageEquivalent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSpendRow {
+    pub key: UsageSpendKey,
+    #[serde(flatten)]
+    pub totals: UsageSpendTotals,
+    pub rate_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charges: Option<UsageCharges>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageMicros {
+    pub input: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    pub output: u64,
+}
+
+/// One entry of the rate table (usage.md 3.4, 5.11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageRate {
+    pub id: String,
+    pub client: AccountClient,
+    pub model: String,
+    pub from: String,
+    pub currency: UsageCurrency,
+    pub source: String,
+    pub read_on: String,
+    pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_on: Option<String>,
+    pub lower_bound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub micros_per_mtok: UsageMicros,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCoverageClient {
+    pub client: AccountClient,
+    pub intake: UsageIntake,
+    pub launches: u64,
+    pub with_usage: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCoverage {
+    pub model_filter_ignored: bool,
+    pub clients: Vec<UsageCoverageClient>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageSpendFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Uuid7>,
+    /// Omitted: all accounts; `null`: buckets without an account; a UUID: that account.
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_id: Option<Option<Uuid7>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageSpendArgs {
+    pub period: UsagePeriod,
+    pub by: UsageDimension,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<UsageSpendFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSpendResult {
+    pub as_of: Timestamp,
+    pub period: UsagePeriod,
+    pub from: Timestamp,
+    pub to: Timestamp,
+    pub by: UsageDimension,
+    pub total: UsageSpendTotals,
+    pub rows: Vec<UsageSpendRow>,
+    pub unallocated: Vec<UsageSpendRow>,
+    pub coverage: UsageCoverage,
+    pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageKind {
+    pub source: UsageKindSource,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageModelMeasures {
+    pub sessions: u64,
+    pub usage_hours: u64,
+    pub roles: u64,
+    pub projects: u64,
+    pub tokens: AdapterTokens,
+    pub counted_tokens: u64,
+    pub equivalent: UsageEquivalent,
+    pub rate_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageModelKind {
+    pub kind: UsageKind,
+    #[serde(flatten)]
+    pub measures: UsageModelMeasures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageModelRow {
+    pub client: AccountClient,
+    /// `null`: buckets without a model.
+    pub model: Option<String>,
+    #[serde(flatten)]
+    pub measures: UsageModelMeasures,
+    pub kinds: Vec<UsageModelKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageOutcomes {
+    pub state: UsageOutcomesState,
+    pub reason: UsageOutcomesReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageModelsFilter {
+    pub project_id: Uuid7,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageModelsArgs {
+    pub period: UsagePeriod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<UsageModelsFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageModelsResult {
+    pub as_of: Timestamp,
+    pub period: UsagePeriod,
+    pub from: Timestamp,
+    pub to: Timestamp,
+    pub models: Vec<UsageModelRow>,
+    pub coverage: UsageCoverage,
+    pub outcomes: UsageOutcomes,
+    pub rates: Vec<UsageRate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageChangedData {
+    pub project_id: Uuid7,
+    pub first_hour: Timestamp,
+    pub last_hour: Timestamp,
+    pub account_ids: Vec<Uuid7>,
+}
+
+pub type UsageLimitsResponse = super::envelope::Success<UsageLimitsResult>;
+pub type UsageSpendResponse = super::envelope::Success<UsageSpendResult>;
+pub type UsageModelsResponse = super::envelope::Success<UsageModelsResult>;

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/usage.schema.json",
+  "title": "Usage operations (optional usage feature)",
+  "$defs": {
+    "limits_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "usage.limits"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/usage_limits_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "limits_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/usage_limits_result"
+        }
+      }
+    },
+    "spend_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "usage.spend"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/usage_spend_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "spend_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/usage_spend_result"
+        }
+      }
+    },
+    "models_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "usage.models"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/usage_models_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "models_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/usage_models_result"
+        }
+      }
+    }
+  }
+}

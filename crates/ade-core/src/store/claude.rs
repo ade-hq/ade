@@ -556,6 +556,7 @@ impl Store {
                 cursor = batch.read_bytes;
             } else if batch.read_bytes != cursor {
                 let tx = self.connection.transaction()?;
+                let mut changed_hours: Vec<i64> = Vec::new();
                 for record in batch.records {
                     let (client, source) = match state.binding.client {
                         AccountClient::QwenCode => ("qwen_code", "session_file"),
@@ -568,6 +569,7 @@ impl Store {
                         params![client, transcript.session_id, record.id, at],
                     )?;
                     if inserted != 0 {
+                        changed_hours.push(record.hour);
                         let tokens = record.tokens;
                         tx.execute(
                             "INSERT INTO usage_buckets (terminal_id, generation, session_id, model, hour, project_id,
@@ -591,6 +593,7 @@ impl Store {
                 tx.execute("UPDATE adapter_cursors SET read_bytes = ?4 WHERE terminal_id = ?1 AND generation = ?2 AND path = ?3",
                     params![terminal, sqlite_integer(generation)?, path, sqlite_integer(batch.read_bytes)?])?;
                 tx.commit()?;
+                self.notify_usage_commit(terminal, generation, &changed_hours);
                 self.pending_cursors.remove(key);
                 cursor = batch.read_bytes;
             }
@@ -599,6 +602,34 @@ impl Store {
             }
         }
         Ok(cursor > end)
+    }
+
+    /// Tell the usage sink that buckets of the generation's project changed (usage.md 5.6).
+    fn notify_usage_commit(&self, terminal: &str, generation: u64, hours: &[i64]) {
+        let (Some(first_hour), Some(last_hour)) = (hours.iter().min(), hours.iter().max()) else {
+            return;
+        };
+        if self.usage_sink.is_none() {
+            return;
+        }
+        let Ok(generation) = sqlite_integer(generation) else {
+            return;
+        };
+        let found = self.connection.query_row(
+            "SELECT t.project_id, json_extract(g.launch, '$.account_id')
+             FROM terminals t JOIN generations g ON g.terminal_id = t.id AND g.n = ?2
+             WHERE t.id = ?1 AND t.project_id IS NOT NULL",
+            params![terminal, generation],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        );
+        if let Ok((project_id, account_id)) = found {
+            self.notify_usage(super::usage::UsageCommit {
+                project_id,
+                first_hour: *first_hour,
+                last_hour: *last_hour,
+                account_id,
+            });
+        }
     }
 
     /// Store a cursor that moved without a counted record, when it is final or

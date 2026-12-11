@@ -12,7 +12,7 @@ use ade_core::wire::{
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, projects, remote, session,
     telemetry::ProjectCiResponse,
-    terminals, worktrees,
+    terminals, usage, worktrees,
 };
 use boon::{Compiler, SchemaIndex, Schemas as CompiledSchemas, SchemeUrlLoader};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -23,6 +23,7 @@ const ENVELOPE: &str = "envelope.schema.json";
 const ERROR_V1: &str = "envelope.schema.json#/$defs/error_response_v1";
 const ACCOUNTS: &str = "accounts.schema.json#/$defs/";
 const AGENTS: &str = "agents.schema.json#/$defs/";
+const USAGE: &str = "usage.schema.json#/$defs/";
 /// The five requests of feature `create_project` (projects.md 2).
 const CREATE_PROJECT: [&str; 5] = [
     "projects.schema.json#/$defs/plan_request",
@@ -356,6 +357,15 @@ fn response(example: &Example) -> Value {
         "terminals.schema.json#/$defs/respawn_response" => {
             round_trip::<terminals::RespawnResponse>(example)
         }
+        "usage.schema.json#/$defs/limits_response" => {
+            round_trip::<usage::UsageLimitsResponse>(example)
+        }
+        "usage.schema.json#/$defs/spend_response" => {
+            round_trip::<usage::UsageSpendResponse>(example)
+        }
+        "usage.schema.json#/$defs/models_response" => {
+            round_trip::<usage::UsageModelsResponse>(example)
+        }
         "lan.schema.json#/$defs/status_response" => round_trip::<lan::StatusResponse>(example),
         "lan.schema.json#/$defs/configure_response" => {
             round_trip::<lan::ConfigureResponse>(example)
@@ -393,6 +403,7 @@ fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
                     example.reference.starts_with(AGENTS),
                     example.reference.starts_with(ACCOUNTS),
                     creates(&example.reference),
+                    example.reference.starts_with(USAGE),
                 )
                 .unwrap_or_else(|error| {
                     panic!("{} failed strict Rust dispatch: {error:?}", example.name)
@@ -492,6 +503,7 @@ fn check_optional_args(
                 example.reference.starts_with(AGENTS),
                 example.reference.starts_with(ACCOUNTS),
                 creates(&example.reference),
+                example.reference.starts_with(USAGE),
             )
             .unwrap_or_else(|error| {
                 panic!(
@@ -529,8 +541,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 11);
-    assert_eq!(examples.len(), 18);
+    assert_eq!(schemas.len(), 12);
+    assert_eq!(examples.len(), 20);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
@@ -561,6 +573,7 @@ fn core_ipc_conformance() {
                                 example.reference.starts_with(AGENTS),
                                 example.reference.starts_with(ACCOUNTS),
                                 creates(&example.reference),
+                                example.reference.starts_with(USAGE),
                             )
                             .is_err(),
                         "Rust accepted {}",
