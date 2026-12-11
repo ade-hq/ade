@@ -35,6 +35,8 @@ import {
   createStarts,
   startHint,
 } from "../accounts/StartAccounts";
+import { DialoguePane } from "../dialogue/DialoguePane";
+import { createWide } from "../dialogue/wide";
 import { ErrorMessage, Progress, createAction } from "./parts";
 import { moveErrorText, withMove, type Moves } from "./moves";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -55,6 +57,10 @@ export function createProjectTerminals(
       : undefined,
   );
   const [chosenWorktree, setWorktree] = createSignal("");
+  // ADE-83: below the width for both, a role tab shows its terminal or its dialogue.
+  const [roleView, setRoleView] = createSignal<"terminal" | "dialogue">(
+    "terminal",
+  );
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole"
   >("creating");
@@ -177,6 +183,11 @@ export function createProjectTerminals(
     worktreeId,
     setWorktree,
     setChosen,
+    roleView,
+    setRoleView,
+    /** Where the core last said a role tab's session file stands (adapters.md 13.4). */
+    dialogueUpdate: (terminalId: string) =>
+      core.dialogueUpdates().get(terminalId),
     close,
     respawn,
     createShell: () =>
@@ -297,6 +308,23 @@ export function ProjectTerminals(props: {
       tablist
         ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
         ?.focus(),
+    );
+  };
+
+  // ADE-83: a role tab holds the terminal and the dialogue.
+  const wide = createWide();
+  const roleViews = ["terminal", "dialogue"] as const;
+  const isRole = () => Boolean(terminal()?.agent);
+  const terminalShown = () =>
+    !isRole() || wide() || props.controls.roleView() === "terminal";
+  const dialogueShown = () =>
+    wide() || props.controls.roleView() === "dialogue";
+  let dialogueRegion: HTMLDivElement | undefined;
+  /** «Диалог» in the role tab's header: the dialogue in view, and the keyboard in it. */
+  const showDialogue = () => {
+    props.controls.setRoleView("dialogue");
+    onSettled(() =>
+      dialogueRegion?.querySelector<HTMLElement>('[role="log"]')?.focus(),
     );
   };
 
@@ -528,34 +556,87 @@ export function ProjectTerminals(props: {
               terminal={current()}
               controls={props.controls}
               sandbox={props.sandbox}
+              onDialog={props.sandbox ? undefined : showDialogue}
             />
           )}
         </Show>
-        <Show when={props.open && client()} keyed>
-          {(connected) => (
-            <Show when={view()}>
-              {(current) => (
-                <TerminalView
-                  client={connected}
-                  terminalId={current().id}
-                  generation={current().generation}
-                  agent={current().agent}
-                  label={text.screen}
-                  ended={
-                    Boolean(endedAgent()) ||
-                    terminal()?.state === "lost" ||
-                    terminal()?.state === "exited"
+        <Show when={isRole() && !props.sandbox && client()}>
+          <div
+            class="role-views"
+            role="group"
+            aria-label={strings.terminal.dialogue.views}
+          >
+            <For each={roleViews}>
+              {(name) => (
+                <button
+                  type="button"
+                  class={
+                    props.controls.roleView() === name ? "primary" : "quiet"
                   }
-                  initiallyDetached={detachedTerminals.has(current().id)}
-                  onDetachChange={(detached) => {
-                    if (detached) detachedTerminals.add(current().id);
-                    else detachedTerminals.delete(current().id);
-                  }}
-                />
+                  aria-pressed={
+                    props.controls.roleView() === name ? "true" : "false"
+                  }
+                  onClick={() => props.controls.setRoleView(name)}
+                >
+                  {name === "terminal"
+                    ? strings.terminal.dialogue.terminalView
+                    : strings.terminal.dialogue.dialogueView}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+        <div class="role-view" data-role={isRole() ? "" : undefined}>
+          <div class="role-view-terminal">
+            <Show
+              when={props.open && terminalShown() ? client() : undefined}
+              keyed
+            >
+              {(connected) => (
+                <Show when={view()}>
+                  {(current) => (
+                    <TerminalView
+                      client={connected}
+                      terminalId={current().id}
+                      generation={current().generation}
+                      agent={current().agent}
+                      label={text.screen}
+                      ended={
+                        Boolean(endedAgent()) ||
+                        terminal()?.state === "lost" ||
+                        terminal()?.state === "exited"
+                      }
+                      initiallyDetached={detachedTerminals.has(current().id)}
+                      onDetachChange={(detached) => {
+                        if (detached) detachedTerminals.add(current().id);
+                        else detachedTerminals.delete(current().id);
+                      }}
+                    />
+                  )}
+                </Show>
               )}
             </Show>
-          )}
-        </Show>
+          </div>
+          <Show when={isRole() && !props.sandbox && props.open && terminal()}>
+            {(current) => (
+              <div
+                class="role-view-dialogue"
+                hidden={!dialogueShown()}
+                ref={(element) => (dialogueRegion = element)}
+              >
+                <DialoguePane
+                  client={client}
+                  terminalId={() => current().id}
+                  grown={() => props.controls.dialogueUpdate(current().id)}
+                  nudge={() => {
+                    const agent = current().agent;
+                    return `${current().generation}:${agent?.state}:${agent?.session.verification}:${agent?.session.id}`;
+                  }}
+                />
+              </div>
+            )}
+          </Show>
+        </div>
       </div>
     </section>
   );

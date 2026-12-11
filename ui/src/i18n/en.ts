@@ -452,6 +452,41 @@ export const en = {
       ended: "Session ended",
       error: "Could not attach the terminal.",
     },
+    dialogue: {
+      title: "Dialogue",
+      views: "What to show for the role",
+      terminalView: "Terminal",
+      dialogueView: "Dialogue",
+      readOnly: "Read only. Talk to the agent in the terminal.",
+      loading: "Reading the dialogue…",
+      empty: "The session's record has no messages yet.",
+      failed: "The dialogue could not be read.",
+      retry: "Try again",
+      older: "Earlier messages",
+      loadingOlder: "Loading earlier messages…",
+      latest: "To the latest messages",
+      newBelow: "New messages",
+      gap: "Part of the dialogue is shown: new messages are not added until you return to the latest.",
+      user: "You",
+      agent: "Agent",
+      call: "Call",
+      callFailed: "The call failed",
+      noResult: "No answer yet",
+      result: "Result",
+      error: "Error",
+      truncated: "The text is cut.",
+      reasons: {
+        session_pending:
+          "The agent's session is not confirmed yet, so ADE does not read its record. Talk to the agent in the terminal for now.",
+        session_unverified:
+          "ADE cannot confirm that this is the session it started: the agent changed it from inside. The record is not read and the conversation goes on in the terminal. A new session brings the dialogue back.",
+        unsupported_client:
+          "The dialogue of this agent is not read yet: use the terminal.",
+        file_missing:
+          "The session's record was not found. The agent may have deleted it after its retention period.",
+        file_unreadable: "The session's record could not be read.",
+      },
+    },
     inputError: "The terminal rejected input or a resize.",
   },
 

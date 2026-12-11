@@ -501,6 +501,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     worktrees: (projectId) =>
       snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
     terminalClient: () => (connection().state === "live" ? client : undefined),
+    dialogueUpdates: store.dialogueUpdates,
     terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
     terminals: (projectId) =>
       store

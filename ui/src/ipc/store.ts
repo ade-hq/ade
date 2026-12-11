@@ -68,6 +68,10 @@ export function createCoreStore(
   const [projectCiUpdates, setProjectCiUpdates] = createSignal<
     ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
   >(new Map());
+  // ADE-83: the size of each role tab's session file as the core last told.
+  const [dialogueUpdates, setDialogueUpdates] = createSignal<
+    ReadonlyMap<string, EventData<"terminal.dialogue_updated">>
+  >(new Map());
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
   >(new Map());
@@ -138,6 +142,11 @@ export function createCoreStore(
         break;
       case "terminal.exited":
         setLastExit(event.data);
+        break;
+      case "terminal.dialogue_updated":
+        setDialogueUpdates((updates) =>
+          new Map(updates).set(event.data.terminal_id, event.data),
+        );
         break;
       case "operation.updated":
         setOperations((items) =>
@@ -255,6 +264,7 @@ export function createCoreStore(
     if (cursor?.epoch !== epoch) {
       setClientVersions(new Map());
       setProjectCiUpdates(new Map());
+      setDialogueUpdates(new Map());
     }
     if (options.snapshot || cursor?.epoch !== epoch) cursor = undefined;
     subscription.cleanup.push(
@@ -294,6 +304,7 @@ export function createCoreStore(
     accountsLive,
     clientVersions,
     projectCiUpdates,
+    dialogueUpdates,
     projectAccountChanges,
     lastExit,
     status,

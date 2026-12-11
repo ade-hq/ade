@@ -1,0 +1,275 @@
+// The role's conversation beside its terminal (adapters.md 13.5), read-only. The
+// newest items show first and the view follows the end while the owner has not
+// scrolled up; older items come as the owner reaches the top. A tool call is one
+// line, name and short argument, and opens to its result.
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
+import type { CoreClient } from "../ipc/client";
+import { language, strings } from "../strings";
+import { createDialogue } from "./reader";
+import type { Block, ToolBlock } from "./feed";
+import "./dialogue.css";
+
+const text = strings.terminal.dialogue;
+/** How far from the end still counts as following it, in pixels. */
+const FOLLOW_SLACK = 48;
+/** How near the top older items are asked for, in pixels. */
+const TOP_REACH = 160;
+
+function clock(at: string | undefined): string {
+  if (!at) return "";
+  const date = new Date(at);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString(language(), {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+
+export function DialoguePane(props: {
+  client: () => CoreClient | undefined;
+  terminalId: () => string;
+  /** What the core last told of the session file, from `terminal.dialogue_updated`. */
+  grown: () => unknown;
+  /** Changes when the tab's agent does. */
+  nudge: () => unknown;
+}) {
+  const heading = createUniqueId();
+  const dialogue = createDialogue(props);
+  const { feed } = dialogue;
+  let scroller: HTMLDivElement | undefined;
+  let following = true;
+  let anchor: { height: number; top: number } | undefined;
+  const [unseen, setUnseen] = createSignal(false);
+
+  const nearEnd = () =>
+    !scroller ||
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+      FOLLOW_SLACK;
+  const toEnd = () => {
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    following = true;
+    setUnseen(false);
+  };
+
+  function onScroll() {
+    following = nearEnd();
+    if (following) setUnseen(false);
+    if (
+      scroller &&
+      scroller.scrollTop < TOP_REACH &&
+      dialogue.older() &&
+      !dialogue.loadingOlder()
+    ) {
+      anchor = { height: scroller.scrollHeight, top: scroller.scrollTop };
+      void dialogue.loadOlder();
+    }
+  }
+
+  // After the blocks are in the page: the end for a new read, the same line for
+  // older ones, and the end for new ones only while the owner is at it.
+  createEffect(feed.change, (change) => {
+    if (!scroller) return;
+    if (change.kind === "reset") {
+      toEnd();
+    } else if (change.kind === "prepend" && anchor) {
+      scroller.scrollTop = anchor.top + (scroller.scrollHeight - anchor.height);
+      anchor = undefined;
+    } else if (change.kind === "append") {
+      if (following) toEnd();
+      else setUnseen(true);
+    }
+  });
+
+  return (
+    <section class="dialogue" aria-labelledby={heading}>
+      <header class="dialogue-head">
+        <h5 id={heading}>{text.title}</h5>
+        <p class="dialogue-note">{text.readOnly}</p>
+      </header>
+      <Switch>
+        <Match when={dialogue.state().phase === "loading"}>
+          <p class="muted dialogue-status" role="status">
+            {text.loading}
+          </p>
+        </Match>
+        <Match when={dialogue.state().phase === "failed"}>
+          <div class="dialogue-status core-error" role="alert">
+            <p>{text.failed}</p>
+            <button type="button" class="quiet" onClick={dialogue.retry}>
+              {text.retry}
+            </button>
+          </div>
+        </Match>
+        <Match
+          when={(() => {
+            const current = dialogue.state();
+            return current.phase === "unavailable" ? current : undefined;
+          })()}
+        >
+          {(current) => (
+            <p class="muted dialogue-status" role="status">
+              {text.reasons[current().reason]}
+            </p>
+          )}
+        </Match>
+        <Match when={dialogue.state().phase === "ready"}>
+          <Show when={!dialogue.atLatest()}>
+            <div class="dialogue-gap" role="status">
+              <span>{text.gap}</span>
+              <button type="button" class="quiet" onClick={dialogue.latest}>
+                {text.latest}
+              </button>
+            </div>
+          </Show>
+          <div class="dialogue-frame">
+            <div
+              class="dialogue-scroll"
+              ref={(element) => (scroller = element)}
+              tabindex="0"
+              role="log"
+              aria-live="off"
+              aria-labelledby={heading}
+              onScroll={onScroll}
+            >
+              <Show when={dialogue.older()}>
+                <button
+                  type="button"
+                  class="quiet dialogue-older"
+                  disabled={dialogue.loadingOlder()}
+                  onClick={() => {
+                    if (scroller)
+                      anchor = {
+                        height: scroller.scrollHeight,
+                        top: scroller.scrollTop,
+                      };
+                    void dialogue.loadOlder();
+                  }}
+                >
+                  {dialogue.loadingOlder() ? text.loadingOlder : text.older}
+                </button>
+              </Show>
+              <Show
+                when={feed.blocks().length > 0}
+                fallback={<p class="muted">{text.empty}</p>}
+              >
+                <ol class="dialogue-list">
+                  <For each={feed.blocks()}>
+                    {(block) => (
+                      <li>
+                        <BlockView block={block} />
+                      </li>
+                    )}
+                  </For>
+                </ol>
+              </Show>
+            </div>
+            <Show when={unseen()}>
+              <button
+                type="button"
+                class="primary dialogue-new"
+                onClick={toEnd}
+              >
+                {text.newBelow}
+              </button>
+            </Show>
+          </div>
+        </Match>
+      </Switch>
+    </section>
+  );
+}
+
+function BlockView(props: { block: Block }) {
+  const block = props.block;
+  return (
+    <Switch>
+      <Match when={block.kind === "message" && block}>
+        {(message) => (
+          <article
+            class="dialogue-message"
+            data-role={message().role}
+            aria-label={message().role === "user" ? text.user : text.agent}
+          >
+            <header>
+              <strong>
+                {message().role === "user" ? text.user : text.agent}
+              </strong>
+              <time>{clock(message().at)}</time>
+            </header>
+            <p>{message().text}</p>
+            <Show when={message().truncated}>
+              <p class="muted">{text.truncated}</p>
+            </Show>
+          </article>
+        )}
+      </Match>
+      <Match when={block.kind === "tool" && block}>
+        {(tool) => <ToolView tool={tool() as ToolBlock} />}
+      </Match>
+      <Match when={block.kind === "result" && block}>
+        {(orphan) => {
+          const result = (orphan() as Extract<Block, { kind: "result" }>)
+            .result;
+          return (
+            <details
+              class="dialogue-tool"
+              data-failed={result.isError ? "" : undefined}
+              open={result.isError}
+            >
+              <summary>
+                <span class="dialogue-tool-name">{text.result}</span>
+              </summary>
+              <pre>{result.text}</pre>
+            </details>
+          );
+        }}
+      </Match>
+      <Match when={block.kind === "error" && block}>
+        {(failure) => (
+          <p class="dialogue-error" role="note">
+            <strong>{text.error}.</strong>{" "}
+            {(failure() as Extract<Block, { kind: "error" }>).text}
+          </p>
+        )}
+      </Match>
+    </Switch>
+  );
+}
+
+function ToolView(props: { tool: ToolBlock }) {
+  const result = () => props.tool.result();
+  return (
+    <details
+      class="dialogue-tool"
+      data-failed={result()?.isError ? "" : undefined}
+      open={result()?.isError}
+    >
+      <summary>
+        <span class="dialogue-tool-name">{props.tool.name}</span>
+        <span class="dialogue-tool-summary">{props.tool.summary}</span>
+        <Show when={result()?.isError}>
+          <span class="dialogue-tool-flag">{text.callFailed}</span>
+        </Show>
+      </summary>
+      <Show when={result()} fallback={<p class="muted">{text.noResult}</p>}>
+        {(done) => (
+          <>
+            <pre>{done().text}</pre>
+            <Show when={done().truncated}>
+              <p class="muted">{text.truncated}</p>
+            </Show>
+          </>
+        )}
+      </Show>
+    </details>
+  );
+}

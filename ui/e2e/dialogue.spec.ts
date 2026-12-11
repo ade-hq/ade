@@ -1,0 +1,688 @@
+// ADE-83: the role tab shows the role's conversation beside its terminal, read from
+// the agent CLI's own record. The core here is a bridge in the page that serves
+// `dialogue.read` from a list of lines, with the offsets and paging of
+// adapters.md 13.2; no real core, client or agent is involved.
+//
+// Screenshots go to ADE_SHOTS when it names a folder. The 5,000-line measurement
+// runs only with ADE_MEASURE=1 and prints its numbers.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type {
+  Common_DialogueItem,
+  Common_Project,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+
+const projectId = "01a254bc-f780-7001-8001-83000000001a";
+const terminalId = "01a254bc-f780-7002-8002-83000000002a";
+const roleId = "01a254bc-f780-7003-8003-83000000003a";
+const accountId = "01a254bc-f780-7004-8004-83000000004a";
+const epoch = "01a254bc-f780-7000-8000-830000000000";
+const at = "2026-12-11T04:00:00.000Z";
+const sessionId = "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a";
+
+interface Line {
+  offset: number;
+  end: number;
+  items: Common_DialogueItem[];
+}
+
+const project: Common_Project = {
+  id: projectId,
+  key: "fixture",
+  name: "Рабочий проект",
+  path: "/projects/fixture",
+  canonical_path: "/projects/fixture",
+  common_dir: "/projects/fixture/.git",
+  default_branch: "main",
+  state: "ok",
+  summary: {
+    worktrees: {
+      total: 0,
+      sibling: 0,
+      external: 0,
+      missing: 0,
+      possible_survivors: 0,
+    },
+    terminals: { running: 0 },
+  },
+  added_at: at,
+};
+
+function roleTab(verification: "verified" | "unverified"): Common_Terminal {
+  return {
+    id: terminalId,
+    project_id: projectId,
+    worktree_id: null,
+    cwd: project.path,
+    shell: { program: "/usr/bin/claude", args: [] },
+    title: "Агент",
+    title_user: "Агент",
+    title_program: null,
+    size: { cols: 80, rows: 24 },
+    state: "exited",
+    generation: 1,
+    process: null,
+    exit: {
+      reason: "closed",
+      status: { kind: "unix_code", code: 0 },
+      forced: false,
+      at,
+    },
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 0,
+    attached: 0,
+    position: 0,
+    created_at: at,
+    accounts: [
+      { client: "claude_code", account_id: accountId, resolved_by: "role" },
+    ],
+    agent: {
+      role_id: roleId,
+      client: "claude_code",
+      session_mode: "new",
+      model: "opus",
+      effort: "high",
+      state: "ended",
+      state_since: at,
+      session: {
+        client: "claude_code",
+        id: sessionId,
+        bound_by: "launch",
+        verification,
+        resumable: false,
+      },
+      last_error: null,
+      idle_confirmed_at: null,
+      limit: null,
+      usage: null,
+      notes: verification === "verified" ? [] : ["session_unverified"],
+    },
+  };
+}
+
+/** A conversation of `turns` turns: a request, a call with its result, an answer. */
+function conversation(turns: number, from = 0): Line[] {
+  const lines: Line[] = [];
+  let offset = from;
+  const push = (items: Common_DialogueItem[]) => {
+    const end = offset + 400;
+    lines.push({ offset, end, items });
+    offset = end;
+  };
+  const item = {
+    message: (role: "user" | "assistant", text: string) =>
+      ({
+        kind: "message",
+        offset,
+        n: 0,
+        at,
+        role,
+        text,
+        truncated: false,
+      }) satisfies Common_DialogueItem,
+    call: (id: string, name: string, summary: string) =>
+      ({
+        kind: "tool_call",
+        offset,
+        n: 0,
+        at,
+        call_id: id,
+        name,
+        summary,
+      }) satisfies Common_DialogueItem,
+    result: (id: string, text: string, failed = false) =>
+      ({
+        kind: "tool_result",
+        offset,
+        n: 0,
+        at,
+        call_id: id,
+        text,
+        truncated: false,
+        is_error: failed,
+      }) satisfies Common_DialogueItem,
+    error: (text: string) =>
+      ({ kind: "error", offset, n: 0, at, text }) satisfies Common_DialogueItem,
+  };
+  for (let turn = 0; turn < turns; turn += 1) {
+    const id = `toolu_${turn}`;
+    push([
+      item.message(
+        "user",
+        `Запрос ${turn}: прогони тесты и поправь первый сбой.`,
+      ),
+    ]);
+    push([item.message("assistant", `Запускаю набор тестов (${turn}).`)]);
+    push([item.call(id, "Bash", "npm test -- --run")]);
+    const failed = turn % 7 === 3;
+    push([
+      item.result(
+        id,
+        failed ? "1 failed, 41 passed\nFAIL src/date.test.ts" : "42 passed",
+        failed,
+      ),
+    ]);
+    if (turn % 11 === 5) push([item.error("API Error: 529 overloaded_error")]);
+    push([
+      item.message(
+        "assistant",
+        `Готово (${turn}): ${failed ? "один тест падает, правлю разбор даты." : "всё зелёное."}`,
+      ),
+    ]);
+  }
+  return lines;
+}
+
+function coreBridge({
+  project,
+  terminal,
+  epoch,
+  at,
+  lines,
+  sessionId,
+  reason,
+}: {
+  project: Common_Project;
+  terminal: Common_Terminal;
+  epoch: string;
+  at: string;
+  lines: Line[];
+  sessionId: string;
+  reason: string | null;
+}) {
+  const core = {
+    version: "0.1.0",
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const requests: unknown[] = [];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const size = () => (lines.length ? (lines[lines.length - 1]?.end ?? 0) : 0);
+  type Args = { before?: number; after?: number; limit?: number };
+  function read(args: Args) {
+    if (reason) return { state: "unavailable", client: "claude_code", reason };
+    const limit = args.limit ?? 50;
+    let taken: Line[] = [];
+    let more = false;
+    if (args.after !== undefined) {
+      const from = args.after;
+      const first = lines.findIndex((line) => line.offset >= from);
+      let count = 0;
+      let at = first < 0 ? lines.length : first;
+      while (at < lines.length && count < limit) {
+        const line = lines[at];
+        if (!line) break;
+        taken.push(line);
+        count += line.items.length;
+        at += 1;
+      }
+      more = at < lines.length;
+      const end = taken.length ? (taken[taken.length - 1]?.end ?? from) : from;
+      return {
+        state: "available",
+        client: "claude_code",
+        session_id: sessionId,
+        generation: 1,
+        items: taken.flatMap((line) => line.items),
+        start: from,
+        end,
+        size: size(),
+        older: from > 0,
+        more,
+      };
+    }
+    const bound =
+      args.before === undefined
+        ? lines.length
+        : lines.findIndex((line) => line.offset >= (args.before ?? 0));
+    let high = bound < 0 ? lines.length : bound;
+    const hiOffset = high < lines.length ? (lines[high]?.offset ?? 0) : size();
+    let count = 0;
+    taken = [];
+    while (high > 0 && count < limit) {
+      high -= 1;
+      const line = lines[high];
+      if (!line) break;
+      taken.unshift(line);
+      count += line.items.length;
+    }
+    const start = taken.length ? (taken[0]?.offset ?? 0) : hiOffset;
+    return {
+      state: "available",
+      client: "claude_code",
+      session_id: sessionId,
+      generation: 1,
+      items: taken.flatMap((line) => line.items),
+      start,
+      end: hiOffset,
+      size: size(),
+      older: start > 0,
+      more: false,
+    };
+  }
+  Object.assign(window, {
+    isTauri: true,
+    ADE_DIALOGUE_REQUESTS: requests,
+    /** Writes more lines to the "file" and tells the core's subscribers. */
+    ADE_DIALOGUE_APPEND(added: Line[]) {
+      lines.push(...added);
+      send({
+        t: "evt",
+        sub: 1,
+        ev: ++ev,
+        name: "terminal.dialogue_updated",
+        data: { terminal_id: terminal.id, generation: 1, size: size() },
+      });
+    },
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return { own: "0.1.0", development: false, sibling: null };
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Args & Record<string, unknown>;
+            };
+            if (frame.t === "hello") {
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features: ["agents", "accounts"],
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            }
+            if (frame.t !== "req") return null;
+            switch (frame.op) {
+              case "core.status":
+                reply(frame.id, { ...status, limits });
+                break;
+              case "events.subscribe":
+                reply(frame.id, {
+                  sub: 1,
+                  cursor: { epoch, ev },
+                  snapshot: {
+                    core: status,
+                    projects: [project],
+                    terminals: [terminal],
+                    operations: [],
+                    worktrees: [],
+                    accounts: [],
+                  },
+                });
+                break;
+              case "terminal.list":
+                reply(frame.id, { terminals: [terminal] });
+                break;
+              case "worktree.list":
+                reply(frame.id, { worktrees: [] });
+                break;
+              case "account.list":
+                reply(frame.id, { accounts: [] });
+                break;
+              case "dialogue.read": {
+                requests.push(frame.args);
+                const started = performance.now();
+                const stamped = window as unknown as {
+                  ADE_FIRST_READ?: number;
+                };
+                stamped.ADE_FIRST_READ ??= started;
+                const result = read(frame.args);
+                (window as unknown as { ADE_READ_MS?: number }).ADE_READ_MS =
+                  performance.now() - started;
+                reply(frame.id, result);
+                break;
+              }
+              default:
+                send({
+                  t: "res",
+                  id: frame.id,
+                  ev,
+                  ok: false,
+                  error: {
+                    code: "unsupported",
+                    message: frame.op,
+                    retryable: false,
+                    admitted: false,
+                    details: {},
+                  },
+                });
+            }
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+async function open(
+  page: Page,
+  options: {
+    width: number;
+    height?: number;
+    lines: Line[];
+    verification?: "verified" | "unverified";
+    reason?: string;
+  },
+) {
+  await page.setViewportSize({
+    width: options.width,
+    height: options.height ?? (options.width < 700 ? 844 : 1400),
+  });
+  await page.addInitScript(coreBridge, {
+    project,
+    terminal: roleTab(options.verification ?? "verified"),
+    epoch,
+    at,
+    lines: options.lines,
+    sessionId,
+    reason: options.reason ?? null,
+  });
+  await page.goto(
+    `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+  );
+}
+
+async function shot(target: Locator | Page, name: string) {
+  const folder = process.env.ADE_SHOTS;
+  if (!folder) return;
+  mkdirSync(folder, { recursive: true });
+  await target.screenshot({ path: join(folder, `${name}.png`) });
+}
+
+for (const width of [390, 1440]) {
+  test(`the role tab shows its conversation at ${width}px`, async ({
+    page,
+  }) => {
+    const exceptions: string[] = [];
+    page.on("pageerror", (error) => exceptions.push(error.message));
+    await open(page, { width, lines: conversation(14) });
+    const dialogue = page.getByRole("region", { name: "Диалог" });
+    if (width < 1120) {
+      await expect(dialogue).toBeHidden();
+      await page
+        .getByRole("group", { name: "Что показать у роли" })
+        .getByRole("button", { name: "Диалог" })
+        .click();
+    }
+    await expect(dialogue).toBeVisible();
+    await expect(dialogue.getByText("Запрос 13:")).toBeVisible();
+    await expect(dialogue.getByText("Готово (13): всё зелёное.")).toBeVisible();
+    await shot(
+      width < 700 ? page.locator(".project-terminals") : page,
+      `dialogue-${width}`,
+    );
+    // A call is one collapsed line; the call that failed is open with its result.
+    const calls = dialogue.locator("details.dialogue-tool");
+    await expect(calls.first()).not.toHaveAttribute("open", "");
+    const failed = dialogue.locator("details.dialogue-tool[data-failed]");
+    await expect(failed.first()).toHaveAttribute("open", "");
+    await expect(failed.first()).toContainText("FAIL src/date.test.ts");
+    await failed.first().scrollIntoViewIfNeeded();
+    await shot(dialogue, `dialogue-${width}-failed-call`);
+    await calls.first().locator("summary").click();
+    await expect(calls.first()).toContainText("42 passed");
+    await calls.first().locator("summary").click();
+    await expect(dialogue.getByRole("note").first()).toContainText(
+      "API Error: 529",
+    );
+    // Read-only: the dialogue has no field to type in.
+    await expect(dialogue.getByRole("textbox")).toHaveCount(0);
+    await expect(dialogue.getByText("Только чтение")).toBeVisible();
+    expect(exceptions).toEqual([]);
+  });
+}
+
+test("«Диалог» in the role tab's header brings the dialogue to the keyboard", async ({
+  page,
+}) => {
+  await open(page, { width: 390, lines: conversation(4) });
+  await page
+    .getByRole("region", { name: "Агент", exact: true })
+    .getByRole("button", { name: "Диалог" })
+    .click();
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue).toBeVisible();
+  await expect(dialogue.getByRole("log")).toBeFocused();
+});
+
+test("a line added to the record shows and the rest is not drawn again", async ({
+  page,
+}) => {
+  await open(page, { width: 1440, lines: conversation(6) });
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  const first = dialogue.getByText("Готово (5): всё зелёное.");
+  await expect(first).toBeVisible();
+  await first.evaluate((node) => {
+    (node as unknown as { kept: boolean }).kept = true;
+  });
+  const last = (await page.evaluate(
+    () =>
+      (window as unknown as { ADE_DIALOGUE_REQUESTS: unknown[] })
+        .ADE_DIALOGUE_REQUESTS.length,
+  )) as number;
+  const base = 400 * 1000;
+  await page.evaluate(
+    ({ base, at }) => {
+      (
+        window as unknown as { ADE_DIALOGUE_APPEND(lines: unknown[]): void }
+      ).ADE_DIALOGUE_APPEND([
+        {
+          offset: base,
+          end: base + 400,
+          items: [
+            {
+              kind: "message",
+              offset: base,
+              n: 0,
+              at,
+              role: "user",
+              text: "Новая реплика из записи",
+              truncated: false,
+            },
+          ],
+        },
+      ]);
+    },
+    { base, at },
+  );
+  // The bridge's file ends where the last line does; the new line follows it.
+  await expect(dialogue.getByText("Новая реплика из записи")).toBeVisible();
+  expect(
+    await first.evaluate(
+      (node) => (node as unknown as { kept?: boolean }).kept,
+    ),
+  ).toBe(true);
+  const requests = (await page.evaluate(
+    () =>
+      (window as unknown as { ADE_DIALOGUE_REQUESTS: { after?: number }[] })
+        .ADE_DIALOGUE_REQUESTS,
+  )) as { after?: number }[];
+  expect(requests.length).toBeGreaterThan(last);
+  expect(requests.at(-1)?.after).toBeGreaterThan(0);
+});
+
+test("older messages load as the owner reaches the top", async ({ page }) => {
+  await open(page, { width: 1440, lines: conversation(60) });
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue.getByText("Запрос 59:")).toBeVisible();
+  await expect(dialogue.getByText("Запрос 0:")).toHaveCount(0);
+  const log = dialogue.getByRole("log");
+  for (let step = 0; step < 12; step += 1) {
+    await log.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    if ((await dialogue.getByText("Запрос 0:").count()) > 0) break;
+    await page.waitForTimeout(150);
+  }
+  await expect(dialogue.getByText("Запрос 0:")).toHaveCount(1);
+});
+
+for (const width of [390, 1440]) {
+  test(`an unverified binding says why there is no dialogue at ${width}px`, async ({
+    page,
+  }) => {
+    await open(page, {
+      width,
+      lines: [],
+      verification: "unverified",
+      reason: "session_unverified",
+    });
+    if (width < 1120) {
+      await page
+        .getByRole("group", { name: "Что показать у роли" })
+        .getByRole("button", { name: "Диалог" })
+        .click();
+    }
+    const dialogue = page.getByRole("region", { name: "Диалог" });
+    await expect(dialogue).toContainText("не может подтвердить");
+    await expect(dialogue.getByRole("log")).toHaveCount(0);
+    await shot(
+      width < 700 ? page.locator(".project-terminals") : page,
+      `unverified-${width}`,
+    );
+  });
+}
+
+test("measure: 5,000 lines, first render and one append", async ({ page }) => {
+  test.skip(!process.env.ADE_MEASURE, "run with ADE_MEASURE=1");
+  const lines = conversation(1000);
+  await page.addInitScript(() => {
+    new MutationObserver((_, observer) => {
+      const list = document.querySelector(".dialogue-list");
+      if (list?.textContent?.includes("Запрос 999:")) {
+        (window as unknown as { ADE_FIRST_BLOCKS?: number }).ADE_FIRST_BLOCKS =
+          performance.now();
+        observer.disconnect();
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await open(page, { width: 1440, lines });
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  await expect(dialogue.getByText("Запрос 999:")).toBeVisible();
+  const first = await page.evaluate(() => {
+    const w = window as unknown as {
+      ADE_FIRST_BLOCKS?: number;
+      ADE_FIRST_READ?: number;
+    };
+    return (w.ADE_FIRST_BLOCKS ?? 0) - (w.ADE_FIRST_READ ?? 0);
+  });
+  const timings = await page.evaluate(
+    async (base) => {
+      const w = window as unknown as {
+        ADE_DIALOGUE_APPEND(lines: unknown[]): void;
+      };
+      const root = document.querySelector(".dialogue-list");
+      const waits: number[] = [];
+      for (let run = 0; run < 20; run += 1) {
+        const text = `Append ${run}`;
+        const offset = base + run * 400;
+        const before = performance.now();
+        const seen = new Promise<void>((resolve) => {
+          const watch = new MutationObserver(() => {
+            if (root?.textContent?.includes(text)) {
+              watch.disconnect();
+              resolve();
+            }
+          });
+          if (root) watch.observe(root, { childList: true, subtree: true });
+        });
+        w.ADE_DIALOGUE_APPEND([
+          {
+            offset,
+            end: offset + 400,
+            items: [
+              {
+                kind: "message",
+                offset,
+                n: 0,
+                role: "assistant",
+                text,
+                truncated: false,
+              },
+            ],
+          },
+        ]);
+        await seen;
+        waits.push(performance.now() - before);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return waits;
+    },
+    lines.at(-1)?.end ?? 0,
+  );
+  const sorted = [...timings].sort((a, b) => a - b);
+  const held = await page.locator(".dialogue-list > li").count();
+  console.log(
+    `ADE-83 measure: lines=${lines.length} items=${lines.reduce((sum, line) => sum + line.items.length, 0)} first_render_ms=${first.toFixed(0)} held_blocks=${held} append_ms_median=${sorted[10]?.toFixed(1)} append_ms_max=${sorted.at(-1)?.toFixed(1)}`,
+  );
+  await shot(dialogue, "measure-5000");
+});

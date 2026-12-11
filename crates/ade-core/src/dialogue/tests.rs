@@ -414,3 +414,76 @@ fn a_verified_codex_session_is_found_by_its_id_in_the_rollout_folders() {
     let result = read(&other, &args("t")).ok().expect("an answer");
     assert_eq!(result.reason, Some(DialogueUnavailable::FileMissing));
 }
+
+/// ADE-83 measurement, run by hand: `cargo test -p ade-core dialogue::tests::measure
+/// -- --ignored --nocapture`. A 5,000-line transcript of realistic line sizes: the
+/// core's first page and the read of one appended line.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_a_5000_line_transcript() {
+    use std::{io::Write, time::Instant};
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("long.jsonl");
+    let mut file = fs::File::create(&path).expect("file");
+    let filler = "x".repeat(1_500);
+    for index in 0..5_000 {
+        let line = match index % 5 {
+            0 => format!(
+                "{{\"type\":\"user\",\"timestamp\":\"2026-12-10T10:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"request {index}\"}}}}"
+            ),
+            1 | 4 => format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T10:00:00.000Z\",\"message\":{{\"model\":\"m\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"answer {index} {filler}\"}}],\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}}}}}}"
+            ),
+            2 => format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T10:00:00.000Z\",\"message\":{{\"model\":\"m\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{index}\",\"name\":\"Bash\",\"input\":{{\"command\":\"npm test\"}}}}],\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}}}}}}"
+            ),
+            _ => format!(
+                "{{\"type\":\"user\",\"timestamp\":\"2026-12-10T10:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t{}\",\"content\":\"{}\"}}]}}}}",
+                index - 1,
+                "y".repeat(4_000)
+            ),
+        };
+        writeln!(file, "{line}").expect("write");
+    }
+    drop(file);
+    let bytes = fs::metadata(&path).expect("metadata").len();
+    let started = Instant::now();
+    let newest = page::before(&path, &Claude, None, 50).ok().expect("page");
+    let first = started.elapsed();
+    let started = Instant::now();
+    let mut older = newest.start;
+    let mut pages = 0;
+    while older > 0 {
+        older = page::before(&path, &Claude, Some(older), 50)
+            .ok()
+            .expect("older")
+            .start;
+        pages += 1;
+    }
+    let all = started.elapsed();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("append");
+    let mut appended = Vec::new();
+    let mut from = newest.end;
+    for index in 0..20 {
+        writeln!(
+            file,
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"new {index}\"}}}}"
+        )
+        .expect("write");
+        let started = Instant::now();
+        let next = page::after(&path, &Claude, from, 200).ok().expect("follow");
+        appended.push(started.elapsed());
+        assert_eq!(next.items.len(), 1);
+        from = next.end;
+    }
+    appended.sort();
+    println!(
+        "ADE-83 core measure: file={bytes} bytes, 5000 lines, first page {first:?} ({} items), all {pages} older pages {all:?}, one appended line: median {:?}, max {:?}",
+        newest.items.len(),
+        appended[10],
+        appended[19]
+    );
+}

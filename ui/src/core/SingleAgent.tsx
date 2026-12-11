@@ -4,7 +4,8 @@
 // what the launch order picks (accounts.md 3.1), so with one account the
 // owner presses one button. Then, as v3-single (ADE-73): the agent's card
 // beside what waits for you, and the agent's limits beside CI. The agent's
-// terminal, as every other, is on «Терминалы»; «Диалог» opens it there.
+// terminal, as every other, is on «Терминалы»; «Диалог» opens its tab there with
+// the dialogue in view (ADE-83).
 import {
   For,
   Loading,
@@ -57,10 +58,11 @@ export function SingleAgent(props: {
 }) {
   const heading = createUniqueId();
   const { action, client, roleTab } = props.controls;
-  /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы». */
+  /** «Диалог» and «Ждёт вас»: the agent's own tab on «Терминалы», dialogue in view. */
   const toDialog = () => {
     const current = roleTab();
     if (current) props.controls.setChosen(current.id);
+    props.controls.setRoleView("dialogue");
     props.onTerminals();
   };
   const waiting = () => waitingFor(roleTab());
