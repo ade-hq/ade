@@ -12,7 +12,7 @@ use ade_core::{
     },
     dialogue,
     git::GitRunner,
-    handover::{Build, MissingSources},
+    handover::{Build, MissingSources, Pack},
     store::{HandoverSide, UnitKind},
     wire::{
         accounts::{AccountKind, ResolvedBy},
@@ -249,68 +249,7 @@ fn both_pack_sources_filter_before_reader_cuts() {
             .map(|row| format!("{row}\n"))
             .collect::<String>();
         let (generation, _) = session(client, root, &text);
-        let (platform, _) = fake::platform(FakeConfig::new(root.join("platform"))).unwrap();
-        let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
-        let role = AdapterRole {
-            id: "fixture-role".into(),
-            project_id: "fixture-project".into(),
-            key: "worker".into(),
-            title: "Fixture".into(),
-            client,
-            model: None,
-            effort: None,
-            worktree_id: None,
-            terminal_id: None,
-            session: None,
-            history: Vec::new(),
-            state: AdapterRoleState::WaitingInput,
-            usage: None,
-            created_at: STAMP.into(),
-            updated_at: STAMP.into(),
-            removed_at: None,
-            standing: None,
-            first_prompt_set: None,
-            handover: None,
-        };
-        let from = HandoverSide {
-            client,
-            model: None,
-            effort: None,
-            account_id: None,
-            session_id: generation.binding.session.id.clone(),
-        };
-        let to = HandoverSide {
-            client: AccountClient::ClaudeCode,
-            session_id: None,
-            ..from.clone()
-        };
-        let pack = Build {
-            id: Uuid::now_v7(),
-            at: STAMP,
-            role: &role,
-            mode: AdapterAgentMode::Team,
-            project_name: "Fixture",
-            root,
-            home: root,
-            default_branch: None,
-            from: &from,
-            to: &to,
-            from_label: None,
-            to_label: None,
-            from_version: None,
-            to_version: None,
-            owner_note: None,
-            note: None,
-            role_brief: None,
-            previous_task: None,
-            generation: Some(&generation),
-            interrupted: false,
-            runner: &runner,
-            deadline: Instant::now() + Duration::from_secs(10),
-            tasks: &MissingSources,
-            messages: &MissingSources,
-        }
-        .pack();
+        let pack = build_pack(root, &generation);
         assert!(pack.parts.iter().any(|part| matches!(part, AdapterHandoverPart::Task(task) if task.source == Some(AdapterHandoverTaskSource::FirstMessage))));
         let files = pack.files();
         let task = &files
@@ -332,4 +271,129 @@ fn both_pack_sources_filter_before_reader_cuts() {
         );
         assert!(!excerpt.contains("xxxx"));
     }
+}
+
+#[test]
+fn antigravity_vendor_cuts_keep_fragments_out_of_the_pack_and_results_unpaired() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    // A format-derived cut through a dummy private key, before its closing delimiter.
+    let prefix = format!("-----BEGIN {}-----\nclient-cut-dummy", "PRIVATE KEY");
+    let rows = [
+        json!({"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Please continue."}),
+        json!({"type":"PLANNER_RESPONSE","step_index":1,"content":"Visible answer.",
+            "thinking":"hidden reasoning fragment","truncated_fields":["thinking"]}),
+        json!({"type":"PLANNER_RESPONSE","step_index":2,"content":prefix,
+            "truncated_fields":["content"]}),
+        json!({"type":"PLANNER_RESPONSE","step_index":3,"tool_calls":[
+            {"name":"partial_call","args":{"CommandLine":prefix}}],"truncated_fields":["tool_calls"]}),
+        json!({"type":"GENERIC","source":"MODEL","step_index":4,"status":"ERROR",
+            "content":prefix,"truncated_fields":["content"]}),
+        json!({"type":"ERROR_MESSAGE","error":prefix,"truncated_fields":["error"]}),
+    ];
+    let recording = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    let (generation, _) = session(AccountClient::Antigravity, root, &recording);
+    const CUT: &str = "[text cut by the client]";
+    assert!(matches!(items(&generation).as_slice(), [
+        DialogueItem::Message { role: DialogueRole::User, .. },
+        DialogueItem::Message { text: answer, truncated: false, .. },
+        DialogueItem::Message { text: cut, truncated: true, .. },
+        DialogueItem::Message { text: calls, .. },
+        DialogueItem::ToolResult { text: result, call_id, truncated: true, is_error: true, .. },
+        DialogueItem::Error { text: error, .. },
+    ] if answer == "Visible answer." && cut == &prefix && calls == CUT && result == &prefix && call_id == "4"
+        && error.starts_with(CUT) && error.ends_with(&prefix)));
+
+    let pack = build_pack(root, &generation);
+    let files = pack.files();
+    let excerpt = &files
+        .iter()
+        .find(|file| file.name == "transcript.md")
+        .unwrap()
+        .text;
+    assert_eq!(
+        excerpt,
+        concat!(
+            "User: Please continue.\n",
+            "Agent: Visible answer.\n",
+            "Agent: [text cut by the client]\n",
+            "Agent: [text cut by the client]\n",
+            "Failed tool result: [text cut by the client]\n",
+            "Error: [text cut by the client]\n",
+        )
+    );
+    assert!(
+        files
+            .iter()
+            .all(|file| !file.text.contains("client-cut-dummy"))
+    );
+}
+
+fn build_pack(root: &Path, generation: &Generation) -> Pack {
+    let client = generation.binding.client;
+    let (platform, _) = fake::platform(FakeConfig::new(root.join("platform"))).unwrap();
+    let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
+    let role = AdapterRole {
+        id: "fixture-role".into(),
+        project_id: "fixture-project".into(),
+        key: "worker".into(),
+        title: "Fixture".into(),
+        client,
+        model: None,
+        effort: None,
+        worktree_id: None,
+        terminal_id: None,
+        session: None,
+        history: Vec::new(),
+        state: AdapterRoleState::WaitingInput,
+        usage: None,
+        created_at: STAMP.into(),
+        updated_at: STAMP.into(),
+        removed_at: None,
+        standing: None,
+        first_prompt_set: None,
+        handover: None,
+    };
+    let from = HandoverSide {
+        client,
+        model: None,
+        effort: None,
+        account_id: None,
+        session_id: generation.binding.session.id.clone(),
+    };
+    let to = HandoverSide {
+        client: AccountClient::ClaudeCode,
+        session_id: None,
+        ..from.clone()
+    };
+    Build {
+        id: Uuid::now_v7(),
+        at: STAMP,
+        role: &role,
+        mode: AdapterAgentMode::Team,
+        project_name: "Fixture",
+        root,
+        home: root,
+        default_branch: None,
+        from: &from,
+        to: &to,
+        from_label: None,
+        to_label: None,
+        from_version: None,
+        to_version: None,
+        owner_note: None,
+        note: None,
+        role_brief: None,
+        previous_task: None,
+        generation: Some(generation),
+        interrupted: false,
+        runner: &runner,
+        deadline: Instant::now() + Duration::from_secs(10),
+        tasks: &MissingSources,
+        messages: &MissingSources,
+    }
+    .pack()
 }

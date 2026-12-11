@@ -169,6 +169,8 @@ What exists today: Git's stderr tail has the home directory written `~` and the 
 
 In the dialogue reader. The excerpt and the task's first message come through the shared dialogue reader (adapters.md 13), which cuts each item itself: a message at 8,000 characters, a tool result and an error at 2,000, a tool call's summary at 160 (adapters.md 13.1 rule 5; `clip` and `summarize` in `crates/ade-core/src/dialogue/mod.rs`). The pack's reads pass this filter to the reader, which applies it to each item's whole text, and to a tool call's argument before it makes the summary, before any of those cuts; the dialogue view's own reads are unchanged. An item whose text reaches ADE already cut is left out, since the filter cannot see it whole: a session record over the reader's 8 MiB bound, which the reader skips (adapters.md 13.1 rule 6), and a `Stop` report over the forwarder's 256 KiB, which gives no note (2.5). Event: a `curl -H "Authorization: Bearer ..."` call whose 160-character summary ends inside the token, which cut first would leave fewer characters than rule 4 needs, so part of the token would pass.
 
+Antigravity's compact `transcript.jsonl` can contain fields already shortened by the CLI. For filtered reads the reader replaces displayed fields listed in `truncated_fields` with `[text cut by the client]` before filtering. It leaves tool result steps unpaired when the CLI cut the call list. This keeps a credential fragment in a shortened answer or tool result out of the pack even when the CLI cut off the delimiter the filter would need (adapters.md 13.1).
+
 Replacements, in this order, each on the whole text of one item:
 
 1. URL user information: `<scheme>://<user>:<password>@` becomes `<scheme>://***@`, the rule of core-ipc 4.4.3.

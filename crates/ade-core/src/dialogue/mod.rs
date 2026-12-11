@@ -330,6 +330,15 @@ impl Items {
     }
 
     pub(super) fn message(&mut self, role: crate::wire::agents::DialogueRole, text: &str) {
+        self.message_with_truncation(role, text, false);
+    }
+
+    pub(super) fn message_with_truncation(
+        &mut self,
+        role: crate::wire::agents::DialogueRole,
+        text: &str,
+        source_truncated: bool,
+    ) {
         if text.trim().is_empty() {
             return;
         }
@@ -344,7 +353,7 @@ impl Items {
                 at,
                 role,
                 text,
-                truncated,
+                truncated: truncated || source_truncated,
             });
         }
     }
@@ -363,6 +372,16 @@ impl Items {
     }
 
     pub(super) fn tool_result(&mut self, call_id: &str, text: &str, is_error: bool) {
+        self.tool_result_with_truncation(call_id, text, is_error, false);
+    }
+
+    pub(super) fn tool_result_with_truncation(
+        &mut self,
+        call_id: &str,
+        text: &str,
+        is_error: bool,
+        source_truncated: bool,
+    ) {
         if let Some((offset, n, at)) = self.next() {
             let (text, truncated) = clip(&self.options.text(text), RESULT_CHARS);
             self.items.push(DialogueItem::ToolResult {
@@ -371,7 +390,7 @@ impl Items {
                 at,
                 call_id: clip(call_id, 128).0,
                 text,
-                truncated,
+                truncated: truncated || source_truncated,
                 is_error,
             });
         }
