@@ -2,12 +2,10 @@
 //! Fixtures are synthetic fake Rulesync folders and fake homes; nothing here reads the owner's
 //! Rulesync folder or homes. The runs of the pinned Rulesync need Node and Git and are Linux only,
 //! like the other fixtures that supervise real processes.
-#![cfg(unix)]
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -36,7 +34,11 @@ use ade_core::{
     },
     store::UnitKind,
 };
-use ade_platform::{Environment, Paths, Platform, PlatformConfig, fake::test_paths};
+use ade_platform::{
+    Environment, Paths, Platform, PlatformConfig,
+    fake::test_paths,
+    fixture_fs::{link_directory, link_file},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -143,7 +145,7 @@ fn rulesync_on_path(machine: &Machine, version: Option<&str>) -> Vec<PathBuf> {
                 &package.join("package.json"),
                 &json!({"name": "rulesync", "version": version}).to_string(),
             );
-            symlink(package.join("dist/cli/index.js"), bin.join("rulesync")).unwrap();
+            link_file(&package.join("dist/cli/index.js"), &bin.join("rulesync")).unwrap();
         }
         // A single-binary install: no package metadata anywhere above it.
         None => write(&bin.join("rulesync"), "binary\n"),
@@ -219,6 +221,9 @@ fn absolute_roots(dir: &Path) -> String {
 
 #[test]
 fn a_base_file_with_absolute_roots_gives_the_layer_then_his_roots_created_exclusively() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let written = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
     let local = written.dir.join("rulesync.local.jsonc");
     assert_eq!(
@@ -320,6 +325,9 @@ type Row<'a> = (
 
 #[test]
 fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let relative =
         |_: &Path| r#"{ "targets": ["claudecode"], "inputRoots": ["mine/.rulesync"] }"#.to_owned();
     let global = |dir: &Path| {
@@ -457,6 +465,9 @@ fn rulesync_version_of(text: &str) -> RulesyncVersion {
 
 #[test]
 fn the_owner_must_choose_and_see_the_content_before_anything_is_written() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let unchosen = case(absolute_roots, &[], Some("43.20.0"), Consent::None);
     assert_eq!(unchosen.outcome, WriteOutcome::NotChosen);
     assert_eq!(unchosen.before, unchosen.after);
@@ -480,6 +491,9 @@ fn the_owner_must_choose_and_see_the_content_before_anything_is_written() {
 
 #[test]
 fn the_version_row_reads_package_metadata_and_runs_nothing() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     for (version, known) in [("43.20.0", true), ("46.0.0", true), ("43.18.1", true)] {
         let found = rulesync_version_of(version);
         assert_eq!(
@@ -507,6 +521,9 @@ fn the_version_row_reads_package_metadata_and_runs_nothing() {
 
 #[test]
 fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let machine = Machine::new();
     let dir = rulesync_folder(&machine, absolute_roots);
     write(
@@ -539,6 +556,9 @@ fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
 
 #[test]
 fn turning_the_layer_off_empties_the_folder_and_removes_the_file_only_while_unchanged() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     for tampered in [false, true] {
         let result = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
         let machine = &result.machine;
@@ -754,7 +774,7 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
     fs::remove_dir_all(dir.join("second")).unwrap();
     let elsewhere = machine.root.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    symlink(&elsewhere, machine.home().join(".qwen")).unwrap();
+    link_directory(&elsewhere, &machine.home().join(".qwen")).unwrap();
 
     let runtime = Runtime::new(on_path("node"), package_dir());
     let checker = Checker {
@@ -920,11 +940,14 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
 
 #[test]
 fn a_layer_never_follows_a_link_and_the_live_folder_is_never_a_link() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
     let machine = Machine::new();
     let elsewhere = machine.root.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::create_dir_all(machine.layer().parent().unwrap()).unwrap();
-    symlink(&elsewhere, machine.layer()).unwrap();
+    link_directory(&elsewhere, &machine.layer()).unwrap();
     let error = disable(&*machine.paths, &machine.fs(), &[]).unwrap_err();
     assert_eq!(error.reason, ade_core::homes::Reason::Link);
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
