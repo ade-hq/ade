@@ -648,14 +648,16 @@ fn pack_reads_match_their_digest_after_edits_removal_and_retention() {
     assert!(read_pack(row, false).files.is_none());
 }
 
-#[cfg(unix)]
 #[test]
 fn linked_instruction_and_pack_files_are_never_read() {
     let fixture = Fixture::new();
     let external = fixture.root.parent().unwrap().join("outside.md");
     fs::write(&external, "contents stay outside").unwrap();
-    std::os::unix::fs::symlink(&external, fixture.root.join("CLAUDE.md")).unwrap();
-    git_ok(&fixture.root, &["add", "CLAUDE.md"]);
+    ade_platform::fixture_fs::link_file(&external, &fixture.root.join("CLAUDE.md")).unwrap();
+    git_ok(
+        &fixture.root,
+        &["-c", "core.symlinks=true", "add", "CLAUDE.md"],
+    );
     let build = fixture.build();
     let pack = build.pack();
     assert!(instructions(&pack).contains(&("CLAUDE.md".into(), "link".into())));
@@ -664,7 +666,7 @@ fn linked_instruction_and_pack_files_are_never_read() {
     pack.write(&paths).unwrap();
     let main = paths.pack.join("handover.md");
     fs::remove_file(&main).unwrap();
-    std::os::unix::fs::symlink(&external, &main).unwrap();
+    ade_platform::fixture_fs::link_file(&external, &main).unwrap();
     let read = read_pack(&fixture.row(&paths, &pack, build.id, NOW), true);
     assert!(read.changed);
     assert_digest(&read);
