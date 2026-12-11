@@ -111,7 +111,7 @@ export function DialoguePane(props: {
           </p>
         </Match>
         <Match when={dialogue.state().phase === "failed"}>
-          <div class="dialogue-status core-error" role="alert">
+          <div class="dialogue-status core-error" aria-live="polite">
             <p>{text.failed}</p>
             <button type="button" class="quiet" onClick={dialogue.retry}>
               {text.retry}
