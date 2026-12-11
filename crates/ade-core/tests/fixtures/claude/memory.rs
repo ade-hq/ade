@@ -200,6 +200,16 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// Where Claude Code keeps its own MCP map: `.claude.json` in `CLAUDE_CONFIG_DIR` when the account
+/// has its own home, else in the user's home. The fixture's account is the plain home, so the test
+/// writes the owner's file in both places and the launch reads whichever applies.
+fn owner_files(fixture: &Fixture) -> [PathBuf; 2] {
+    [
+        fixture.account_home.join(".claude.json"),
+        fixture.account_home.parent().unwrap().join(".claude.json"),
+    ]
+}
+
 fn hash(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap()
 }
@@ -291,17 +301,19 @@ fn an_owner_basic_memory_entry_stays_and_his_ade_memory_name_wins() {
     }
     // His home has a `basic-memory` server of his own: it does not collide, stays exactly as it is,
     // and the launch still gets ADE's entry.
-    let mut owner_file = PathBuf::new();
+    let mut owner_paths = Vec::new();
     let mut before = Vec::new();
     let (fixture, started, args) = claude_launch(|fixture| {
         set_up_bundled(fixture, Switch::On);
-        owner_file = fixture.account_home.join(".claude.json");
-        fs::write(
-            &owner_file,
-            r#"{"history": [1, 2], "mcpServers": {"basic-memory": {"command": "his-bm", "args": ["mcp"]}}}"#,
-        )
-        .unwrap();
-        before = hash(&owner_file);
+        for file in owner_files(fixture) {
+            fs::write(
+                &file,
+                r#"{"history": [1, 2], "mcpServers": {"basic-memory": {"command": "his-bm", "args": ["mcp"]}}}"#,
+            )
+            .unwrap();
+            before.push(hash(&file));
+            owner_paths.push(file);
+        }
     });
     assert!(has_mcp_config(&args));
     let dir = generation_dir(&fixture, &started);
@@ -309,16 +321,19 @@ fn an_owner_basic_memory_entry_stays_and_his_ade_memory_name_wins() {
         serde_json::from_slice(&fs::read(dir.join("claude-mcp.json")).unwrap()).unwrap();
     assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
     assert!(config["mcpServers"]["ade-memory"].is_object());
-    assert_eq!(hash(&owner_file), before, "his file was not touched");
+    let after: Vec<_> = owner_paths.iter().map(|file| hash(file)).collect();
+    assert_eq!(after, before, "his file was not touched");
 
     // A server of his named `ade-memory` wins: ADE leaves its entry out.
     let (fixture, started, args) = claude_launch(|fixture| {
         set_up_bundled(fixture, Switch::On);
-        fs::write(
-            fixture.account_home.join(".claude.json"),
-            r#"{"mcpServers": {"ade-memory": {"command": "his-own"}}}"#,
-        )
-        .unwrap();
+        for file in owner_files(fixture) {
+            fs::write(
+                file,
+                r#"{"mcpServers": {"ade-memory": {"command": "his-own"}}}"#,
+            )
+            .unwrap();
+        }
     });
     assert!(!has_mcp_config(&args));
     assert!(
