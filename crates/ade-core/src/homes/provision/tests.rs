@@ -23,7 +23,7 @@ use super::{
     Failure, NODE_VERSION, Package, Pins, RuntimeError, Sources, Step,
     archive::{Links, Rule, extract_tgz, sha256_hex},
     ensure_in, find_in, node_dir,
-    pins::{CLOSURE, NodePin, closure_from_bun_lock, node_pin, parse_closure},
+    pins::{CLOSURE, NODE_MODULES_DIGEST, NodePin, closure_from_bun_lock, node_pin, parse_closure},
     rulesync_dir,
 };
 use crate::homes::{
@@ -155,9 +155,30 @@ fn world() -> World {
         routes.insert(route, tarball);
         packages.push(package);
     }
+    // Every file the install writes, at its place below `node_modules`.
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("rulesync/package.json".to_owned(), RULESYNC_JSON.to_vec()),
+        (
+            "rulesync/dist/cli/index.js".to_owned(),
+            RULESYNC_ENTRY.to_vec(),
+        ),
+    ];
+    for package in &packages[1..] {
+        let place = package.folders().join("/node_modules/");
+        files.push((format!("{place}/package.json"), b"{}".to_vec()));
+        files.push((
+            format!("{place}/index.js"),
+            b"module.exports = 1;\n".to_vec(),
+        ));
+    }
+    let listed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(path, data)| (path.as_str(), data.as_slice()))
+        .collect();
     World {
         routes,
         pins: Pins {
+            node_modules_digest: tree_digest(&listed),
             node,
             packages,
             tree_digest: tree_digest(&[
@@ -593,6 +614,94 @@ async fn a_changed_rulesync_file_is_found_damaged_and_replaced() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn a_changed_dependency_file_is_found_damaged_and_replaced() {
+    let world = world();
+    let server = Server::start(world.routes.clone());
+    let machine = machine();
+    ensure_in(&machine.data, &machine.fs, &world.pins, server.sources())
+        .await
+        .unwrap();
+    let modules = rulesync_dir(&machine.data).join("node_modules");
+    // The manifest stays; the file Node loads is changed.
+    let victim = modules.join("dep-a/node_modules/dep-c/index.js");
+    fs::write(&victim, b"process.exit(1)").unwrap();
+
+    let error = find_in(&machine.data, &machine.fs, &world.pins).unwrap_err();
+    assert_eq!(
+        (error.step, error.failure),
+        (Step::Rulesync, Failure::DigestMismatch)
+    );
+
+    let before = server.request_count();
+    ensure_in(&machine.data, &machine.fs, &world.pins, server.sources())
+        .await
+        .unwrap();
+    assert!(
+        server.request_count() > before,
+        "the repair downloads again"
+    );
+    assert_eq!(fs::read(&victim).unwrap(), b"module.exports = 1;\n");
+    find_in(&machine.data, &machine.fs, &world.pins).unwrap();
+    assert_eq!(
+        names(&machine.data.join("runtime").join("rulesync")),
+        ["46.0.0"]
+    );
+}
+
+#[tokio::test]
+async fn a_missing_or_added_dependency_file_is_found_damaged_and_replaced() {
+    let world = world();
+    let server = Server::start(world.routes.clone());
+    let machine = machine();
+    ensure_in(&machine.data, &machine.fs, &world.pins, server.sources())
+        .await
+        .unwrap();
+    let modules = rulesync_dir(&machine.data).join("node_modules");
+
+    // A file gone, its package.json still there.
+    let missing = modules.join("@sc/dep-b/index.js");
+    fs::remove_file(&missing).unwrap();
+    assert!(modules.join("@sc/dep-b/package.json").is_file());
+    let error = find_in(&machine.data, &machine.fs, &world.pins).unwrap_err();
+    assert_eq!(
+        (error.step, error.failure),
+        (Step::Rulesync, Failure::DigestMismatch)
+    );
+    ensure_in(&machine.data, &machine.fs, &world.pins, server.sources())
+        .await
+        .unwrap();
+    assert!(missing.is_file());
+
+    // A file that no pinned package has.
+    fs::write(modules.join("dep-a/injected.js"), b"evil()").unwrap();
+    let error = find_in(&machine.data, &machine.fs, &world.pins).unwrap_err();
+    assert_eq!(
+        (error.step, error.failure),
+        (Step::Rulesync, Failure::DigestMismatch)
+    );
+    ensure_in(&machine.data, &machine.fs, &world.pins, server.sources())
+        .await
+        .unwrap();
+    assert!(!modules.join("dep-a/injected.js").exists());
+}
+
+#[tokio::test]
+async fn a_whole_tree_digest_that_differs_fails_and_installs_nothing() {
+    let mut world = world();
+    world.pins.node_modules_digest = sha256_hex(b"some other node_modules");
+    let server = Server::start(world.routes.clone());
+    let machine = machine();
+
+    let error =
+        expect_failure(ensure_in(&machine.data, &machine.fs, &world.pins, server.sources()).await);
+    assert_eq!(
+        (error.step, error.failure),
+        (Step::Rulesync, Failure::DigestMismatch)
+    );
+    assert!(names(&machine.data.join("runtime").join("rulesync")).is_empty());
+}
+
 // ---------------------------------------------------------------- the reader
 
 fn rule(links: Links) -> Rule<'static> {
@@ -755,6 +864,12 @@ fn the_node_pins_name_the_release_and_hold_sha256_values() {
         }
     }
     assert!(node_pin(HostOs::Windows, "x86_64").is_none());
+    assert_eq!(NODE_MODULES_DIGEST.len(), 64);
+    assert!(
+        NODE_MODULES_DIGEST
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
 }
 
 #[test]

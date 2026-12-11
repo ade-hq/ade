@@ -1,0 +1,56 @@
+name: real provision
+
+# ADE-112: the one test that downloads the real Node release and the real npm packages, runs ADE's
+# own Node on the installed Rulesync, and compares the installed tree with the pins. It is not part
+# of the merge gate: it runs by hand and on pushes that change the pins, the package list or the
+# Rulesync pin, on a GitHub-hosted runner, from a clean data folder (the test makes its own).
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - crates/ade-core/src/homes/provision/pins.rs
+      - crates/ade-core/runtime/rulesync-*.lock
+      - crates/ade-core/src/homes/rulesync.rs
+      - .github/workflows/real-provision.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-real-provision-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  real-provision:
+    name: Real Node and Rulesync download
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun and the build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - name: Build the web assets
+        run: bun run build
+
+      - name: Download, install, verify and run
+        run: cargo test --locked -p ade-core --lib real_upstream -- --ignored --nocapture

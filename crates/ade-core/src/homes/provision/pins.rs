@@ -11,6 +11,15 @@ pub const NODE_VERSION: &str = "24.24.0";
 /// integrity, one tab-separated line each. The unit tests derive it from `bun.lock` again.
 pub const CLOSURE: &str = include_str!("../../../runtime/rulesync-46.0.0.lock");
 
+/// The digest of the whole installed `node_modules` folder: the SHA-256 of the sorted lines
+/// `path NUL SHA-256 of the file` of every file below it, nested folders included (the format of
+/// `rulesync::PINNED_TREE_DIGEST`). The tarballs are pinned by integrity and written by ADE's own
+/// reader, so the installed tree is the same bytes everywhere. A changed pin or closure changes
+/// this value too: `real_upstream_provisioning_matches_the_pins_and_runs` proves it against the
+/// real registry.
+pub const NODE_MODULES_DIGEST: &str =
+    "bce84c35f3502428147a6e8e0d3b4cde8a538e8dd59c277f5f749457329dc0c5";
+
 /// The files of the Node archive ADE keeps. Everything else in it (npm, headers, docs) is left
 /// in the archive: Rulesync needs only the binary, and the licence travels with it.
 pub const NODE_FILES: [&str; 2] = ["bin/node", "LICENSE"];
@@ -69,6 +78,8 @@ pub struct Pins {
     pub packages: Vec<Package>,
     /// The digest of the `rulesync` package folder (`rulesync::PINNED_TREE_DIGEST`).
     pub tree_digest: String,
+    /// The digest of the whole `node_modules` folder ([`NODE_MODULES_DIGEST`]).
+    pub node_modules_digest: String,
 }
 
 /// The pin of one platform, or `None` where ADE has no pin yet.
@@ -142,6 +153,7 @@ impl Pins {
             node,
             packages,
             tree_digest: crate::homes::rulesync::PINNED_TREE_DIGEST.to_owned(),
+            node_modules_digest: NODE_MODULES_DIGEST.to_owned(),
         })
     }
 }

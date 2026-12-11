@@ -11,7 +11,9 @@
 //! - the Node archive against its SHA-256 from the release's `SHASUMS256.txt`, then the extracted
 //!   binary against its own SHA-256, which is also checked on every later start;
 //! - each npm tarball against the registry integrity `bun.lock` records, and the `rulesync`
-//!   package folder against `rulesync::PINNED_TREE_DIGEST`.
+//!   package folder against `rulesync::PINNED_TREE_DIGEST`; then the whole installed
+//!   `node_modules` folder against `pins::NODE_MODULES_DIGEST`, on every discovery too, so a
+//!   changed, missing or added file in a dependency is damage and is repaired by a new install.
 //!
 //! The npm packages are written by ADE's own reader, so no install script of any package can run
 //! (the effect of `--ignore-scripts`, without launching npm). A Node on the owner's PATH is never
@@ -232,15 +234,6 @@ fn find_rulesync(
     if fs.metadata(&package_dir).is_err() {
         return Err(fail(Failure::NotProvisioned, "Rulesync is not installed"));
     }
-    for package in &pins.packages {
-        let manifest = package_folder(&root, package).join("package.json");
-        if !matches!(fs.metadata(&manifest), Ok(meta) if meta.kind == super::fs::EntryKind::File) {
-            return Err(fail(
-                Failure::DigestMismatch,
-                "a package of the pinned set is missing",
-            ));
-        }
-    }
     runtime_of(node.to_owned(), package_dir.clone(), pins)
         .verify(fs)
         .map_err(|_| {
@@ -249,7 +242,44 @@ fn find_rulesync(
                 "the installed Rulesync is not the pinned package",
             )
         })?;
+    // Node loads the dependencies too, so the whole folder is the pinned one: a changed, missing
+    // or added file anywhere below `node_modules` is damage, whatever the manifests say.
+    if tree_digest(fs, &root.join("node_modules")).as_deref()
+        != Some(pins.node_modules_digest.as_str())
+    {
+        return Err(fail(
+            Failure::DigestMismatch,
+            "the installed dependencies are not the pinned ones",
+        ));
+    }
     Ok(package_dir)
+}
+
+/// The digest of every file below `dir`: the SHA-256 of the sorted lines `path NUL SHA-256 of
+/// the file`, as `rulesync::package_digest` makes it for one package, but without the credential
+/// guard (a dependency may ship a file named like a key). A link, a special file or an
+/// unreadable entry gives `None`.
+pub fn tree_digest(fs: &dyn HomeFs, dir: &Path) -> Option<String> {
+    use super::fs::EntryKind;
+    fn visit(fs: &dyn HomeFs, dir: &Path, prefix: &str, lines: &mut Vec<String>) -> Option<()> {
+        for entry in fs.read_dir(dir).ok()? {
+            let relative = format!("{prefix}{}", entry.text());
+            let path = dir.join(&entry.name);
+            match entry.kind {
+                EntryKind::File => lines.push(format!(
+                    "{relative}\0{}\n",
+                    sha256_hex(&fs.read(&path, PACKAGE_FILE_LIMIT).ok()?)
+                )),
+                EntryKind::Dir => visit(fs, &path, &format!("{relative}/"), lines)?,
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+    let mut lines = Vec::new();
+    visit(fs, dir, "", &mut lines)?;
+    lines.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    Some(sha256_hex(lines.concat().as_bytes()))
 }
 
 pub async fn ensure_in(
@@ -435,6 +465,13 @@ async fn install_rulesync(
     outcome?;
 
     let package_dir = modules.join("rulesync");
+    if tree_digest(fs, &modules).as_deref() != Some(pins.node_modules_digest.as_str()) {
+        return Err(RuntimeError::new(
+            step,
+            Failure::DigestMismatch,
+            "the installed dependencies are not the pinned ones",
+        ));
+    }
     runtime_of(node.to_owned(), package_dir, pins)
         .verify(fs)
         .map_err(|_| {
