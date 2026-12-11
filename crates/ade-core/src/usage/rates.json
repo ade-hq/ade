@@ -1,4 +1,332 @@
 {
   "version": 1,
-  "rates": []
+  "rates": [
+    {
+      "id": "claude-code-claude-fable-5-2026-06-10",
+      "client": "claude_code",
+      "model": "claude-fable-5",
+      "from": "2026-06-10",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Fable 5 | $10 / MTok | $12.50 / MTok | $20 / MTok | $1 / MTok | $50 / MTok.",
+      "id_source": "https://platform.claude.com/docs/en/models/fable-5/overview",
+      "archive": "https://web.archive.org/web/20260610071545/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-06-10",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 10000000,
+        "cache_write": 12500000,
+        "cache_read": 1000000,
+        "output": 50000000
+      }
+    },
+    {
+      "id": "claude-code-claude-fable-5-1-2026-09-02",
+      "client": "claude_code",
+      "model": "claude-fable-5-1",
+      "from": "2026-09-02",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Fable 5.1 | $10 / MTok | $12.50 / MTok | $20 / MTok | $0.25 / MTok | $50 / MTok.",
+      "id_source": "https://platform.claude.com/docs/en/models/fable-5-1/overview",
+      "archive": "https://web.archive.org/web/20260902040109/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-09-02",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 10000000,
+        "cache_write": 12500000,
+        "cache_read": 250000,
+        "output": 50000000
+      }
+    },
+    {
+      "id": "claude-code-claude-fable-5-2-2026-11-10",
+      "client": "claude_code",
+      "model": "claude-fable-5-2",
+      "from": "2026-11-10",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Fable 5.2 | $8 / MTok | $10 / MTok | $16 / MTok | $0.20 / MTok | $40 / MTok.",
+      "id_source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "archive": "https://web.archive.org/web/20261110114218/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-11-10",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 8000000,
+        "cache_write": 10000000,
+        "cache_read": 200000,
+        "output": 40000000
+      }
+    },
+    {
+      "id": "claude-code-claude-haiku-5-5-2026-10-07",
+      "client": "claude_code",
+      "model": "claude-haiku-5-5",
+      "from": "2026-10-07",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Haiku 5.5 (for prompts up to 100,000 tokens) | $0.10 / MTok | $0.125 / MTok | $0.20 / MTok | $0.01 / MTok | $0.50 / MTok.",
+      "id_source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "archive": "https://web.archive.org/web/20261007211533/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-10-07",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price. A prompt over 100,000 tokens pays more; the entry holds the lower prices.",
+      "micros_per_mtok": {
+        "input": 100000,
+        "cache_write": 125000,
+        "cache_read": 10000,
+        "output": 500000
+      }
+    },
+    {
+      "id": "claude-code-claude-opus-5-5-2026-09-23",
+      "client": "claude_code",
+      "model": "claude-opus-5-5",
+      "from": "2026-09-23",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Opus 5.5 | $4 / MTok | $5 / MTok | $8 / MTok | $0.20 / MTok | $20 / MTok. Footnote: Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at 0.05x the base input price.",
+      "id_source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "archive": "https://web.archive.org/web/20260923051915/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-09-23",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 4000000,
+        "cache_write": 5000000,
+        "cache_read": 200000,
+        "output": 20000000
+      }
+    },
+    {
+      "id": "claude-code-claude-sonnet-4-6-2026-02-18",
+      "client": "claude_code",
+      "model": "claude-sonnet-4-6",
+      "from": "2026-02-18",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Sonnet 4.6 | $3 / MTok | $3.75 / MTok | $6 / MTok | $0.30 / MTok | $15 / MTok.",
+      "id_source": "https://platform.claude.com/docs/en/models/sonnet-4-6/overview",
+      "archive": "https://web.archive.org/web/20260218033114/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-02-18",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 3000000,
+        "cache_write": 3750000,
+        "cache_read": 300000,
+        "output": 15000000
+      }
+    },
+    {
+      "id": "claude-code-claude-sonnet-5-5-2026-10-08",
+      "client": "claude_code",
+      "model": "claude-sonnet-5-5",
+      "from": "2026-10-08",
+      "currency": "USD",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens: Claude Sonnet 5.5 | $2 / MTok | $2.50 / MTok | $4 / MTok | $0.10 / MTok | $10 / MTok. Footnote: Cache hits and refreshes on Claude Opus 5.5 and Claude Sonnet 5.5 are priced at 0.05x the base input price.",
+      "id_source": "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "archive": "https://web.archive.org/web/20261008043247/https://platform.claude.com/docs/en/about-claude/pricing",
+      "archived_on": "2026-10-08",
+      "lower_bound": true,
+      "note": "1h cache writes, fast mode and US-only inference (1.1x) cost more; the entry holds the standard global price and the 5m cache write price.",
+      "micros_per_mtok": {
+        "input": 2000000,
+        "cache_write": 2500000,
+        "cache_read": 100000,
+        "output": 10000000
+      }
+    },
+    {
+      "id": "codex-gpt-5.2-2026-03-17",
+      "client": "codex",
+      "model": "gpt-5.2",
+      "from": "2026-03-17",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Input | Output | Cached input: gpt-5.2 | $1.75 | $14.00 | $0.175",
+      "archive": "https://web.archive.org/web/20260317190724/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-03-17",
+      "lower_bound": true,
+      "note": "Fast mode (priority) costs more; the entry holds the standard price. The page lists no cache write price, so cache writes take the input price.",
+      "micros_per_mtok": {
+        "input": 1750000,
+        "cache_write": 1750000,
+        "cache_read": 175000,
+        "output": 14000000
+      }
+    },
+    {
+      "id": "codex-gpt-5.5-2026-07-09",
+      "client": "codex",
+      "model": "gpt-5.5",
+      "from": "2026-07-09",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | ...: gpt-5.5 (<272K context length) | $5.00 | $30.00 | $0.50 | - | -",
+      "archive": "https://web.archive.org/web/20260709175029/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-07-09",
+      "lower_bound": true,
+      "note": "Long context requests (above 272K input tokens) and fast mode cost more; the entry holds the short context price. The page lists no cache write price, so cache writes take the input price.",
+      "micros_per_mtok": {
+        "input": 5000000,
+        "cache_write": 5000000,
+        "cache_read": 500000,
+        "output": 30000000
+      }
+    },
+    {
+      "id": "codex-gpt-6-astra-2026-09-04",
+      "client": "codex",
+      "model": "gpt-6-astra",
+      "from": "2026-09-04",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6-astra | $10.00 | $50.00 | $1.00 | $12.50 | $25.00",
+      "archive": "https://web.archive.org/web/20260904103051/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-09-04",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 10000000,
+        "cache_write": 12500000,
+        "cache_read": 1000000,
+        "output": 50000000
+      }
+    },
+    {
+      "id": "codex-gpt-6-luna-2026-09-22",
+      "client": "codex",
+      "model": "gpt-6-luna",
+      "from": "2026-09-22",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6-luna | $0.10 | $0.50 | $0.01 | $0.125 | $0.25",
+      "archive": "https://web.archive.org/web/20260922180126/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-09-22",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 100000,
+        "cache_write": 125000,
+        "cache_read": 10000,
+        "output": 500000
+      }
+    },
+    {
+      "id": "codex-gpt-6.1-sol-2026-10-05",
+      "client": "codex",
+      "model": "gpt-6.1-sol",
+      "from": "2026-10-05",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6.1-sol | $2.00 | $10.00 | $0.10 | $2.50 | $5.00",
+      "archive": "https://web.archive.org/web/20261005163027/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-10-05",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 2000000,
+        "cache_write": 2500000,
+        "cache_read": 100000,
+        "output": 10000000
+      }
+    },
+    {
+      "id": "codex-gpt-6.1-terra-2026-10-26",
+      "client": "codex",
+      "model": "gpt-6.1-terra",
+      "from": "2026-10-26",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6.1-terra | $1.00 | $5.00 | $0.05 | $1.25 | $2.50",
+      "archive": "https://web.archive.org/web/20261026192814/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-10-26",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 1000000,
+        "cache_write": 1250000,
+        "cache_read": 50000,
+        "output": 5000000
+      }
+    },
+    {
+      "id": "codex-gpt-6.2-astra-2026-11-18",
+      "client": "codex",
+      "model": "gpt-6.2-astra",
+      "from": "2026-11-18",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6.2-astra | $8.00 | $40.00 | $0.40 | $10.00 | $20.00",
+      "archive": "https://web.archive.org/web/20261118005301/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-11-18",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 8000000,
+        "cache_write": 10000000,
+        "cache_read": 400000,
+        "output": 40000000
+      }
+    },
+    {
+      "id": "codex-gpt-6.2-sol-2026-11-18",
+      "client": "codex",
+      "model": "gpt-6.2-sol",
+      "from": "2026-11-18",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6.2-sol | $2.00 | $10.00 | $0.10 | $2.50 | $5.00",
+      "archive": "https://web.archive.org/web/20261118005301/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-11-18",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 2000000,
+        "cache_write": 2500000,
+        "cache_read": 100000,
+        "output": 10000000
+      }
+    },
+    {
+      "id": "codex-gpt-6.3-astra-2026-12-11",
+      "client": "codex",
+      "model": "gpt-6.3-astra",
+      "from": "2026-12-11",
+      "currency": "USD",
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "Standard: Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | ... : gpt-6.3-astra | $8.00 | $40.00 | $0.40 | $10.00 | $20.00",
+      "archive": "https://web.archive.org/web/20261211201236/https://developers.openai.com/api/docs/pricing",
+      "archived_on": "2026-12-11",
+      "lower_bound": true,
+      "note": "Long context requests, the 12h cache write, fast mode and batch or flex tiers are priced differently; the entry holds the short context price and the 30m cache write price.",
+      "micros_per_mtok": {
+        "input": 8000000,
+        "cache_write": 10000000,
+        "cache_read": 400000,
+        "output": 40000000
+      }
+    }
+  ]
 }
