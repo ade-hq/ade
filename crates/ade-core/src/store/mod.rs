@@ -18,6 +18,7 @@ mod claude;
 mod creations;
 mod database;
 mod entities;
+mod handovers;
 mod moves;
 mod operations;
 mod restoration;
@@ -26,6 +27,7 @@ mod usage;
 pub use accounts::AccountRecord;
 pub use arguments::hash_arguments;
 pub use creations::{CreationRecord, Journal, Substep};
+pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
 pub use restoration::restore;
 
@@ -365,13 +367,13 @@ pub enum Change<'a> {
         role: &'a str,
         at: Millis,
     },
-    /// The first prompt is cleared by the admission of the role's first start (core-ipc 13.4).
-    ClearFirstPrompt(&'a str),
     /// A project's mode, written with its registration (projects.md 5).
     SetAgentMode {
         project: &'a str,
         mode: crate::wire::agents::AdapterAgentMode,
     },
+    /// A handover row, inserted or updated with the writes that go with it (core-ipc 16.4).
+    PutHandover(&'a HandoverRecord),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),

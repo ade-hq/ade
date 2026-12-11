@@ -390,6 +390,8 @@ Class write, target role, `op_id`, feature `agents`. `{role_id, handover_id, act
 | `sessions` | `{earlier, transcript_path: boolean}` |
 | `owner_note` | `{chars}` |
 
+Wire as built (card S3-H1, `common.schema.json`). Times are the wire's RFC 3339 strings with milliseconds (`Timestamp`), not the numbers of the example above. `AdapterHandoverPart` is one definition per kind, so `detail` has the shape of its `kind` and `header`, `role` and `note` have none; `source` exists on `task` only and `reason` exactly when the part is `unavailable`; `file` is the pack file that holds the part, the `instructions` folder for `instructions`. `agent.handover_pack` answers one of two shapes. The preview has `estimate: true`, `resume`, `note`, `confirm_default`, `parts` and, with `text`, `files`. The read has `handover_id`, `pack_sha256`, `changed`, `pack_kept`, `parts` and, with `text`, `files`; a pack no longer kept has `pack_kept: false`, `pack_sha256: null`, `changed: false` and no files. The store's view of a role's handover (`role.list`, `role.updated`) has `input_held: false` and a `running` read from the row: `outgoing` before the stop and after a `not_idle` failure, `incoming` after `done`, `none` otherwise; the live values come with S3-H3.
+
 `AdapterRole` gains `handover`: the role's newest `AdapterHandover`, present once the role has had one. Its changes publish `role.updated` (adapters.md 8), coalesced as state changes are. A view that connects during a handover reads its phase, deadline, hold and failure from `role.list`, with nothing to guess.
 
 ### 4.5 Errors and conflicts

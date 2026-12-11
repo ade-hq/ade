@@ -51,6 +51,35 @@ pub(super) struct LaunchOptions<'a> {
     pub(super) gated: bool,
 }
 
+/// The refusals of handover.md 1.1 that need nothing but the request, before admission. Everything
+/// else a handover does comes with the flow of S3-H3; until then a valid one is refused as unsupported
+/// instead of being run as a plain relaunch, which would drop the pack the owner asked for.
+fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
+    if args.handover.is_none() {
+        return Ok(());
+    }
+    let refuse = |reason: &str| {
+        error(
+            ErrorCode::InvalidArgument,
+            "A handover needs a new session and no prompt of its own",
+            false,
+            json!({"pointer": "/args/handover", "reason": reason}),
+        )
+    };
+    if args.session == AdapterSessionMode::Resume {
+        return Err(refuse("handover_with_resume"));
+    }
+    if args.prompt.is_some() {
+        return Err(refuse("prompt_with_handover"));
+    }
+    Err(error(
+        ErrorCode::Unsupported,
+        "Handover is not available yet",
+        false,
+        json!({"what": "handover"}),
+    ))
+}
+
 impl Manager {
     pub(crate) fn start_role(
         &self,
@@ -121,9 +150,14 @@ impl Manager {
             let at = now();
             let registered_role = existing.is_some();
             // A role a creation wrote starts with its stored first prompt unless the request
-            // brings its own (core-ipc 13.4); the admission clears it.
+            // brings its own (core-ipc 13.4). The prompt stays as the role's brief afterwards
+            // (core-ipc 15.4, 16.6), so only a role that never started takes it.
             let stored_prompt = match &existing {
-                Some(role) if role.first_prompt_set == Some(true) && args.prompt.is_none() => {
+                Some(role)
+                    if role.first_prompt_set == Some(true)
+                        && role.state == AdapterRoleState::NeverStarted
+                        && args.prompt.is_none() =>
+                {
                     store.first_prompt(&role.id).map_err(store_failure)?
                 }
                 _ => None,
@@ -147,6 +181,7 @@ impl Manager {
                 removed_at: None,
                 standing: None,
                 first_prompt_set: None,
+                handover: None,
             });
             let row = match previous {
                 Some(row) => row,
@@ -199,6 +234,7 @@ impl Manager {
         receipt: &Receipt,
         args: &RelaunchArgs,
     ) -> Result<JsonObject> {
+        refuse_handover_arguments(args)?;
         let project = role_project(store, &args.role_id)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
@@ -571,9 +607,6 @@ impl Manager {
                 Change::PutGeneration(&generation),
                 Change::PutClaudeLaunch(&prepared),
             ];
-            if row.generation == 1 {
-                changes.push(Change::ClearFirstPrompt(&role.id));
-            }
             if let Some(account) = &account
                 && saves_account
                 && account.resolved_by == ResolvedBy::Explicit

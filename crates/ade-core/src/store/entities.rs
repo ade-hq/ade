@@ -42,6 +42,9 @@ impl Store {
     }
 
     fn project_role(&self, mut role: AdapterRole) -> Result<AdapterRole, StoreError> {
+        role.handover = self
+            .latest_handover(&role.id)?
+            .map(|handover| handover.stored_view());
         if let Some(terminal) = &role.terminal_id {
             role.usage = self.generation_usage(terminal, None)?;
         }
@@ -262,7 +265,7 @@ pub(super) fn apply_changes(
             Change::PutProject(record) => put_project(connection, record)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
                      WHERE project_id = ?1 AND removed_at IS NULL",
                     params![project_id, at],
                 )?;
@@ -301,7 +304,7 @@ pub(super) fn apply_changes(
             }
             Change::RemoveRole { role, at } => {
                 connection.execute(
-                    "UPDATE roles SET removed_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
                     params![role, at],
                 )?;
             }
@@ -317,9 +320,6 @@ pub(super) fn apply_changes(
             Change::RemoveWaitingRole { role, at } => {
                 super::creations::remove_waiting_role(connection, role, *at)?
             }
-            Change::ClearFirstPrompt(role) => {
-                connection.execute("UPDATE roles SET first_prompt = NULL WHERE id = ?1", [role])?;
-            }
             Change::SetAgentMode { project, mode } => {
                 connection.execute(
                     "UPDATE projects SET agent_mode = ?2 WHERE id = ?1",
@@ -327,6 +327,7 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
+            Change::PutHandover(record) => super::handovers::put_handover(connection, record)?,
             Change::PutMove(record) => super::moves::put_move(connection, record)?,
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
         }
@@ -355,6 +356,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         removed_at: row.get::<_, Option<i64>>("removed_at")?.map(timestamp),
         standing: optional_json(row, "standing")?,
         first_prompt_set: row.get::<_, Option<String>>("first_prompt")?.map(|_| true),
+        handover: None,
     })
 }
 

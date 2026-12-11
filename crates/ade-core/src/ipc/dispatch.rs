@@ -513,6 +513,21 @@ impl Service {
                 object(result)
             }
             Request::DialogueRead(call) => object(self.read_dialogue(&call.args)?),
+            Request::AgentHandoverPack(call) => {
+                let role_id = match &call.args {
+                    crate::wire::agents::HandoverPackArgs::Preview(args) => &args.role_id,
+                    crate::wire::agents::HandoverPackArgs::Read(args) => &args.role_id,
+                };
+                let store = self.store_handle().ok_or_else(internal)?;
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .role(role_id)
+                    .map_err(|_| internal())?
+                    .ok_or_else(|| not_found("role", role_id))?;
+                // The pack builder and its preview come with S3-H2.
+                return Err(unsupported_handover());
+            }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
@@ -847,6 +862,8 @@ fn dispatch_module(
                 .pty
                 .stop_role(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
+        // The steps of a handover and its confirmation come with S3-H3.
+        Request::AgentHandoverConfirm(_) => Err(unsupported_handover()),
         Request::RoleRemove(call) => service.pty.remove_role(
             service,
             store,
@@ -893,6 +910,15 @@ fn dispatch_module(
             .map(object),
         _ => Err(internal()),
     }
+}
+
+fn unsupported_handover() -> Error<ErrorCode> {
+    error(
+        ErrorCode::Unsupported,
+        "Handover is not available yet",
+        false,
+        json!({"what": "handover"}),
+    )
 }
 
 fn unsupported_create_step() -> Error<ErrorCode> {

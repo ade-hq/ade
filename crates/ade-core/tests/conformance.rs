@@ -245,6 +245,12 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/dialogue_read_response" => {
             round_trip::<agents::DialogueReadResponse>(example)
         }
+        "agents.schema.json#/$defs/handover_pack_response" => {
+            round_trip::<agents::HandoverPackResponse>(example)
+        }
+        "agents.schema.json#/$defs/handover_confirm_response" => {
+            round_trip::<agents::HandoverConfirmResponse>(example)
+        }
         "agents.schema.json#/$defs/role_list_response" => {
             round_trip::<agents::RoleListResponse>(example)
         }

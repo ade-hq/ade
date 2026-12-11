@@ -411,6 +411,16 @@ export type Wire = {
       result: Common_adapter_role_remove_result;
       idempotent: true;
     };
+    "agent.handover_pack": {
+      args: Common_adapter_handover_pack_args;
+      result: Common_adapter_handover_pack_result;
+      idempotent: false;
+    };
+    "agent.handover_confirm": {
+      args: Common_adapter_handover_confirm_args;
+      result: Common_adapter_handover_confirm_result;
+      idempotent: true;
+    };
     "account.detect": {
       args: Common_account_detect_args;
       result: Common_account_detect_result;
@@ -944,11 +954,14 @@ export type Common_adapter_relaunch_args = {
   prompt?: Common_AdapterPrompt;
   wait_ms?: number;
   grace_ms?: number;
+  handover?: Common_AdapterHandoverRequest;
 };
 
 export type Common_adapter_relaunch_result = {
   role: Common_AdapterRole;
   terminal: Common_Terminal;
+  handover?: Common_AdapterHandover;
+  move?: Common_AccountMove;
 };
 
 export type Common_adapter_stop_args = {
@@ -1019,6 +1032,38 @@ export type Common_adapter_role_remove_args = {
 
 export type Common_adapter_role_remove_result = {
   role_id: Common_Uuid7;
+};
+
+export type Common_adapter_handover_pack_args = {
+  role_id: Common_Uuid7;
+  target?: Common_AdapterHandoverTarget;
+  handover_id?: Common_Uuid7;
+  text?: boolean;
+} & (unknown | unknown);
+
+export type Common_adapter_handover_pack_result = {
+  estimate?: true;
+  resume?: Common_AdapterHandoverResume;
+  note?: Common_AdapterHandoverNotePreview;
+  confirm_default?: boolean;
+  handover_id?: Common_Uuid7;
+  pack_sha256?: Common_Sha256Hex | null;
+  changed?: boolean;
+  pack_kept?: boolean;
+  parts: Common_AdapterHandoverPart[];
+  files?: Common_AdapterHandoverFile[];
+} & (unknown | unknown);
+
+export type Common_adapter_handover_confirm_args = {
+  role_id: Common_Uuid7;
+  handover_id: Common_Uuid7;
+  action: "start" | "rebuild" | "cancel";
+  pack_sha256?: Common_Sha256Hex;
+};
+
+export type Common_adapter_handover_confirm_result = {
+  role: Common_AdapterRole;
+  handover: Common_AdapterHandover;
 };
 
 export type Common_account_detect_args = {
@@ -1757,9 +1802,64 @@ export type Common_AdapterRole = {
   removed_at: Common_Timestamp | null;
   standing?: Common_ProjectCreateStanding;
   first_prompt_set?: boolean;
+  handover?: Common_AdapterHandover;
 };
 
 export type Common_AdapterSessionMode = "new" | "resume";
+
+export type Common_AdapterHandoverRequest = {
+  note?: "request" | "skip";
+  owner_note?: string;
+  note_timeout_ms?: number;
+  confirm?: boolean;
+};
+
+export type Common_AdapterHandover = {
+  id: Common_Uuid7;
+  kind: Common_AdapterHandoverKind;
+  phase: Common_AdapterHandoverPhase;
+  phase_started_at: Common_Timestamp;
+  deadline_at: Common_Timestamp | null;
+  input_held: boolean;
+  confirm: boolean;
+  from: Common_AdapterHandoverFrom;
+  to: Common_AdapterHandoverTo;
+  note: Common_AdapterHandoverNote;
+  parts: Common_AdapterHandoverPart[];
+  pack_sha256: Common_Sha256Hex | null;
+  pack_bytes: Common_Seq | null;
+  pack_kept: boolean;
+  failure: Common_AdapterHandoverFailure | null;
+  running: Common_AdapterHandoverRunning;
+  created_at: Common_Timestamp;
+  ended_at: Common_Timestamp | null;
+};
+
+export type Common_AccountMove = {
+  move_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  to_account_id: Common_Uuid7;
+  trigger: "manual" | "limit_prompt";
+  evidence: Common_AccountMoveEvidence | null;
+  vendor_session_id: string;
+  state:
+    | "waiting_turn_end"
+    | "stopping"
+    | "preparing"
+    | "starting"
+    | "verifying"
+    | "rolling_back"
+    | "done"
+    | "failed";
+  outcome: "moved" | "rolled_back" | "old_lost" | null;
+  lost: ("pending_continuation" | "prompt_input")[];
+  failure: Common_Error | null;
+  created_at: Common_Timestamp;
+  updated_at: Common_Timestamp;
+};
 
 export type Common_AdapterUsageKey = {
   hour: Common_Timestamp;
@@ -1828,6 +1928,83 @@ export type Common_DialogueItem =
       text: string;
     };
 
+export type Common_AdapterHandoverTarget = {
+  client?: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  session: Common_AdapterSessionMode;
+};
+
+export type Common_AdapterHandoverResume = {
+  available: boolean;
+  via: "relaunch" | "move" | null;
+  reasons: Common_AdapterHandoverResumeReason[];
+  checked: (
+    | "target"
+    | "home"
+    | "sign_in"
+    | "left_on_limit"
+    | "metered"
+    | "reading"
+    | "gates"
+  )[];
+  deferred: ("sign_in_reported" | "reading_now" | "gate_read")[];
+};
+
+export type Common_AdapterHandoverNotePreview = {
+  possible_after_wait: boolean;
+  eligible_now: boolean;
+  reason?: Common_AdapterHandoverNoteReason;
+  reason_now?: Common_AdapterHandoverNoteReason;
+};
+
+export type Common_AdapterHandoverPart =
+  | (Common_AdapterHandoverPartBase & {
+      kind: "task";
+      detail?: Common_AdapterHandoverTaskDetail;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "worktree";
+      detail?: Common_AdapterHandoverWorktreeDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "instructions";
+      detail?: Common_AdapterHandoverInstructionsDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "transcript";
+      detail?: Common_AdapterHandoverTranscriptDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "messages";
+      detail?: Common_AdapterHandoverMessagesDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "sessions";
+      detail?: Common_AdapterHandoverSessionsDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "owner_note";
+      detail?: Common_AdapterHandoverOwnerNoteDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "header" | "role" | "note";
+      detail?: never;
+      source?: never;
+    });
+
+export type Common_AdapterHandoverFile = {
+  name: string;
+  text: string;
+};
+
 export type Common_AccountClientInfo = {
   client: Common_AccountClient;
   installed: boolean;
@@ -1868,32 +2045,6 @@ export type Common_AccountSignIn = {
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
-
-export type Common_AccountMove = {
-  move_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  to_account_id: Common_Uuid7;
-  trigger: "manual" | "limit_prompt";
-  evidence: Common_AccountMoveEvidence | null;
-  vendor_session_id: string;
-  state:
-    | "waiting_turn_end"
-    | "stopping"
-    | "preparing"
-    | "starting"
-    | "verifying"
-    | "rolling_back"
-    | "done"
-    | "failed";
-  outcome: "moved" | "rolled_back" | "old_lost" | null;
-  lost: ("pending_continuation" | "prompt_input")[];
-  failure: Common_Error | null;
-  created_at: Common_Timestamp;
-  updated_at: Common_Timestamp;
-};
 
 export type Common_AccountInstall = {
   install_id: Common_Uuid7;
@@ -2479,10 +2630,165 @@ export type Common_AccountGateStop = {
   resets_at: Common_Timestamp | null;
 };
 
+export type Common_AdapterHandoverKind = "other_client" | "fresh_session";
+
+export type Common_AdapterHandoverPhase =
+  | "waiting_idle"
+  | "requesting_note"
+  | "stopping"
+  | "building"
+  | "confirming"
+  | "starting"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export type Common_AdapterHandoverFrom = {
+  generation: number;
+  client: Common_AccountClient;
+  model: Common_AdapterModel | null;
+  effort: Common_AdapterEffort | null;
+  account_id: Common_Uuid7 | null;
+  session_id: Common_AdapterVendorSessionId | null;
+};
+
+export type Common_AdapterHandoverTo = {
+  generation: number | null;
+  client: Common_AccountClient;
+  model: Common_AdapterModel | null;
+  effort: Common_AdapterEffort | null;
+  account_id: Common_Uuid7 | null;
+};
+
+export type Common_AdapterHandoverNote = {
+  state: Common_AdapterHandoverNoteState;
+  reason: Common_AdapterHandoverNoteReason | null;
+  bytes: Common_Seq | null;
+};
+
+export type Common_AdapterHandoverFailure = {
+  code: string;
+  phase: Common_AdapterHandoverPhase;
+  what?: string;
+};
+
+export type Common_AdapterHandoverRunning = "outgoing" | "none" | "incoming";
+
+export type Common_AccountMoveEvidence = {
+  signal:
+    | "claude_stop_failure_rate_limit"
+    | "claude_usage_limit_line"
+    | "codex_usage_limit_exceeded"
+    | "codex_usage_limit_line"
+    | "qwen_quota_exhausted";
+  detail: string;
+  reading: Common_AccountLimitReading | null;
+};
+
 export type Common_AdapterVendorSessionId = string;
 
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
+
+export type Common_AdapterHandoverResumeReason =
+  | "pending"
+  | "unverified"
+  | "missing"
+  | "lease_held"
+  | "other_client"
+  | "not_found"
+  | "client_mismatch"
+  | "same_account"
+  | "plain_home"
+  | "client_not_yet"
+  | "move_in_progress"
+  | "history_conflict"
+  | "one_account"
+  | "home"
+  | "signed_out"
+  | "left_on_limit"
+  | "metered"
+  | "reading_full"
+  | "ceiling_reached"
+  | "share_reached";
+
+export type Common_AdapterHandoverNoteReason =
+  | "not_requested"
+  | "not_running"
+  | "unverified"
+  | "client_cannot_confirm_idle"
+  | "not_idle"
+  | "draft_possible"
+  | "not_submitted"
+  | "tool_requested"
+  | "error"
+  | "exited"
+  | "no_marker"
+  | "too_long"
+  | "empty"
+  | "timeout"
+  | "not_kept";
+
+export type Common_AdapterHandoverPartBase = {
+  kind: Common_AdapterHandoverPartKind;
+  state: Common_AdapterHandoverPartState;
+  file: string;
+  bytes: Common_Seq;
+  source?: Common_AdapterHandoverTaskSource;
+  reason?: Common_AdapterHandoverUnavailable;
+  detail?: Record<string, unknown>;
+} & unknown;
+
+export type Common_AdapterHandoverTaskDetail = {
+  title?: string;
+  task_id?: string;
+};
+
+export type Common_AdapterHandoverWorktreeDetail = {
+  branch?: string;
+  upstream?: string;
+  ahead?: Common_Seq;
+  behind?: Common_Seq;
+  default_branch: string;
+  ahead_of_default: Common_Seq;
+  behind_default: Common_Seq;
+  commits_listed: number;
+  commits_more: Common_Seq;
+  operation?: "merge" | "rebase" | "cherry_pick";
+  staged: Common_Seq;
+  unstaged: Common_Seq;
+  conflicted: Common_Seq;
+  untracked: Common_Seq;
+  diff: {
+    files: Common_Seq;
+    insertions: Common_Seq;
+    deletions: Common_Seq;
+  };
+};
+
+export type Common_AdapterHandoverInstructionsDetail = {
+  files: Common_AdapterHandoverInstructionFile[];
+};
+
+export type Common_AdapterHandoverTranscriptDetail = {
+  turns: Common_Seq;
+  items: Common_Seq;
+  tool_results_left_out: Common_Seq;
+};
+
+export type Common_AdapterHandoverMessagesDetail = {
+  open: Common_Seq;
+  included: Common_Seq;
+};
+
+export type Common_AdapterHandoverSessionsDetail = {
+  earlier: number;
+  transcript_path: boolean;
+};
+
+export type Common_AdapterHandoverOwnerNoteDetail = {
+  chars: number;
+};
 
 export type Common_AccountInstallPlan = {
   platform: "linux" | "macos" | "windows";
@@ -2509,17 +2815,6 @@ export type Common_ClientIconId =
   | "gemini_cli"
   | "copilot_cli"
   | "cursor";
-
-export type Common_AccountMoveEvidence = {
-  signal:
-    | "claude_stop_failure_rate_limit"
-    | "claude_usage_limit_line"
-    | "codex_usage_limit_exceeded"
-    | "codex_usage_limit_line"
-    | "qwen_quota_exhausted";
-  detail: string;
-  reading: Common_AccountLimitReading | null;
-};
 
 export type Common_AccountLimitWindow = {
   name: string;
@@ -2648,6 +2943,52 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_AdapterHandoverNoteState =
+  "pending" | "received" | "skipped" | "failed";
+
+export type Common_AdapterHandoverPartKind =
+  | "header"
+  | "owner_note"
+  | "role"
+  | "task"
+  | "instructions"
+  | "worktree"
+  | "note"
+  | "transcript"
+  | "messages"
+  | "sessions";
+
+export type Common_AdapterHandoverPartState =
+  "included" | "cut" | "empty" | "unavailable";
+
+export type Common_AdapterHandoverTaskSource =
+  "task_record" | "role_brief" | "previous_pack" | "first_message";
+
+export type Common_AdapterHandoverUnavailable =
+  | "session_pending"
+  | "session_unverified"
+  | "unsupported_client"
+  | "file_missing"
+  | "file_unreadable"
+  | "no_mailbox"
+  | "git_failed"
+  | "timeout"
+  | "unreadable";
+
+export type Common_AdapterHandoverInstructionFile = {
+  path: string;
+  state: "copied" | "cut" | "listed";
+  reason?:
+    | "personal"
+    | "untracked"
+    | "ignored"
+    | "link"
+    | "outside_repository"
+    | "subfolder"
+    | "over_limit";
+  bytes?: Common_Seq;
+};
 
 export type Common_AccountInstallNote =
   | "alibaba_bucket"

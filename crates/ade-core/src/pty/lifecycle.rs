@@ -629,6 +629,8 @@ impl Manager {
                 object(LaunchResult {
                     role,
                     terminal: view,
+                    handover: None,
+                    r#move: None,
                 })
             } else {
                 object(TerminalResult { terminal: view })

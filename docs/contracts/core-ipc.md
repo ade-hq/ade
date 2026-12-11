@@ -264,8 +264,8 @@ Unless the table says otherwise, `admitted` is false.
 | `interrupted` | yes | Admitted. The core stopped or crashed during the operation, and recovery settled it as failed. `phase`; for a Git operation also the settlement details of 4.4.8. |
 | `not_found` | no | `kind`, `id`. |
 | `already_exists` | no | `kind`, `id` of the existing entity. |
-| `conflict` | no | The entity's state does not allow the operation. `state`. |
-| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, and for an account move `turn_end` and `confirm`, accounts.md 5.4), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
+| `conflict` | no | The entity's state does not allow the operation. `state`, or for a handover `reason` (and `pack_sha256` with `pack_changed`), 16.3. |
+| `timeout` | yes | A bounded wait expired. `what` (`repo_queue`, `git`, `spawn`, `resize`, `input`, `stop`, `environment`, for an account move `turn_end` and `confirm`, accounts.md 5.4, and for a handover's pack `build`, handover.md 3.2), `after_ms`. `admitted` says whether it happened after admission; an admitted Git step also carries the settlement details of 4.4.8. |
 | `unavailable` | yes | A dependency is missing. `dependency` (`git`, `shell`). |
 | `unsupported` | no | The platform cannot do this on this OS or in this state (`PlatformError::Unsupported`), such as `TERM` on Windows or `INT` with no foreground process group (platform.md 1.6). `what`. |
 | `os_error` | no | The platform reported an OS failure. `platform_code` (`PlatformError::code()`), `op`. |
@@ -1596,6 +1596,8 @@ No new feature: everything is part of `agents` (13.1). `agent.relaunch` keeps it
 ### 16.3 Errors
 
 No new code. `invalid_argument` gains `details.reason` `handover_with_resume` and `prompt_with_handover`. `conflict` gains `details.state: "handing_over"`, given to `terminal.input` while a handover's input hold is set in the generation's writer (handover.md 2.5) and to `agent.relaunch`, `agent.start` and `account.move` for a role whose handover is unfinished (handover.md 3.1); and `details.reason` `pack_not_ignored` (not admitted), `not_confirming` (not admitted) and `pack_changed` (handover.md 2.2, 4.3). `agent.stop` and `role.remove` are not refused: they interrupt the handover (handover.md 3.1). A resume under another account fails with the move's codes (accounts.md 6.4), with `details.move_id` only once a move row exists and `details.outcome` and `details.lost` only when the move recorded an outcome (handover.md 1.3).
+
+Schema (S3-H1). `conflict` details carry `state` or `reason` (at least one); `pack_sha256` goes with `pack_changed`. `timeout.what` gains `build`. Until cards S3-H2 and S3-H3 land, `agent.handover_pack` answers `unsupported` (`what: "handover"`) after checking that the role exists (`not_found`), `agent.handover_confirm` answers `unsupported`, and `agent.relaunch` with a `handover` that passes the two refusals above answers `unsupported` before admission, so no handover is run as a plain relaunch.
 
 ### 16.4 Store
 

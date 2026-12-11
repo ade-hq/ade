@@ -421,9 +421,11 @@
           "then": {
             "properties": {
               "details": {
-                "required": ["state"],
+                "anyOf": [{ "required": ["state"] }, { "required": ["reason"] }],
                 "properties": {
                   "state": { "type": "string", "maxLength": 1000 },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "pack_sha256": { "$ref": "#/$defs/Sha256Hex" },
                   "terminal_ids": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/Uuid7" }
@@ -443,7 +445,7 @@
                 "required": ["what", "after_ms"],
                 "properties": {
                   "what": {
-                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm"]
+                    "enum": ["repo_queue", "git", "spawn", "resize", "input", "stop", "environment", "turn_end", "confirm", "build"]
                   },
                   "after_ms": { "type": "integer", "minimum": 0 },
                   "phase": { "type": "string", "maxLength": 64 },
@@ -2176,8 +2178,12 @@
           "$ref": "#/$defs/ProjectCreateStanding"
         },
         "first_prompt_set": {
-          "description": "create_project feature: a first prompt is stored for the role's first start. The text is never sent.",
+          "description": "create_project feature: a first prompt is stored for the role. It is kept after the first start as the role's brief. The text is never sent.",
           "type": "boolean"
+        },
+        "handover": {
+          "description": "The role's newest handover, present once the role has had one (handover.md 4.4). Its changes publish role.updated.",
+          "$ref": "#/$defs/AdapterHandover"
         }
       }
     },
@@ -2236,6 +2242,328 @@
       "description": "Error codes the agents feature adds (adapters.md 8). A core sends them only on a connection that negotiated the agents feature (core-ipc 2.7, 2.9).",
       "enum": ["role_running", "single_agent_project", "not_resumable", "session_busy", "role_tab", "not_idle"]
     },
+    "AdapterHandoverRequest": {
+      "description": "handover (handover.md 4.1): replace the role's agent with a new session that gets a pack. Valid only with session new; handover with session resume is invalid_argument (reason handover_with_resume) and with prompt invalid_argument (reason prompt_with_handover), both before admission (handover.md 1.1). owner_note is never stored.",
+      "type": "object",
+      "properties": {
+        "note": { "description": "request (the default): ask the outgoing agent for its note (handover.md 2.5). skip: no note.", "enum": ["request", "skip"] },
+        "owner_note": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "note_timeout_ms": { "type": "integer", "minimum": 60000, "maximum": 900000 },
+        "confirm": { "description": "Absent: the core setting handover_confirm decides (handover.md 1.1).", "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverKind": { "description": "other_client: case C. fresh_session: case D (handover.md 1.1).", "enum": ["other_client", "fresh_session"] },
+    "AdapterHandoverPhase": {
+      "description": "The step a handover is in (handover.md 3.2). done, failed and cancelled end it.",
+      "enum": ["waiting_idle", "requesting_note", "stopping", "building", "confirming", "starting", "done", "failed", "cancelled"]
+    },
+    "AdapterHandoverNoteState": { "enum": ["pending", "received", "skipped", "failed"] },
+    "AdapterHandoverNoteReason": {
+      "description": "Why a note is not possible, was skipped or failed (handover.md 2.5, 4.4).",
+      "enum": [
+        "not_requested", "not_running", "unverified", "client_cannot_confirm_idle", "not_idle", "draft_possible", "not_submitted",
+        "tool_requested", "error", "exited", "no_marker", "too_long", "empty", "timeout", "not_kept"
+      ]
+    },
+    "AdapterHandoverRunning": {
+      "description": "What runs once the handover has ended or while it waits: outgoing (before the stop, and after not_idle), none (stopped, nothing started), incoming (after done).",
+      "enum": ["outgoing", "none", "incoming"]
+    },
+    "AdapterHandoverFrom": {
+      "description": "The outgoing generation (handover.md 4.4).",
+      "type": "object",
+      "required": ["generation", "client", "model", "effort", "account_id", "session_id"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 1 },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
+        "session_id": { "oneOf": [{ "$ref": "#/$defs/AdapterVendorSessionId" }, { "type": "null" }] }
+      }
+    },
+    "AdapterHandoverTo": {
+      "description": "The incoming generation; generation is null until its admission (handover.md 3.2 starting).",
+      "type": "object",
+      "required": ["generation", "client", "model", "effort", "account_id"],
+      "properties": {
+        "generation": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
+        "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
+        "account_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] }
+      }
+    },
+    "AdapterHandoverNote": {
+      "type": "object",
+      "required": ["state", "reason", "bytes"],
+      "properties": {
+        "state": { "$ref": "#/$defs/AdapterHandoverNoteState" },
+        "reason": { "oneOf": [{ "$ref": "#/$defs/AdapterHandoverNoteReason" }, { "type": "null" }] },
+        "bytes": { "oneOf": [{ "$ref": "#/$defs/Seq" }, { "type": "null" }] }
+      }
+    },
+    "AdapterHandoverFailure": {
+      "description": "The error code (interrupted for a close or a restart), the phase it ended in, and what timed out for a timeout (handover.md 4.4).",
+      "type": "object",
+      "required": ["code", "phase"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+        "phase": { "$ref": "#/$defs/AdapterHandoverPhase" },
+        "what": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" }
+      }
+    },
+    "AdapterHandoverPartKind": {
+      "description": "The parts of a pack (handover.md 2.1).",
+      "enum": ["header", "owner_note", "role", "task", "instructions", "worktree", "note", "transcript", "messages", "sessions"]
+    },
+    "AdapterHandoverPartState": { "enum": ["included", "cut", "empty", "unavailable"] },
+    "AdapterHandoverTaskSource": { "enum": ["task_record", "role_brief", "previous_pack", "first_message"] },
+    "AdapterHandoverUnavailable": {
+      "description": "Why a part is unavailable: the dialogue reader's reasons (adapters.md 13.2) and no_mailbox, git_failed, timeout, unreadable (handover.md 4.4).",
+      "enum": ["session_pending", "session_unverified", "unsupported_client", "file_missing", "file_unreadable", "no_mailbox", "git_failed", "timeout", "unreadable"]
+    },
+    "AdapterHandoverTaskDetail": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "task_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverWorktreeDetail": {
+      "type": "object",
+      "required": [
+        "default_branch", "ahead_of_default", "behind_default", "commits_listed", "commits_more", "staged", "unstaged", "conflicted", "untracked", "diff"
+      ],
+      "properties": {
+        "branch": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "upstream": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "ahead": { "$ref": "#/$defs/Seq" },
+        "behind": { "$ref": "#/$defs/Seq" },
+        "default_branch": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "ahead_of_default": { "$ref": "#/$defs/Seq" },
+        "behind_default": { "$ref": "#/$defs/Seq" },
+        "commits_listed": { "type": "integer", "minimum": 0, "maximum": 30 },
+        "commits_more": { "$ref": "#/$defs/Seq" },
+        "operation": { "enum": ["merge", "rebase", "cherry_pick"] },
+        "staged": { "$ref": "#/$defs/Seq" },
+        "unstaged": { "$ref": "#/$defs/Seq" },
+        "conflicted": { "$ref": "#/$defs/Seq" },
+        "untracked": { "$ref": "#/$defs/Seq" },
+        "diff": {
+          "type": "object",
+          "required": ["files", "insertions", "deletions"],
+          "properties": { "files": { "$ref": "#/$defs/Seq" }, "insertions": { "$ref": "#/$defs/Seq" }, "deletions": { "$ref": "#/$defs/Seq" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverInstructionFile": {
+      "type": "object",
+      "required": ["path", "state"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "state": { "enum": ["copied", "cut", "listed"] },
+        "reason": { "enum": ["personal", "untracked", "ignored", "link", "outside_repository", "subfolder", "over_limit"] },
+        "bytes": { "$ref": "#/$defs/Seq" }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverInstructionsDetail": {
+      "type": "object",
+      "required": ["files"],
+      "properties": { "files": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/AdapterHandoverInstructionFile" } } },
+      "additionalProperties": false
+    },
+    "AdapterHandoverTranscriptDetail": {
+      "type": "object",
+      "required": ["turns", "items", "tool_results_left_out"],
+      "properties": { "turns": { "$ref": "#/$defs/Seq" }, "items": { "$ref": "#/$defs/Seq" }, "tool_results_left_out": { "$ref": "#/$defs/Seq" } },
+      "additionalProperties": false
+    },
+    "AdapterHandoverMessagesDetail": {
+      "type": "object",
+      "required": ["open", "included"],
+      "properties": { "open": { "$ref": "#/$defs/Seq" }, "included": { "$ref": "#/$defs/Seq" } },
+      "additionalProperties": false
+    },
+    "AdapterHandoverSessionsDetail": {
+      "type": "object",
+      "required": ["earlier", "transcript_path"],
+      "properties": { "earlier": { "type": "integer", "minimum": 0, "maximum": 4 }, "transcript_path": { "type": "boolean" } },
+      "additionalProperties": false
+    },
+    "AdapterHandoverOwnerNoteDetail": {
+      "type": "object",
+      "required": ["chars"],
+      "properties": { "chars": { "type": "integer", "minimum": 0, "maximum": 4000 } },
+      "additionalProperties": false
+    },
+    "AdapterHandoverPartBase": {
+      "description": "The fields every part has (handover.md 2.1, 4.4). file is the pack file that holds it (the instructions folder for instructions). reason is present exactly when the part is unavailable.",
+      "type": "object",
+      "required": ["kind", "state", "file", "bytes"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/AdapterHandoverPartKind" },
+        "state": { "$ref": "#/$defs/AdapterHandoverPartState" },
+        "file": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "bytes": { "$ref": "#/$defs/Seq" },
+        "source": { "$ref": "#/$defs/AdapterHandoverTaskSource" },
+        "reason": { "$ref": "#/$defs/AdapterHandoverUnavailable" },
+        "detail": { "type": "object" }
+      },
+      "allOf": [
+        { "if": { "properties": { "state": { "const": "unavailable" } }, "required": ["state"] }, "then": { "required": ["reason"] }, "else": { "not": { "required": ["reason"] } } }
+      ]
+    },
+    "AdapterHandoverPart": {
+      "description": "One part of a pack (handover.md 2.1, 4.4). source only for task. detail is what the panel shows without reading prose, by kind; header, role and note have none.",
+      "oneOf": [
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "task" }, "detail": { "$ref": "#/$defs/AdapterHandoverTaskDetail" } }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "worktree" }, "detail": { "$ref": "#/$defs/AdapterHandoverWorktreeDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "instructions" }, "detail": { "$ref": "#/$defs/AdapterHandoverInstructionsDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "transcript" }, "detail": { "$ref": "#/$defs/AdapterHandoverTranscriptDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "messages" }, "detail": { "$ref": "#/$defs/AdapterHandoverMessagesDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "sessions" }, "detail": { "$ref": "#/$defs/AdapterHandoverSessionsDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "const": "owner_note" }, "detail": { "$ref": "#/$defs/AdapterHandoverOwnerNoteDetail" }, "source": false }, "required": ["kind"] },
+        { "$ref": "#/$defs/AdapterHandoverPartBase", "properties": { "kind": { "enum": ["header", "role", "note"] }, "detail": false, "source": false }, "required": ["kind"] }
+      ]
+    },
+    "AdapterHandover": {
+      "description": "A handover of a role to another client, model, account or session, with its context (handover.md 4.4). input_held and running come from the generation's writer and the tab, not from the store.",
+      "type": "object",
+      "required": [
+        "id", "kind", "phase", "phase_started_at", "deadline_at", "input_held", "confirm", "from", "to", "note", "parts", "pack_sha256",
+        "pack_bytes", "pack_kept", "failure", "running", "created_at", "ended_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid7" },
+        "kind": { "$ref": "#/$defs/AdapterHandoverKind" },
+        "phase": { "$ref": "#/$defs/AdapterHandoverPhase" },
+        "phase_started_at": { "$ref": "#/$defs/Timestamp" },
+        "deadline_at": { "description": "When the phase's bound ends; null in confirming and once ended.", "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "input_held": { "type": "boolean" },
+        "confirm": { "type": "boolean" },
+        "from": { "$ref": "#/$defs/AdapterHandoverFrom" },
+        "to": { "$ref": "#/$defs/AdapterHandoverTo" },
+        "note": { "$ref": "#/$defs/AdapterHandoverNote" },
+        "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
+        "pack_sha256": { "oneOf": [{ "$ref": "#/$defs/Sha256Hex" }, { "type": "null" }] },
+        "pack_bytes": { "oneOf": [{ "$ref": "#/$defs/Seq" }, { "type": "null" }] },
+        "pack_kept": { "type": "boolean" },
+        "failure": { "oneOf": [{ "$ref": "#/$defs/AdapterHandoverFailure" }, { "type": "null" }] },
+        "running": { "$ref": "#/$defs/AdapterHandoverRunning" },
+        "created_at": { "$ref": "#/$defs/Timestamp" },
+        "ended_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] }
+      }
+    },
+    "AdapterHandoverTarget": {
+      "description": "What a preview builds a pack for (handover.md 4.2). session resume previews case A or B, new case C or D.",
+      "type": "object",
+      "required": ["session"],
+      "properties": {
+        "client": { "$ref": "#/$defs/AccountClient" },
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "model": { "$ref": "#/$defs/AdapterModel" },
+        "effort": { "$ref": "#/$defs/AdapterEffort" },
+        "session": { "$ref": "#/$defs/AdapterSessionMode" }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverResumeReason": {
+      "description": "Why continuing the session is not available (handover.md 4.2): Resume's reasons, the move's refusals before admission, and the refusals stored state decides for case B.",
+      "enum": [
+        "pending", "unverified", "missing", "lease_held", "other_client", "not_found", "client_mismatch", "same_account", "plain_home",
+        "client_not_yet", "move_in_progress", "history_conflict", "one_account", "home", "signed_out", "left_on_limit", "metered",
+        "reading_full", "ceiling_reached", "share_reached"
+      ]
+    },
+    "AdapterHandoverResume": {
+      "type": "object",
+      "required": ["available", "via", "reasons", "checked", "deferred"],
+      "properties": {
+        "available": { "type": "boolean" },
+        "via": { "enum": ["relaunch", "move", null] },
+        "reasons": { "type": "array", "maxItems": 20, "uniqueItems": true, "items": { "$ref": "#/$defs/AdapterHandoverResumeReason" } },
+        "checked": { "type": "array", "maxItems": 7, "uniqueItems": true, "items": { "enum": ["target", "home", "sign_in", "left_on_limit", "metered", "reading", "gates"] } },
+        "deferred": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "enum": ["sign_in_reported", "reading_now", "gate_read"] } }
+      }
+    },
+    "AdapterHandoverNotePreview": {
+      "type": "object",
+      "required": ["possible_after_wait", "eligible_now"],
+      "properties": {
+        "possible_after_wait": { "type": "boolean" },
+        "eligible_now": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/AdapterHandoverNoteReason" },
+        "reason_now": { "$ref": "#/$defs/AdapterHandoverNoteReason" }
+      }
+    },
+    "AdapterHandoverFile": {
+      "description": "One file of a pack as the core wrote or would write it, filtered (handover.md 2.4). name is relative to the pack folder.",
+      "type": "object",
+      "required": ["name", "text"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "text": { "type": "string", "maxLength": 33792 }
+      }
+    },
+    "adapter_handover_pack_args": {
+      "description": "agent.handover_pack (read, handover.md 4.2). Exactly one of target (the preview, built in memory) and handover_id (a pack the core built, read in one pass). text asks for the files' text.",
+      "type": "object",
+      "required": ["role_id"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "target": { "$ref": "#/$defs/AdapterHandoverTarget" },
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "text": { "type": "boolean" }
+      },
+      "oneOf": [{ "required": ["target"] }, { "required": ["handover_id"] }],
+      "additionalProperties": false
+    },
+    "adapter_handover_pack_result": {
+      "description": "The preview (estimate true: built before the stop and without a note; with session resume parts is empty and there are no files) or the read of a built pack. changed: the digest differs from the row's, or the folder holds anything but regular files and the instructions folder, or a bound was passed. A pack no longer kept has pack_kept false, no digest and no files (handover.md 4.2).",
+      "type": "object",
+      "properties": {
+        "estimate": { "const": true },
+        "resume": { "$ref": "#/$defs/AdapterHandoverResume" },
+        "note": { "$ref": "#/$defs/AdapterHandoverNotePreview" },
+        "confirm_default": { "type": "boolean" },
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "pack_sha256": { "oneOf": [{ "$ref": "#/$defs/Sha256Hex" }, { "type": "null" }] },
+        "changed": { "type": "boolean" },
+        "pack_kept": { "type": "boolean" },
+        "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
+        "files": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverFile" } }
+      },
+      "required": ["parts"],
+      "oneOf": [
+        { "required": ["estimate", "resume", "note", "confirm_default"], "not": { "anyOf": [{ "required": ["handover_id"] }, { "required": ["pack_sha256"] }, { "required": ["changed"] }, { "required": ["pack_kept"] }] } },
+        { "required": ["handover_id", "pack_sha256", "changed", "pack_kept"], "not": { "anyOf": [{ "required": ["estimate"] }, { "required": ["resume"] }, { "required": ["note"] }, { "required": ["confirm_default"] }] } }
+      ]
+    },
+    "adapter_handover_confirm_args": {
+      "description": "agent.handover_confirm (write, op_id, handover.md 4.3). pack_sha256 is the digest of the snapshot the owner read and is required with start.",
+      "type": "object",
+      "required": ["role_id", "handover_id", "action"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "action": { "enum": ["start", "rebuild", "cancel"] },
+        "pack_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      },
+      "if": { "properties": { "action": { "const": "start" } }, "required": ["action"] },
+      "then": { "required": ["pack_sha256"] },
+      "additionalProperties": false
+    },
+    "adapter_handover_confirm_result": {
+      "type": "object",
+      "required": ["role", "handover"],
+      "properties": { "role": { "$ref": "#/$defs/AdapterRole" }, "handover": { "$ref": "#/$defs/AdapterHandover" } }
+    },
     "AdapterTopic": { "description": "Event topic the agents feature adds (adapters.md 8).", "const": "roles" },
     "adapter_role_data": { "type": "object", "required": ["role"], "properties": { "role": { "$ref": "#/$defs/AdapterRole" } } },
     "adapter_role_removed_data": {
@@ -2284,14 +2612,21 @@
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
         "wait_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
-        "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 }
+        "grace_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "handover": { "$ref": "#/$defs/AdapterHandoverRequest" }
       },
       "additionalProperties": false
     },
     "adapter_relaunch_result": {
+      "description": "handover is present when the request had one (a relaunch that ends at confirming succeeds with handover.phase confirming and the tab exited, handover.md 4.1). move is present after a resume under another account (handover.md 1.3).",
       "type": "object",
       "required": ["role", "terminal"],
-      "properties": { "role": { "$ref": "#/$defs/AdapterRole" }, "terminal": { "$ref": "#/$defs/Terminal" } }
+      "properties": {
+        "role": { "$ref": "#/$defs/AdapterRole" },
+        "terminal": { "$ref": "#/$defs/Terminal" },
+        "handover": { "$ref": "#/$defs/AdapterHandover" },
+        "move": { "$ref": "#/$defs/AccountMove" }
+      }
     },
     "adapter_stop_args": {
       "description": "agent.stop (op_id, adapters.md 8). The tab stays, exited, with Resume.",

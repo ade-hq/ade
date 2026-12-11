@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     JsonObject,
-    accounts::AccountGateStop,
+    accounts::{AccountGateStop, AccountMove},
     common::{Seq, Size, Timestamp, Uuid7},
     envelope::{NotificationTag, Success},
     present_nullable,
@@ -21,6 +21,8 @@ pub(crate) const OPS: &[&str] = &[
     "role.list",
     "role.remove",
     "dialogue.read",
+    "agent.handover_pack",
+    "agent.handover_confirm",
 ];
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
@@ -196,6 +198,9 @@ pub struct AdapterRole {
     /// Feature `create_project`: a first prompt is stored for the first start. Never the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt_set: Option<bool>,
+    /// The role's newest handover, present once it has had one (handover.md 4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<AdapterHandover>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +257,8 @@ pub struct RelaunchArgs {
     pub wait_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grace_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<AdapterHandoverRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +274,12 @@ pub struct StopArgs {
 pub struct LaunchResult {
     pub role: AdapterRole,
     pub terminal: Terminal,
+    /// `agent.relaunch` with a `handover` (handover.md 4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<AdapterHandover>,
+    /// A resume under another account (handover.md 1.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<AccountMove>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,3 +532,447 @@ pub struct DialogueUpdated {
     pub generation: u64,
     pub size: Seq,
 }
+
+// The handover wire (handover.md 4, core-ipc 16).
+
+wire_enum!(AdapterHandoverNoteMode { Request, Skip });
+wire_enum!(AdapterHandoverKind {
+    OtherClient,
+    FreshSession
+});
+wire_enum!(AdapterHandoverPhase {
+    WaitingIdle,
+    RequestingNote,
+    Stopping,
+    Building,
+    Confirming,
+    Starting,
+    Done,
+    Failed,
+    Cancelled
+});
+wire_enum!(AdapterHandoverNoteState {
+    Pending,
+    Received,
+    Skipped,
+    Failed
+});
+wire_enum!(AdapterHandoverNoteReason {
+    NotRequested,
+    NotRunning,
+    Unverified,
+    ClientCannotConfirmIdle,
+    NotIdle,
+    DraftPossible,
+    NotSubmitted,
+    ToolRequested,
+    Error,
+    Exited,
+    NoMarker,
+    TooLong,
+    Empty,
+    Timeout,
+    NotKept
+});
+wire_enum!(AdapterHandoverRunning {
+    Outgoing,
+    None,
+    Incoming
+});
+wire_enum!(AdapterHandoverPartKind {
+    Header,
+    OwnerNote,
+    Role,
+    Task,
+    Instructions,
+    Worktree,
+    Note,
+    Transcript,
+    Messages,
+    Sessions
+});
+wire_enum!(AdapterHandoverPartState {
+    Included,
+    Cut,
+    Empty,
+    Unavailable
+});
+wire_enum!(AdapterHandoverTaskSource {
+    TaskRecord,
+    RoleBrief,
+    PreviousPack,
+    FirstMessage
+});
+wire_enum!(AdapterHandoverUnavailable {
+    SessionPending,
+    SessionUnverified,
+    UnsupportedClient,
+    FileMissing,
+    FileUnreadable,
+    NoMailbox,
+    GitFailed,
+    Timeout,
+    Unreadable
+});
+wire_enum!(AdapterHandoverOperation {
+    Merge,
+    Rebase,
+    CherryPick
+});
+wire_enum!(AdapterHandoverInstructionState {
+    Copied,
+    Cut,
+    Listed
+});
+wire_enum!(AdapterHandoverInstructionReason {
+    Personal,
+    Untracked,
+    Ignored,
+    Link,
+    OutsideRepository,
+    Subfolder,
+    OverLimit
+});
+wire_enum!(AdapterHandoverResumeReason {
+    Pending,
+    Unverified,
+    Missing,
+    LeaseHeld,
+    OtherClient,
+    NotFound,
+    ClientMismatch,
+    SameAccount,
+    PlainHome,
+    ClientNotYet,
+    MoveInProgress,
+    HistoryConflict,
+    OneAccount,
+    Home,
+    SignedOut,
+    LeftOnLimit,
+    Metered,
+    ReadingFull,
+    CeilingReached,
+    ShareReached
+});
+wire_enum!(AdapterHandoverResumeVia { Relaunch, Move });
+wire_enum!(AdapterHandoverChecked {
+    Target,
+    Home,
+    SignIn,
+    LeftOnLimit,
+    Metered,
+    Reading,
+    Gates
+});
+wire_enum!(AdapterHandoverDeferred {
+    SignInReported,
+    ReadingNow,
+    GateRead
+});
+wire_enum!(AdapterHandoverAction {
+    Start,
+    Rebuild,
+    Cancel
+});
+
+/// `agent.relaunch`'s `handover` argument (handover.md 4.1). The owner's text is never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<AdapterHandoverNoteMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_timeout_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverFrom {
+    pub generation: u64,
+    pub client: AccountClient,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account_id: Option<Uuid7>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverTo {
+    pub generation: Option<u64>,
+    pub client: AccountClient,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverNote {
+    pub state: AdapterHandoverNoteState,
+    pub reason: Option<AdapterHandoverNoteReason>,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverFailure {
+    pub code: String,
+    pub phase: AdapterHandoverPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverTaskDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverDiffStat {
+    pub files: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverWorktreeDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
+    pub default_branch: String,
+    pub ahead_of_default: u64,
+    pub behind_default: u64,
+    pub commits_listed: u32,
+    pub commits_more: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<AdapterHandoverOperation>,
+    pub staged: u64,
+    pub unstaged: u64,
+    pub conflicted: u64,
+    pub untracked: u64,
+    pub diff: AdapterHandoverDiffStat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverInstructionFile {
+    pub path: String,
+    pub state: AdapterHandoverInstructionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AdapterHandoverInstructionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverInstructionsDetail {
+    pub files: Vec<AdapterHandoverInstructionFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverTranscriptDetail {
+    pub turns: u64,
+    pub items: u64,
+    pub tool_results_left_out: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverMessagesDetail {
+    pub open: u64,
+    pub included: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverSessionsDetail {
+    pub earlier: u32,
+    pub transcript_path: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverOwnerNoteDetail {
+    pub chars: u32,
+}
+
+/// What the panel shows about a part, by the part's kind (handover.md 4.4). The variants have
+/// distinct required fields; `Task` has none and comes last so it only takes what is left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AdapterHandoverDetail {
+    Worktree(AdapterHandoverWorktreeDetail),
+    Instructions(AdapterHandoverInstructionsDetail),
+    Transcript(AdapterHandoverTranscriptDetail),
+    Messages(AdapterHandoverMessagesDetail),
+    Sessions(AdapterHandoverSessionsDetail),
+    OwnerNote(AdapterHandoverOwnerNoteDetail),
+    Task(AdapterHandoverTaskDetail),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverPart {
+    pub kind: AdapterHandoverPartKind,
+    pub state: AdapterHandoverPartState,
+    pub file: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<AdapterHandoverTaskSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AdapterHandoverUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<AdapterHandoverDetail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandover {
+    pub id: Uuid7,
+    pub kind: AdapterHandoverKind,
+    pub phase: AdapterHandoverPhase,
+    pub phase_started_at: Timestamp,
+    pub deadline_at: Option<Timestamp>,
+    pub input_held: bool,
+    pub confirm: bool,
+    pub from: AdapterHandoverFrom,
+    pub to: AdapterHandoverTo,
+    pub note: AdapterHandoverNote,
+    pub parts: Vec<AdapterHandoverPart>,
+    pub pack_sha256: Option<String>,
+    pub pack_bytes: Option<u64>,
+    pub pack_kept: bool,
+    pub failure: Option<AdapterHandoverFailure>,
+    pub running: AdapterHandoverRunning,
+    pub created_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<AccountClient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub session: AdapterSessionMode,
+}
+
+/// `agent.handover_pack`: exactly one of `target` (the preview) and `handover_id` (a built pack).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HandoverPackArgs {
+    Preview(HandoverPreviewArgs),
+    Read(HandoverReadArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverPreviewArgs {
+    pub role_id: Uuid7,
+    pub target: AdapterHandoverTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverReadArgs {
+    pub role_id: Uuid7,
+    pub handover_id: Uuid7,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverResume {
+    pub available: bool,
+    pub via: Option<AdapterHandoverResumeVia>,
+    pub reasons: Vec<AdapterHandoverResumeReason>,
+    pub checked: Vec<AdapterHandoverChecked>,
+    pub deferred: Vec<AdapterHandoverDeferred>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverNotePreview {
+    pub possible_after_wait: bool,
+    pub eligible_now: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AdapterHandoverNoteReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_now: Option<AdapterHandoverNoteReason>,
+}
+
+/// One file of a pack, filtered (handover.md 2.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterHandoverFile {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverPreviewResult {
+    pub estimate: bool,
+    pub resume: AdapterHandoverResume,
+    pub note: AdapterHandoverNotePreview,
+    pub confirm_default: bool,
+    pub parts: Vec<AdapterHandoverPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<AdapterHandoverFile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverReadResult {
+    pub handover_id: Uuid7,
+    pub pack_sha256: Option<String>,
+    pub changed: bool,
+    pub pack_kept: bool,
+    pub parts: Vec<AdapterHandoverPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<AdapterHandoverFile>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HandoverPackResult {
+    Preview(HandoverPreviewResult),
+    Read(HandoverReadResult),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverConfirmArgs {
+    pub role_id: Uuid7,
+    pub handover_id: Uuid7,
+    pub action: AdapterHandoverAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverConfirmResult {
+    pub role: AdapterRole,
+    pub handover: AdapterHandover,
+}
+
+pub type HandoverPackResponse = Success<HandoverPackResult>;
+pub type HandoverConfirmResponse = Success<HandoverConfirmResult>;

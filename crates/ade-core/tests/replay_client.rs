@@ -143,6 +143,15 @@ struct Run {
 
 impl Run {
     fn start(scenario: &str, prompt: Option<&'static str>) -> Option<Self> {
+        Self::start_with_brief(scenario, prompt, None)
+    }
+
+    /// `brief` is the role's stored first prompt, written before the first start (core-ipc 15.4).
+    fn start_with_brief(
+        scenario: &str,
+        prompt: Option<&'static str>,
+        brief: Option<&str>,
+    ) -> Option<Self> {
         // The real forwarder reaches the native Linux socket and the client runs in the native PTY.
         if std::env::consts::OS != "linux" {
             return None;
@@ -196,9 +205,9 @@ impl Run {
                 params![project, cwd.to_str(), repo.join(".git").to_str()],
             ).unwrap();
             db.execute(
-                "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
-                 VALUES (?1,?2,'agent','Agent','claude_code','never_started',1,1)",
-                params![role, project],
+                "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at,first_prompt)
+                 VALUES (?1,?2,'agent','Agent','claude_code','never_started',1,1,?3)",
+                params![role, project, brief],
             )
             .unwrap();
             db
@@ -584,6 +593,190 @@ fn ordinary_replay_binds_works_waits_for_approval_reaches_idle_and_resumes() {
     assert!(run.output().contains("Scenario already complete"));
     run.usage(&session, (32, 4, 3, 5));
     assert_eq!(git(&run.cwd, &["rev-parse", "HEAD"]), commit);
+    run.stop();
+}
+
+#[test]
+fn the_first_prompt_launches_the_first_start_stays_as_the_brief_and_goes_with_the_role() {
+    // The request brings no prompt of its own, so the stored one is the launch prompt.
+    let Some(mut run) = Run::start_with_brief("ordinary.json", None, Some(PROMPT)) else {
+        return;
+    };
+    run.working();
+    run.wait("approval request", |terminal| {
+        terminal["agent"]["state"] == "waiting_approval"
+    });
+    run.wait("work after approval", |terminal| {
+        terminal["agent"]["state"] == "running"
+    });
+    run.idle();
+    run.exited();
+    assert!(run.output().contains(PROMPT));
+    let stored = |run: &Run| -> (Option<i64>, Option<String>) {
+        run.db
+            .query_row(
+                "SELECT removed_at, first_prompt FROM roles WHERE id = ?1",
+                [&run.role],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    // The started role keeps its brief, and role.list says so without sending the text.
+    assert_eq!(stored(&run), (None, Some(PROMPT.to_owned())));
+    let listed = run.core.request(
+        &mut *run.stream,
+        7,
+        "role.list",
+        json!({"project_id": run.project}),
+    );
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["result"]["roles"][0]["first_prompt_set"], true);
+    assert!(!listed.to_string().contains(PROMPT));
+
+    run.core.write(
+        &mut *run.stream,
+        &json!({"t":"req","id":8,"op":"role.remove","op_id":Uuid::now_v7(),"args":{"role_id":run.role}}),
+    );
+    let removed = run.core.read(&mut *run.stream);
+    assert_eq!(removed["ok"], true, "{removed}");
+    let (removed_at, prompt) = stored(&run);
+    assert!(removed_at.is_some());
+    assert_eq!(prompt, None);
+    run.stop();
+}
+
+#[test]
+fn a_handover_with_a_resume_or_a_prompt_is_refused_before_admission() {
+    let Some(mut run) = Run::start("ordinary.json", Some(PROMPT)) else {
+        return;
+    };
+    run.working();
+    let relaunch = |run: &mut Run, id: u32, extra: Value| {
+        let mut args = json!({
+            "role_id": run.role, "expect_generation": 1, "handover": {"note": "skip"}
+        });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        run.core.write(
+            &mut *run.stream,
+            &json!({"t":"req","id":id,"op":"agent.relaunch","op_id":Uuid::now_v7(),"args":args}),
+        );
+        run.core.read(&mut *run.stream)
+    };
+    for (id, extra, reason) in [
+        (10, json!({"session": "resume"}), "handover_with_resume"),
+        (
+            11,
+            json!({"session": "new", "prompt": "Do it"}),
+            "prompt_with_handover",
+        ),
+        (
+            12,
+            json!({"session": "resume", "prompt": "Do it"}),
+            "handover_with_resume",
+        ),
+    ] {
+        let refused = relaunch(&mut run, id, extra);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["error"]["details"]["reason"], reason, "{refused}");
+        assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    }
+    // A valid handover is not run as a plain relaunch before its flow exists.
+    let unsupported = relaunch(&mut run, 13, json!({"session": "new"}));
+    assert_eq!(unsupported["error"]["code"], "unsupported", "{unsupported}");
+    assert_eq!(unsupported["error"]["admitted"], false, "{unsupported}");
+
+    let handover = Uuid::now_v7().to_string();
+    let preview = run.core.request(
+        &mut *run.stream,
+        14,
+        "agent.handover_pack",
+        json!({"role_id": run.role, "target": {"session": "new"}}),
+    );
+    assert_eq!(preview["error"]["code"], "unsupported", "{preview}");
+    let read = run.core.request(
+        &mut *run.stream,
+        15,
+        "agent.handover_pack",
+        json!({"role_id": Uuid::now_v7().to_string(), "handover_id": handover}),
+    );
+    assert_eq!(read["error"]["code"], "not_found", "{read}");
+    run.core.write(
+        &mut *run.stream,
+        &json!({"t":"req","id":16,"op":"agent.handover_confirm","op_id":Uuid::now_v7(),"args":{
+            "role_id": run.role, "handover_id": handover, "action": "cancel"
+        }}),
+    );
+    let confirm = run.core.read(&mut *run.stream);
+    assert_eq!(confirm["error"]["code"], "unsupported", "{confirm}");
+
+    // Nothing was admitted or stored, and the agent still runs its first generation.
+    let count =
+        |run: &Run, sql: &str| -> i64 { run.db.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(
+        count(
+            &run,
+            "SELECT count(*) FROM operations WHERE op IN ('agent.relaunch', 'agent.handover_confirm')"
+        ),
+        0
+    );
+    assert_eq!(count(&run, "SELECT count(*) FROM role_handovers"), 0);
+    let terminal = run.wait("the first generation still running", |terminal| {
+        terminal["generation"] == 1 && terminal["agent"]["state"] != "ended"
+    });
+    assert!(terminal["agent"].get("handover").is_none());
+
+    // Once the role has a handover row, role.list shows its newest one, as the store has it.
+    let listed = run.core.request(
+        &mut *run.stream,
+        17,
+        "role.list",
+        json!({"project_id": run.project}),
+    );
+    assert!(
+        listed["result"]["roles"][0].get("handover").is_none(),
+        "{listed}"
+    );
+    let request = json!({
+        "from": {"client": "claude_code", "model": "opus", "effort": null, "account_id": null, "session_id": "s1"},
+        "to": {"client": "codex", "model": null, "effort": null, "account_id": null},
+        "note": "request", "note_timeout_ms": 300000, "confirm": true, "owner_note_set": false
+    });
+    run.db
+        .execute(
+            "INSERT INTO role_handovers (id, role_id, terminal_id, op_id, kind, from_generation, phase,
+              phase_started_at, request, note, pack_dir, created_at)
+             VALUES (?1, ?2, ?3, ?4, 'other_client', 1, 'confirming', 1000, ?5,
+              '{\"state\":\"received\",\"reason\":null,\"bytes\":9}', '/pack', 900)",
+            params![
+                handover,
+                run.role,
+                run.terminal,
+                Uuid::now_v7().to_string(),
+                request.to_string()
+            ],
+        )
+        .unwrap();
+    let listed = run.core.request(
+        &mut *run.stream,
+        18,
+        "role.list",
+        json!({"project_id": run.project}),
+    );
+    let shown = &listed["result"]["roles"][0]["handover"];
+    assert_eq!(shown["id"], handover.as_str(), "{listed}");
+    assert_eq!(shown["phase"], "confirming");
+    assert_eq!(shown["running"], "none");
+    assert_eq!(shown["input_held"], false);
+    assert_eq!(shown["from"]["generation"], 1);
+    assert_eq!(shown["to"]["client"], "codex");
+    assert_eq!(shown["note"]["bytes"], 9);
+    assert_eq!(shown["parts"], json!([]));
+    run.db
+        .execute("DELETE FROM role_handovers WHERE id = ?1", [&handover])
+        .unwrap();
     run.stop();
 }
 

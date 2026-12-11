@@ -1,0 +1,579 @@
+//! The `role_handovers` table and the kept first prompt (handover.md 4.6, core-ipc 16.4, 16.6).
+
+use std::fs;
+
+use ade_core::store::{
+    Change, HandoverRecord, HandoverRequestRecord, HandoverSide, Millis, ProjectRecord, Store,
+};
+use ade_core::wire::agents::{
+    AccountClient, AdapterHandoverFailure, AdapterHandoverKind, AdapterHandoverNote,
+    AdapterHandoverNoteReason, AdapterHandoverNoteState, AdapterHandoverPart,
+    AdapterHandoverPartKind, AdapterHandoverPartState, AdapterHandoverPhase,
+    AdapterHandoverRequest, AdapterHandoverRunning, AdapterHandoverUnavailable, AdapterRole,
+    AdapterRoleState,
+};
+use ade_core::wire::projects::{ProjectOrigin, ProjectState};
+use ade_platform::fake::{self, FakeConfig};
+use ade_platform::{InstanceGuard, Platform};
+use rusqlite::{Connection, types::ValueRef};
+use tempfile::TempDir;
+
+const NOW: Millis = 1_800_000_000_000;
+const OWNER_NOTE: &str = "Finish the migration first; marker-7f3a-owner-words.";
+
+struct Fixture {
+    root: TempDir,
+    platform: Platform,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        Self { root, platform }
+    }
+
+    fn open(&self) -> (InstanceGuard, Store) {
+        let guard = self.platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(self.platform.paths.as_ref(), &guard).unwrap();
+        (guard, store)
+    }
+
+    fn database(&self) -> std::path::PathBuf {
+        self.platform.paths.dirs().state.join("ade.sqlite3")
+    }
+
+    fn project(&self) -> ProjectRecord {
+        let path = self.root.path().join("project");
+        let dot_git = path.join(".git");
+        fs::create_dir_all(&dot_git).unwrap();
+        let paths = &self.platform.paths;
+        ProjectRecord {
+            id: "project-id".into(),
+            key: "example".into(),
+            name: "Example".into(),
+            path: path.display().to_string(),
+            canonical_path: paths.canonicalize(&path).unwrap(),
+            file_id: paths.file_id(&path).unwrap(),
+            common_dir: paths.canonicalize(&dot_git).unwrap(),
+            common_dir_file_id: paths.file_id(&dot_git).unwrap(),
+            default_branch: Some("main".into()),
+            state: ProjectState::Ok,
+            origin: ProjectOrigin::Local,
+            added_at: NOW,
+            updated_at: NOW,
+            removed_at: None,
+        }
+    }
+}
+
+fn role(id: &str, key: &str) -> AdapterRole {
+    AdapterRole {
+        id: id.into(),
+        project_id: "project-id".into(),
+        key: key.into(),
+        title: key.into(),
+        client: AccountClient::ClaudeCode,
+        model: None,
+        effort: None,
+        worktree_id: None,
+        terminal_id: None,
+        session: None,
+        history: Vec::new(),
+        state: AdapterRoleState::NeverStarted,
+        usage: None,
+        created_at: "2026-12-11T09:00:00.000Z".into(),
+        updated_at: "2026-12-11T09:00:00.000Z".into(),
+        removed_at: None,
+        standing: None,
+        first_prompt_set: None,
+        handover: None,
+    }
+}
+
+fn side(client: AccountClient, model: &str, session: Option<&str>) -> HandoverSide {
+    HandoverSide {
+        client,
+        model: Some(model.into()),
+        effort: None,
+        account_id: Some("account".into()),
+        session_id: session.map(Into::into),
+    }
+}
+
+fn record(id: &str, role_id: &str, request: &AdapterHandoverRequest) -> HandoverRecord {
+    HandoverRecord {
+        id: id.into(),
+        role_id: role_id.into(),
+        terminal_id: "terminal".into(),
+        op_id: "01a254c1-8b60-7100-8100-5eed00000100".into(),
+        confirm_op_id: None,
+        kind: AdapterHandoverKind::OtherClient,
+        from_generation: 3,
+        to_generation: None,
+        phase: AdapterHandoverPhase::WaitingIdle,
+        phase_started_at: NOW,
+        deadline_at: Some(NOW + 600_000),
+        request: HandoverRequestRecord::new(
+            side(AccountClient::ClaudeCode, "opus", Some("session-1")),
+            side(AccountClient::Codex, "gpt-5.5", None),
+            request,
+            true,
+        ),
+        note: AdapterHandoverNote {
+            state: AdapterHandoverNoteState::Pending,
+            reason: None,
+            bytes: None,
+        },
+        parts: Vec::new(),
+        pack_dir: "/worktree/.adehq/handover/pack".into(),
+        pack_sha256: None,
+        pack_bytes: None,
+        pack_kept: false,
+        failure: None,
+        created_at: NOW - 1_000,
+        ended_at: None,
+    }
+}
+
+fn plain_request() -> AdapterHandoverRequest {
+    AdapterHandoverRequest {
+        note: None,
+        owner_note: None,
+        note_timeout_ms: None,
+        confirm: None,
+    }
+}
+
+fn setup(fixture: &Fixture, store: &mut Store, roles: &[(&str, &str)]) {
+    let project = fixture.project();
+    let roles: Vec<AdapterRole> = roles.iter().map(|(id, key)| role(id, key)).collect();
+    let mut changes = vec![Change::PutProject(&project)];
+    changes.extend(roles.iter().map(|role| Change::PutRole(role, NOW)));
+    store.apply(&changes).unwrap();
+}
+
+#[test]
+fn a_row_is_written_and_read_back_in_each_phase() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(&fixture, &mut store, &[("role-a", "lead")]);
+    let mut row = record("handover-a", "role-a", &plain_request());
+    let part = AdapterHandoverPart {
+        kind: AdapterHandoverPartKind::Transcript,
+        state: AdapterHandoverPartState::Unavailable,
+        file: "transcript.md".into(),
+        bytes: 0,
+        source: None,
+        reason: Some(AdapterHandoverUnavailable::SessionPending),
+        detail: None,
+    };
+
+    // The phases of one handover that goes through, in order.
+    let steps = [
+        (
+            AdapterHandoverPhase::WaitingIdle,
+            AdapterHandoverRunning::Outgoing,
+        ),
+        (
+            AdapterHandoverPhase::RequestingNote,
+            AdapterHandoverRunning::Outgoing,
+        ),
+        (
+            AdapterHandoverPhase::Stopping,
+            AdapterHandoverRunning::Outgoing,
+        ),
+        (AdapterHandoverPhase::Building, AdapterHandoverRunning::None),
+        (
+            AdapterHandoverPhase::Confirming,
+            AdapterHandoverRunning::None,
+        ),
+        (AdapterHandoverPhase::Starting, AdapterHandoverRunning::None),
+        (AdapterHandoverPhase::Done, AdapterHandoverRunning::Incoming),
+    ];
+    for (index, (phase, running)) in steps.into_iter().enumerate() {
+        row.phase = phase;
+        row.phase_started_at = NOW + index as Millis;
+        row.deadline_at = matches!(
+            phase,
+            AdapterHandoverPhase::WaitingIdle | AdapterHandoverPhase::RequestingNote
+        )
+        .then_some(NOW + 600_000);
+        if phase == AdapterHandoverPhase::RequestingNote {
+            row.note.state = AdapterHandoverNoteState::Pending;
+        }
+        if phase == AdapterHandoverPhase::Building {
+            row.note = AdapterHandoverNote {
+                state: AdapterHandoverNoteState::Failed,
+                reason: Some(AdapterHandoverNoteReason::Timeout),
+                bytes: None,
+            };
+        }
+        if phase == AdapterHandoverPhase::Confirming {
+            row.parts = vec![part.clone()];
+            row.pack_sha256 = Some("ab".repeat(32));
+            row.pack_bytes = Some(18_400);
+            row.pack_kept = true;
+        }
+        if phase == AdapterHandoverPhase::Starting {
+            row.confirm_op_id = Some("01a254c1-8b60-7100-8100-5eed00000101".into());
+        }
+        if phase == AdapterHandoverPhase::Done {
+            row.to_generation = Some(4);
+            row.ended_at = Some(NOW + 100);
+        }
+        store.apply(&[Change::PutHandover(&row)]).unwrap();
+
+        let read = store.handover("handover-a").unwrap().unwrap();
+        assert_eq!(read, row, "{phase:?}");
+        assert_eq!(read.unfinished(), phase != AdapterHandoverPhase::Done);
+        let view = read.stored_view();
+        assert_eq!(view.phase, phase);
+        assert_eq!(view.running, running, "{phase:?}");
+        assert!(!view.input_held);
+        assert_eq!(view.from.generation, 3);
+        assert_eq!(view.from.session_id.as_deref(), Some("session-1"));
+        assert_eq!(view.to.generation, row.to_generation);
+        assert_eq!(view.to.client, AccountClient::Codex);
+        assert_eq!(view.parts, row.parts);
+        assert_eq!(view.pack_kept, row.pack_kept);
+        assert_eq!(
+            store.unfinished_handover("role-a").unwrap().is_some(),
+            phase != AdapterHandoverPhase::Done
+        );
+    }
+
+    // The columns that never change are not overwritten by a later write.
+    let mut tampered = row.clone();
+    tampered.op_id = "other".into();
+    tampered.pack_dir = "/elsewhere".into();
+    tampered.from_generation = 99;
+    store.apply(&[Change::PutHandover(&tampered)]).unwrap();
+    let read = store.handover("handover-a").unwrap().unwrap();
+    assert_eq!(read.op_id, row.op_id);
+    assert_eq!(read.pack_dir, row.pack_dir);
+    assert_eq!(read.from_generation, 3);
+}
+
+#[test]
+fn a_failed_and_a_cancelled_handover_keep_what_stopped_them() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(
+        &fixture,
+        &mut store,
+        &[("role-a", "lead"), ("role-b", "design"), ("role-c", "qa")],
+    );
+    let mut failed = record("handover-failed", "role-a", &plain_request());
+    failed.phase = AdapterHandoverPhase::Failed;
+    failed.failure = Some(AdapterHandoverFailure {
+        code: "timeout".into(),
+        phase: AdapterHandoverPhase::Stopping,
+        what: Some("stop".into()),
+    });
+    failed.ended_at = Some(NOW + 5);
+    let mut cancelled = record("handover-cancelled", "role-b", &plain_request());
+    cancelled.phase = AdapterHandoverPhase::Cancelled;
+    cancelled.confirm_op_id = Some("01a254c1-8b60-7100-8100-5eed00000102".into());
+    cancelled.ended_at = Some(NOW + 6);
+    // A handover that found the agent busy leaves the old one running.
+    let mut busy = record("handover-busy", "role-c", &plain_request());
+    busy.phase = AdapterHandoverPhase::Failed;
+    busy.failure = Some(AdapterHandoverFailure {
+        code: "not_idle".into(),
+        phase: AdapterHandoverPhase::WaitingIdle,
+        what: None,
+    });
+    busy.ended_at = Some(NOW + 7);
+    store
+        .apply(&[
+            Change::PutHandover(&failed),
+            Change::PutHandover(&cancelled),
+            Change::PutHandover(&busy),
+        ])
+        .unwrap();
+    for row in [&failed, &cancelled, &busy] {
+        assert_eq!(&store.handover(&row.id).unwrap().unwrap(), row);
+        assert!(!row.unfinished());
+    }
+    let view = failed.stored_view();
+    assert_eq!(view.failure, failed.failure);
+    assert_eq!(view.running, AdapterHandoverRunning::None);
+    assert_eq!(
+        cancelled.stored_view().running,
+        AdapterHandoverRunning::None
+    );
+    assert_eq!(busy.stored_view().running, AdapterHandoverRunning::Outgoing);
+    assert!(store.unfinished_handovers().unwrap().is_empty());
+}
+
+#[test]
+fn one_handover_per_role_may_be_unfinished() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(
+        &fixture,
+        &mut store,
+        &[("role-a", "lead"), ("role-b", "design")],
+    );
+    let first = record("handover-1", "role-a", &plain_request());
+    let second = record("handover-2", "role-a", &plain_request());
+    let other = record("handover-3", "role-b", &plain_request());
+    store.apply(&[Change::PutHandover(&first)]).unwrap();
+    assert!(store.apply(&[Change::PutHandover(&second)]).is_err());
+    // A refused write leaves nothing of it, also next to a write that would pass.
+    assert!(
+        store
+            .apply(&[Change::PutHandover(&other), Change::PutHandover(&second)])
+            .is_err()
+    );
+    assert!(store.handover("handover-2").unwrap().is_none());
+    assert!(store.handover("handover-3").unwrap().is_none());
+    let unfinished = store.unfinished_handovers().unwrap();
+    assert_eq!(unfinished.len(), 1);
+    assert_eq!(unfinished[0].id, "handover-1");
+
+    // Once the first has ended, the role may start another, and the newest one is the role's.
+    let mut ended = first.clone();
+    ended.phase = AdapterHandoverPhase::Cancelled;
+    ended.ended_at = Some(NOW + 1);
+    store.apply(&[Change::PutHandover(&ended)]).unwrap();
+    let mut later = second.clone();
+    later.created_at = NOW + 10;
+    store.apply(&[Change::PutHandover(&later)]).unwrap();
+    store.apply(&[Change::PutHandover(&other)]).unwrap();
+    assert_eq!(
+        store.latest_handover("role-a").unwrap().unwrap().id,
+        "handover-2"
+    );
+    assert_eq!(
+        store.unfinished_handover("role-a").unwrap().unwrap().id,
+        "handover-2"
+    );
+    let ids: Vec<String> = store
+        .handovers_of("role-a")
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(ids, ["handover-1", "handover-2"]);
+    assert_eq!(store.unfinished_handovers().unwrap().len(), 2);
+    assert!(store.latest_handover("role-none").unwrap().is_none());
+}
+
+#[test]
+fn the_owners_note_never_reaches_any_column() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(&fixture, &mut store, &[("role-a", "lead")]);
+    let request = AdapterHandoverRequest {
+        note: None,
+        owner_note: Some(OWNER_NOTE.into()),
+        note_timeout_ms: Some(120_000),
+        confirm: Some(false),
+    };
+    let row = record("handover-a", "role-a", &request);
+    // The record keeps that there was a note and the request's modes.
+    assert!(row.request.owner_note_set);
+    assert_eq!(row.request.note_timeout_ms, 120_000);
+    assert!(!row.request.confirm);
+    assert!(!format!("{row:?}").contains("marker-7f3a"));
+    store.apply(&[Change::PutHandover(&row)]).unwrap();
+    let mut later = row.clone();
+    later.phase = AdapterHandoverPhase::Building;
+    later.note = AdapterHandoverNote {
+        state: AdapterHandoverNoteState::Received,
+        reason: None,
+        bytes: Some(3_411),
+    };
+    store.apply(&[Change::PutHandover(&later)]).unwrap();
+
+    // Every column of every table, as text.
+    let connection = Connection::open(fixture.database()).unwrap();
+    let tables: Vec<String> = connection
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(tables.iter().any(|table| table == "role_handovers"));
+    for table in &tables {
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table}"))
+            .unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for column in 0..columns {
+                let text = match row.get_ref(column).unwrap() {
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    }
+                    other => format!("{other:?}"),
+                };
+                assert!(!text.contains("marker-7f3a"), "{table} column {column}");
+            }
+        }
+    }
+    let stored: String = connection
+        .query_row(
+            "SELECT request FROM role_handovers WHERE id = 'handover-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["owner_note_set"], true);
+    assert!(stored.get("owner_note").is_none());
+    drop(connection);
+    drop(store);
+    // Nor does it reach the database files, the log of committed pages included.
+    for file in ["ade.sqlite3", "ade.sqlite3-wal"] {
+        let path = fixture.platform.paths.dirs().state.join(file);
+        if let Ok(bytes) = fs::read(path) {
+            assert!(
+                !bytes.windows(11).any(|window| window == b"marker-7f3a"),
+                "{file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn handovers_of_removed_roles_go_after_ninety_days_unless_unfinished() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(
+        &fixture,
+        &mut store,
+        &[("role-a", "lead"), ("role-b", "design"), ("role-c", "qa")],
+    );
+    let mut ended = record("handover-ended", "role-a", &plain_request());
+    ended.phase = AdapterHandoverPhase::Done;
+    ended.ended_at = Some(NOW);
+    let mut live_role = record("handover-live-role", "role-b", &plain_request());
+    live_role.phase = AdapterHandoverPhase::Done;
+    live_role.ended_at = Some(NOW);
+    let open = record("handover-open", "role-c", &plain_request());
+    store
+        .apply(&[
+            Change::PutHandover(&ended),
+            Change::PutHandover(&live_role),
+            Change::PutHandover(&open),
+            Change::RemoveRole {
+                role: "role-a",
+                at: NOW,
+            },
+            Change::RemoveRole {
+                role: "role-c",
+                at: NOW,
+            },
+        ])
+        .unwrap();
+    let day: Millis = 86_400_000;
+    store.retain(NOW + 89 * day).unwrap();
+    assert!(store.handover("handover-ended").unwrap().is_some());
+    store.retain(NOW + 91 * day).unwrap();
+    // The removed role's ended handover is gone; the live role's stays while the role exists, and
+    // an unfinished one is never deleted by age.
+    assert!(store.handover("handover-ended").unwrap().is_none());
+    assert!(store.handover("handover-live-role").unwrap().is_some());
+    assert!(store.handover("handover-open").unwrap().is_some());
+}
+
+#[test]
+fn a_role_removal_is_not_blocked_by_its_handover_rows_and_keeps_them() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    setup(&fixture, &mut store, &[("role-a", "lead")]);
+    let mut done = record("handover-a", "role-a", &plain_request());
+    done.phase = AdapterHandoverPhase::Done;
+    done.ended_at = Some(NOW);
+    store.apply(&[Change::PutHandover(&done)]).unwrap();
+    store
+        .apply(&[Change::RemoveRole {
+            role: "role-a",
+            at: NOW + 1,
+        }])
+        .unwrap();
+    assert!(store.handover("handover-a").unwrap().is_some());
+    // A handover of a role that does not exist is refused by the foreign key.
+    let orphan = record("handover-orphan", "role-none", &plain_request());
+    assert!(store.apply(&[Change::PutHandover(&orphan)]).is_err());
+}
+
+#[test]
+fn the_first_prompt_stays_after_a_start_and_goes_with_the_role() {
+    let fixture = Fixture::new();
+    let (_guard, mut store) = fixture.open();
+    let project = fixture.project();
+    let waiting = role("role-a", "lead");
+    let other = role("role-b", "design");
+    store
+        .apply(&[
+            Change::PutProject(&project),
+            Change::PutWaitingRole {
+                role: &waiting,
+                standing: None,
+                first_prompt: Some("Draw the screens"),
+                at: NOW,
+            },
+            Change::PutWaitingRole {
+                role: &other,
+                standing: None,
+                first_prompt: Some("Review the plan"),
+                at: NOW,
+            },
+        ])
+        .unwrap();
+    assert_eq!(
+        store.first_prompt("role-a").unwrap().as_deref(),
+        Some("Draw the screens")
+    );
+    // The first start writes the role as it does today; it no longer clears the brief.
+    let mut started = waiting.clone();
+    started.state = AdapterRoleState::Running;
+    store.apply(&[Change::PutRole(&started, NOW + 1)]).unwrap();
+    assert_eq!(
+        store.first_prompt("role-a").unwrap().as_deref(),
+        Some("Draw the screens")
+    );
+    let connection = Connection::open(fixture.database()).unwrap();
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT first_prompt FROM roles WHERE id = 'role-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("Draw the screens"));
+    drop(connection);
+
+    // The removal of a role that has started deletes the brief in its own transaction.
+    store
+        .apply(&[Change::RemoveRole {
+            role: "role-a",
+            at: NOW + 2,
+        }])
+        .unwrap();
+    // So does the removal of a project's roles.
+    store
+        .apply(&[Change::RemoveProjectRoles {
+            project_id: &project.id,
+            at: NOW + 3,
+        }])
+        .unwrap();
+    let connection = Connection::open(fixture.database()).unwrap();
+    for id in ["role-a", "role-b"] {
+        let (removed_at, prompt): (Option<i64>, Option<String>) = connection
+            .query_row(
+                "SELECT removed_at, first_prompt FROM roles WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(removed_at.is_some(), "{id}");
+        assert_eq!(prompt, None, "{id}");
+    }
+}
