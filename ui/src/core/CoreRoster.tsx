@@ -180,6 +180,7 @@ function WaitingRow(props: {
             )}
           </ClientName>
         </span>
+        <span class="agent-row-account">{live.launchOrder}</span>
         <span class="agent-row-state">
           <span class="agent-state" data-tone="muted">
             <span class="state-dot" aria-hidden="true" />

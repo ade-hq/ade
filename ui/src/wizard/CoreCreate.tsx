@@ -111,17 +111,17 @@ function AgentRow(props: {
     own().find((account) => account.id === pick().account)?.label ??
     text.launchOrder;
   return (
-    <li class="wizard-member" data-agent={props.member.key}>
+    <li class="wizard-member wizard-member-core" data-agent={props.member.key}>
       <span class="wizard-member-name">{props.member.name}</span>
       <span class="wizard-member-hint">{props.member.hint}</span>
       <span class="wizard-member-model">
         <ClientName client={pick().client}>
-          {`${strings.accounts.clients[pick().client]}, ${
-            pick().model.trim() || text.modelDefault
-          }`}
+          <span>
+            {`${strings.accounts.clients[pick().client]}, ${
+              pick().model.trim() || text.modelDefault
+            }, ${accountLabel()}`}
+          </span>
         </ClientName>
-        {", "}
-        <span translate="no">{accountLabel()}</span>
       </span>
       <span class="wizard-member-state">
         {props.member.now ? text.startsNow : text.waits}

@@ -333,6 +333,19 @@
   display: none;
 }
 
+/* On a phone a role's summary takes the row's whole width, and «Настроить»
+   sits beside the name instead of squeezing the lines below it. */
+@container (max-width: 43.99rem) {
+  .wizard-member-core
+    > :is(.wizard-member-hint, .wizard-member-model, .wizard-member-state) {
+    grid-column: 1 / -1;
+  }
+
+  .wizard-member-core > .wizard-member-remove {
+    grid-row: 1;
+  }
+}
+
 .wizard-modes {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
   gap: var(--space-2);
