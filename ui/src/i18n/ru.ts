@@ -1233,6 +1233,7 @@ export const ru = {
         notifications: "Уведомления",
         access: "Доступ",
         folder: "Папка проектов",
+        catalogue: "Навыки и MCP",
         developer: "Для разработчика",
       },
       sectionText: {
@@ -1241,6 +1242,7 @@ export const ru = {
         notifications: "Куда приходят вопросы агентов",
         access: "Браузер в домашней сети и телефон",
         folder: "Где лежат проекты и их worktree",
+        catalogue: "Общий набор для всех агентов",
         developer: "Демо-данные, худший случай, терминал",
       },
       needsCore:
@@ -1589,6 +1591,80 @@ export const ru = {
         "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
       layoutReset: "Расположение блоков обзора сброшено.",
       remove: "Убрать из списка",
+    },
+  },
+  catalogue: {
+    title: "Навыки и MCP",
+    intro:
+      "Один набор навыков, правил и MCP-серверов для агентов всех проектов. Навыки и правила adehq пишет в папки аккаунтов, MCP-серверы и память подключает при запуске агента.",
+    demo: "Макет на демо-данных: переключатели ничего не меняют.",
+    found: {
+      title: "Найдено на компьютере",
+      rulesync: (version: string) => `Rulesync ${version}`,
+      rulesyncText: (path: string) =>
+        `Источник ${path}. Слой adehq подключён дополнительной папкой источника, ваши папки получат его после следующего запуска Rulesync.`,
+      memory: (version: string) => `Basic Memory ${version}`,
+      memoryText:
+        "Память проектов adehq хранится в ней, отдельным проектом памяти на каждый проект.",
+      own: "Ваше",
+      ownText: (skills: number, rules: number, servers: number) =>
+        `Навыков: ${String(skills)}, правил: ${String(rules)}, серверов: ${String(servers)}. Их ведёт ваш Rulesync, adehq их не меняет.`,
+    },
+    skills: {
+      title: "Наборы навыков",
+      count: (skills: number) => `Навыков: ${String(skills)}`,
+    },
+    rules: {
+      title: "Правила",
+      count: (files: number) => `Файлов: ${String(files)}`,
+    },
+    servers: {
+      title: "MCP-серверы",
+      on: "Во всех проектах, кроме выключивших",
+      off: "Выключен, проект может включить у себя",
+    },
+    memory: {
+      title: "Память",
+      label: "Память в новых проектах",
+      hint: "Общая для всех агентов проекта в любом клиенте. Дальше каждый проект решает сам.",
+    },
+    homes: {
+      title: "Папки аккаунтов",
+      written: (revision: number) => `Версия ${String(revision)} записана`,
+      waiting: (running: number) =>
+        `Применится, когда клиент закроется. Работают агентов: ${String(running)}`,
+      external: "Ваша папка, её ведёт ваш Rulesync",
+      restart: "Перезапустить агентов аккаунта",
+      restartNotice:
+        "В макете ничего не перезапускается. adehq дождался бы конца текущих ходов, записал версию и продолжил сессии.",
+    },
+    project: {
+      title: "Навыки и MCP",
+      memory: "Память проекта",
+      memoryHint:
+        "Общая для всех агентов проекта: Claude, Codex, Qwen и Antigravity.",
+      scope: "Где хранится память",
+      scopeOwn: "Только этот проект",
+      scopeShared: (names: string) => `Общая с проектами: ${names}`,
+      inherited: (on: boolean): string =>
+        on ? "В каталоге: включён" : "В каталоге: выключен",
+      memoryInherited: (on: boolean): string =>
+        on ? "В каталоге: включена" : "В каталоге: выключена",
+      choices: { inherit: "Как в каталоге", on: "Вкл", off: "Выкл" },
+      choiceLabel: (name: string) => `${name} в этом проекте`,
+      skills: "Навыки и правила",
+      skillsText: (sets: number, rules: number) =>
+        `Общие для папки аккаунта: наборов ${String(sets)}, правил ${String(rules)}. Навыки только этого проекта лежат в нём самом.`,
+      openCatalogue: "Открыть каталог",
+      stale: (names: string) =>
+        `Применится со следующего запуска. Со старым набором работают: ${names}.`,
+      fresh: "Все агенты проекта работают с текущим набором.",
+    },
+    apply: {
+      restart: (server: string) =>
+        `Перезапустить, чтобы применить: в проекте включили сервер ${server}. Сессия продолжится.`,
+      account: (account: string, running: number) =>
+        `Навыки обновлены в каталоге. Применится, когда закроются все агенты аккаунта ${account} (работают: ${String(running)}).`,
     },
   },
   notifications: {

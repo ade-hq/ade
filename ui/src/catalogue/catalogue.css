@@ -1,0 +1,23 @@
+/* «Навыки и MCP» (ADE-101 mock): spacing for the catalogue's groups and the
+   project's block. Layout only; colours and type come from the settings rows,
+   the segmented switch and the shell's tokens. */
+
+.catalogue-intro {
+  font-size: var(--text-sm);
+}
+
+.catalogue-group {
+  display: grid;
+  min-inline-size: 0;
+}
+
+.catalogue-group h4 {
+  margin: 0;
+  padding-block-start: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+
+.catalogue-project .settings-row-text > span:first-child {
+  overflow-wrap: anywhere;
+}

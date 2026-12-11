@@ -18,7 +18,7 @@ import { isRendered } from "../format";
 import { LimitsCard } from "../overview/LimitsCard";
 import { limitAccounts } from "../overview/team-view";
 import { strings } from "../strings";
-import { AgentView } from "./AgentView";
+import { AgentView, type ApplyMarks } from "./AgentView";
 import type { ProjectTeam } from "./project-team";
 import { AddRoleView } from "./RoleForm";
 import type { ProjectTab, TabIds } from "./ProjectTabs";
@@ -150,7 +150,12 @@ function TeamLoad(props: {
 }
 
 /** What one tab shows: its root list, or the task or agent on top. */
-function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
+function TabArea(props: {
+  tab: TeamTab;
+  session: TeamSession;
+  nav: TeamNav;
+  apply?: ApplyMarks;
+}) {
   const view = createMemo(() => props.nav.top(props.tab).view);
   const taskId = createMemo(() => {
     const current = view();
@@ -202,6 +207,7 @@ function TabArea(props: { tab: TeamTab; session: TeamSession; nav: TeamNav }) {
             backLabel={backLabel()}
             onBack={() => props.nav.back(props.tab)}
             onOpenTask={openTask}
+            apply={props.apply}
           />
         )}
       </Match>
@@ -256,6 +262,8 @@ export function TeamPanels(props: {
   agentsLaunch?: JSX.Element;
   /** With a core, the live roles take the place of the team's roster. */
   agentsLive?: JSX.Element;
+  /** ADE-101 mock: "restart to apply" marks, on demo data only. */
+  apply?: ApplyMarks;
 }) {
   const [stacks, setStacks] = createSignal<Stacks>({
     tasks: [{ view: roots.tasks, opener: null, from: null }],
@@ -373,7 +381,14 @@ export function TeamPanels(props: {
             props.agentsLive
           ) : (
             <TeamLoad team={props.team}>
-              {(session) => <TabArea tab={tab} session={session} nav={nav} />}
+              {(session) => (
+                <TabArea
+                  tab={tab}
+                  session={session}
+                  nav={nav}
+                  apply={props.apply}
+                />
+              )}
             </TeamLoad>
           )}
         </div>

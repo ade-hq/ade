@@ -1235,6 +1235,7 @@ export const en = {
         notifications: "Notifications",
         access: "Access",
         folder: "Projects folder",
+        catalogue: "Skills and MCP",
         developer: "Developer",
       },
       sectionText: {
@@ -1243,6 +1244,7 @@ export const en = {
         notifications: "Where agents' questions arrive",
         access: "A browser on your network and your phone",
         folder: "Where projects and their worktrees live",
+        catalogue: "One set for every agent",
         developer: "Demo data, worst case, terminal",
       },
       needsCore:
@@ -1591,6 +1593,80 @@ export const en = {
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
       remove: "Remove from list",
+    },
+  },
+  catalogue: {
+    title: "Skills and MCP",
+    intro:
+      "One set of skills, rules and MCP servers for the agents of every project. adehq writes skills and rules into account folders and attaches MCP servers and memory when an agent starts.",
+    demo: "Mock on demo data: the switches change nothing.",
+    found: {
+      title: "Found on this computer",
+      rulesync: (version: string) => `Rulesync ${version}`,
+      rulesyncText: (path: string) =>
+        `Source ${path}. The adehq layer is added as an extra source folder; your folders get it after your next Rulesync run.`,
+      memory: (version: string) => `Basic Memory ${version}`,
+      memoryText:
+        "adehq keeps project memory in it, one memory project per project.",
+      own: "Yours",
+      ownText: (skills: number, rules: number, servers: number) =>
+        `Skills: ${String(skills)}, rules: ${String(rules)}, servers: ${String(servers)}. Your Rulesync keeps them; adehq does not change them.`,
+    },
+    skills: {
+      title: "Skill sets",
+      count: (skills: number) => `Skills: ${String(skills)}`,
+    },
+    rules: {
+      title: "Rules",
+      count: (files: number) => `Files: ${String(files)}`,
+    },
+    servers: {
+      title: "MCP servers",
+      on: "In every project that has not turned it off",
+      off: "Off; a project can turn it on for itself",
+    },
+    memory: {
+      title: "Memory",
+      label: "Memory in new projects",
+      hint: "Shared by every agent of the project in any client. After that each project decides.",
+    },
+    homes: {
+      title: "Account folders",
+      written: (revision: number) => `Version ${String(revision)} written`,
+      waiting: (running: number) =>
+        `Applies when the client closes. Agents running: ${String(running)}`,
+      external: "Your folder, kept by your Rulesync",
+      restart: "Restart the account's agents",
+      restartNotice:
+        "Nothing restarts in the mock. adehq would wait for the current turns to end, write the version and resume the sessions.",
+    },
+    project: {
+      title: "Skills and MCP",
+      memory: "Project memory",
+      memoryHint:
+        "Shared by every agent of the project: Claude, Codex, Qwen and Antigravity.",
+      scope: "Where memory is kept",
+      scopeOwn: "This project only",
+      scopeShared: (names: string) => `Shared with projects: ${names}`,
+      inherited: (on: boolean): string =>
+        on ? "In the catalogue: on" : "In the catalogue: off",
+      memoryInherited: (on: boolean): string =>
+        on ? "In the catalogue: on" : "In the catalogue: off",
+      choices: { inherit: "As in catalogue", on: "On", off: "Off" },
+      choiceLabel: (name: string) => `${name} in this project`,
+      skills: "Skills and rules",
+      skillsText: (sets: number, rules: number) =>
+        `Shared by the account folder: ${String(sets)} sets, ${String(rules)} rules. Skills for this project only live in the project itself.`,
+      openCatalogue: "Open the catalogue",
+      stale: (names: string) =>
+        `Applies from the next start. Still running with the old set: ${names}.`,
+      fresh: "Every agent of the project runs with the current set.",
+    },
+    apply: {
+      restart: (server: string) =>
+        `Restart to apply: the project turned on the ${server} server. The session continues.`,
+      account: (account: string, running: number) =>
+        `Skills changed in the catalogue. Applies when every agent of account ${account} has closed (running: ${String(running)}).`,
     },
   },
   notifications: {

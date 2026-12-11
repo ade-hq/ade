@@ -47,6 +47,15 @@ interface Choice {
   current: boolean;
 }
 
+/**
+ * ADE-101 mock, demo data only: why a role runs with an older set of skills,
+ * rules or MCP servers, and the restart that applies it.
+ */
+export interface ApplyMarks {
+  mark(agentId: string): { text: string; restart: boolean } | null;
+  restarted(agentId: string): void;
+}
+
 /** The control a state points the owner to. */
 function suggested(agent: Agent): Action | "start" | null {
   if (agent.state === "stuck") return "restart";
@@ -187,6 +196,7 @@ function AgentPanel(props: {
   backLabel: string;
   onBack: () => void;
   onOpenTask: (taskId: string, opener: string) => void;
+  apply?: ApplyMarks;
 }) {
   const titleId = createUniqueId();
   const dialogTitleId = createUniqueId();
@@ -200,7 +210,11 @@ function AgentPanel(props: {
   let opener: HTMLElement | null = null;
 
   const task = () => props.session.task(props.agent.taskId);
-  const advice = () => suggested(props.agent);
+  const mark = () => props.apply?.mark(props.agent.id) ?? null;
+  const advice = () =>
+    mark()?.restart && props.agent.state !== "stopped"
+      ? "restart"
+      : suggested(props.agent);
   const stopped = () => props.agent.state === "stopped";
   const removedAt = () =>
     props.session.removed().find((entry) => entry.agent.id === props.agent.id)
@@ -273,6 +287,7 @@ function AgentPanel(props: {
         return;
       case "restart":
         props.session.restart(id);
+        props.apply?.restarted(id);
         return;
       case "replace": {
         const [client, model] = (choice ?? "").split("|");
@@ -424,6 +439,14 @@ function AgentPanel(props: {
         {(message) => (
           <p class="agent-hint" data-state={props.agent.state}>
             {message()}
+          </p>
+        )}
+      </Show>
+
+      <Show when={mark()}>
+        {(current) => (
+          <p class="agent-hint" data-apply="">
+            {current().text}
           </p>
         )}
       </Show>
@@ -646,6 +669,7 @@ export function AgentView(props: {
   backLabel: string;
   onBack: () => void;
   onOpenTask: (taskId: string, opener: string) => void;
+  apply?: ApplyMarks;
 }) {
   return (
     <Show
@@ -666,6 +690,7 @@ export function AgentView(props: {
           backLabel={props.backLabel}
           onBack={props.onBack}
           onOpenTask={props.onOpenTask}
+          apply={props.apply}
         />
       )}
     </Show>

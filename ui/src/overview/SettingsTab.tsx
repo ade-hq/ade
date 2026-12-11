@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
+import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -87,6 +88,10 @@ export function SettingsTab(props: {
           </p>
         </div>
       </fieldset>
+      {/* ADE-101: the «Навыки и MCP» mock shows on demo data only. */}
+      <Show when={!props.core}>
+        <ProjectCatalogue projectKey={props.project.key} />
+      </Show>
       <Show
         when={props.open && !props.project.sandbox && props.core?.accounts()}
       >

@@ -27,6 +27,7 @@ import { strings } from "../strings";
 import { createProjectTeam } from "../team/project-team";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
 import { TeamPanels, type TeamTarget } from "../team/TeamWork";
+import { demoApplyMarks } from "../catalogue/marks";
 import { ChevronLeft } from "./icons";
 
 const text = strings.page;
@@ -139,6 +140,7 @@ export function ProjectPage(props: {
         <Show when={!single()}>
           <TeamPanels
             team={team}
+            apply={core ? undefined : demoApplyMarks(props.project.key)}
             ids={tabs.ids}
             selected={tabs.selected()}
             onTab={(tab) => tabs.select(tab)}
