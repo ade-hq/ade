@@ -109,6 +109,8 @@ pub struct Generation {
     reports_enabled: bool,
     clear_pending: bool,
     last_input: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_prompt_submit: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -164,6 +166,7 @@ impl Generation {
             reports_enabled: false,
             clear_pending: false,
             last_input: None,
+            last_prompt_submit: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -363,7 +366,10 @@ impl Generation {
     fn hook(&mut self, event: Option<&str>, kind: Option<&str>, report: &ReportArgs, at: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
-            Some("UserPromptSubmit") => Running,
+            Some("UserPromptSubmit") => {
+                self.last_prompt_submit = Some(at);
+                Running
+            }
             Some("PermissionRequest") => WaitingApproval,
             Some("PostToolUse") if self.binding.state == WaitingApproval => Running,
             Some("Stop") => WaitingInput,

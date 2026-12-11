@@ -374,12 +374,24 @@ impl Drop for IsolatedReads {
 /// Run a read-only Git command, including registration's `rev-parse` (§4.3, §4.4.3).
 /// Receives only core-selected commands and structured arguments.
 pub fn run_git_read(runner: &GitRunner, cwd: &Path, args: &[OsString]) -> Result<GitOutput, Error> {
+    run_git_read_bounded(runner, cwd, args, runner.read_timeout)
+}
+
+pub(crate) fn run_git_read_bounded(
+    runner: &GitRunner,
+    cwd: &Path,
+    args: &[OsString],
+    timeout: Duration,
+) -> Result<GitOutput, Error> {
+    if timeout.is_zero() {
+        return Err(git_timeout(timeout));
+    }
     runner
         .execute::<fn(&dyn ProcessTree) -> Result<(), Error>>(
             cwd,
             args,
             format!("git:read:{}", Uuid::now_v7()),
-            runner.read_timeout,
+            timeout.min(runner.read_timeout),
             None,
             ISOLATED_READS.with(std::cell::Cell::get),
         )
@@ -494,8 +506,19 @@ fn receive(
 
 fn sanitize_stderr(bytes: &[u8], home: &Path) -> String {
     let decoded = String::from_utf8_lossy(bytes);
+    let mut cleaned = redact_url_userinfo(&decoded);
+    if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
+        cleaned = cleaned.replace(home, "~");
+    }
+    let mut start = cleaned.len().saturating_sub(STDERR_TAIL_BYTES);
+    while !cleaned.is_char_boundary(start) {
+        start += 1;
+    }
+    cleaned[start..].to_owned()
+}
+
+pub(crate) fn redact_url_userinfo(mut rest: &str) -> String {
     let mut cleaned = String::new();
-    let mut rest = decoded.as_ref();
     while let Some(scheme) = rest.find("://") {
         let (prefix, authority) = rest.split_at(scheme + 3);
         cleaned.push_str(prefix);
@@ -515,12 +538,5 @@ fn sanitize_stderr(bytes: &[u8], home: &Path) -> String {
         rest = remainder;
     }
     cleaned.push_str(rest);
-    if let Some(home) = home.to_str().filter(|value| !value.is_empty()) {
-        cleaned = cleaned.replace(home, "~");
-    }
-    let mut start = cleaned.len().saturating_sub(STDERR_TAIL_BYTES);
-    while !cleaned.is_char_boundary(start) {
-        start += 1;
-    }
-    cleaned[start..].to_owned()
+    cleaned
 }

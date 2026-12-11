@@ -47,6 +47,20 @@ struct Entry {
 }
 
 impl Cache {
+    pub(super) fn observed(
+        &self,
+        paths: &dyn Paths,
+        client: AccountClient,
+        program: &Path,
+    ) -> Option<String> {
+        let identity = Identity::read(paths, program)?;
+        let entries = self.0.lock().expect("version cache poisoned");
+        let entry = entries.get(&(client.program(), program.to_owned()))?;
+        (entry.observed.as_ref() == Some(&identity))
+            .then(|| entry.version.clone())
+            .flatten()
+    }
+
     fn reserve(&self, key: &Key, identity: &Identity, force: bool) -> (Option<String>, bool) {
         let mut entries = self.0.lock().expect("version cache poisoned");
         let entry = entries.entry(key.clone()).or_default();

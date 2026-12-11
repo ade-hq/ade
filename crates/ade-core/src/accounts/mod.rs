@@ -10,7 +10,7 @@ mod generator_choices;
 pub(crate) mod icons;
 pub(crate) mod install;
 mod launch;
-pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
+pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable, plain_home};
 pub(crate) mod limits;
 pub(crate) mod moves;
 pub(crate) mod probe;
@@ -107,6 +107,14 @@ struct Home {
 }
 
 impl Service {
+    pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
+        let env = self.platform.shells.base_environment(false).ok()?;
+        let program = detection::program(&self.platform, client, &env.env)?;
+        self.accounts
+            .versions
+            .observed(self.platform.paths.as_ref(), client, &program)
+    }
+
     pub(crate) fn detect_accounts(self: &Arc<Self>, args: &DetectArgs) -> Result<DetectResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let accounts = store
@@ -913,7 +921,7 @@ impl Service {
     }
 }
 
-fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
+pub(crate) fn select(store: &Store, args: &ResolveArgs) -> Result<(String, ResolvedBy)> {
     if let Some(role) = &args.role_id {
         let project = store
             .live_role_project(role)

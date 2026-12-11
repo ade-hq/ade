@@ -408,6 +408,28 @@ impl Manager {
         }
     }
 
+    pub(crate) fn handover_note_preview(
+        &self,
+        row: Option<&TerminalRecord>,
+        generation: Option<&crate::claude::Generation>,
+    ) -> crate::wire::agents::AdapterHandoverNotePreview {
+        let process = row.and_then(|row| {
+            self.get(&row.id)?
+                .running()
+                .filter(|process| process.generation == row.generation)
+        });
+        crate::handover::note_preview(
+            generation,
+            process.is_some(),
+            process
+                .as_ref()
+                .and_then(|process| process.writer.last_write()),
+            process
+                .as_ref()
+                .is_some_and(|process| process.writer.unsettled()),
+        )
+    }
+
     fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions
             .lock()

@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use super::{ReadError, Source};
+use super::{ReadError, ReadOptions, Source};
 use crate::wire::agents::DialogueItem;
 
 const CHUNK: u64 = 256 * 1024;
@@ -43,10 +43,11 @@ fn invalid() -> io::Error {
 }
 
 /// The offset after the last newline at or before `size`, or 0.
-fn complete_end(file: &mut File, size: u64) -> io::Result<u64> {
+fn complete_end(file: &mut File, size: u64, options: ReadOptions) -> io::Result<u64> {
     let mut buffer = vec![0_u8; CHUNK as usize];
     let mut hi = size;
     while hi > 0 {
+        options.check()?;
         let lo = hi.saturating_sub(CHUNK);
         let len = usize::try_from(hi - lo).map_err(|_| invalid())?;
         file.seek(SeekFrom::Start(lo))?;
@@ -61,11 +62,16 @@ fn complete_end(file: &mut File, size: u64) -> io::Result<u64> {
 
 /// One line with its newline: the bytes consumed, and the line when it is within
 /// `MAX_LINE`.
-fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<(u64, bool)> {
+fn read_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    options: ReadOptions,
+) -> io::Result<(u64, bool)> {
     line.clear();
     let mut consumed = 0_u64;
     let mut kept = true;
     loop {
+        options.check()?;
         let buffer = reader.fill_buf()?;
         if buffer.is_empty() {
             break;
@@ -92,18 +98,29 @@ fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<(u64, 
 }
 
 /// Lines from `from` on, oldest first: the follow direction.
+#[cfg(test)]
 pub(super) fn after(
     path: &Path,
     source: &dyn Source,
     from: u64,
     limit: usize,
 ) -> Result<Page, ReadError> {
+    after_with(path, source, from, limit, ReadOptions::default())
+}
+
+pub(super) fn after_with(
+    path: &Path,
+    source: &dyn Source,
+    from: u64,
+    limit: usize,
+    options: ReadOptions,
+) -> Result<Page, ReadError> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     if from > size {
         return Err(ReadError::Expired);
     }
-    let complete = complete_end(&mut file, size)?;
+    let complete = complete_end(&mut file, size, options)?;
     let mut items = Vec::new();
     let mut text = 0;
     let mut position = from;
@@ -112,12 +129,12 @@ pub(super) fn after(
         let mut reader = BufReader::new(file.take(complete - from));
         let mut line = Vec::new();
         while position < complete && items.len() < limit && text < PAGE_TEXT {
-            let (consumed, kept) = read_line(&mut reader, &mut line)?;
+            let (consumed, kept) = read_line(&mut reader, &mut line, options)?;
             if consumed == 0 {
                 break;
             }
             if kept {
-                let decoded = source.decode(&line, position);
+                let decoded = source.decode_with(&line, position, options);
                 text += weight(&decoded);
                 items.extend(decoded);
             }
@@ -135,15 +152,26 @@ pub(super) fn after(
 
 /// The newest lines that end at or before `before` (the end of the complete lines
 /// when absent), oldest first: the paging direction.
+#[cfg(test)]
 pub(super) fn before(
     path: &Path,
     source: &dyn Source,
     before: Option<u64>,
     limit: usize,
 ) -> Result<Page, ReadError> {
+    before_with(path, source, before, limit, ReadOptions::default())
+}
+
+pub(super) fn before_with(
+    path: &Path,
+    source: &dyn Source,
+    before: Option<u64>,
+    limit: usize,
+    options: ReadOptions,
+) -> Result<Page, ReadError> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
-    let complete = complete_end(&mut file, size)?;
+    let complete = complete_end(&mut file, size, options)?;
     let hi = match before {
         Some(offset) if offset > size => return Err(ReadError::Expired),
         Some(offset) => offset.min(complete),
@@ -159,6 +187,7 @@ pub(super) fn before(
     let mut head: Vec<u8> = Vec::new();
     let mut buffer = vec![0_u8; CHUNK as usize];
     'lines: while from > 0 && count < limit && text < PAGE_TEXT {
+        options.check()?;
         while !head.is_empty() {
             let body = &head[..head.len() - 1];
             let index = match body.iter().rposition(|byte| *byte == b'\n') {
@@ -170,7 +199,7 @@ pub(super) fn before(
             let decoded = if (head.len() - index) as u64 > MAX_LINE {
                 Vec::new()
             } else {
-                source.decode(&head[index..], start)
+                source.decode_with(&head[index..], start, options)
             };
             head.truncate(index);
             from = start;
@@ -202,6 +231,7 @@ pub(super) fn before(
             head.clear();
             let mut start = None;
             loop {
+                options.check()?;
                 if let Some(index) = newline {
                     head.extend_from_slice(&buffer[..=index]);
                     start = Some(lo + index as u64 + 1);

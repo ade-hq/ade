@@ -23,14 +23,19 @@ impl Source for Claude {
         }
     }
 
-    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem> {
+    fn decode_with(
+        &self,
+        line: &[u8],
+        offset: u64,
+        options: super::ReadOptions,
+    ) -> Vec<DialogueItem> {
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             return Vec::new();
         };
         if row["isSidechain"] == true || row["isMeta"] == true {
             return Vec::new();
         }
-        let mut items = Items::new(offset, at(&row["timestamp"]));
+        let mut items = Items::new(offset, at(&row["timestamp"]), options);
         match row["type"].as_str() {
             Some("user") => user(&row["message"]["content"], &mut items),
             Some("assistant") => assistant(&row, &mut items),

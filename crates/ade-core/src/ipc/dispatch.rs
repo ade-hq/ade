@@ -89,6 +89,7 @@ impl Call {
                 | Request::ProjectCreationDismiss(_)
                 | Request::SandboxCreate(_)
                 | Request::SandboxRemove(_)
+                | Request::AgentHandoverPack(_)
                 | Request::AgentStart(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
@@ -518,21 +519,7 @@ impl Service {
                 object(result)
             }
             Request::DialogueRead(call) => object(self.read_dialogue(&call.args)?),
-            Request::AgentHandoverPack(call) => {
-                let role_id = match &call.args {
-                    crate::wire::agents::HandoverPackArgs::Preview(args) => &args.role_id,
-                    crate::wire::agents::HandoverPackArgs::Read(args) => &args.role_id,
-                };
-                let store = self.store_handle().ok_or_else(internal)?;
-                store
-                    .lock()
-                    .expect("store poisoned")
-                    .role(role_id)
-                    .map_err(|_| internal())?
-                    .ok_or_else(|| not_found("role", role_id))?;
-                // The pack builder and its preview come with S3-H2.
-                return Err(unsupported_handover());
-            }
+            Request::AgentHandoverPack(call) => object(self.handover_pack(&call.args)?),
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");

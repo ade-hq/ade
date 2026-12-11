@@ -49,6 +49,7 @@ httparse = "1.10"
 # endpoint uses no n0 address lookup, portmapper or metrics.
 iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
 # The pairing panel's QR code (core IPC 4.8): the matrix only, no image formats.
+regex = "1"
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

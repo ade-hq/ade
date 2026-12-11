@@ -9,6 +9,46 @@ use serde::{Deserialize, Serialize};
 use crate::api::ipc::Rendezvous;
 use crate::error::PlatformError;
 
+/// Whether the metadata represents a path that may redirect an open.
+pub fn is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions and other reparse points can redirect a path as well.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+/// Open a regular file without following its final component. Callers that
+/// confine paths to a root also check the intermediate directories.
+pub fn open_regular_nofollow(path: &Path) -> std::io::Result<File> {
+    use std::io;
+    let metadata = std::fs::symlink_metadata(path)?;
+    if is_link(&metadata) || !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if is_link(&metadata) || !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(file)
+}
+
 pub trait Paths: Send + Sync {
     fn home(&self) -> &Path;
     fn dirs(&self) -> &AdeDirs;

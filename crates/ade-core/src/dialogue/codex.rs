@@ -44,12 +44,17 @@ impl Source for Codex {
         }
     }
 
-    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem> {
+    fn decode_with(
+        &self,
+        line: &[u8],
+        offset: u64,
+        options: super::ReadOptions,
+    ) -> Vec<DialogueItem> {
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             return Vec::new();
         };
         let payload = &row["payload"];
-        let mut items = Items::new(offset, at(&row["timestamp"]));
+        let mut items = Items::new(offset, at(&row["timestamp"]), options);
         match (row["type"].as_str(), payload["type"].as_str()) {
             (Some("response_item"), Some("message")) => message(payload, &mut items),
             (Some("response_item"), Some("function_call")) => {

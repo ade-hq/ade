@@ -204,7 +204,7 @@ impl Service {
     /// 4.2 and 5.3), and one with its quota error is `full` until a successful turn clears the
     /// reading or a reset time the reading names has passed. Every other client's missing
     /// reading is `unknown`.
-    fn target_verdict(&self, row: &AccountRecord) -> LimitVerdict {
+    pub(crate) fn target_verdict(&self, row: &AccountRecord) -> LimitVerdict {
         if row.account.client == AccountClient::QwenCode {
             match &row.account.limits {
                 None => return LimitVerdict::Room,

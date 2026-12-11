@@ -695,7 +695,10 @@ fn a_handover_with_a_resume_or_a_prompt_is_refused_before_admission() {
         "agent.handover_pack",
         json!({"role_id": run.role, "target": {"session": "new"}}),
     );
-    assert_eq!(preview["error"]["code"], "unsupported", "{preview}");
+    assert_eq!(preview["ok"], true, "{preview}");
+    assert_eq!(preview["result"]["estimate"], true, "{preview}");
+    assert!(!run.cwd.join(".adehq").exists());
+    assert!(!run.pty.root.join("state/handovers").exists());
     let read = run.core.request(
         &mut *run.stream,
         15,

@@ -8,7 +8,7 @@ mod claude;
 pub(crate) mod codex;
 mod page;
 
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, time::Instant};
 
 use serde_json::Value;
 
@@ -43,7 +43,36 @@ pub(crate) trait Source: Sync {
     fn locate(&self, generation: &Generation) -> Located;
     /// The items of one complete line starting at `offset`. A line the reader does
     /// not understand yields none.
-    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem>;
+    fn decode_with(&self, line: &[u8], offset: u64, options: ReadOptions) -> Vec<DialogueItem>;
+
+    #[cfg(test)]
+    fn decode(&self, line: &[u8], offset: u64) -> Vec<DialogueItem> {
+        self.decode_with(line, offset, ReadOptions::default())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReadOptions {
+    pub filter: Option<fn(&str) -> String>,
+    pub message_chars: Option<usize>,
+    pub deadline: Option<Instant>,
+}
+
+impl ReadOptions {
+    fn check(self) -> io::Result<()> {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        Ok(())
+    }
+
+    fn text(self, text: &str) -> std::borrow::Cow<'_, str> {
+        self.filter
+            .map_or_else(|| text.into(), |filter| filter(text).into())
+    }
 }
 
 pub(crate) fn source(client: AccountClient) -> Option<&'static dyn Source> {
@@ -54,7 +83,8 @@ pub(crate) fn source(client: AccountClient) -> Option<&'static dyn Source> {
     }
 }
 
-pub(crate) enum ReadError {
+#[derive(Debug)]
+pub enum ReadError {
     /// `before` or `after` lies beyond the file: it was replaced or shortened.
     Expired,
     Io(io::Error),
@@ -90,10 +120,19 @@ pub(crate) fn locate(
 }
 
 /// Answer `dialogue.read` for a generation whose adapter state the store holds.
-pub(crate) fn read(
+pub fn read(
     generation: &Generation,
     args: &DialogueReadArgs,
 ) -> Result<DialogueReadResult, ReadError> {
+    read_with(generation, args, ReadOptions::default())
+}
+
+pub(crate) fn read_with(
+    generation: &Generation,
+    args: &DialogueReadArgs,
+    options: ReadOptions,
+) -> Result<DialogueReadResult, ReadError> {
+    options.check()?;
     let (client, located) = locate(generation);
     let path = match located {
         Ok(path) => path,
@@ -102,8 +141,8 @@ pub(crate) fn read(
     let source = source(client).ok_or_else(|| io::Error::other("no reader"))?;
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 200) as usize;
     let page = match args.after {
-        Some(after) => page::after(&path, source, after, limit),
-        None => page::before(&path, source, args.before, limit),
+        Some(after) => page::after_with(&path, source, after, limit, options),
+        None => page::before_with(&path, source, args.before, limit, options),
     };
     let page = match page {
         Ok(page) => page,
@@ -235,14 +274,16 @@ pub(super) struct Items {
     offset: u64,
     at: Option<String>,
     items: Vec<DialogueItem>,
+    options: ReadOptions,
 }
 
 impl Items {
-    pub(super) fn new(offset: u64, at: Option<String>) -> Self {
+    pub(super) fn new(offset: u64, at: Option<String>, options: ReadOptions) -> Self {
         Self {
             offset,
             at,
             items: Vec::new(),
+            options,
         }
     }
 
@@ -261,7 +302,10 @@ impl Items {
             return;
         }
         if let Some((offset, n, at)) = self.next() {
-            let (text, truncated) = clip(text, MESSAGE_CHARS);
+            let (text, truncated) = clip(
+                &self.options.text(text),
+                self.options.message_chars.unwrap_or(MESSAGE_CHARS),
+            );
             self.items.push(DialogueItem::Message {
                 offset,
                 n,
@@ -281,14 +325,14 @@ impl Items {
                 at,
                 call_id: clip(call_id, 128).0,
                 name: clip(if name.is_empty() { "tool" } else { name }, 128).0,
-                summary: summarize(summary),
+                summary: summarize(&self.options.text(summary)),
             });
         }
     }
 
     pub(super) fn tool_result(&mut self, call_id: &str, text: &str, is_error: bool) {
         if let Some((offset, n, at)) = self.next() {
-            let (text, truncated) = clip(text, RESULT_CHARS);
+            let (text, truncated) = clip(&self.options.text(text), RESULT_CHARS);
             self.items.push(DialogueItem::ToolResult {
                 offset,
                 n,
@@ -307,7 +351,7 @@ impl Items {
                 offset,
                 n,
                 at,
-                text: clip(text.trim(), RESULT_CHARS).0,
+                text: clip(self.options.text(text).trim(), RESULT_CHARS).0,
             });
         }
     }
