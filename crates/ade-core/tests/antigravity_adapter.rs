@@ -1123,12 +1123,14 @@ fn the_registered_commands_run_as_the_cli_runs_them_and_the_status_line_prints_t
             shell.env("ADE_CHAIN_STATUSLINE", chain);
         }
         let mut child = shell.spawn().unwrap();
-        child
+        let write = child
             .stdin
             .take()
             .unwrap()
-            .write_all(stdin.to_string().as_bytes())
-            .unwrap();
+            .write_all(stdin.to_string().as_bytes());
+        if let Err(error) = write {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        }
         child.wait_with_output().unwrap()
     };
     let events = recorded("plain");

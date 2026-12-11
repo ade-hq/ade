@@ -1247,12 +1247,14 @@ fn the_registered_hook_command_runs_as_the_cli_runs_it_and_stays_silent_without_
         .into_iter()
         .find(|(event, _)| event == "Stop")
         .unwrap();
-    child
+    let write = child
         .stdin
         .take()
         .unwrap()
-        .write_all(stop.to_string().as_bytes())
-        .unwrap();
+        .write_all(stop.to_string().as_bytes());
+    if let Err(error) = write {
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert!(output.stdout.is_empty() && output.stderr.is_empty());

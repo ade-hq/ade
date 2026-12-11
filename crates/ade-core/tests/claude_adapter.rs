@@ -607,7 +607,9 @@ mod local_forwarder {
                 .stdout(Stdio::piped());
             let mut child = command.spawn().unwrap();
             let payload = serde_json::to_vec(&payload).unwrap();
-            child.stdin.take().unwrap().write_all(&payload).unwrap();
+            if let Err(error) = child.stdin.take().unwrap().write_all(&payload) {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            }
             let output = child.wait_with_output().unwrap();
             assert!(output.status.success());
             assert_eq!(
