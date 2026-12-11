@@ -705,7 +705,7 @@ impl Manager {
             Some(receipt) if !is_handover => {
                 finish_role_failure(service, store, receipt, &progress, result)
             }
-            None => result,
+            _ => result,
         }
     }
 
