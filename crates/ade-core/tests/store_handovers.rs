@@ -6,11 +6,10 @@ use ade_core::store::{
     Change, HandoverRecord, HandoverRequestRecord, HandoverSide, Millis, ProjectRecord, Store,
 };
 use ade_core::wire::agents::{
-    AccountClient, AdapterHandoverFailure, AdapterHandoverKind, AdapterHandoverNote,
-    AdapterHandoverNoteReason, AdapterHandoverNoteState, AdapterHandoverPart,
-    AdapterHandoverPartKind, AdapterHandoverPartState, AdapterHandoverPhase,
-    AdapterHandoverRequest, AdapterHandoverRunning, AdapterHandoverUnavailable, AdapterRole,
-    AdapterRoleState,
+    AccountClient, AdapterHandoverDetailedPart, AdapterHandoverFailure, AdapterHandoverKind,
+    AdapterHandoverNote, AdapterHandoverNoteReason, AdapterHandoverNoteState, AdapterHandoverPart,
+    AdapterHandoverPartState, AdapterHandoverPhase, AdapterHandoverRequest, AdapterHandoverRunning,
+    AdapterHandoverUnavailable, AdapterRole, AdapterRoleState,
 };
 use ade_core::wire::projects::{ProjectOrigin, ProjectState};
 use ade_platform::fake::{self, FakeConfig};
@@ -159,15 +158,13 @@ fn a_row_is_written_and_read_back_in_each_phase() {
     let (_guard, mut store) = fixture.open();
     setup(&fixture, &mut store, &[("role-a", "lead")]);
     let mut row = record("handover-a", "role-a", &plain_request());
-    let part = AdapterHandoverPart {
-        kind: AdapterHandoverPartKind::Transcript,
+    let part = AdapterHandoverPart::Transcript(AdapterHandoverDetailedPart {
         state: AdapterHandoverPartState::Unavailable,
         file: "transcript.md".into(),
         bytes: 0,
-        source: None,
         reason: Some(AdapterHandoverUnavailable::SessionPending),
         detail: None,
-    };
+    });
 
     // The phases of one handover that goes through, in order.
     let steps = [
@@ -576,4 +573,194 @@ fn the_first_prompt_stays_after_a_start_and_goes_with_the_role() {
         assert!(removed_at.is_some(), "{id}");
         assert_eq!(prompt, None, "{id}");
     }
+}
+
+fn part_json(kind: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut part = serde_json::json!({
+        "kind": kind, "state": "included", "file": "part.md", "bytes": 10
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        part[key] = value.clone();
+    }
+    part
+}
+
+#[test]
+fn a_part_carries_only_the_detail_of_its_kind() {
+    use serde_json::json;
+    let details = [
+        ("owner_note", json!({"chars": 40})),
+        ("task", json!({"title": "Fix it", "task_id": "T-1"})),
+        (
+            "instructions",
+            json!({"files": [{"path": "AGENTS.md", "state": "copied", "bytes": 7}]}),
+        ),
+        (
+            "worktree",
+            json!({
+                "branch": "main", "default_branch": "main", "ahead_of_default": 0,
+                "behind_default": 0, "commits_listed": 0, "commits_more": 0, "staged": 0,
+                "unstaged": 0, "conflicted": 0, "untracked": 0,
+                "diff": {"files": 0, "insertions": 0, "deletions": 0}
+            }),
+        ),
+        (
+            "transcript",
+            json!({"turns": 3, "items": 9, "tool_results_left_out": 2}),
+        ),
+        ("messages", json!({"open": 1, "included": 2})),
+        ("sessions", json!({"earlier": 2, "transcript_path": true})),
+    ];
+
+    // Each kind takes its own detail, and what is read back is written back unchanged and
+    // carries the tag of its kind.
+    for (kind, detail) in &details {
+        let wire = part_json(kind, json!({"detail": detail}));
+        let part: AdapterHandoverPart = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&part).unwrap(), wire, "{kind}");
+        assert_eq!(
+            serde_json::to_value(part.kind()).unwrap(),
+            json!(kind),
+            "{kind}"
+        );
+    }
+    for kind in ["header", "role", "note"] {
+        let wire = part_json(kind, json!({}));
+        let part: AdapterHandoverPart = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&part).unwrap(), wire, "{kind}");
+        assert_eq!(serde_json::to_value(part.kind()).unwrap(), json!(kind));
+    }
+
+    // A detail of another kind, a detail on a kind that has none and a source on a part that is
+    // not the task are all refused, so no such part is stored or shown.
+    for (kind, detail) in &details {
+        for (other, _) in &details {
+            if other == kind {
+                continue;
+            }
+            let wire = part_json(other, json!({"detail": detail}));
+            assert!(
+                serde_json::from_value::<AdapterHandoverPart>(wire).is_err(),
+                "a {other} part took the detail of {kind}"
+            );
+        }
+        for plain in ["header", "role", "note"] {
+            let wire = part_json(plain, json!({"detail": detail}));
+            assert!(serde_json::from_value::<AdapterHandoverPart>(wire).is_err());
+        }
+    }
+    for kind in ["header", "worktree", "transcript"] {
+        let wire = part_json(kind, json!({"source": "role_brief"}));
+        assert!(
+            serde_json::from_value::<AdapterHandoverPart>(wire).is_err(),
+            "{kind}"
+        );
+    }
+    assert!(serde_json::from_value::<AdapterHandoverPart>(part_json("diff", json!({}))).is_err());
+}
+
+#[test]
+fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
+    let fixture = Fixture::new();
+    {
+        let (_guard, mut store) = fixture.open();
+        setup(&fixture, &mut store, &[("role-a", "lead")]);
+    }
+    // The store as S5a-1a's core left it: schema 7, a role with its brief and a creation row, and
+    // no handover table.
+    {
+        let connection = Connection::open(fixture.database()).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE role_handovers;
+                 PRAGMA user_version = 7;
+                 DELETE FROM backups;
+                 UPDATE roles SET first_prompt = 'Draw the screens',
+                   standing = '{\"area\":\"design\",\"reason\":\"owner asked\"}'
+                   WHERE id = 'role-a';
+                 INSERT INTO project_creations (id, op_id, key, name, kind, path, canonical_path,
+                   agent_mode, plan, plan_hash, args, steps, project_id, state, left_paths,
+                   created_at, updated_at)
+                 VALUES ('creation-a', 'op-a', 'made', 'Made', 'new', '/p/made', '/p/made',
+                   'single', '{}', 'hash', '{\"brief\":\"kept\"}', '{}', 'project-id', 'failed',
+                   '[]', 1, 2);",
+            )
+            .unwrap();
+    }
+
+    let (_guard, mut store) = fixture.open();
+    let connection = Connection::open(fixture.database()).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 8);
+    assert_eq!(store.status().unwrap().schema_version, Some(8));
+
+    // What v7 wrote is still there.
+    assert_eq!(
+        store.first_prompt("role-a").unwrap().as_deref(),
+        Some("Draw the screens")
+    );
+    let standing: Option<String> = connection
+        .query_row(
+            "SELECT standing FROM roles WHERE id = 'role-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        standing.as_deref(),
+        Some("{\"area\":\"design\",\"reason\":\"owner asked\"}")
+    );
+    let creation: (String, String, Option<String>) = connection
+        .query_row("SELECT id, state, args FROM project_creations", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        creation,
+        (
+            "creation-a".to_owned(),
+            "failed".to_owned(),
+            Some("{\"brief\":\"kept\"}".to_owned())
+        )
+    );
+
+    // The new table is there, empty, and takes a row.
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM role_handovers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    let row = record("handover-a", "role-a", &plain_request());
+    store.apply(&[Change::PutHandover(&row)]).unwrap();
+    assert_eq!(store.handover("handover-a").unwrap().unwrap(), row);
+
+    // Exactly one backup was made, of the v7 store, and it still has the v7 data and no table.
+    let backups: Vec<(i64, i64, String)> = connection
+        .prepare("SELECT from_version, to_version, path FROM backups")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!((backups[0].0, backups[0].1), (7, 8));
+    let backup = Connection::open(&backups[0].2).unwrap();
+    let backup_version: u32 = backup
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(backup_version, 7);
+    let kept: String = backup
+        .query_row(
+            "SELECT first_prompt FROM roles WHERE id = 'role-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, "Draw the screens");
+    assert!(backup.prepare("SELECT 1 FROM role_handovers").is_err());
+    assert_eq!(
+        store.status().unwrap().last_backup.as_deref(),
+        Some(backups[0].2.as_str())
+    );
 }

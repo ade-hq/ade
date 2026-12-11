@@ -811,23 +811,37 @@ pub struct AdapterHandoverOwnerNoteDetail {
     pub chars: u32,
 }
 
-/// What the panel shows about a part, by the part's kind (handover.md 4.4). The variants have
-/// distinct required fields; `Task` has none and comes last so it only takes what is left.
+/// A part that has no detail: header, role and note (handover.md 4.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum AdapterHandoverDetail {
-    Worktree(AdapterHandoverWorktreeDetail),
-    Instructions(AdapterHandoverInstructionsDetail),
-    Transcript(AdapterHandoverTranscriptDetail),
-    Messages(AdapterHandoverMessagesDetail),
-    Sessions(AdapterHandoverSessionsDetail),
-    OwnerNote(AdapterHandoverOwnerNoteDetail),
-    Task(AdapterHandoverTaskDetail),
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverPlainPart {
+    pub state: AdapterHandoverPartState,
+    pub file: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AdapterHandoverUnavailable>,
 }
 
+/// A part whose detail has the shape `D` of its kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdapterHandoverPart {
-    pub kind: AdapterHandoverPartKind,
+#[serde(
+    deny_unknown_fields,
+    bound(serialize = "D: Serialize", deserialize = "D: Deserialize<'de>")
+)]
+pub struct AdapterHandoverDetailedPart<D> {
+    pub state: AdapterHandoverPartState,
+    pub file: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AdapterHandoverUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<D>,
+}
+
+/// The task part: the only one with a `source`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterHandoverTaskPart {
     pub state: AdapterHandoverPartState,
     pub file: String,
     pub bytes: u64,
@@ -836,7 +850,42 @@ pub struct AdapterHandoverPart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<AdapterHandoverUnavailable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<AdapterHandoverDetail>,
+    pub detail: Option<AdapterHandoverTaskDetail>,
+}
+
+/// One part of a pack, tagged by its kind so the detail it can carry is the one of that kind and
+/// no other (handover.md 4.4): a pair that the wire schema forbids cannot be built, serialized or
+/// stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AdapterHandoverPart {
+    Header(AdapterHandoverPlainPart),
+    OwnerNote(AdapterHandoverDetailedPart<AdapterHandoverOwnerNoteDetail>),
+    Role(AdapterHandoverPlainPart),
+    Task(AdapterHandoverTaskPart),
+    Instructions(AdapterHandoverDetailedPart<AdapterHandoverInstructionsDetail>),
+    Worktree(AdapterHandoverDetailedPart<AdapterHandoverWorktreeDetail>),
+    Note(AdapterHandoverPlainPart),
+    Transcript(AdapterHandoverDetailedPart<AdapterHandoverTranscriptDetail>),
+    Messages(AdapterHandoverDetailedPart<AdapterHandoverMessagesDetail>),
+    Sessions(AdapterHandoverDetailedPart<AdapterHandoverSessionsDetail>),
+}
+
+impl AdapterHandoverPart {
+    pub fn kind(&self) -> AdapterHandoverPartKind {
+        match self {
+            Self::Header(_) => AdapterHandoverPartKind::Header,
+            Self::OwnerNote(_) => AdapterHandoverPartKind::OwnerNote,
+            Self::Role(_) => AdapterHandoverPartKind::Role,
+            Self::Task(_) => AdapterHandoverPartKind::Task,
+            Self::Instructions(_) => AdapterHandoverPartKind::Instructions,
+            Self::Worktree(_) => AdapterHandoverPartKind::Worktree,
+            Self::Note(_) => AdapterHandoverPartKind::Note,
+            Self::Transcript(_) => AdapterHandoverPartKind::Transcript,
+            Self::Messages(_) => AdapterHandoverPartKind::Messages,
+            Self::Sessions(_) => AdapterHandoverPartKind::Sessions,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

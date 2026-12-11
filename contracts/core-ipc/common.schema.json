@@ -422,6 +422,8 @@
             "properties": {
               "details": {
                 "anyOf": [{ "required": ["state"] }, { "required": ["reason"] }],
+                "if": { "properties": { "reason": { "const": "pack_changed" } }, "required": ["reason"] },
+                "then": { "required": ["pack_sha256"] },
                 "properties": {
                   "state": { "type": "string", "maxLength": 1000 },
                   "reason": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -2511,53 +2513,120 @@
         "text": { "type": "string", "maxLength": 33792 }
       }
     },
-    "adapter_handover_pack_args": {
-      "description": "agent.handover_pack (read, handover.md 4.2). Exactly one of target (the preview, built in memory) and handover_id (a pack the core built, read in one pass). text asks for the files' text.",
+    "AdapterHandoverPackPreviewArgs": {
+      "description": "The preview form of agent.handover_pack: a pack built in memory for the target.",
       "type": "object",
-      "required": ["role_id"],
+      "required": ["role_id", "target"],
       "properties": {
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "target": { "$ref": "#/$defs/AdapterHandoverTarget" },
-        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "handover_id": false,
         "text": { "type": "boolean" }
       },
-      "oneOf": [{ "required": ["target"] }, { "required": ["handover_id"] }],
       "additionalProperties": false
     },
-    "adapter_handover_pack_result": {
-      "description": "The preview (estimate true: built before the stop and without a note; with session resume parts is empty and there are no files) or the read of a built pack. changed: the digest differs from the row's, or the folder holds anything but regular files and the instructions folder, or a bound was passed. A pack no longer kept has pack_kept false, no digest and no files (handover.md 4.2).",
+    "AdapterHandoverPackReadArgs": {
+      "description": "The read form of agent.handover_pack: a pack the core built, read in one pass.",
       "type": "object",
+      "required": ["role_id", "handover_id"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "target": false,
+        "text": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "adapter_handover_pack_args": {
+      "description": "agent.handover_pack (read, handover.md 4.2). Exactly one of target (the preview, built in memory) and handover_id (a pack the core built, read in one pass). text asks for the files' text.",
+      "oneOf": [{ "$ref": "#/$defs/AdapterHandoverPackPreviewArgs" }, { "$ref": "#/$defs/AdapterHandoverPackReadArgs" }]
+    },
+    "AdapterHandoverPackPreview": {
+      "description": "The preview: estimate true, built before the stop and without a note; with session resume parts is empty and there are no files.",
+      "type": "object",
+      "required": ["estimate", "resume", "note", "confirm_default", "parts"],
       "properties": {
         "estimate": { "const": true },
         "resume": { "$ref": "#/$defs/AdapterHandoverResume" },
         "note": { "$ref": "#/$defs/AdapterHandoverNotePreview" },
         "confirm_default": { "type": "boolean" },
-        "handover_id": { "$ref": "#/$defs/Uuid7" },
-        "pack_sha256": { "oneOf": [{ "$ref": "#/$defs/Sha256Hex" }, { "type": "null" }] },
-        "changed": { "type": "boolean" },
-        "pack_kept": { "type": "boolean" },
         "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
-        "files": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverFile" } }
-      },
-      "required": ["parts"],
+        "files": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverFile" } },
+        "handover_id": false,
+        "pack_sha256": false,
+        "changed": false,
+        "pack_kept": false
+      }
+    },
+    "AdapterHandoverPackRead": {
+      "description": "The read of a kept pack: its digest, and changed when the digest differs from the row's, the folder holds anything but regular files and the instructions folder, or a bound was passed.",
+      "type": "object",
+      "required": ["handover_id", "pack_sha256", "changed", "pack_kept", "parts"],
+      "properties": {
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "pack_sha256": { "$ref": "#/$defs/Sha256Hex" },
+        "changed": { "type": "boolean" },
+        "pack_kept": { "const": true },
+        "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
+        "files": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverFile" } },
+        "estimate": false,
+        "resume": false,
+        "note": false,
+        "confirm_default": false
+      }
+    },
+    "AdapterHandoverPackGone": {
+      "description": "The read of a pack no longer kept (handover.md 4.2): the row's parts, no digest, nothing changed and no files.",
+      "type": "object",
+      "required": ["handover_id", "pack_sha256", "changed", "pack_kept", "parts"],
+      "properties": {
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "pack_sha256": { "type": "null" },
+        "changed": { "const": false },
+        "pack_kept": { "const": false },
+        "parts": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/AdapterHandoverPart" } },
+        "files": false,
+        "estimate": false,
+        "resume": false,
+        "note": false,
+        "confirm_default": false
+      }
+    },
+    "adapter_handover_pack_result": {
+      "description": "The preview or the read of a built pack, as the one answer of agent.handover_pack. A pack no longer kept has pack_kept false, no digest and no files (handover.md 4.2).",
       "oneOf": [
-        { "required": ["estimate", "resume", "note", "confirm_default"], "not": { "anyOf": [{ "required": ["handover_id"] }, { "required": ["pack_sha256"] }, { "required": ["changed"] }, { "required": ["pack_kept"] }] } },
-        { "required": ["handover_id", "pack_sha256", "changed", "pack_kept"], "not": { "anyOf": [{ "required": ["estimate"] }, { "required": ["resume"] }, { "required": ["note"] }, { "required": ["confirm_default"] }] } }
+        { "$ref": "#/$defs/AdapterHandoverPackPreview" },
+        { "$ref": "#/$defs/AdapterHandoverPackRead" },
+        { "$ref": "#/$defs/AdapterHandoverPackGone" }
       ]
     },
-    "adapter_handover_confirm_args": {
-      "description": "agent.handover_confirm (write, op_id, handover.md 4.3). pack_sha256 is the digest of the snapshot the owner read and is required with start.",
+    "AdapterHandoverConfirmStart": {
+      "description": "agent.handover_confirm start: pack_sha256 is the digest of the snapshot the owner read.",
+      "type": "object",
+      "required": ["role_id", "handover_id", "action", "pack_sha256"],
+      "properties": {
+        "role_id": { "$ref": "#/$defs/Uuid7" },
+        "handover_id": { "$ref": "#/$defs/Uuid7" },
+        "action": { "const": "start" },
+        "pack_sha256": { "$ref": "#/$defs/Sha256Hex" }
+      },
+      "additionalProperties": false
+    },
+    "AdapterHandoverConfirmOther": {
+      "description": "agent.handover_confirm rebuild or cancel.",
       "type": "object",
       "required": ["role_id", "handover_id", "action"],
       "properties": {
         "role_id": { "$ref": "#/$defs/Uuid7" },
         "handover_id": { "$ref": "#/$defs/Uuid7" },
-        "action": { "enum": ["start", "rebuild", "cancel"] },
+        "action": { "enum": ["rebuild", "cancel"] },
         "pack_sha256": { "$ref": "#/$defs/Sha256Hex" }
       },
-      "if": { "properties": { "action": { "const": "start" } }, "required": ["action"] },
-      "then": { "required": ["pack_sha256"] },
       "additionalProperties": false
+    },
+    "adapter_handover_confirm_args": {
+      "description": "agent.handover_confirm (write, op_id, handover.md 4.3). pack_sha256 is the digest of the snapshot the owner read and is required with start.",
+      "oneOf": [{ "$ref": "#/$defs/AdapterHandoverConfirmStart" }, { "$ref": "#/$defs/AdapterHandoverConfirmOther" }]
     },
     "adapter_handover_confirm_result": {
       "type": "object",

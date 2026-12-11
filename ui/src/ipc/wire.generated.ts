@@ -1034,32 +1034,16 @@ export type Common_adapter_role_remove_result = {
   role_id: Common_Uuid7;
 };
 
-export type Common_adapter_handover_pack_args = {
-  role_id: Common_Uuid7;
-  target?: Common_AdapterHandoverTarget;
-  handover_id?: Common_Uuid7;
-  text?: boolean;
-} & (unknown | unknown);
+export type Common_adapter_handover_pack_args =
+  Common_AdapterHandoverPackPreviewArgs | Common_AdapterHandoverPackReadArgs;
 
-export type Common_adapter_handover_pack_result = {
-  estimate?: true;
-  resume?: Common_AdapterHandoverResume;
-  note?: Common_AdapterHandoverNotePreview;
-  confirm_default?: boolean;
-  handover_id?: Common_Uuid7;
-  pack_sha256?: Common_Sha256Hex | null;
-  changed?: boolean;
-  pack_kept?: boolean;
-  parts: Common_AdapterHandoverPart[];
-  files?: Common_AdapterHandoverFile[];
-} & (unknown | unknown);
+export type Common_adapter_handover_pack_result =
+  | Common_AdapterHandoverPackPreview
+  | Common_AdapterHandoverPackRead
+  | Common_AdapterHandoverPackGone;
 
-export type Common_adapter_handover_confirm_args = {
-  role_id: Common_Uuid7;
-  handover_id: Common_Uuid7;
-  action: "start" | "rebuild" | "cancel";
-  pack_sha256?: Common_Sha256Hex;
-};
+export type Common_adapter_handover_confirm_args =
+  Common_AdapterHandoverConfirmStart | Common_AdapterHandoverConfirmOther;
 
 export type Common_adapter_handover_confirm_result = {
   role: Common_AdapterRole;
@@ -1928,81 +1912,71 @@ export type Common_DialogueItem =
       text: string;
     };
 
-export type Common_AdapterHandoverTarget = {
-  client?: Common_AccountClient;
-  account_id?: Common_Uuid7;
-  model?: Common_AdapterModel;
-  effort?: Common_AdapterEffort;
-  session: Common_AdapterSessionMode;
+export type Common_AdapterHandoverPackPreviewArgs = {
+  role_id: Common_Uuid7;
+  target: Common_AdapterHandoverTarget;
+  handover_id?: never;
+  text?: boolean;
 };
 
-export type Common_AdapterHandoverResume = {
-  available: boolean;
-  via: "relaunch" | "move" | null;
-  reasons: Common_AdapterHandoverResumeReason[];
-  checked: (
-    | "target"
-    | "home"
-    | "sign_in"
-    | "left_on_limit"
-    | "metered"
-    | "reading"
-    | "gates"
-  )[];
-  deferred: ("sign_in_reported" | "reading_now" | "gate_read")[];
+export type Common_AdapterHandoverPackReadArgs = {
+  role_id: Common_Uuid7;
+  handover_id: Common_Uuid7;
+  target?: never;
+  text?: boolean;
 };
 
-export type Common_AdapterHandoverNotePreview = {
-  possible_after_wait: boolean;
-  eligible_now: boolean;
-  reason?: Common_AdapterHandoverNoteReason;
-  reason_now?: Common_AdapterHandoverNoteReason;
+export type Common_AdapterHandoverPackPreview = {
+  estimate: true;
+  resume: Common_AdapterHandoverResume;
+  note: Common_AdapterHandoverNotePreview;
+  confirm_default: boolean;
+  parts: Common_AdapterHandoverPart[];
+  files?: Common_AdapterHandoverFile[];
+  handover_id?: never;
+  pack_sha256?: never;
+  changed?: never;
+  pack_kept?: never;
 };
 
-export type Common_AdapterHandoverPart =
-  | (Common_AdapterHandoverPartBase & {
-      kind: "task";
-      detail?: Common_AdapterHandoverTaskDetail;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "worktree";
-      detail?: Common_AdapterHandoverWorktreeDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "instructions";
-      detail?: Common_AdapterHandoverInstructionsDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "transcript";
-      detail?: Common_AdapterHandoverTranscriptDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "messages";
-      detail?: Common_AdapterHandoverMessagesDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "sessions";
-      detail?: Common_AdapterHandoverSessionsDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "owner_note";
-      detail?: Common_AdapterHandoverOwnerNoteDetail;
-      source?: never;
-    })
-  | (Common_AdapterHandoverPartBase & {
-      kind: "header" | "role" | "note";
-      detail?: never;
-      source?: never;
-    });
+export type Common_AdapterHandoverPackRead = {
+  handover_id: Common_Uuid7;
+  pack_sha256: Common_Sha256Hex;
+  changed: boolean;
+  pack_kept: true;
+  parts: Common_AdapterHandoverPart[];
+  files?: Common_AdapterHandoverFile[];
+  estimate?: never;
+  resume?: never;
+  note?: never;
+  confirm_default?: never;
+};
 
-export type Common_AdapterHandoverFile = {
-  name: string;
-  text: string;
+export type Common_AdapterHandoverPackGone = {
+  handover_id: Common_Uuid7;
+  pack_sha256: null;
+  changed: false;
+  pack_kept: false;
+  parts: Common_AdapterHandoverPart[];
+  files?: never;
+  estimate?: never;
+  resume?: never;
+  note?: never;
+  confirm_default?: never;
+};
+
+export type Common_AdapterHandoverConfirmStart = {
+  role_id: Common_Uuid7;
+  handover_id: Common_Uuid7;
+  action: "start";
+  pack_sha256: Common_Sha256Hex;
+};
+
+export type Common_AdapterHandoverConfirmOther = {
+  role_id: Common_Uuid7;
+  handover_id: Common_Uuid7;
+  action: "rebuild" | "cancel";
+  pack_sha256?: Common_Sha256Hex;
 };
 
 export type Common_AccountClientInfo = {
@@ -2666,6 +2640,47 @@ export type Common_AdapterHandoverNote = {
   bytes: Common_Seq | null;
 };
 
+export type Common_AdapterHandoverPart =
+  | (Common_AdapterHandoverPartBase & {
+      kind: "task";
+      detail?: Common_AdapterHandoverTaskDetail;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "worktree";
+      detail?: Common_AdapterHandoverWorktreeDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "instructions";
+      detail?: Common_AdapterHandoverInstructionsDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "transcript";
+      detail?: Common_AdapterHandoverTranscriptDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "messages";
+      detail?: Common_AdapterHandoverMessagesDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "sessions";
+      detail?: Common_AdapterHandoverSessionsDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "owner_note";
+      detail?: Common_AdapterHandoverOwnerNoteDetail;
+      source?: never;
+    })
+  | (Common_AdapterHandoverPartBase & {
+      kind: "header" | "role" | "note";
+      detail?: never;
+      source?: never;
+    });
+
 export type Common_AdapterHandoverFailure = {
   code: string;
   phase: Common_AdapterHandoverPhase;
@@ -2690,104 +2705,40 @@ export type Common_AdapterVendorSessionId = string;
 export type Common_AdapterUsageSource =
   "transcript" | "session_file" | "statusline" | "hook";
 
-export type Common_AdapterHandoverResumeReason =
-  | "pending"
-  | "unverified"
-  | "missing"
-  | "lease_held"
-  | "other_client"
-  | "not_found"
-  | "client_mismatch"
-  | "same_account"
-  | "plain_home"
-  | "client_not_yet"
-  | "move_in_progress"
-  | "history_conflict"
-  | "one_account"
-  | "home"
-  | "signed_out"
-  | "left_on_limit"
-  | "metered"
-  | "reading_full"
-  | "ceiling_reached"
-  | "share_reached";
-
-export type Common_AdapterHandoverNoteReason =
-  | "not_requested"
-  | "not_running"
-  | "unverified"
-  | "client_cannot_confirm_idle"
-  | "not_idle"
-  | "draft_possible"
-  | "not_submitted"
-  | "tool_requested"
-  | "error"
-  | "exited"
-  | "no_marker"
-  | "too_long"
-  | "empty"
-  | "timeout"
-  | "not_kept";
-
-export type Common_AdapterHandoverPartBase = {
-  kind: Common_AdapterHandoverPartKind;
-  state: Common_AdapterHandoverPartState;
-  file: string;
-  bytes: Common_Seq;
-  source?: Common_AdapterHandoverTaskSource;
-  reason?: Common_AdapterHandoverUnavailable;
-  detail?: Record<string, unknown>;
-} & unknown;
-
-export type Common_AdapterHandoverTaskDetail = {
-  title?: string;
-  task_id?: string;
+export type Common_AdapterHandoverTarget = {
+  client?: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  model?: Common_AdapterModel;
+  effort?: Common_AdapterEffort;
+  session: Common_AdapterSessionMode;
 };
 
-export type Common_AdapterHandoverWorktreeDetail = {
-  branch?: string;
-  upstream?: string;
-  ahead?: Common_Seq;
-  behind?: Common_Seq;
-  default_branch: string;
-  ahead_of_default: Common_Seq;
-  behind_default: Common_Seq;
-  commits_listed: number;
-  commits_more: Common_Seq;
-  operation?: "merge" | "rebase" | "cherry_pick";
-  staged: Common_Seq;
-  unstaged: Common_Seq;
-  conflicted: Common_Seq;
-  untracked: Common_Seq;
-  diff: {
-    files: Common_Seq;
-    insertions: Common_Seq;
-    deletions: Common_Seq;
-  };
+export type Common_AdapterHandoverResume = {
+  available: boolean;
+  via: "relaunch" | "move" | null;
+  reasons: Common_AdapterHandoverResumeReason[];
+  checked: (
+    | "target"
+    | "home"
+    | "sign_in"
+    | "left_on_limit"
+    | "metered"
+    | "reading"
+    | "gates"
+  )[];
+  deferred: ("sign_in_reported" | "reading_now" | "gate_read")[];
 };
 
-export type Common_AdapterHandoverInstructionsDetail = {
-  files: Common_AdapterHandoverInstructionFile[];
+export type Common_AdapterHandoverNotePreview = {
+  possible_after_wait: boolean;
+  eligible_now: boolean;
+  reason?: Common_AdapterHandoverNoteReason;
+  reason_now?: Common_AdapterHandoverNoteReason;
 };
 
-export type Common_AdapterHandoverTranscriptDetail = {
-  turns: Common_Seq;
-  items: Common_Seq;
-  tool_results_left_out: Common_Seq;
-};
-
-export type Common_AdapterHandoverMessagesDetail = {
-  open: Common_Seq;
-  included: Common_Seq;
-};
-
-export type Common_AdapterHandoverSessionsDetail = {
-  earlier: number;
-  transcript_path: boolean;
-};
-
-export type Common_AdapterHandoverOwnerNoteDetail = {
-  chars: number;
+export type Common_AdapterHandoverFile = {
+  name: string;
+  text: string;
 };
 
 export type Common_AccountInstallPlan = {
@@ -2947,6 +2898,139 @@ export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 export type Common_AdapterHandoverNoteState =
   "pending" | "received" | "skipped" | "failed";
 
+export type Common_AdapterHandoverNoteReason =
+  | "not_requested"
+  | "not_running"
+  | "unverified"
+  | "client_cannot_confirm_idle"
+  | "not_idle"
+  | "draft_possible"
+  | "not_submitted"
+  | "tool_requested"
+  | "error"
+  | "exited"
+  | "no_marker"
+  | "too_long"
+  | "empty"
+  | "timeout"
+  | "not_kept";
+
+export type Common_AdapterHandoverPartBase = {
+  kind: Common_AdapterHandoverPartKind;
+  state: Common_AdapterHandoverPartState;
+  file: string;
+  bytes: Common_Seq;
+  source?: Common_AdapterHandoverTaskSource;
+  reason?: Common_AdapterHandoverUnavailable;
+  detail?: Record<string, unknown>;
+} & unknown;
+
+export type Common_AdapterHandoverTaskDetail = {
+  title?: string;
+  task_id?: string;
+};
+
+export type Common_AdapterHandoverWorktreeDetail = {
+  branch?: string;
+  upstream?: string;
+  ahead?: Common_Seq;
+  behind?: Common_Seq;
+  default_branch: string;
+  ahead_of_default: Common_Seq;
+  behind_default: Common_Seq;
+  commits_listed: number;
+  commits_more: Common_Seq;
+  operation?: "merge" | "rebase" | "cherry_pick";
+  staged: Common_Seq;
+  unstaged: Common_Seq;
+  conflicted: Common_Seq;
+  untracked: Common_Seq;
+  diff: {
+    files: Common_Seq;
+    insertions: Common_Seq;
+    deletions: Common_Seq;
+  };
+};
+
+export type Common_AdapterHandoverInstructionsDetail = {
+  files: Common_AdapterHandoverInstructionFile[];
+};
+
+export type Common_AdapterHandoverTranscriptDetail = {
+  turns: Common_Seq;
+  items: Common_Seq;
+  tool_results_left_out: Common_Seq;
+};
+
+export type Common_AdapterHandoverMessagesDetail = {
+  open: Common_Seq;
+  included: Common_Seq;
+};
+
+export type Common_AdapterHandoverSessionsDetail = {
+  earlier: number;
+  transcript_path: boolean;
+};
+
+export type Common_AdapterHandoverOwnerNoteDetail = {
+  chars: number;
+};
+
+export type Common_AdapterHandoverResumeReason =
+  | "pending"
+  | "unverified"
+  | "missing"
+  | "lease_held"
+  | "other_client"
+  | "not_found"
+  | "client_mismatch"
+  | "same_account"
+  | "plain_home"
+  | "client_not_yet"
+  | "move_in_progress"
+  | "history_conflict"
+  | "one_account"
+  | "home"
+  | "signed_out"
+  | "left_on_limit"
+  | "metered"
+  | "reading_full"
+  | "ceiling_reached"
+  | "share_reached";
+
+export type Common_AccountInstallNote =
+  | "alibaba_bucket"
+  | "windows_sandbox_admin"
+  | "needs_secret_service"
+  | "clears_quarantine";
+
+export type Common_AccountPausedTarget = {
+  path: Common_AbsPath;
+  key_path?: string[];
+  hash: string | null;
+  refused: string[];
+  take_changes: boolean;
+};
+
+export type Common_AccountMoveBlocked = {
+  block_id: Common_Uuid7;
+  terminal_id: Common_Uuid7;
+  role_id: Common_Uuid7 | null;
+  client: Common_AccountClient;
+  from_account_id: Common_Uuid7;
+  evidence: Common_AccountMoveEvidence;
+  skipped: Common_AccountMoveSkip[];
+  created_at: Common_Timestamp;
+};
+
+export type Events_terminal_load = {
+  terminal_id: Common_Uuid7;
+  position: Common_Seq;
+  title: string | null;
+  agent: "claude" | "codex" | null;
+  load: Events_process_load;
+};
+
 export type Common_AdapterHandoverPartKind =
   | "header"
   | "owner_note"
@@ -2988,39 +3072,6 @@ export type Common_AdapterHandoverInstructionFile = {
     | "subfolder"
     | "over_limit";
   bytes?: Common_Seq;
-};
-
-export type Common_AccountInstallNote =
-  | "alibaba_bucket"
-  | "windows_sandbox_admin"
-  | "needs_secret_service"
-  | "clears_quarantine";
-
-export type Common_AccountPausedTarget = {
-  path: Common_AbsPath;
-  key_path?: string[];
-  hash: string | null;
-  refused: string[];
-  take_changes: boolean;
-};
-
-export type Common_AccountMoveBlocked = {
-  block_id: Common_Uuid7;
-  terminal_id: Common_Uuid7;
-  role_id: Common_Uuid7 | null;
-  client: Common_AccountClient;
-  from_account_id: Common_Uuid7;
-  evidence: Common_AccountMoveEvidence;
-  skipped: Common_AccountMoveSkip[];
-  created_at: Common_Timestamp;
-};
-
-export type Events_terminal_load = {
-  terminal_id: Common_Uuid7;
-  position: Common_Seq;
-  title: string | null;
-  agent: "claude" | "codex" | null;
-  load: Events_process_load;
 };
 
 export type Common_AccountMoveSkip = {
