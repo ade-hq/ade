@@ -69,9 +69,20 @@ run_without "vitest runs only the named file" "strings.test.ts" 0 "1 passed (1)"
   env ADE_ALLOW_LOCAL_MEASURE=ui/src/registry.test.ts "${vitest[@]}" ui/src/registry.test.ts
 grep -qF -- "$allowed" "$out" || fail "vitest runs only the named file: the log line is missing"
 
+# Vitest and Playwright from the repository root, with no config option: the root configs guard too.
+vitest_root=(node node_modules/vitest/vitest.mjs run)
+run "vitest from the root refuses" 2 "$refused" "${vitest_root[@]}" ui/src/registry.test.ts
+run "vitest from the root refuses with no file" 2 "$refused" "${vitest_root[@]}"
+run_without "vitest from the root runs only the named file" "strings.test.ts" 0 "1 passed (1)" \
+  env ADE_ALLOW_LOCAL_MEASURE=ui/src/registry.test.ts "${vitest_root[@]}" ui/src/registry.test.ts
+
 # Playwright, both configs, through the CLI and through the script that wraps it.
 run "playwright refuses" 2 "$refused" "${playwright[@]}" --config ui/playwright.config.ts
 run "playwright refuses one file with no escape" 2 "$refused" "${playwright[@]}" --config ui/playwright.config.ts --list ui/e2e/projects.spec.ts
+run "playwright refuses from the root with no config option" 2 "$refused" "${playwright[@]}" ui/e2e/projects.spec.ts
+run "playwright refuses from the root with no file" 2 "$refused" "${playwright[@]}"
+run_without "playwright from the root lists only the named file" "roles.spec.ts" 0 "projects.spec.ts" \
+  env ADE_ALLOW_LOCAL_MEASURE=ui/e2e/projects.spec.ts "${playwright[@]}" --list ui/e2e/projects.spec.ts
 run "playwright refuses another file than the named one" 2 "$refused" \
   env ADE_ALLOW_LOCAL_MEASURE=ui/e2e/projects.spec.ts "${playwright[@]}" --config ui/playwright.config.ts --list ui/e2e/roles.spec.ts
 run "playwright refuses two files" 2 "$refused" \
