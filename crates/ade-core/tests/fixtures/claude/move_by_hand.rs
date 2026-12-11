@@ -9,6 +9,7 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering as Atomic},
+        mpsc,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -136,18 +137,30 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 /// resumed generation. Linux only, like the usage reader the target's
 /// reading comes from.
 fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
+    moving_with_resolve_hook(confirm_ms, None)
+}
+
+fn moving_with_resolve_hook(
+    confirm_ms: u64,
+    before_resolve: Option<Arc<ResolveHook>>,
+) -> Option<(Fixture, Arc<Claude>)> {
     if std::env::consts::OS != "linux" {
         return None;
     }
-    let fixture = Fixture::with_config(FakeContainment::Cgroup, None, move |config| {
-        let dir = config.root.join("ade/config");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("config.toml"),
-            format!("reading_min_interval_ms = 1\nmove_confirm_ms = {confirm_ms}\n"),
-        )
-        .unwrap();
-    });
+    let fixture = Fixture::with_resolve_hook(
+        FakeContainment::Cgroup,
+        None,
+        move |config| {
+            let dir = config.root.join("ade/config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("config.toml"),
+                format!("reading_min_interval_ms = 1\nmove_confirm_ms = {confirm_ms}\n"),
+            )
+            .unwrap();
+        },
+        before_resolve,
+    );
     let claude = Arc::new(Claude::default());
     let shared = claude.clone();
     let default_home = fixture.account_home.clone();
@@ -486,7 +499,11 @@ struct Setup {
 }
 
 fn at_limit() -> Option<Setup> {
-    let (mut fixture, claude) = moving(120_000)?;
+    at_limit_with_resolve_hook(None)
+}
+
+fn at_limit_with_resolve_hook(before_resolve: Option<Arc<ResolveHook>>) -> Option<Setup> {
+    let (mut fixture, claude) = moving_with_resolve_hook(120_000, before_resolve)?;
     let source = fixture.account();
     let (target, target_home) = fixture.mv_account("claude-second", "none");
     let first = fixture.start();
@@ -547,6 +564,19 @@ impl Setup {
     fn resume_confirmed(&mut self, generation: u64, transcript: &Path) {
         let (tab, id) = (self.tab(), Fixture::mv_session(&self.first));
         self.fixture.mv_resumed(&tab, generation, &id, transcript);
+    }
+
+    fn unverify(&mut self, generation: u64) {
+        let session = "018f0000-0000-7000-8000-0000000000aa";
+        let recorded: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
+        let mut line = recorded["statusline"].clone();
+        line["session_id"] = json!(session);
+        let tab = self.tab();
+        self.fixture.mv_report(&tab, generation, None, line);
+        assert_eq!(
+            self.fixture.mv_tab(&tab)["agent"]["session"]["verification"],
+            "unverified"
+        );
     }
 }
 
@@ -1316,20 +1346,65 @@ fn input_is_refused_as_moving_while_the_source_has_ended_and_the_target_has_not_
 
 #[test]
 fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
-    let Some(mut setup) = at_limit() else { return };
+    let pause = Arc::new(Mutex::new(None::<(mpsc::Sender<()>, mpsc::Receiver<()>)>));
+    let launch_pause = pause.clone();
+    let Some(mut setup) = at_limit_with_resolve_hook(Some(Arc::new(move |name, env| {
+        if name == "claude" && env.get(OsStr::new("ADE_PROJECT_ID")).is_some() {
+            let channels = launch_pause.lock().unwrap().take();
+            if let Some((reached, release)) = channels {
+                let _ = reached.send(());
+                let _ = release.recv();
+            }
+        }
+    }))) else {
+        return;
+    };
     let (generation, tab) = (setup.generation(), setup.tab());
+    setup
+        .fixture
+        .db()
+        .execute(
+            "UPDATE projects SET agent_mode = 'team' WHERE id = ?1",
+            [&setup.fixture.project],
+        )
+        .unwrap();
+    let mut sibling = setup.fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts"]);
+    setup.fixture.core.write(&mut *sibling, &greeting);
+    assert_eq!(setup.fixture.core.read(&mut *sibling)["t"], "welcome");
+
     let started = setup.start_move();
     setup.fixture.mv_wait(&started["move_id"], "verifying");
     let current = generation + 1;
-    // The matching hook, and at once a status line of another session: the
-    // adapter keeps its confirmation and un-verifies the binding.
+
+    // A second role's launch holds the project lock needed to commit the move.
+    // The target's adapter can still receive both reports under its own tab lock.
+    let (reached, planning) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *pause.lock().unwrap() = Some((reached, resume));
+    setup.fixture.core.write(
+        &mut *sibling,
+        &json!({"t":"req","id":20,"op":"agent.start","op_id":Uuid::now_v7(),"args":{
+            "project_id":setup.fixture.project,"role":{"key":"sibling","title":"Sibling"},
+            "client":"claude_code","account_id":setup.target,
+        }}),
+    );
+    planning
+        .recv_timeout(BOUND)
+        .expect("the sibling's launch planning");
     let carried = setup.carried();
     setup.resume_confirmed(current, &carried);
-    let recorded: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
-    let mut line = recorded["statusline"].clone();
-    line["session_id"] = json!("018f0000-0000-7000-8000-0000000000aa");
-    setup.fixture.mv_report(&tab, current, None, line);
+    assert_eq!(
+        setup.fixture.mv_tab(&tab)["agent"]["session"]["verification"],
+        "verified"
+    );
+    setup.unverify(current);
+    release.send(()).unwrap();
+    ok(setup.fixture.core.read(&mut *sibling));
+
     // The target does not count as moved: the source resumes in its place.
+    setup.fixture.mv_wait(&started["move_id"], "rolling_back");
     setup.fixture.mv_wait_generation(&tab, current + 1);
     let source_file = setup.fixture.transcript(&setup.first);
     setup.resume_confirmed(current + 1, &source_file);
@@ -1348,6 +1423,27 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
         setup.fixture.mv_tab(&tab)["accounts"][0]["account_id"],
         setup.source
     );
+}
+
+#[test]
+fn a_binding_unverified_after_the_move_commits_keeps_the_target_account() {
+    let Some(mut setup) = at_limit() else { return };
+    let (current, tab) = (setup.generation() + 1, setup.tab());
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let carried = setup.carried();
+    setup.resume_confirmed(current, &carried);
+    setup.fixture.mv_wait(&started["move_id"], "done");
+
+    setup.unverify(current);
+    assert_eq!(
+        setup.fixture.mv_get(&started["move_id"])["outcome"],
+        "moved"
+    );
+    let listed = setup.fixture.mv_tab(&tab);
+    assert_eq!(listed["generation"], current);
+    assert_eq!(listed["state"], "running");
+    assert_eq!(listed["accounts"][0]["account_id"], setup.target);
 }
 
 #[test]

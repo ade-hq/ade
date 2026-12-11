@@ -10,7 +10,7 @@ use std::{
 
 use ade_core::store::Store;
 use ade_platform::{
-    BaseEnvironment, BootId, IpcStream, Platform, PlatformError, ShellInfo, Shells,
+    BaseEnvironment, BootId, Environment, IpcStream, Platform, PlatformError, ShellInfo, Shells,
     fake::{FakeConfig, FakeContainment, FakeHandle, platform, unix_mode},
 };
 use rusqlite::{Connection, params};
@@ -36,9 +36,12 @@ mod memory;
 
 const BOUND: Duration = Duration::from_secs(4);
 
+type ResolveHook = dyn Fn(&OsStr, &Environment) + Send + Sync;
+
 struct FixtureShells {
     delegate: Arc<dyn Shells>,
     bin: PathBuf,
+    before_resolve: Option<Arc<ResolveHook>>,
 }
 
 impl Shells for FixtureShells {
@@ -53,11 +56,10 @@ impl Shells for FixtureShells {
         Ok(base)
     }
 
-    fn resolve_program(
-        &self,
-        name: &OsStr,
-        env: &ade_platform::Environment,
-    ) -> Result<PathBuf, PlatformError> {
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        if let Some(before_resolve) = &self.before_resolve {
+            before_resolve(name, env);
+        }
         self.delegate.resolve_program(name, env)
     }
 
@@ -94,6 +96,15 @@ impl Fixture {
         containment: FakeContainment,
         stop_record: Option<Value>,
         configure: impl FnOnce(&mut FakeConfig),
+    ) -> Self {
+        Self::with_resolve_hook(containment, stop_record, configure, None)
+    }
+
+    fn with_resolve_hook(
+        containment: FakeContainment,
+        stop_record: Option<Value>,
+        configure: impl FnOnce(&mut FakeConfig),
+        before_resolve: Option<Arc<ResolveHook>>,
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().canonicalize().unwrap();
@@ -157,7 +168,8 @@ impl Fixture {
                 let _ = process.sleep(Duration::from_secs(60));
             }),
         );
-        let (core, connection) = connect(platform, &machine, &bin);
+        let (core, connection) =
+            connect_with_resolve_hook(platform, &machine, &bin, before_resolve);
         Self {
             core,
             connection,
@@ -318,10 +330,20 @@ impl Fixture {
     }
 }
 
-fn connect(mut platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<dyn IpcStream>) {
+fn connect(platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<dyn IpcStream>) {
+    connect_with_resolve_hook(platform, machine, bin, None)
+}
+
+fn connect_with_resolve_hook(
+    mut platform: Platform,
+    machine: &FakeHandle,
+    bin: &Path,
+    before_resolve: Option<Arc<ResolveHook>>,
+) -> (Core, Box<dyn IpcStream>) {
     platform.shells = Arc::new(FixtureShells {
         delegate: platform.shells,
         bin: bin.to_owned(),
+        before_resolve,
     });
     let core = Core::start(platform, machine.another_instance());
     let mut connection = core.connect();
