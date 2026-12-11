@@ -1175,6 +1175,7 @@ fn update_adapter(
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
+    crate::agents::codex_binding::follow_rollout(&mut adapter, now());
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }

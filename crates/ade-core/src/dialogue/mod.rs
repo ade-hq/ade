@@ -5,7 +5,7 @@
 //! A client plugs in by implementing `Source`.
 
 mod claude;
-mod codex;
+pub(crate) mod codex;
 mod page;
 
 use std::{io, path::PathBuf};

@@ -218,7 +218,7 @@ fn join(words: &[Value]) -> String {
 /// The rollout whose `session_meta` id is `id`, found by the id in the file name
 /// first and by each file's first line after that. A compressed rollout is not read
 /// (adapters.md 5.1).
-fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+pub(crate) fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
     let mut files = Vec::new();
     let mut budget = SEARCH_ENTRIES;
     collect(sessions, 0, &mut budget, &mut files)?;
