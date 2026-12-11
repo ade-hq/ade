@@ -3,14 +3,14 @@
 //! source, so nothing is read twice and the owner sees what is copied.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt, io,
     path::{Path, PathBuf},
 };
 
 use super::{
     Code, Home, ImportError, SkipWhy, Skipped,
-    gate::{Gate, Name},
+    gate::{Gate, Want},
     inventory::{claude_json_path, root_rules_name, shared_skills_dir},
     parse::{self, Settings},
 };
@@ -64,6 +64,8 @@ pub struct FilePreview {
     /// The path inside the skill folder.
     pub name: String,
     pub bytes: usize,
+    /// The file is executable in the home, and stays so in the source.
+    pub executable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +89,15 @@ struct Staged {
     item: String,
     rel: String,
     bytes: Vec<u8>,
+    /// The bits the source file is written with: an executable file stays executable.
+    mode: u32,
+}
+
+const EXECUTABLE: u32 = 0o755;
+const PLAIN: u32 = 0o644;
+
+fn source_mode(mode: u32) -> u32 {
+    if mode & 0o111 != 0 { EXECUTABLE } else { PLAIN }
 }
 
 /// Prints sizes, never the bytes.
@@ -177,7 +188,7 @@ fn read(
     fs: &dyn HomeFs,
     gate: &Gate<'_>,
     listed: &Path,
-    name: Name,
+    name: Want,
     file: &str,
 ) -> Result<Option<Vec<u8>>, ImportError> {
     if fs.metadata(listed).is_err() {
@@ -202,11 +213,12 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn stage(&mut self, item: &str, rel: String, bytes: Vec<u8>) {
+    fn stage(&mut self, item: &str, rel: String, bytes: Vec<u8>, mode: u32) {
         self.preview.staged.push(Staged {
             item: item.to_owned(),
             rel,
             bytes,
+            mode: source_mode(mode),
         });
     }
 
@@ -222,7 +234,7 @@ impl Builder<'_> {
         });
     }
 
-    fn rule(&mut self, gate: &Gate<'_>, listed: &Path, from: &str, item: String, name: Name) {
+    fn rule(&mut self, gate: &Gate<'_>, listed: &Path, from: &str, item: String, name: Want) {
         if self.taken(&item) {
             return self.duplicate(&item);
         }
@@ -255,7 +267,7 @@ impl Builder<'_> {
             bytes: bytes.len(),
             collides: source_item_exists(self.home.fs, self.repo, &item),
         });
-        self.stage(&item, rel, bytes);
+        self.stage(&item, rel, bytes, PLAIN);
     }
 
     fn skill(&mut self, gate: &Gate<'_>, listed: &Path, name: &str) {
@@ -264,7 +276,7 @@ impl Builder<'_> {
             return self.duplicate(&item);
         }
         let fs = self.home.fs;
-        let resolved = match gate.admit(listed, Name::Any) {
+        let resolved = match gate.admit(listed, Want::SkillFolder) {
             Ok(resolved) => resolved,
             Err(refusal) => {
                 return self.preview.skipped.push(Skipped {
@@ -301,9 +313,13 @@ impl Builder<'_> {
             }],
         };
         if !verdict.is_empty() {
+            // The whole skill is left out; what the walk refused inside it is still named.
             self.preview
                 .skipped
                 .extend(verdict.into_iter().map(Skipped::from));
+            self.preview
+                .skipped
+                .extend(skipped.into_iter().map(Skipped::from));
             return;
         }
         let prefix = format!("{item}/");
@@ -316,6 +332,7 @@ impl Builder<'_> {
                     .unwrap_or(&file.rel)
                     .to_owned(),
                 bytes: file.bytes.len(),
+                executable: source_mode(file.mode) == EXECUTABLE,
             })
             .collect();
         self.preview.skills.push(SkillPreview {
@@ -325,7 +342,12 @@ impl Builder<'_> {
             collides: source_item_exists(fs, self.repo, &item),
         });
         for file in copied {
-            self.stage(&item, format!(".rulesync/{}", file.rel), file.bytes);
+            self.stage(
+                &item,
+                format!(".rulesync/{}", file.rel),
+                file.bytes,
+                file.mode,
+            );
         }
     }
 
@@ -345,7 +367,7 @@ impl Builder<'_> {
         name: &'static str,
         parse: impl FnOnce(&[u8]) -> Result<T, Code>,
     ) -> Option<T> {
-        match read(self.home.fs, gate, path, Name::Exact(name), name) {
+        match read(self.home.fs, gate, path, Want::RootFile(name), name) {
             Ok(Some(bytes)) => match parse(&bytes) {
                 Ok(parsed) => Some(parsed),
                 Err(code) => {
@@ -409,7 +431,7 @@ pub fn prepare(
             &home.join(name),
             name,
             item.to_owned(),
-            Name::Exact(name),
+            Want::RootFile(name),
         );
     }
     for name in &selection.rules {
@@ -421,7 +443,7 @@ pub fn prepare(
             &home.join("rules").join(name),
             &format!("rules/{name}"),
             format!("rules/{name}"),
-            Name::Markdown,
+            Want::Rule,
         );
     }
     for name in &selection.skills {
@@ -527,6 +549,7 @@ impl Preview {
             .mcp
             .retain(|entry| approval.mcp.contains(&entry.label));
 
+        let mut modes = BTreeMap::new();
         let mut change = Change {
             message: format!("Import of a {} home", client_name(self.client)),
             ..Change::default()
@@ -536,22 +559,35 @@ impl Preview {
             if replaces && !approval.replace.contains(item) {
                 return Err(ImportError::new(Code::Collision, item.clone()));
             }
-            let put: Vec<(String, Vec<u8>)> = self
+            let staged: Vec<&Staged> = self
                 .staged
                 .iter()
                 .filter(|staged| &staged.item == item)
+                .collect();
+            modes.extend(
+                staged
+                    .iter()
+                    .map(|staged| (staged.rel.clone(), staged.mode)),
+            );
+            let put: Vec<(String, Vec<u8>)> = staged
+                .iter()
                 .map(|staged| (staged.rel.clone(), staged.bytes.clone()))
                 .collect();
             if replaces && item.starts_with("skills/") {
                 // The old folder goes whole: each of its files the new one lacks is removed, and
                 // the files of the new one are put over the rest.
                 let base = format!(".rulesync/{item}");
-                let mut old = Vec::new();
-                files_below(fs, &repo.dir().join(&base), &base, 0, &mut old);
-                change.remove.extend(
-                    old.into_iter()
-                        .filter(|rel| !put.iter().any(|(kept, _)| kept == rel)),
-                );
+                let (mut files, mut dirs) = (Vec::new(), Vec::new());
+                entries_below(fs, &repo.dir().join(&base), &base, 0, &mut files, &mut dirs);
+                let kept = |rel: &String| put.iter().any(|(path, _)| path == rel);
+                // Files the new folder lacks go first. A folder that the new one has a file in
+                // place of goes after them, so the file can be written where it stood.
+                change
+                    .remove
+                    .extend(files.iter().filter(|rel| !kept(rel)).cloned());
+                change
+                    .remove
+                    .extend(dirs.into_iter().filter(|rel| kept(rel)));
             }
             change.put.extend(put);
         }
@@ -563,23 +599,25 @@ impl Preview {
                 settings,
             });
         }
-        let revision = repo.revise(&change).map_err(|error| match error {
-            ReviseError::Refused(items) => ImportError::new(
-                Code::Refused,
-                items
-                    .first()
-                    .map(|item| item.item.clone())
-                    .unwrap_or_default(),
-            ),
-            ReviseError::Failed(failure) => ImportError::new(
-                if failure.reason == Reason::Io {
-                    Code::Io
-                } else {
-                    Code::Source
-                },
-                failure.item.unwrap_or_else(|| "source".to_owned()),
-            ),
-        })?;
+        let revision = repo
+            .revise_with_modes(&change, &modes)
+            .map_err(|error| match error {
+                ReviseError::Refused(items) => ImportError::new(
+                    Code::Refused,
+                    items
+                        .first()
+                        .map(|item| item.item.clone())
+                        .unwrap_or_default(),
+                ),
+                ReviseError::Failed(failure) => ImportError::new(
+                    if failure.reason == Reason::Io {
+                        Code::Io
+                    } else {
+                        Code::Source
+                    },
+                    failure.item.unwrap_or_else(|| "source".to_owned()),
+                ),
+            })?;
         Ok(Imported {
             revision: Some(revision),
             copied,
@@ -588,23 +626,27 @@ impl Preview {
     }
 }
 
-/// The regular files below `dir` in ADE's own source, as paths relative to the repository.
-fn files_below(fs: &dyn HomeFs, dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+/// The regular files and the folders below `dir` in ADE's own source, as paths relative to the
+/// repository.
+fn entries_below(
+    fs: &dyn HomeFs,
+    dir: &Path,
+    rel: &str,
+    depth: usize,
+    files: &mut Vec<String>,
+    dirs: &mut Vec<String>,
+) {
     let Ok(entries) = fs.read_dir(dir) else {
         return;
     };
     for entry in entries {
         let name = entry.text();
+        let path = format!("{rel}/{name}");
         match entry.kind {
-            EntryKind::File => out.push(format!("{rel}/{name}")),
+            EntryKind::File => files.push(path),
             EntryKind::Dir if depth < 16 => {
-                files_below(
-                    fs,
-                    &dir.join(&entry.name),
-                    &format!("{rel}/{name}"),
-                    depth + 1,
-                    out,
-                );
+                entries_below(fs, &dir.join(&entry.name), &path, depth + 1, files, dirs);
+                dirs.push(path);
             }
             _ => {}
         }

@@ -8,28 +8,47 @@ use std::path::{Path, PathBuf};
 use super::{Code, ImportError, SkipWhy};
 use crate::homes::{
     HomeFs,
+    fs::EntryKind,
     guard::{Guard, Rule, refused_name},
     source::RefusedWhy,
 };
 
-/// What the listed name and the resolved name must look like.
+/// What an entry must be, and where it must lie in a client's layout. Both the listed path and
+/// the resolved target are held to it, so approving a root lets a link resolve there; it does not
+/// make every matching name or folder of that root eligible.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Name {
-    /// One fixed file name, such as `settings.json`.
-    Exact(&'static str),
-    /// A Markdown file.
-    Markdown,
-    /// A folder, or a name the allowlist leaves open (a skill folder). The credential rules still
-    /// apply.
-    Any,
+pub(super) enum Want {
+    /// A regular file with this name directly in an approved root (`settings.json`, `CLAUDE.md`,
+    /// `config.toml`, `.claude.json`, `.mcp.json`).
+    RootFile(&'static str),
+    /// A regular Markdown file directly in a folder named `rules`.
+    Rule,
+    /// A folder with this name (`rules`, `skills`).
+    Folder(&'static str),
+    /// A folder directly in a folder named `skills`, whatever it holds.
+    SkillFolder,
+    /// A `SkillFolder` that holds a regular `SKILL.md`.
+    Skill,
 }
 
-impl Name {
-    fn fits(self, name: &str) -> bool {
+fn file_name(path: &Path) -> Option<&str> {
+    path.file_name().and_then(|name| name.to_str())
+}
+
+impl Want {
+    fn fits_name(self, name: &str) -> bool {
         match self {
-            Name::Exact(expected) => name == expected,
-            Name::Markdown => name.ends_with(".md") && name.len() > ".md".len(),
-            Name::Any => true,
+            Want::RootFile(expected) => name == expected,
+            Want::Rule => name.ends_with(".md") && name.len() > ".md".len(),
+            Want::Folder(expected) => name == expected,
+            Want::SkillFolder | Want::Skill => true,
+        }
+    }
+
+    fn kind(self) -> EntryKind {
+        match self {
+            Want::RootFile(_) | Want::Rule => EntryKind::File,
+            Want::Folder(_) | Want::SkillFolder | Want::Skill => EntryKind::Dir,
         }
     }
 }
@@ -84,17 +103,14 @@ impl<'a> Gate<'a> {
         Gate { fs, roots }
     }
 
-    /// The resolved path when `listed` may be opened as `name`. Resolving opens nothing. The
+    /// The resolved path when `listed` may be opened as `want`. Resolving opens nothing. The
     /// caller opens the path returned, the one that was checked.
-    pub(super) fn admit(&self, listed: &Path, name: Name) -> Result<PathBuf, Refusal> {
-        let listed_name = listed
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Refusal::NotAllowlisted)?;
+    pub(super) fn admit(&self, listed: &Path, want: Want) -> Result<PathBuf, Refusal> {
+        let listed_name = file_name(listed).ok_or(Refusal::NotAllowlisted)?;
         if let Some(rule) = refused_name(listed_name) {
             return Err(Refusal::Credential(rule));
         }
-        if !name.fits(listed_name) {
+        if !want.fits_name(listed_name) {
             return Err(Refusal::NotAllowlisted);
         }
         let resolved = self
@@ -108,15 +124,41 @@ impl<'a> Gate<'a> {
             .admit(listed)
             .map_err(Refusal::Credential)?;
         // The roots come first, so a link that leaves them is told from one whose target has the
-        // wrong name.
+        // wrong name or place.
         if !self.roots.iter().any(|root| resolved.starts_with(root)) {
             return Err(Refusal::Outside);
         }
-        let resolved_name = resolved
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Refusal::NotAllowlisted)?;
-        if !name.fits(resolved_name) {
+        let resolved_name = file_name(&resolved).ok_or(Refusal::NotAllowlisted)?;
+        if !want.fits_name(resolved_name) {
+            return Err(Refusal::NotAllowlisted);
+        }
+        let parent = resolved.parent().ok_or(Refusal::NotAllowlisted)?;
+        let placed = match want {
+            Want::RootFile(_) => self.roots.iter().any(|root| root == parent),
+            Want::Rule => file_name(parent) == Some("rules"),
+            Want::SkillFolder | Want::Skill => file_name(parent) == Some("skills"),
+            Want::Folder(_) => true,
+        };
+        if !placed {
+            return Err(Refusal::NotAllowlisted);
+        }
+        // The kind of the target itself: an allowlisted name can still be a folder, a device or a
+        // socket.
+        let meta = self
+            .fs
+            .metadata(&resolved)
+            .map_err(|_| Refusal::Unresolved)?;
+        if meta.kind != want.kind() {
+            return Err(Refusal::NotAllowlisted);
+        }
+        if matches!(want, Want::Skill)
+            && self
+                .fs
+                .metadata(&resolved.join("SKILL.md"))
+                .map(|meta| meta.kind)
+                .ok()
+                != Some(EntryKind::File)
+        {
             return Err(Refusal::NotAllowlisted);
         }
         Ok(resolved)

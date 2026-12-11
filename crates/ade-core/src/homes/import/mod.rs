@@ -63,7 +63,13 @@ impl Home<'_> {
         if !importable(self.client) {
             return Err(ImportError::new(Code::UnsupportedClient, file));
         }
-        if has_rulesync_hint(self.fs, self.detection, self.home) {
+        if has_rulesync_hint(
+            self.fs,
+            self.detection,
+            self.home,
+            self.client,
+            self.user_home,
+        ) {
             return Err(ImportError::new(Code::RulesyncSource, file));
         }
         match self.fs.metadata(self.home) {
@@ -196,29 +202,62 @@ impl From<RefusedItem> for Skipped {
 /// Whether the detection of 1.3 found a Rulesync source behind `home`. Such a home is read in
 /// place through the snapshot (1.6) and is not offered for import.
 ///
-/// The detector's evidence for a source hint is a line naming "Rulesync source", the Rulesync
-/// fence line in a root rules file, or the hooks lock file beside a hooks file; links into
-/// another home add their own lines, which are not hints. The tests derive these lines from the
-/// real detector, so a change of its wording fails them.
-pub fn has_rulesync_hint(fs: &dyn HomeFs, detection: &Detection, home: &Path) -> bool {
-    let resolved = fs.canonicalize(home).unwrap_or_else(|_| home.to_owned());
-    detection
+/// Three things make a hint. First, a source that names the client's target writes that client's
+/// plain home (global mode, which a source without `global: false` may be run in), so the plain
+/// home is hinted before any generated file exists. Second, a link of `home` that resolves into
+/// such a plain home: a profile of another manager reading the same files. Third, the detector's
+/// evidence on a target of the home: a line naming "Rulesync source", the Rulesync fence line in a
+/// root rules file, or the hooks lock file beside a hooks file. The tests derive these lines from
+/// the real detector, so a change of its wording fails them.
+pub fn has_rulesync_hint(
+    fs: &dyn HomeFs,
+    detection: &Detection,
+    home: &Path,
+    client: Client,
+    user_home: &Path,
+) -> bool {
+    let resolve = |path: &Path| fs.canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let resolved = resolve(home);
+    let evidence = detection
         .homes
         .iter()
-        .filter(|report| {
-            report.home == home
-                || fs
-                    .canonicalize(&report.home)
-                    .is_ok_and(|candidate| candidate == resolved)
-        })
+        .filter(|report| report.home == home || resolve(&report.home) == resolved)
         .flat_map(|report| &report.targets)
         .flat_map(|target| &target.evidence)
         .any(|line| {
             line.starts_with("Rulesync source ")
                 || line.contains("holds the Rulesync fence line")
                 || line.starts_with(HOOKS_LOCK)
+        });
+    if evidence {
+        return true;
+    }
+    let named = detection
+        .sources
+        .iter()
+        .any(|source| source.global != Some(false) && source.targets.contains(&client));
+    if !named {
+        return false;
+    }
+    let plain = resolve(&user_home.join(client.plain_home()));
+    resolved == plain
+        || LINKED.iter().any(|name| {
+            let path = home.join(name);
+            fs.metadata(&path)
+                .is_ok_and(|meta| meta.kind == EntryKind::Link)
+                && resolve(&path).starts_with(&plain)
         })
 }
+
+/// The entries of a home that another manager's profile links into the plain home.
+const LINKED: [&str; 6] = [
+    "CLAUDE.md",
+    "AGENTS.md",
+    "rules",
+    "skills",
+    "settings.json",
+    "config.toml",
+];
 
 /// The clients whose homes can be imported (section 5, "Scope").
 pub(crate) fn importable(client: Client) -> bool {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Home, ImportError, SkipWhy, Skipped,
-    gate::{Gate, Name},
+    gate::{Gate, Want},
 };
 use crate::homes::{
     Client, HomeFs,
@@ -87,7 +87,7 @@ fn candidate(
     name: &str,
     skipped: &mut Vec<Skipped>,
     skip_prefix: &str,
-    kind_name: Name,
+    want: Want,
 ) -> Option<Candidate> {
     let meta = fs.metadata(path).ok()?;
     let item = format!("{skip_prefix}{name}");
@@ -100,7 +100,7 @@ fn candidate(
     };
     // A plain entry is under the home already; a link must lead to an approved root and a name
     // the allowlist accepts.
-    if let Err(refusal) = gate.admit(path, kind_name) {
+    if let Err(refusal) = gate.admit(path, want) {
         skipped.push(Skipped {
             item,
             why: refusal.skip_why(),
@@ -121,12 +121,13 @@ fn entries(
     gate: &Gate<'_>,
     dir: &Path,
     item: &str,
+    folder: Want,
     skipped: &mut Vec<Skipped>,
 ) -> Vec<Entry> {
     if fs.metadata(dir).is_err() {
         return Vec::new();
     }
-    let resolved = match gate.admit(dir, Name::Any) {
+    let resolved = match gate.admit(dir, folder) {
         Ok(resolved) => resolved,
         Err(refusal) => {
             skipped.push(Skipped {
@@ -177,7 +178,7 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
         root_name,
         &mut skipped,
         "",
-        Name::Exact(root_name),
+        Want::RootFile(root_name),
     );
     for &name in config_names(client) {
         let path = if name == ".claude.json" {
@@ -189,14 +190,29 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
         // for it alone: a link out of that folder is still refused.
         let own = Gate::new(fs, std::iter::once(path.parent().unwrap_or(home)));
         let gate = if name == ".claude.json" { &own } else { &gate };
-        if let Some(entry) = candidate(fs, gate, &path, name, &mut skipped, "", Name::Exact(name)) {
+        if let Some(entry) = candidate(
+            fs,
+            gate,
+            &path,
+            name,
+            &mut skipped,
+            "",
+            Want::RootFile(name),
+        ) {
             found.configs.push(entry);
         }
     }
 
     if client == Client::ClaudeCode {
         let dir = home.join("rules");
-        for entry in entries(fs, &gate, &dir, "rules", &mut skipped) {
+        for entry in entries(
+            fs,
+            &gate,
+            &dir,
+            "rules",
+            Want::Folder("rules"),
+            &mut skipped,
+        ) {
             let name = entry.text();
             if let Some(rule) = refused_name(&name) {
                 skipped.push(Skipped {
@@ -215,7 +231,7 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
                 &name,
                 &mut skipped,
                 "rules/",
-                Name::Markdown,
+                Want::Rule,
             ) {
                 found.rules.push(entry);
             }
@@ -224,7 +240,7 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
 
     let mut skill_candidates = |dir: PathBuf, item: &str, gate: &Gate<'_>| {
         let mut out = Vec::new();
-        for entry in entries(fs, gate, &dir, item, &mut skipped) {
+        for entry in entries(fs, gate, &dir, item, Want::Folder("skills"), &mut skipped) {
             let name = entry.text();
             if matches!(entry.kind, EntryKind::File | EntryKind::Other) {
                 continue;
@@ -236,7 +252,7 @@ pub fn inventory(request: &Home<'_>) -> Result<Inventory, ImportError> {
                 &name,
                 &mut skipped,
                 &format!("{item}/"),
-                Name::Any,
+                Want::Skill,
             ) {
                 out.push(offered);
             }

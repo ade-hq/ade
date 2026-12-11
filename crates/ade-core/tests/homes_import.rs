@@ -14,24 +14,30 @@ use std::{
 use ade_core::{
     git::{GitRunner, refresh_git},
     homes::{
-        Client, RecordingFs, StdFs,
+        Client, Feature, RecordingFs, StdFs,
         detect::{self, DetectInput, Detection},
         import::{
             Approval, Catalogue, Code, Home, ImportError, Selection, SkipWhy, Transport,
             has_rulesync_hint, inventory, prepare,
         },
+        project::{Approvals, Engine, Payload, ProjectRequest},
         rows::{HOOKS_LOCK, HomeClass, HomeSpec},
+        rulesync::Runtime,
         source::{RefusedWhy, RunnerGit, SourceRepo},
     },
     store::UnitKind,
 };
-use ade_platform::{Environment, Paths, PlatformConfig, fake::test_paths, fixture_fs};
+use ade_platform::{Environment, Paths, Platform, PlatformConfig, fake::test_paths, fixture_fs};
 use tempfile::TempDir;
 use uuid::Uuid;
+
+/// An account id as ADE makes it: a UUID.
+const ACCOUNT: &str = "0193f0e8-1111-7222-8333-444455556666";
 
 struct World {
     _dir: TempDir,
     paths: Arc<dyn Paths>,
+    platform: Arc<Platform>,
     runner: GitRunner,
     fs: RecordingFs<StdFs>,
 }
@@ -61,7 +67,10 @@ impl World {
             })
             .unwrap(),
         );
-        let runner = GitRunner::new(platform, Arc::new(Mutex::new(UnitKind::Unknown)));
+        let runner = GitRunner::new(
+            Arc::clone(&platform),
+            Arc::new(Mutex::new(UnitKind::Unknown)),
+        );
         let mut env = Environment::new();
         env.set("PATH", std::env::var_os("PATH").unwrap());
         env.set("HOME", paths.home());
@@ -70,6 +79,7 @@ impl World {
         World {
             _dir: dir,
             paths,
+            platform,
             runner,
             fs,
         }
@@ -816,7 +826,7 @@ fn a_home_with_a_rulesync_hint_is_not_offered_and_one_without_is() {
         case.roots = vec![plain.clone()];
         let request = case.request(&user);
         assert_eq!(
-            has_rulesync_hint(&world.fs, &detection, home),
+            has_rulesync_hint(&world.fs, &detection, home, Client::ClaudeCode, &user),
             hinted,
             "{home:?}"
         );
@@ -959,4 +969,498 @@ fn rules_the_source_does_not_take_are_listed_and_a_skill_without_a_skill_file_is
         skipped,
         BTreeSet::from(["rules/loop.md", "skills/bare", "skills/task"])
     );
+}
+
+fn package_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/rulesync")
+        .canonicalize()
+        .expect("the locked dependencies are installed")
+}
+
+fn catalogue_of<'a>(servers: &'a BTreeSet<String>) -> Catalogue<'a> {
+    Catalogue {
+        servers,
+        efforts: &efforts,
+    }
+}
+
+#[test]
+fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    let git = RunnerGit(&world.runner);
+    let repo = SourceRepo::open(&*world.paths, &git).unwrap();
+    let servers = BTreeSet::new();
+    let catalogue = catalogue_of(&servers);
+    let plain = user.join(".claude");
+    put(&plain, "rules/ok.md", "ok\n");
+    put(&plain, "notes/elsewhere.md", "not a rule\n");
+    put(
+        &plain,
+        "notes/settings.json",
+        "{\"showTurnDuration\": true}",
+    );
+    put(
+        &plain,
+        "skills/good/SKILL.md",
+        "---\nname: good\n---\nbody\n",
+    );
+    put(&plain, "skills/nofile/readme.txt", "no skill file\n");
+    put(&plain, "projects/p/SKILL.md", "---\nname: p\n---\nbody\n");
+    fs::create_dir_all(plain.join("CLAUDE.md")).unwrap();
+    let profile = user.join("manager/p1");
+    link_file(&plain.join("rules/ok.md"), &profile.join("rules/ok.md"));
+    link_file(
+        &plain.join("notes/elsewhere.md"),
+        &profile.join("rules/elsewhere.md"),
+    );
+    link_dir(&plain.join("skills/good"), &profile.join("skills/good"));
+    link_dir(&plain.join("skills/nofile"), &profile.join("skills/nofile"));
+    link_dir(&plain.join("projects/p"), &profile.join("skills/projp"));
+    link_dir(&plain.join("CLAUDE.md"), &profile.join("CLAUDE.md"));
+    link_file(
+        &plain.join("notes/settings.json"),
+        &profile.join("settings.json"),
+    );
+
+    let mut case = Case::new(&world, Client::ClaudeCode, &profile);
+    case.roots = vec![plain.clone()];
+    let request = case.request(&user);
+    let found = inventory(&request).unwrap();
+    assert_eq!(
+        found
+            .rules
+            .iter()
+            .map(|rule| rule.name.as_str())
+            .collect::<Vec<_>>(),
+        ["ok.md"]
+    );
+    assert_eq!(
+        found
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["good"]
+    );
+    assert!(found.root_rules.is_none() && found.configs.is_empty());
+    let listed: BTreeSet<&str> = found
+        .skipped
+        .iter()
+        .map(|entry| entry.item.as_str())
+        .collect();
+    for item in [
+        "CLAUDE.md",
+        "settings.json",
+        "rules/elsewhere.md",
+        "skills/nofile",
+        "skills/projp",
+    ] {
+        assert!(listed.contains(item), "{item} is not listed: {listed:?}");
+    }
+
+    let before = world.fs.opened().len();
+    let preview = prepare(
+        &request,
+        &everything(
+            &["good", "nofile", "projp"],
+            &["ok.md", "elsewhere.md"],
+            true,
+        ),
+        &catalogue,
+        &repo,
+    )
+    .unwrap();
+    assert_eq!(
+        preview
+            .rules
+            .iter()
+            .map(|rule| rule.item.as_str())
+            .collect::<Vec<_>>(),
+        ["rules/ok.md"]
+    );
+    assert_eq!(
+        preview
+            .skills
+            .iter()
+            .map(|skill| skill.item.as_str())
+            .collect::<Vec<_>>(),
+        ["skills/good"]
+    );
+    let skipped: BTreeSet<&str> = preview
+        .skipped
+        .iter()
+        .map(|entry| entry.item.as_str())
+        .collect();
+    for item in [
+        "CLAUDE.md",
+        "rules/elsewhere.md",
+        "skills/nofile",
+        "skills/projp",
+    ] {
+        assert!(skipped.contains(item), "{item} is not skipped: {skipped:?}");
+    }
+    assert!(
+        preview
+            .problems
+            .iter()
+            .any(|problem| problem.file == "settings.json" && problem.code == Code::NotAllowlisted)
+    );
+    // The rule, the skill file, and the one file of the folder with no skill file (a folder is
+    // read before its entry point is known to be missing); nothing else was opened.
+    assert_eq!(world.fs.opened().len() - before, 3);
+}
+
+#[test]
+fn a_rulesync_source_with_no_generated_files_still_hides_the_plain_home_and_the_profiles_linked_to_it()
+ {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    put(
+        &user,
+        ".config/rulesync/rulesync.jsonc",
+        r#"{ "targets": ["claudecode"], "features": ["rules", "skills"] }"#,
+    );
+    put(
+        &user,
+        ".config/rulesync/.rulesync/rules/overview.md",
+        "rule\n",
+    );
+    // Nothing generated yet: the plain home holds settings and an empty skills folder only.
+    let plain = user.join(".claude");
+    put(&plain, "settings.json", "{\"showTurnDuration\": true}");
+    fs::create_dir_all(plain.join("skills")).unwrap();
+    let profile = user.join("manager/c1");
+    link_dir(&plain.join("skills"), &profile.join("skills"));
+    put(&profile, "settings.json", "{}");
+    let mine = user.join(".claude-work");
+    put(&mine, "settings.json", "{}");
+    let codex = user.join(".codex");
+    put(&codex, "config.toml", "");
+    let spec = |client, root: &Path, class| HomeSpec {
+        client,
+        class,
+        root: root.to_owned(),
+        user_home: user.clone(),
+    };
+    let homes = [
+        spec(Client::ClaudeCode, &plain, HomeClass::AdoptedPlain),
+        spec(Client::ClaudeCode, &profile, HomeClass::AdoptedOther),
+        spec(Client::ClaudeCode, &mine, HomeClass::AdoptedOther),
+        spec(Client::Codex, &codex, HomeClass::AdoptedPlain),
+    ];
+    let detection = detect::detect(&DetectInput {
+        fs: &world.fs,
+        user_home: &user,
+        xdg_config_home: None,
+        extra_source_dirs: &[],
+        homes: &homes,
+        manifests: &[],
+    });
+    assert_eq!(detection.sources.len(), 1);
+    for (client, home, hinted) in [
+        (Client::ClaudeCode, &plain, true),
+        (Client::ClaudeCode, &profile, true),
+        (Client::ClaudeCode, &mine, false),
+        // The source names Claude Code only.
+        (Client::Codex, &codex, false),
+    ] {
+        assert_eq!(
+            has_rulesync_hint(&world.fs, &detection, home, client, &user),
+            hinted,
+            "{home:?}"
+        );
+        let mut case = Case::new(&world, client, home);
+        case.detection = detection.clone();
+        let request = case.request(&user);
+        let offered = inventory(&request);
+        assert_eq!(offered.is_err(), hinted, "{home:?}");
+        if hinted {
+            assert_eq!(offered.unwrap_err().code, Code::RulesyncSource);
+        }
+    }
+}
+
+fn skill_with_helper(claude: &Path) {
+    put(
+        claude,
+        "skills/demo/SKILL.md",
+        "---\nname: demo\ndescription: Demo\n---\nbody\n",
+    );
+    let helper = put(claude, "skills/demo/bin/run.sh", "echo ran\n");
+    fixture_fs::set_file_mode(&helper, 0o755).unwrap();
+    put(claude, "skills/demo/assets/x/data.txt", "data\n");
+}
+
+#[test]
+fn the_executable_bit_survives_the_source_and_a_directory_that_becomes_a_file_is_replaced() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    let git = RunnerGit(&world.runner);
+    let repo = SourceRepo::open(&*world.paths, &git).unwrap();
+    let servers = BTreeSet::new();
+    let catalogue = catalogue_of(&servers);
+    let claude = user.join(".claude");
+    skill_with_helper(&claude);
+    let case = Case::new(&world, Client::ClaudeCode, &claude);
+    let request = case.request(&user);
+    let selection = Selection {
+        skills: vec!["demo".to_owned()],
+        ..Selection::default()
+    };
+    let first = prepare(&request, &selection, &catalogue, &repo).unwrap();
+    let flags: Vec<(&str, bool)> = first.skills[0]
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.executable))
+        .collect();
+    assert!(
+        flags.contains(&("bin/run.sh", true)) && flags.contains(&("SKILL.md", false)),
+        "{flags:?}"
+    );
+    let imported = first
+        .commit(&world.fs, &repo, &Approval::all_new(&first))
+        .unwrap();
+    let revision = imported.revision.unwrap();
+    let executable =
+        |dir: &Path, rel: &str| fixture_fs::file_mode(&dir.join(rel)).unwrap() & 0o111 != 0;
+    let checkout = world.paths.dirs().state.join("exec-check-1");
+    repo.checkout(&revision, &checkout).unwrap();
+    assert!(executable(&checkout, ".rulesync/skills/demo/bin/run.sh"));
+    assert!(!executable(&checkout, ".rulesync/skills/demo/SKILL.md"));
+    repo.release(&checkout).unwrap();
+
+    // The folder `assets/x` becomes a file `assets/x`: the replacement removes the stale folder.
+    fs::remove_dir_all(claude.join("skills/demo/assets")).unwrap();
+    put(&claude, "skills/demo/assets/x", "now a file\n");
+    let second = prepare(&request, &selection, &catalogue, &repo).unwrap();
+    assert!(second.skills[0].collides);
+    let mut approval = Approval::all_new(&second);
+    approval.items.insert("skills/demo".to_owned());
+    approval.replace.insert("skills/demo".to_owned());
+    let imported = second.commit(&world.fs, &repo, &approval).unwrap();
+    let revision = imported.revision.unwrap();
+    let checkout = world.paths.dirs().state.join("exec-check-2");
+    repo.checkout(&revision, &checkout).unwrap();
+    let moved = checkout.join(".rulesync/skills/demo/assets/x");
+    assert_eq!(fs::read_to_string(&moved).unwrap(), "now a file\n");
+    assert!(executable(&checkout, ".rulesync/skills/demo/bin/run.sh"));
+    repo.release(&checkout).unwrap();
+
+    // And back: a file that becomes a folder.
+    fs::remove_file(claude.join("skills/demo/assets/x")).unwrap();
+    put(&claude, "skills/demo/assets/x/data.txt", "data again\n");
+    let third = prepare(&request, &selection, &catalogue, &repo).unwrap();
+    let mut approval = Approval::all_new(&third);
+    approval.items.insert("skills/demo".to_owned());
+    approval.replace.insert("skills/demo".to_owned());
+    third.commit(&world.fs, &repo, &approval).unwrap();
+    let data = repo.dir().join(".rulesync/skills/demo/assets/x/data.txt");
+    assert_eq!(fs::read_to_string(data).unwrap(), "data again\n");
+}
+
+#[test]
+fn a_skill_that_is_refused_whole_still_lists_every_path_refused_inside_it() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    let git = RunnerGit(&world.runner);
+    let repo = SourceRepo::open(&*world.paths, &git).unwrap();
+    let servers = BTreeSet::new();
+    let catalogue = catalogue_of(&servers);
+    let claude = user.join(".claude");
+    let credentials = put(&claude, ".credentials.json", "x");
+    put(&claude, "skills/bare/readme.txt", "no skill file\n");
+    put(&claude, "skills/bare/.env", "x\n");
+    put(&claude, "skills/bare/keys/id_rsa", "x\n");
+    link_file(&credentials, &claude.join("skills/bare/token.md"));
+    let case = Case::new(&world, Client::ClaudeCode, &claude);
+    let request = case.request(&user);
+    let preview = prepare(
+        &request,
+        &Selection {
+            skills: vec!["bare".to_owned()],
+            ..Selection::default()
+        },
+        &catalogue,
+        &repo,
+    )
+    .unwrap();
+    assert!(preview.skills.is_empty());
+    let skipped: BTreeSet<&str> = preview
+        .skipped
+        .iter()
+        .map(|entry| entry.item.as_str())
+        .collect();
+    assert_eq!(
+        skipped,
+        BTreeSet::from([
+            "skills/bare",
+            "skills/bare/.env",
+            "skills/bare/keys/id_rsa",
+            "skills/bare/token.md",
+        ])
+    );
+    assert!(
+        world
+            .fs
+            .opened()
+            .iter()
+            .all(|path| path.file_name().unwrap() == "readme.txt")
+    );
+}
+
+#[test]
+fn the_imported_source_generates_a_home_that_a_fake_client_boots_with_the_manager_absent() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let world = World::new();
+    let user = world.home();
+    let git = RunnerGit(&world.runner);
+    let repo = SourceRepo::open(&*world.paths, &git).unwrap();
+    let servers = BTreeSet::new();
+    let catalogue = catalogue_of(&servers);
+    // Another manager's profile whose skills, rules and root rules are links into a plain home.
+    let plain = user.join(".claude");
+    put(&plain, "CLAUDE.md", "Plain rules\n");
+    put(&plain, "rules/shared.md", "Shared rule\n");
+    put(
+        &plain,
+        "skills/linked/SKILL.md",
+        "---\nname: linked\ndescription: Linked\n---\nbody\n",
+    );
+    let helper = put(
+        &plain,
+        "skills/linked/helper.sh",
+        "echo booted-from-source\n",
+    );
+    fixture_fs::set_file_mode(&helper, 0o755).unwrap();
+    let profile = user.join("manager/claude1");
+    link_dir(&plain.join("skills"), &profile.join("skills"));
+    link_dir(&plain.join("rules"), &profile.join("rules"));
+    link_file(&plain.join("CLAUDE.md"), &profile.join("CLAUDE.md"));
+    let mut case = Case::new(&world, Client::ClaudeCode, &profile);
+    case.roots = vec![plain.clone()];
+    let request = case.request(&user);
+    let preview = prepare(
+        &request,
+        &everything(&["linked"], &["shared.md"], true),
+        &catalogue,
+        &repo,
+    )
+    .unwrap();
+    let revision = preview
+        .commit(&world.fs, &repo, &Approval::all_new(&preview))
+        .unwrap()
+        .revision
+        .unwrap();
+
+    // The manager is absent: both homes are gone before anything is generated.
+    fs::remove_dir_all(&profile).unwrap();
+    fs::remove_dir_all(&plain).unwrap();
+
+    let std_fs = StdFs::new(Arc::clone(&world.paths));
+    let runtime = Runtime::new(on_path("node"), package_dir());
+    let engine = Engine {
+        platform: &world.platform,
+        fs: &std_fs,
+        runtime: &runtime,
+        source: &repo,
+    };
+    let account = world
+        .paths
+        .dirs()
+        .data
+        .join("accounts/claude_code")
+        .join(ACCOUNT);
+    fs::create_dir_all(&account).unwrap();
+    let spec = HomeSpec {
+        client: Client::ClaudeCode,
+        class: HomeClass::Created,
+        root: account.clone(),
+        user_home: user.clone(),
+    };
+    let generated = engine
+        .project(&ProjectRequest {
+            account_id: ACCOUNT,
+            n: 1,
+            client: Client::ClaudeCode,
+            features: &[Feature::Rules, Feature::Skills],
+            revision: &revision,
+            owner_trees: &[],
+            home: &spec,
+            approvals: &Approvals {
+                created_home_consent: true,
+                handovers: vec![],
+                hooks: vec![],
+            },
+            active: None,
+        })
+        .unwrap();
+
+    // The generated files become a client-shaped folder; a fake client then starts on it alone.
+    let boot = world.paths.dirs().state.join("fake-client-home");
+    let write = |rel: &Path, bytes: &[u8], mode: u32| {
+        let path = boot.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        ade_platform::set_permission_bits(&path, mode).unwrap();
+    };
+    for target in &generated.projection.targets {
+        let rel = target.listed.strip_prefix(&account).unwrap();
+        match &target.payload {
+            Payload::File { bytes, mode } => write(rel, bytes, *mode),
+            Payload::Dir(files) => files
+                .iter()
+                .for_each(|file| write(&rel.join(&file.path), &file.bytes, file.mode)),
+            Payload::Key(_) => {}
+        }
+    }
+    let script = r#"set -eu
+cd "$CLAUDE_CONFIG_DIR"
+for f in rules/*.md; do echo "rule:$f"; done
+for d in skills/*/; do
+  test -f "${d}SKILL.md"
+  echo "skill:$(basename "$d")"
+  echo "run:$(sh "${d}helper.sh")"
+done"#;
+    let output = Command::new(on_path("sh"))
+        .args(["-c", script])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &boot)
+        .env("CLAUDE_CONFIG_DIR", &boot)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for line in [
+        "rule:rules/claude-md.md",
+        "rule:rules/shared.md",
+        "skill:linked",
+        "run:booted-from-source",
+    ] {
+        assert!(
+            stdout.lines().any(|found| found == line),
+            "{line} is missing in {stdout}"
+        );
+    }
+    assert!(!plain.exists() && !profile.exists());
 }

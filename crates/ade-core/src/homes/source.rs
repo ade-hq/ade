@@ -2,7 +2,10 @@
 //! layout, one commit per approved revision. A revision is accepted only when none of its items
 //! asks for an output S11 does not project; such an item is listed and stays out of the source.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use ade_platform::Paths;
 use serde_json::Value;
@@ -340,6 +343,19 @@ impl<'a> SourceRepo<'a> {
     /// applies the change and stages exactly the paths of the change. After any failure the tree
     /// goes back to the last revision, so a retry never commits leftovers.
     pub fn revise(&self, change: &Change) -> Result<String, ReviseError> {
+        self.revise_with_modes(change, &BTreeMap::new())
+    }
+
+    /// [`SourceRepo::revise`] with the permission bits of some of the files put, by path as in
+    /// `change.put`. A file listed there is written with those bits, so Git records its
+    /// executable bit and a checkout restores it (the home import, section 5: skill folders are
+    /// copied as they are). `Change` itself has no mode field, so existing callers that build it
+    /// as a struct literal are unchanged.
+    pub fn revise_with_modes(
+        &self,
+        change: &Change,
+        modes: &BTreeMap<String, u32>,
+    ) -> Result<String, ReviseError> {
         self.reset()?;
         let mut refused: Vec<RefusedItem> = change
             .put
@@ -358,7 +374,7 @@ impl<'a> SourceRepo<'a> {
             return Err(ReviseError::Refused(refused));
         }
         let committed = self
-            .apply(change)
+            .apply(change, modes)
             .and_then(|()| self.stage(change))
             .and_then(|()| {
                 let status = self.git(&["status", "--porcelain"])?;
@@ -377,10 +393,14 @@ impl<'a> SourceRepo<'a> {
     /// Stages the paths of the change and nothing else.
     fn stage(&self, change: &Change) -> Result<(), ProjectionError> {
         for rel in &change.remove {
+            // Out of the index only: `apply` has already removed the files, and a path that
+            // changed kind (a folder that became a file, or the reverse) would otherwise count
+            // as a local modification and stop the revision.
             self.git(&[
                 "rm",
                 "-r",
                 "-q",
+                "--cached",
                 "--ignore-unmatch",
                 "--",
                 &format!(":(literal){rel}"),
@@ -392,7 +412,7 @@ impl<'a> SourceRepo<'a> {
         Ok(())
     }
 
-    fn apply(&self, change: &Change) -> Result<(), ProjectionError> {
+    fn apply(&self, change: &Change, modes: &BTreeMap<String, u32>) -> Result<(), ProjectionError> {
         for rel in &change.remove {
             let path = self.dir.join(rel);
             self.refuse_links(&path)?;
@@ -412,6 +432,10 @@ impl<'a> SourceRepo<'a> {
             }
             std::fs::write(&path, bytes)
                 .map_err(|_| ProjectionError::new(Reason::Io, rel.clone()))?;
+            if let Some(mode) = modes.get(rel) {
+                ade_platform::set_permission_bits(&path, *mode)
+                    .map_err(|_| ProjectionError::new(Reason::Io, rel.clone()))?;
+            }
         }
         Ok(())
     }
