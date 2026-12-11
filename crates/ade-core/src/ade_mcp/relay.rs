@@ -550,7 +550,7 @@ mod tests {
         // ADE-131: the helper used to record a request after it answered, so a test that read the
         // record once `run` returned could miss the last request. The check is at the first write
         // of the answer, on one thread: with the record after the answer it fails on every run.
-        let (sender, seen) = mpsc::channel();
+        let (sender, seen) = mpsc::channel::<(Vec<String>, String)>();
         let body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let request = format!(
             "POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
