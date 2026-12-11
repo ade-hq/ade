@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 for (const width of [390, 1440]) {
   const phone = width === 390;
@@ -64,7 +65,7 @@ for (const width of [390, 1440]) {
       await expect(page).toHaveURL(/[?&]tab=agents(&|$)/);
       await expect(draft).toHaveValue("Черновик для Лотоса");
       await expect.poll(top).toBe(before);
-      await page.screenshot({ path: info.outputPath("restored-project.png") });
+      await shot(page, { path: info.outputPath("restored-project.png") });
     });
   });
 }

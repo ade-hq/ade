@@ -4,6 +4,7 @@
 // cannot run names the reason. The core here is a bridge in the page: no real
 // core, client or account is involved.
 import { expect, test, type Page } from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
   Common_Project,
@@ -209,7 +210,7 @@ type Setup = {
   signInRefusal: string | null;
   epoch: string;
   at: string;
-};
+} & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
 function coreBridge(setup: Setup) {
@@ -220,7 +221,7 @@ function coreBridge(setup: Setup) {
     state: "ready",
     started_at: setup.at,
     // The window's own build, so the build warning stays out of the shots.
-    build: "0.1.0",
+    build: setup.build,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -341,7 +342,7 @@ function coreBridge(setup: Setup) {
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return setup.desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -493,10 +494,10 @@ async function open(
   page: Page,
   width: number,
   url: string,
-  setup: Partial<Setup> = {},
+  setup: Partial<Omit<Setup, keyof FixtureBuild>> = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await page.addInitScript(coreBridge, {
+  await addCoreBridge(page, coreBridge, {
     project,
     terminals: roles,
     worktrees,
@@ -537,7 +538,7 @@ for (const width of [390, 1440]) {
     await expect(page.getByText("Сверяем список с Git")).toHaveCount(0);
     await expect(panel.getByRole("alert")).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
-    await panel.screenshot({
+    await shot(panel, {
       path: info.outputPath(`worktree-known-${width}.png`),
       animations: "disabled",
     });
@@ -586,7 +587,7 @@ for (const width of [390, 1440]) {
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({
+    await shot(page, {
       path: info.outputPath(`agents-live-${width}.png`),
       animations: "disabled",
     });
@@ -812,7 +813,7 @@ for (const width of [1024, 1440]) {
     });
     expect(inside).toBe(true);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({
+    await shot(page, {
       path: info.outputPath(`agents-tabs-${width}.png`),
       animations: "disabled",
     });

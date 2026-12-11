@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 // ADE-10m: standing roles the owner adds, pauses and removes by hand, with
 // one form on the project's «Агенты» tab and in «Новый проект». Concept on
@@ -59,7 +60,7 @@ async function capture(
     await document.fonts.ready;
   });
   const width = page.viewportSize()?.width ?? 0;
-  await page.screenshot({
+  await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-roles-${name}.png`),
     animations: "disabled",
   });

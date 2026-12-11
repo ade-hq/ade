@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 async function openSection(page: Page, name: string) {
   await page.keyboard.press("Control+K");
@@ -49,7 +50,7 @@ for (const width of [390, 1440]) {
           page.getByRole("heading", { level: 2, name, exact: true }),
         );
         if (name === "Settings") {
-          await page.screenshot({ path: info.outputPath("settings-open.png") });
+          await shot(page, { path: info.outputPath("settings-open.png") });
           await page.keyboard.press("Tab");
           // ADE-73: the settings sections come first, General at the top.
           await expectKeyboardRing(
@@ -57,7 +58,7 @@ for (const width of [390, 1440]) {
               .getByRole("navigation", { name: "Settings sections" })
               .getByRole("link", { name: /^General/ }),
           );
-          await page.screenshot({ path: info.outputPath("settings-tab.png") });
+          await shot(page, { path: info.outputPath("settings-tab.png") });
         }
       }
     });
@@ -81,9 +82,9 @@ for (const width of [390, 1440]) {
         );
         await expect(page.getByRole("search").locator("kbd")).toBeVisible();
       }
-      await page
-        .locator(".topbar")
-        .screenshot({ path: info.outputPath("toolbar.png") });
+      await shot(page.locator(".topbar"), {
+        path: info.outputPath("toolbar.png"),
+      });
 
       for (const [name, link, firstControl] of [
         [
@@ -108,12 +109,12 @@ for (const width of [390, 1440]) {
         await expectReadingFocus(
           panel.getByRole("heading", { name, exact: true }),
         );
-        await page.screenshot({
+        await shot(page, {
           path: info.outputPath(`${name.toLowerCase()}-open.png`),
         });
         await page.keyboard.press("Tab");
         await expectKeyboardRing(firstControl);
-        await page.screenshot({
+        await shot(page, {
           path: info.outputPath(`${name.toLowerCase()}-tab.png`),
         });
       }
@@ -154,7 +155,7 @@ for (const width of [390, 1440]) {
       await expect(page.locator(".notice-region")).toHaveText(
         "Start is coming later.",
       );
-      await page.screenshot({ path: info.outputPath("start-notice.png") });
+      await shot(page, { path: info.outputPath("start-notice.png") });
     });
   });
 }

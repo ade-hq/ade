@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 // ADE-10e: the app frame (top bar, sections rail or drawer, projects column)
 // and the project page's overview and panels inside ADE-10c's tabs.
@@ -73,7 +74,7 @@ async function capture(page: Page, info: TestInfo, name: string) {
     await document.fonts.ready;
   });
   const width = page.viewportSize()?.width ?? 0;
-  await page.screenshot({
+  await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-shell-${name}.png`),
     fullPage: true,
     animations: "disabled",

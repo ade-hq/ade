@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
   Common_AccountProjectSettings,
@@ -102,7 +103,9 @@ function coreBridge({
   shares,
   moveRefusal,
   failedMoveReads,
-}: {
+  build,
+  desktop,
+}: FixtureBuild & {
   project: Common_Project;
   terminal: Common_Terminal;
   epoch: string;
@@ -121,6 +124,7 @@ function coreBridge({
     boot: "fixture",
     state: "ready",
     started_at: at,
+    build,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -205,7 +209,7 @@ function coreBridge({
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -408,7 +412,7 @@ for (const width of [390, 1440]) {
     ];
     const viewport = { width, height: width === 390 ? 844 : 900 };
     await page.setViewportSize(viewport);
-    await page.addInitScript(coreBridge, {
+    await addCoreBridge(page, coreBridge, {
       project,
       terminal,
       epoch,
@@ -461,7 +465,7 @@ for (const width of [390, 1440]) {
     // width and use a taller viewport to capture the entire editor.
     await page.setViewportSize({ width, height: 1400 });
     await first.getByLabel("Код валюты").blur();
-    await block.screenshot({
+    await shot(block, {
       path: info.outputPath(`project-accounts-edit-${width}.png`),
       animations: "disabled",
     });
@@ -479,7 +483,7 @@ for (const width of [390, 1440]) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
-    await block.screenshot({
+    await shot(block, {
       path: info.outputPath(`project-accounts-${width}.png`),
       animations: "disabled",
     });
@@ -491,7 +495,7 @@ for (const width of [390, 1440]) {
     page,
   }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-    await page.addInitScript(coreBridge, { project, terminal, epoch, at });
+    await addCoreBridge(page, coreBridge, { project, terminal, epoch, at });
     await page.goto(
       `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
     );
@@ -524,7 +528,7 @@ for (const width of [390, 1440]) {
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
     await page.evaluate(() => document.fonts.ready);
-    await header.screenshot({
+    await shot(header, {
       path: info.outputPath(`role-tab-${width}.png`),
       animations: "disabled",
     });
@@ -622,7 +626,7 @@ test.describe("limit gates", () => {
     }, info) => {
       await page.clock.setFixedTime(now);
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal,
         epoch,
@@ -643,7 +647,7 @@ test.describe("limit gates", () => {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
       await page.evaluate(() => document.fonts.ready);
-      await header.screenshot({
+      await shot(header, {
         path: info.outputPath(`role-tab-ceiling-${width}.png`),
         animations: "disabled",
       });
@@ -654,7 +658,7 @@ test.describe("limit gates", () => {
     }, info) => {
       await page.clock.setFixedTime(now);
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal,
         epoch,
@@ -681,7 +685,7 @@ test.describe("limit gates", () => {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
       await page.evaluate(() => document.fonts.ready);
-      await block.screenshot({
+      await shot(block, {
         path: info.outputPath(`project-share-${width}.png`),
         animations: "disabled",
       });
@@ -716,7 +720,7 @@ test.describe("account move", () => {
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal: stopped,
         epoch,
@@ -737,7 +741,7 @@ test.describe("account move", () => {
       await expect(form.getByRole("option")).toHaveText(["Резервная подписка"]);
       await expect(form).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      await header.screenshot({
+      await shot(header, {
         path: info.outputPath(`role-tab-move-${width}.png`),
         animations: "disabled",
       });
@@ -772,7 +776,7 @@ test.describe("account move", () => {
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal: {
           ...stopped,
@@ -794,7 +798,7 @@ test.describe("account move", () => {
         header.getByText(/Сеанс сам продолжит работу после сброса лимита/),
       ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({
+      await shot(page, {
         path: info.outputPath(`role-tab-move-waiting-${width}.png`),
         animations: "disabled",
       });
@@ -804,7 +808,7 @@ test.describe("account move", () => {
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal: {
           ...stopped,
@@ -828,7 +832,7 @@ test.describe("account move", () => {
       await expect(move).toBeDisabled();
       await expect(move).toHaveAccessibleDescription("Файл сеанса недоступен.");
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({
+      await shot(page, {
         path: info.outputPath(`role-tab-move-no-file-${width}.png`),
         animations: "disabled",
       });
@@ -838,7 +842,7 @@ test.describe("account move", () => {
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.addInitScript(coreBridge, {
+      await addCoreBridge(page, coreBridge, {
         project,
         terminal: stopped,
         epoch,
@@ -866,7 +870,7 @@ test.describe("account move", () => {
         "Этот аккаунт сейчас не подходит для переноса",
       );
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({
+      await shot(page, {
         path: info.outputPath(`role-tab-move-refused-${width}.png`),
         animations: "disabled",
       });
@@ -876,7 +880,7 @@ test.describe("account move", () => {
   test("one failed read of the move does not stop the line following it", async ({
     page,
   }) => {
-    await page.addInitScript(coreBridge, {
+    await addCoreBridge(page, coreBridge, {
       project,
       terminal: stopped,
       epoch,

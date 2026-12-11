@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 // ADE-73: the screens of the chosen layout's references (Проекты, a team
 // project's Обзор and Агенты, «Новый проект», Настройки), captured for the
@@ -141,7 +142,7 @@ for (const size of sizes) {
           await document.fonts.ready;
         });
         if (size.shot || screen.name === "overview")
-          await page.screenshot({
+          await shot(page, {
             path: info.outputPath(`refs-${screen.name}-${size.width}.png`),
             animations: "disabled",
           });

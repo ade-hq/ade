@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 for (const { width, height } of [
   { width: 390, height: 844 },
@@ -56,7 +57,7 @@ for (const { width, height } of [
     await page.evaluate(async () => {
       await document.fonts.ready;
     });
-    await page.screenshot({
+    await shot(page, {
       path: info.outputPath(`${info.project.name}-terminal-${width}.png`),
       fullPage: true,
       animations: "disabled",

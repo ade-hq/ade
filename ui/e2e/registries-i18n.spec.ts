@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 const labels = {
   ru: {
@@ -47,7 +48,7 @@ for (const language of ["ru", "en"] as const) {
         await expect(page.locator(".ov-ci-summary")).toHaveText(text.duration);
         await page.evaluate(() => document.fonts.ready);
         const capture = (view: string) =>
-          page.screenshot({
+          shot(page, {
             path: info.outputPath(
               `${info.project.name}-${width}-${language}-${view}.png`,
             ),

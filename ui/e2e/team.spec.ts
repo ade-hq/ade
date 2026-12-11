@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { shot } from "./support/core-build";
 
 // Card T: the team-work concept on the project page, on demo data. The page
 // has tabs: «Обзор» keeps one row for the team, «Задачи» holds the board and
@@ -69,7 +70,7 @@ async function capture(
     await document.fonts.ready;
   });
   const width = page.viewportSize()?.width ?? 0;
-  await page.screenshot({
+  await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-team-${name}.png`),
     fullPage,
     animations: "disabled",

@@ -5,6 +5,11 @@
 // core-ipc 14) replaces the shipped mark. The core here is a bridge in the
 // page: no real core, client or account is involved.
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  addCoreBridge,
+  shot as checkedShot,
+  type FixtureBuild,
+} from "./support/core-build";
 import type {
   Common_Account,
   Common_ClientIcon,
@@ -154,7 +159,7 @@ type Setup = {
   icons: Common_ClientIcon[];
   epoch: string;
   at: string;
-};
+} & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
 function coreBridge(setup: Setup) {
@@ -164,6 +169,7 @@ function coreBridge(setup: Setup) {
     boot: "fixture",
     state: "ready",
     started_at: setup.at,
+    build: setup.build,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -255,7 +261,7 @@ function coreBridge(setup: Setup) {
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return setup.desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -348,7 +354,7 @@ async function open(
   setup: Partial<Pick<Setup, "terminals" | "icons">> = {},
 ) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await page.addInitScript(coreBridge, {
+  await addCoreBridge(page, coreBridge, {
     project,
     terminals: setup.terminals ?? [],
     accounts,
@@ -389,7 +395,7 @@ async function noSideScroll(page: Page, width: number) {
 
 async function shot(page: Page, scope: Locator, path: string) {
   await page.evaluate(() => document.fonts.ready);
-  await scope.screenshot({ path, animations: "disabled" });
+  await checkedShot(scope, { path, animations: "disabled" });
 }
 
 for (const width of [390, 1440]) {
