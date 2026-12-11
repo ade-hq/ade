@@ -419,8 +419,27 @@ for (const width of [390, 1440]) {
 
     await noSideScroll(page, width);
     await page.evaluate(() => document.fonts.ready);
-    // The whole page, so that the sticky top bar sits once at the top and
-    // covers no row.
+    // The row that has the reading, opened, on its own: its quota line, its
+    // facts and where its history lives.
+    // Centred, so that the sticky top bar stays clear of it.
+    await personal.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await personal.screenshot({
+      path: info.outputPath(`qwen-accounts-row-${width}.png`),
+      animations: "disabled",
+    });
+    // The list with the details closed, from the top, so that the top bar
+    // sits once above it and covers no row.
+    for (const label of ["Qwen рабочий", "Qwen личный", "Qwen старый"])
+      await row(qwen, label)
+        .getByRole("button", { name: `Подробнее: ${label}`, exact: true })
+        .click();
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      for (const element of document.querySelectorAll("*"))
+        if (element.scrollTop > 0) element.scrollTop = 0;
+    });
     await page.screenshot({
       path: info.outputPath(`qwen-accounts-${width}.png`),
       fullPage: true,
