@@ -1684,6 +1684,9 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
     let mut args = single("shop", json!({"kind": "new"}));
     args["roles"][0]["start"] = json!("now");
     args["roles"][0]["account_id"] = id;
+    // Setting the account up may have run the client (a version read); only the plan is judged.
+    thread::sleep(Duration::from_millis(500));
+    let _ = fs::remove_file(&marker);
     let (plan, _) = core.plan(args);
     // An unknown ceiling is not a refusal of the plan; the launch reads it.
     assert!(
