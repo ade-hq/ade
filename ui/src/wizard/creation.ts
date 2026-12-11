@@ -12,6 +12,7 @@ import type {
   Common_ProjectCreation,
   Common_ProjectCreationStep,
   Common_ProjectCreationStepName,
+  Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
 import { describeError } from "../core/errors";
@@ -265,6 +266,20 @@ export function failureText(error: Common_Error): string {
       ? strings.core.unusable[reason]
       : undefined;
   return unusable ?? describeError(error).text;
+}
+
+/**
+ * The mark of a registered project whose creation is not done (projects.md
+ * 7.2): the failed step's line when the creation is known and failed, as
+ * «ПМ» не запущен for its start, else the step the project names.
+ */
+export function unfinishedLine(
+  ref: Common_ProjectCreationRef,
+  mode: Common_ProjectCreation["agent_mode"],
+  creation: Common_ProjectCreation | undefined,
+): string {
+  const failed = creation?.state === "failed" ? failedLine(creation) : null;
+  return failed ?? text.unfinished(stepName(ref.step, mode));
 }
 
 /** The role whose start failed, which «Выбрать аккаунт» changes (projects.md 7.3). */

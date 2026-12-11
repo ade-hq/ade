@@ -14,7 +14,7 @@ import { BranchIcon, PlusIcon, TerminalIcon } from "../shell/icons";
 import { opensInPlace } from "../shell/Sections";
 import type { Common_ProjectCreation } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { creationLine, stepName } from "../wizard/creation";
+import { creationLine, unfinishedLine } from "../wizard/creation";
 
 const text = strings.projects;
 const filterText = strings.shell.filter;
@@ -206,10 +206,15 @@ function ProjectItem(props: {
         <ProjectLine project={props.project} />
         <ProjectCounts project={props.project} id={detailsId} />
         <Show when={props.project.creation}>
-          {(creation) => (
+          {(ref) => (
             <span class="project-item-creation">
-              {strings.wizard.core.unfinished(
-                stepName(creation().step, props.project.agent_mode ?? "single"),
+              {unfinishedLine(
+                ref(),
+                props.project.agent_mode ?? "single",
+                core
+                  ?.creation()
+                  ?.list()
+                  .find((item) => item.id === ref().id),
               )}
             </span>
           )}
