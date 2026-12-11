@@ -3,11 +3,15 @@
 // `dialogue.read` from a list of lines, with the offsets and paging of
 // adapters.md 13.2; no real core, client or agent is involved.
 //
-// Screenshots go to ADE_SHOTS when it names a folder. The 5,000-line measurement
-// runs only with ADE_MEASURE=1 and prints its numbers.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+// Screenshots go to the test's output folder, which CI keeps as an artifact. The
+// 5,000-line measurement runs only with ADE_MEASURE=1 and prints its numbers.
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type {
   Common_DialogueItem,
   Common_Project,
@@ -451,17 +455,17 @@ async function open(
   );
 }
 
-async function shot(target: Locator | Page, name: string) {
-  const folder = process.env.ADE_SHOTS;
-  if (!folder) return;
-  mkdirSync(folder, { recursive: true });
-  await target.screenshot({ path: join(folder, `${name}.png`) });
+async function shot(target: Locator | Page, info: TestInfo, name: string) {
+  await target.screenshot({
+    path: info.outputPath(`${info.project.name}-${name}.png`),
+    animations: "disabled",
+  });
 }
 
 for (const width of [390, 1440]) {
   test(`the role tab shows its conversation at ${width}px`, async ({
     page,
-  }) => {
+  }, info) => {
     const exceptions: string[] = [];
     page.on("pageerror", (error) => exceptions.push(error.message));
     await open(page, { width, lines: conversation(14) });
@@ -478,6 +482,7 @@ for (const width of [390, 1440]) {
     await expect(dialogue.getByText("Готово (13): всё зелёное.")).toBeVisible();
     await shot(
       width < 700 ? page.locator(".project-terminals") : page,
+      info,
       `dialogue-${width}`,
     );
     // A call is one collapsed line; the call that failed is open with its result.
@@ -487,7 +492,7 @@ for (const width of [390, 1440]) {
     await expect(failed.first()).toHaveAttribute("open", "");
     await expect(failed.first()).toContainText("FAIL src/date.test.ts");
     await failed.first().scrollIntoViewIfNeeded();
-    await shot(dialogue, `dialogue-${width}-failed-call`);
+    await shot(dialogue, info, `dialogue-${width}-failed-call`);
     await calls.first().locator("summary").click();
     await expect(calls.first()).toContainText("42 passed");
     await calls.first().locator("summary").click();
@@ -589,7 +594,7 @@ test("older messages load as the owner reaches the top", async ({ page }) => {
 for (const width of [390, 1440]) {
   test(`an unverified binding says why there is no dialogue at ${width}px`, async ({
     page,
-  }) => {
+  }, info) => {
     await open(page, {
       width,
       lines: [],
@@ -607,12 +612,15 @@ for (const width of [390, 1440]) {
     await expect(dialogue.getByRole("log")).toHaveCount(0);
     await shot(
       width < 700 ? page.locator(".project-terminals") : page,
+      info,
       `unverified-${width}`,
     );
   });
 }
 
-test("measure: 5,000 lines, first render and one append", async ({ page }) => {
+test("measure: 5,000 lines, first render and one append", async ({
+  page,
+}, info) => {
   test.skip(!process.env.ADE_MEASURE, "run with ADE_MEASURE=1");
   const lines = conversation(1000);
   await page.addInitScript(() => {
@@ -684,5 +692,5 @@ test("measure: 5,000 lines, first render and one append", async ({ page }) => {
   console.log(
     `ADE-83 measure: lines=${lines.length} items=${lines.reduce((sum, line) => sum + line.items.length, 0)} first_render_ms=${first.toFixed(0)} held_blocks=${held} append_ms_median=${sorted[10]?.toFixed(1)} append_ms_max=${sorted.at(-1)?.toFixed(1)}`,
   );
-  await shot(dialogue, "measure-5000");
+  await shot(dialogue, info, "measure-5000");
 });
