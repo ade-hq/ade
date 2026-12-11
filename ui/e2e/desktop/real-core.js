@@ -1915,8 +1915,11 @@
     await press("Новый проект", document.getElementById("projects"));
     await until("the wizard", () => shown(wizardBox()));
     fill(await until("the name field", () => wizardField("Название")), name);
-    const folder = wizardField("Имя папки латиницей")?.value;
-    if (folder !== key) throw new Error(`the folder is ${folder}`);
+    // The folder follows the name once the draft has updated.
+    await until(
+      `the folder ${key}`,
+      () => wizardField("Имя папки латиницей")?.value === key,
+    );
     for (const [words, step] of [
       ["Как назовём проект?", "1-name"],
       ["Где лежит код?", "2-code"],
