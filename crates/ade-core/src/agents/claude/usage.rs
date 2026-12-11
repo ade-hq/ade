@@ -59,7 +59,10 @@ impl Generation {
             return Err(invalid_transcript_path());
         }
         let nested = (self.binding.client == AccountClient::QwenCode).then_some("chats");
-        let configured = self.home.join("projects");
+        // Qwen Code reports the session path it uses, wherever its settings put the runtime
+        // directory; the reported path counts when it has the layout of a session file.
+        let root = reported_root(self.binding.client, reported, id).unwrap_or(self.home.clone());
+        let configured = root.join("projects");
         let projects = match configured.canonicalize() {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => configured.clone(),
@@ -89,6 +92,23 @@ impl Generation {
             session_id: id.clone(),
         }))
     }
+}
+
+/// `<root>` of `<root>/projects/<project>/chats/<id>.jsonl`, the layout of a Qwen Code session
+/// file, for a path that has it.
+fn reported_root(client: AccountClient, reported: &Path, id: &str) -> Option<PathBuf> {
+    if client != AccountClient::QwenCode || reported.file_name()? != format!("{id}.jsonl").as_str()
+    {
+        return None;
+    }
+    let chats = reported
+        .parent()
+        .filter(|path| path.file_name() == Some("chats".as_ref()))?;
+    let projects = chats
+        .parent()?
+        .parent()
+        .filter(|path| path.file_name() == Some("projects".as_ref()))?;
+    projects.parent().map(Path::to_path_buf)
 }
 
 /// `<project>/<name>`, or `<project>/<nested>/<name>` for an agent CLI that keeps a folder between.

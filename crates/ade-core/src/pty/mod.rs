@@ -485,7 +485,7 @@ impl Manager {
             let binding = &mut adapter.binding;
             if let Some(id) = &binding.session.id
                 && binding.session.verification == AdapterVerification::Verified
-                && let Some(lease) = store.claude_lease(id, &binding.role_id)?
+                && let Some(lease) = store.claude_lease(id, &binding.role_id, binding.client)?
                 && (!lease.active
                     || lease.terminal != terminal.id
                     || lease.generation != terminal.generation

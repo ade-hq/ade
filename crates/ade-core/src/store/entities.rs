@@ -52,7 +52,7 @@ impl Store {
             )
             && session.resumable
             && let Some(id) = &session.id
-            && let Some(lease) = self.claude_lease(id, &role.id)?
+            && let Some(lease) = self.claude_lease(id, &role.id, session.client)?
             && (!lease.active || role.terminal_id.as_ref() != Some(&lease.terminal))
         {
             session.resumable = false;

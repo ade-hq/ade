@@ -836,6 +836,23 @@ fn select_client(
     role.effort = effort.or(role.effort.take());
 }
 
+/// Where the session files of the agent CLI are: Claude Code's account home, or for Qwen Code the
+/// runtime directory its environment and settings name (adapters.md 4.4 "Home").
+fn resume_home(
+    client: AccountClient,
+    env: &Environment,
+    cwd: &Path,
+    owner_home: &Path,
+    account_home: Option<&Path>,
+) -> PathBuf {
+    match client {
+        AccountClient::QwenCode => {
+            crate::agents::qwen::runtime_dir(env, cwd, owner_home, account_home)
+        }
+        _ => account_home.map_or_else(|| owner_home.join(".claude"), Path::to_path_buf),
+    }
+}
+
 pub(super) fn plan_role(
     service: &Service,
     mut role: AdapterRole,
@@ -905,18 +922,7 @@ pub(super) fn plan_role(
     };
     let owner_home = service.platform.paths.home();
     if let Some(session) = options.resume {
-        let home = match role.client {
-            AccountClient::QwenCode => env
-                .get(std::ffi::OsStr::new("QWEN_RUNTIME_DIR"))
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| account.home.clone())
-                .unwrap_or_else(|| owner_home.join(".qwen")),
-            _ => account
-                .home
-                .clone()
-                .unwrap_or_else(|| owner_home.join(".claude")),
-        };
+        let home = resume_home(role.client, &env, cwd, owner_home, account.home.as_deref());
         check_transcript(&home, session)?;
     }
     let forwarder = std::env::current_exe().map_err(|_| internal())?;
@@ -1038,7 +1044,10 @@ pub(super) fn check_lease(
         .id
         .as_deref()
         .ok_or_else(|| not_resumable("pending"))?;
-    let Some(lease) = store.claude_lease(id, &role.id).map_err(store_failure)? else {
+    let Some(lease) = store
+        .claude_lease(id, &role.id, binding.client)
+        .map_err(store_failure)?
+    else {
         return Ok(());
     };
     if lease.role != role.id && before_stop {
@@ -1102,4 +1111,55 @@ fn finish_role_failure(
         publish_receipt(service, &store, receipt)?;
     }
     Err(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adapter review B3: Resume looks for a Qwen session where Qwen's settings keep it.
+    #[test]
+    fn a_qwen_resume_looks_in_the_runtime_directory_the_settings_name() {
+        let root = tempfile::tempdir().unwrap();
+        let (owner, cwd) = (root.path().join("owner"), root.path().join("work"));
+        let account = root.path().join("account-home");
+        std::fs::create_dir_all(&account).unwrap();
+        let env = Environment::new();
+        let home = |account_home: Option<&Path>, env: &Environment| {
+            resume_home(AccountClient::QwenCode, env, &cwd, &owner, account_home)
+        };
+        assert_eq!(home(None, &env), owner.join(".qwen"));
+        assert_eq!(home(Some(&account), &env), account);
+
+        std::fs::write(
+            account.join("settings.json"),
+            format!(
+                r#"{{"advanced": {{"runtimeOutputDir": "{}"}}}}"#,
+                root.path().join("runtime").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(home(Some(&account), &env), root.path().join("runtime"));
+
+        // The environment outranks the setting, and may be relative to the working directory.
+        let mut env = Environment::new();
+        env.set("QWEN_RUNTIME_DIR", "rel/runtime");
+        assert_eq!(home(Some(&account), &env), cwd.join("rel/runtime"));
+
+        // Claude Code's sessions stay under its account home.
+        assert_eq!(
+            resume_home(
+                AccountClient::ClaudeCode,
+                &env,
+                &cwd,
+                &owner,
+                Some(&account)
+            ),
+            account
+        );
+        assert_eq!(
+            resume_home(AccountClient::ClaudeCode, &env, &cwd, &owner, None),
+            owner.join(".claude")
+        );
+    }
 }

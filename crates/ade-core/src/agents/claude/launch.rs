@@ -392,6 +392,7 @@ impl LaunchPlan {
                 confirmation: None,
                 clear_transcript_path: None,
                 quota_prompt: None,
+                success_prompt: None,
                 effects: Vec::new(),
                 previous: resume.cloned(),
                 usage_ends: Default::default(),

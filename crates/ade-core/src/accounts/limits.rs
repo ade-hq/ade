@@ -11,11 +11,11 @@ use serde_json::{Number, Value};
 use super::{Result, claude_usage, codex, get, store_error};
 use crate::{
     ipc::internal,
-    store::{Store, StoreError},
+    store::{AccountRecord, Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::accounts::{
-        AccountClient, AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict,
-        ReadLimitsResult, SignInSource, SignInState,
+        AccountClient, AccountLimitReading, AccountLimitWindow, AccountSignIn, LimitSource,
+        LimitVerdict, ReadLimitsResult, SignInSource, SignInState,
     },
 };
 
@@ -252,8 +252,6 @@ impl Service {
         effect: crate::agents::qwen::Effect,
         at: i64,
     ) -> std::result::Result<(), StoreError> {
-        use crate::agents::qwen::Effect;
-
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(());
         };
@@ -263,37 +261,92 @@ impl Service {
         if row.account.client != AccountClient::QwenCode {
             return Ok(());
         }
-        let changed = match effect {
-            Effect::QuotaExhausted => {
-                // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
-                let window = AccountLimitWindow {
-                    name: "quota".into(),
-                    used_percent: None,
-                    resets_at: None,
-                    window_minutes: None,
-                    reached: true,
-                };
-                let reading = self.accounts.limits.reading(
-                    LimitSource::QwenQuotaError,
-                    vec![window],
-                    true,
-                    at,
-                );
-                store.save_account_limits(&mut row, Some(reading), at)?
-            }
-            Effect::SignInExpired => {
-                let mut sign_in = row.account.sign_in.clone();
-                sign_in.state = SignInState::Expired;
-                sign_in.source = SignInSource::Session;
-                sign_in.checked_at = Some(timestamp(at));
-                store.save_account_sign_in(&mut row, sign_in, at)?
-            }
-        };
+        let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
         if changed {
             self.publish_account(row, false);
         }
         Ok(())
     }
+}
+
+/// The account's change for one effect of Qwen Code's adapter; true when something was stored.
+pub(crate) fn apply_qwen_effect(
+    policy: &Policy,
+    store: &mut Store,
+    row: &mut AccountRecord,
+    effect: crate::agents::qwen::Effect,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    use crate::agents::qwen::Effect;
+
+    Ok(match effect {
+        Effect::QuotaExhausted => {
+            // The 402 carries no reset time that the CLI keeps (adapters.md 6.4).
+            let window = AccountLimitWindow {
+                name: "quota".into(),
+                used_percent: None,
+                resets_at: None,
+                window_minutes: None,
+                reached: true,
+            };
+            let reading = policy.reading(LimitSource::QwenQuotaError, vec![window], true, at);
+            store.save_account_limits(row, Some(reading), at)?
+        }
+        Effect::SignInExpired => {
+            let mut sign_in = row.account.sign_in.clone();
+            sign_in.state = SignInState::Expired;
+            sign_in.source = SignInSource::Session;
+            sign_in.checked_at = Some(timestamp(at));
+            store.save_account_sign_in(row, sign_in, at)?
+        }
+        Effect::SignedIn => lift_expired(store, row, at)?,
+        Effect::TurnSucceeded => {
+            // A reading the adapter recorded from a 402 has no reset time; a successful request
+            // on the account is what ends it (accounts.md 4.1).
+            let cleared = row
+                .account
+                .limits
+                .as_ref()
+                .is_some_and(|reading| reading.source == LimitSource::QwenQuotaError)
+                && store.save_account_limits(row, None, at)?;
+            lift_expired(store, row, at)? || cleared
+        }
+    })
+}
+
+/// Lifts an `expired` mark that the adapter set from a session (`source: session`): the account
+/// is back to what its home says, `configured` with a credential file and `unknown` without one
+/// (accounts.md 1.5).
+fn lift_expired(
+    store: &mut Store,
+    row: &mut AccountRecord,
+    at: i64,
+) -> std::result::Result<bool, StoreError> {
+    let marked = &row.account.sign_in;
+    if marked.state != SignInState::Expired || marked.source != SignInSource::Session {
+        return Ok(false);
+    }
+    let present = std::path::Path::new(&row.account.home.path)
+        .join("oauth_creds.json")
+        .is_file();
+    let restored = AccountSignIn {
+        state: if present {
+            SignInState::Configured
+        } else {
+            SignInState::Unknown
+        },
+        source: if present {
+            SignInSource::CredentialPresent
+        } else {
+            SignInSource::None
+        },
+        method: None,
+        identity: None,
+        plan: None,
+        expires_at: None,
+        checked_at: Some(timestamp(at)),
+    };
+    store.save_account_sign_in(row, restored, at)
 }
 
 fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountLimitWindow>, bool) {
@@ -340,4 +393,181 @@ fn claude_windows(rate_limits: &serde_json::Map<String, Value>) -> (Vec<AccountL
 
 fn used(window: &AccountLimitWindow) -> Option<f64> {
     window.used_percent.as_ref().and_then(Number::as_f64)
+}
+
+#[cfg(test)]
+mod qwen_tests {
+    use ade_platform::{
+        InstanceGuard, Platform,
+        fake::{self, FakeConfig},
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        agents::qwen::Effect,
+        store::Change,
+        wire::accounts::{
+            Account, AccountHome, AccountKind, AccountOverage, HomeLocation, HomeOrigin, HomeState,
+            Projection,
+        },
+    };
+
+    const AT: i64 = 1_796_855_000_000;
+
+    struct Fixture {
+        root: TempDir,
+        _platform: Platform,
+        _guard: InstanceGuard,
+        store: Store,
+        row: AccountRecord,
+    }
+
+    /// A stored Qwen Code account whose home is `<root>/home`.
+    fn fixture() -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let canonical = platform.paths.canonicalize(&home).unwrap();
+        let row = AccountRecord {
+            account: Account {
+                id: "01a254bc-f780-7003-8003-5eed00000003".into(),
+                client: AccountClient::QwenCode,
+                label: "Qwen".into(),
+                kind: AccountKind::Subscription,
+                limit_ceiling_percent: None,
+                overage: AccountOverage::Unknown,
+                home: AccountHome {
+                    path: home.to_str().unwrap().into(),
+                    canonical_path: Some(canonical.as_str().into()),
+                    location: HomeLocation::Elsewhere,
+                    origin: HomeOrigin::Adopted,
+                    state: HomeState::Ok,
+                },
+                is_default: false,
+                sign_in: AccountSignIn::default(),
+                limits: None,
+                ceiling: None,
+                projection: Projection::None,
+                created_at: timestamp(AT),
+                updated_at: timestamp(AT),
+            },
+            file_id: platform.paths.file_id(&home).unwrap(),
+            canonical,
+            sole_writer_confirmed_at: None,
+            created_at: AT,
+            updated_at: AT,
+            removed_at: None,
+        };
+        store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
+        Fixture {
+            root,
+            _platform: platform,
+            _guard: guard,
+            store,
+            row,
+        }
+    }
+
+    impl Fixture {
+        fn apply(&mut self, effect: Effect) -> bool {
+            let changed = apply_qwen_effect(
+                &Policy::default(),
+                &mut self.store,
+                &mut self.row,
+                effect,
+                AT + 1_000,
+            )
+            .unwrap();
+            // What is stored is what the row says.
+            let stored = self.store.account(&self.row.account.id).unwrap().unwrap();
+            assert_eq!(stored.account.limits, self.row.account.limits);
+            assert_eq!(stored.account.sign_in, self.row.account.sign_in);
+            changed
+        }
+
+        fn sign_in(&self) -> (SignInState, SignInSource) {
+            let sign_in = &self.row.account.sign_in;
+            (sign_in.state, sign_in.source)
+        }
+    }
+
+    /// Adapter review B6: a successful turn ends the reading the 402 made.
+    #[test]
+    fn a_successful_turn_clears_the_quota_reading_the_adapter_recorded() {
+        let mut fx = fixture();
+        assert!(fx.apply(Effect::QuotaExhausted));
+        let reading = fx.row.account.limits.clone().unwrap();
+        assert_eq!(reading.source, LimitSource::QwenQuotaError);
+        assert_eq!(reading.verdict, LimitVerdict::Full);
+        assert!(reading.windows[0].reached && reading.windows[0].resets_at.is_none());
+
+        assert!(fx.apply(Effect::TurnSucceeded));
+        assert!(
+            fx.row.account.limits.is_none(),
+            "the reading stayed full after a successful turn"
+        );
+        // Nothing left to clear: nothing is written.
+        assert!(!fx.apply(Effect::TurnSucceeded));
+    }
+
+    #[test]
+    fn a_successful_turn_leaves_a_reading_of_another_source_alone() {
+        let mut fx = fixture();
+        let window = AccountLimitWindow {
+            name: "quota".into(),
+            used_percent: None,
+            resets_at: None,
+            window_minutes: None,
+            reached: true,
+        };
+        let other = Policy::default().reading(LimitSource::AgyUsage, vec![window], true, AT);
+        fx.store
+            .save_account_limits(&mut fx.row, Some(other.clone()), AT)
+            .unwrap();
+        assert!(!fx.apply(Effect::TurnSucceeded));
+        assert_eq!(fx.row.account.limits, Some(other));
+    }
+
+    /// Adapter review B5: signing in again lifts the mark the adapter set, and only that mark.
+    #[test]
+    fn signing_in_again_or_a_successful_turn_lifts_the_expired_mark() {
+        for lifting in [Effect::SignedIn, Effect::TurnSucceeded] {
+            let mut fx = fixture();
+            assert!(fx.apply(Effect::SignInExpired));
+            assert_eq!(fx.sign_in(), (SignInState::Expired, SignInSource::Session));
+
+            // Without a credential file the account is back to unknown, with one to configured.
+            assert!(fx.apply(lifting));
+            assert_eq!(fx.sign_in(), (SignInState::Unknown, SignInSource::None));
+            assert!(fx.apply(Effect::SignInExpired));
+            std::fs::write(fx.root.path().join("home/oauth_creds.json"), "{}").unwrap();
+            assert!(fx.apply(lifting));
+            assert_eq!(
+                fx.sign_in(),
+                (SignInState::Configured, SignInSource::CredentialPresent)
+            );
+            assert!(!fx.apply(lifting), "a sign-in that is not expired changed");
+        }
+    }
+
+    #[test]
+    fn an_expired_mark_from_a_vendor_check_is_not_the_adapters_to_lift() {
+        let mut fx = fixture();
+        let mut sign_in = fx.row.account.sign_in.clone();
+        sign_in.state = SignInState::Expired;
+        sign_in.source = SignInSource::VendorStatus;
+        fx.store
+            .save_account_sign_in(&mut fx.row, sign_in, AT)
+            .unwrap();
+        assert!(!fx.apply(Effect::SignedIn));
+        assert!(!fx.apply(Effect::TurnSucceeded));
+        assert_eq!(
+            fx.sign_in(),
+            (SignInState::Expired, SignInSource::VendorStatus)
+        );
+    }
 }

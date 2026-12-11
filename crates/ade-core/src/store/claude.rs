@@ -169,20 +169,24 @@ impl Store {
     }
 
     /// The spawn expectation and any subsequently verified session belong to the generation until exit is proved.
+    ///
+    /// A session id is a lease of its own vendor only: Claude Code and Qwen Code each keep their
+    /// own session files, so the same text held by the other client's generation is not a holder.
     pub(crate) fn claude_lease(
         &self,
         id: &str,
         role: &str,
+        client: AccountClient,
     ) -> Result<Option<SessionLease>, StoreError> {
         let holder = self.connection.query_row(
             "SELECT t.role_id, t.id, g.n, g.ended_at IS NULL
              FROM generations g JOIN terminals t ON t.id = g.terminal_id
-             WHERE json_extract(g.launch, '$.client') IN ('claude_code', 'qwen_code')
+             WHERE json_extract(g.launch, '$.client') = ?3
                AND (g.ended_at IS NULL OR g.survivors = 'possible')
                AND (json_extract(g.launch, '$.session_id') = ?1
                     OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?1))
              ORDER BY t.role_id = ?2, g.n LIMIT 1",
-            params![id, role],
+            params![id, role, super::entities::enum_text(client)?],
             |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?)),
         ).optional()?;
         holder
@@ -881,6 +885,39 @@ mod tests {
                 row.get(0)
             })
             .unwrap()
+    }
+
+    /// Adapter review B1: a session id leases only for the client that wrote it.
+    #[test]
+    fn a_lease_is_held_for_its_own_client_only() {
+        let fixture = fixture();
+        let launch = |client: &str| {
+            fixture
+                .store
+                .connection
+                .execute(
+                    "UPDATE generations SET launch = json_object('client', ?1, 'session_id', ?2)",
+                    params![client, SESSION],
+                )
+                .unwrap();
+        };
+        let holder = |client| {
+            fixture
+                .store
+                .claude_lease(SESSION, "another-role", client)
+                .unwrap()
+        };
+
+        launch("qwen_code");
+        assert_eq!(holder(AccountClient::QwenCode).unwrap().role, ROLE);
+        assert!(
+            holder(AccountClient::ClaudeCode).is_none(),
+            "a Qwen generation held a Claude session of the same text"
+        );
+
+        launch("claude_code");
+        assert_eq!(holder(AccountClient::ClaudeCode).unwrap().role, ROLE);
+        assert!(holder(AccountClient::QwenCode).is_none());
     }
 
     #[test]

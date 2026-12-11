@@ -89,6 +89,10 @@ pub struct Generation {
     /// the session file has not yet confirmed (adapters.md 6.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) quota_prompt: Option<String>,
+    /// Qwen Code: the prompt of the last `Stop`, until the session file shows that its last
+    /// request succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) success_prompt: Option<String>,
     /// Account effects of the last report, taken by the core in the same call chain.
     #[serde(skip)]
     pub(crate) effects: Vec<QwenEffect>,
@@ -133,6 +137,7 @@ impl Generation {
             confirmation: None,
             clear_transcript_path: None,
             quota_prompt: None,
+            success_prompt: None,
             effects: Vec::new(),
             home,
             previous: None,

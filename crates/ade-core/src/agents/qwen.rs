@@ -46,6 +46,10 @@ const EVENTS: &[&str] = &[
 const TAIL_BYTES: u64 = 64 * 1024;
 /// The HTTP status of an out-of-credits reply from a Qwen subscription gateway.
 const PAYMENT_REQUIRED: u64 = 402;
+/// qw-src `auth-type.ts` `AuthType.QWEN_SUBSCRIPTION`, the `auth_type` of the telemetry event.
+const SUBSCRIPTION_AUTH: &str = "qwen-subscription";
+/// The start of both texts of `formatSubscriptionQuotaDisplay` (weekly and plain credits).
+const SUBSCRIPTION_QUOTA_TEXT: &str = "You've used up your";
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 
 /// What a report means for the account the generation runs under.
@@ -55,6 +59,12 @@ pub enum Effect {
     QuotaExhausted,
     /// The vendor's sign-in message (accounts.md 1.5).
     SignInExpired,
+    /// The owner signed in again in the running session (`auth_success`): an `expired` mark of
+    /// the adapter's own is lifted.
+    SignedIn,
+    /// A turn of the session succeeded: a reached quota reading and an `expired` mark of the
+    /// adapter's own are lifted (accounts.md 4.1).
+    TurnSucceeded,
 }
 
 pub(crate) fn launch(
@@ -96,38 +106,24 @@ pub(crate) fn launch(
     } else {
         (AdapterSessionMode::New, "--session-id", random_uuid()?)
     };
-    let home = account
-        .home
-        .clone()
-        .unwrap_or_else(|| owner_home.join(".qwen"));
+    let sources = Sources::new(&env, cwd, &global_dir(owner_home, account.home.as_deref()));
     // Session files live under the runtime directory (adapters.md 4.4 "Home").
-    let runtime = env
-        .get(OsStr::new("QWEN_RUNTIME_DIR"))
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.clone());
-    let system_settings = env
-        .get(OsStr::new("QWEN_CODE_SYSTEM_SETTINGS_PATH"))
-        .map(PathBuf::from)
-        .unwrap_or_else(default_system_settings);
-    let owner_defaults = env
-        .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| system_settings.with_file_name("system-defaults.json"));
-    let disabled = [
-        load(&system_settings),
-        load(&cwd.join(".qwen/settings.json")),
-        load(&home.join("settings.json")),
-    ]
-    .iter()
-    .flatten()
-    .find_map(|settings| settings["disableAllHooks"].as_bool())
+    let runtime = runtime_dir(&env, cwd, owner_home, account.home.as_deref());
+    // The owner's defaults file is read the way Qwen reads it. One that exists and cannot be
+    // read is left alone: Qwen is not pointed at a replacement that would hide it.
+    let owner = read_settings(&sources.defaults);
+    let disabled = sources
+        .layers()
+        .iter()
+        .flatten()
+        .find_map(|settings| settings["disableAllHooks"].as_bool())
         == Some(true);
     let supported = account
         .client_version
         .as_deref()
         .is_some_and(|version| version_at_least(version, MIN_VERSION));
-    if resume.is_some() && (!supported || disabled) {
+    let unreadable = owner.is_err();
+    if resume.is_some() && (!supported || disabled || unreadable) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Qwen resume requires enabled hooks and a supported version",
@@ -145,13 +141,13 @@ pub(crate) fn launch(
     env.set("ADE_TERMINAL_ID", terminal_id);
     env.set("ADE_GENERATION", generation.to_string());
     env.set("ADE_ROLE_ID", role_id);
-    env.remove(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH"));
     let mut notes = Vec::new();
     let mut state = AdapterState::Unknown;
     let settings = if !supported {
         notes.push(AdapterNote::UnsupportedVersion);
         None
-    } else if disabled {
+    } else if disabled || unreadable {
+        // The role has the process exit only; the owner's own files keep working as they are.
         notes.push(AdapterNote::HooksDisabled);
         None
     } else {
@@ -161,7 +157,7 @@ pub(crate) fn launch(
             generation_dir.join(SETTINGS_FILE).as_os_str(),
         );
         state = AdapterState::Starting;
-        Some(defaults(load(&owner_defaults), utf8(forwarder)?, effort))
+        Some(defaults(owner.ok().flatten(), utf8(forwarder)?, effort))
     };
     let mut recorded_args = args.clone();
     if let Some(prompt) = prompt {
@@ -272,10 +268,228 @@ fn default_system_settings() -> PathBuf {
     }
 }
 
+/// Qwen's own reading of a settings file: a leading byte order mark and `//` and `/* */`
+/// comments are accepted (`JSON.parse(stripJsonComments(stripUtf8Bom(content)))`, qw-src
+/// `settings.ts` `loadAndMigrate`). A file that is absent is `Ok(None)`; one that exists and
+/// does not read as a JSON object is `Err`.
+fn read_settings(path: &Path) -> Result<Option<Value>, ()> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| ())?;
+    match serde_json::from_str::<Value>(&strip_comments(&text)) {
+        Ok(value) if value.is_object() => Ok(Some(value)),
+        _ => Err(()),
+    }
+}
+
+/// The settings a file holds, when it reads (see `read_settings`).
 fn load(path: &Path) -> Option<Value> {
-    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
-        .ok()
-        .filter(Value::is_object)
+    read_settings(path).ok().flatten()
+}
+
+/// What `strip-json-comments` does with its defaults: comments outside strings are removed
+/// (a line comment keeps its line break), and so is a leading byte order mark.
+fn strip_comments(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek().copied()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                while chars
+                    .peek()
+                    .is_some_and(|next| !matches!(next, '\n' | '\r'))
+                {
+                    chars.next();
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = '\0';
+                for next in chars.by_ref() {
+                    if last == '*' && next == '/' {
+                        break;
+                    }
+                    last = next;
+                }
+                // A comment between two tokens still separates them.
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The settings files Qwen merges, as paths (adapters.md 4.4).
+struct Sources {
+    system: PathBuf,
+    defaults: PathBuf,
+    workspace: PathBuf,
+    user: PathBuf,
+}
+
+impl Sources {
+    fn new(env: &Environment, cwd: &Path, global: &Path) -> Self {
+        let system = env
+            .get(OsStr::new("QWEN_CODE_SYSTEM_SETTINGS_PATH"))
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(default_system_settings);
+        let defaults = env
+            .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH"))
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| system.with_file_name("system-defaults.json"));
+        Self {
+            system,
+            defaults,
+            workspace: cwd.join(".qwen/settings.json"),
+            user: global.join("settings.json"),
+        }
+    }
+
+    /// Highest precedence first: system overrides, workspace, user, system defaults (qw-src
+    /// `settings.ts` `mergeSettings`).
+    fn layers(&self) -> [Option<Value>; 4] {
+        [
+            load(&self.system),
+            load(&self.workspace),
+            load(&self.user),
+            load(&self.defaults),
+        ]
+    }
+}
+
+/// `QWEN_HOME`, else `~/.qwen` (qw-src `storage.ts` `getGlobalQwenDir`); the account's home
+/// is what ADE sets `QWEN_HOME` to.
+fn global_dir(owner_home: &Path, account_home: Option<&Path>) -> PathBuf {
+    account_home.map_or_else(|| owner_home.join(".qwen"), Path::to_path_buf)
+}
+
+/// The directory that holds `projects/`: `QWEN_RUNTIME_DIR`, else `advanced.runtimeOutputDir` of
+/// the merged settings, else the global directory (qw-src `storage.ts` `getRuntimeBaseDir`,
+/// `config.ts` `setRuntimeBaseDir`). `~` and relative values resolve as Qwen does, and
+/// `$NAME`, `${NAME}` and `${NAME:-default}` in a setting are expanded from the launch
+/// environment.
+pub(crate) fn runtime_dir(
+    env: &Environment,
+    cwd: &Path,
+    owner_home: &Path,
+    account_home: Option<&Path>,
+) -> PathBuf {
+    let global = global_dir(owner_home, account_home);
+    let named = env
+        .get(OsStr::new("QWEN_RUNTIME_DIR"))
+        .and_then(OsStr::to_str)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned);
+    let chosen = named.or_else(|| {
+        Sources::new(env, cwd, &global)
+            .layers()
+            .into_iter()
+            .flatten()
+            .find_map(|settings| {
+                settings["advanced"]["runtimeOutputDir"]
+                    .as_str()
+                    .filter(|dir| !dir.is_empty())
+                    .map(|dir| expand_variables(dir, env))
+            })
+    });
+    chosen.map_or(global, |dir| resolve_path(&dir, cwd, owner_home))
+}
+
+/// qw-src `storage.ts` `resolvePath`: `~`, `~/x` and `~\x` are the home directory; a relative
+/// path is taken from the working directory; the result is normalised.
+fn resolve_path(dir: &str, cwd: &Path, owner_home: &Path) -> PathBuf {
+    let path = match dir {
+        "~" => owner_home.to_path_buf(),
+        _ => match dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+            Some(rest) => rest
+                .split(['/', '\\'])
+                .filter(|part| !part.is_empty())
+                .fold(owner_home.to_path_buf(), |path, part| path.join(part)),
+            None => PathBuf::from(dir),
+        },
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    path.components().fold(PathBuf::new(), |mut path, part| {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                path.pop();
+            }
+            other => path.push(other),
+        }
+        path
+    })
+}
+
+/// qw-src `envVarResolver.ts` `resolveEnvVarsInString`: `$NAME`, `${NAME}` and
+/// `${NAME:-default}`; a name that is not set and has no default stays as written.
+fn expand_variables(value: &str, env: &Environment) -> String {
+    let lookup = |name: &str| {
+        env.get(OsStr::new(name))
+            .and_then(OsStr::to_str)
+            .map(str::to_owned)
+    };
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let (text, used) = if let Some(braced) = tail.strip_prefix('{') {
+            match braced.find('}').filter(|end| *end > 0) {
+                Some(end) => {
+                    let inner = &braced[..end];
+                    let (name, default) = match inner.split_once(":-") {
+                        Some((name, default)) => (name, Some(default)),
+                        None => (inner, None),
+                    };
+                    let text = lookup(name)
+                        .or_else(|| default.map(str::to_owned))
+                        .unwrap_or_else(|| format!("${{{inner}}}"));
+                    (text, end + 2)
+                }
+                None => ("$".to_owned(), 0),
+            }
+        } else {
+            let length = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            if length == 0 {
+                ("$".to_owned(), 0)
+            } else {
+                let name = &tail[..length];
+                (lookup(name).unwrap_or_else(|| format!("${name}")), length)
+            }
+        };
+        out.push_str(&text);
+        rest = &tail[used..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn utf8(path: &Path) -> io::Result<&str> {
@@ -299,11 +513,18 @@ impl Generation {
     /// caller's (`Generation::report`).
     pub(super) fn qwen_hook(&mut self, event: Option<&str>, report: &ReportArgs, at: i64) {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
+        let body = &report.payload;
+        let prompt = || {
+            body.get("prompt_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
         let state = match event {
             Some("UserPromptSubmit") => {
                 self.binding.last_error = None;
                 self.binding.limit = None;
                 self.quota_prompt = None;
+                self.success_prompt = None;
                 Running
             }
             Some("PermissionRequest") => WaitingApproval,
@@ -312,10 +533,12 @@ impl Generation {
             }
             Some("Stop") => {
                 self.quota_prompt = None;
+                // The turn succeeded when the session file says its last request did.
+                self.success_prompt = prompt();
+                self.resolve_evidence(at);
                 WaitingInput
             }
             Some("StopFailure") => {
-                let body = &report.payload;
                 let error = body.get("error").and_then(Value::as_str);
                 if body.get("error_details").and_then(Value::as_str) == Some(SIGN_IN_REQUIRED) {
                     self.effects.push(Effect::SignInExpired);
@@ -323,35 +546,45 @@ impl Generation {
                 } else {
                     self.binding.last_error = error.map(str::to_owned);
                     if error == Some("billing_error") {
-                        self.quota_prompt = body
-                            .get("prompt_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
+                        self.quota_prompt = prompt();
                     }
                 }
-                if self.quota_prompt.is_some() {
-                    self.resolve_quota(at);
-                    if self.binding.state == AtLimit {
-                        return;
-                    }
+                self.resolve_evidence(at);
+                if self.binding.state == AtLimit {
+                    return;
                 }
                 WaitingInput
             }
+            Some("Notification") => {
+                // The owner signed in again in the running session (qw-src `config.ts`
+                // `refreshAuth`: `NotificationType.AuthSuccess`).
+                if body.get("notification_type").and_then(Value::as_str) == Some("auth_success") {
+                    self.effects.push(Effect::SignedIn);
+                }
+                self.resolve_evidence(at);
+                return;
+            }
             _ => {
                 // The next report after a `billing_error` is another chance to find the record.
-                self.resolve_quota(at);
+                self.resolve_evidence(at);
                 return;
             }
         };
         self.state(state, at);
     }
 
-    /// A `billing_error` is a limit only when the session file's API error of that prompt has
-    /// status 402 (403 and "billing" in a message give the same hook error).
-    pub(crate) fn resolve_quota(&mut self, at: i64) {
-        let Some(prompt) = self.quota_prompt.clone() else {
+    /// Reads what the session file says of the prompts the hooks left open (adapters.md 6.4):
+    ///
+    /// - A `billing_error` is a limit only when the prompt's `qwen-code.api_error` has status
+    ///   402 (403 and "billing" in a message give the same hook error). Only the subscription's
+    ///   quota error is the account's quota (`Effect::QuotaExhausted`); another provider's 402
+    ///   is the role's limit alone.
+    /// - A `Stop` is a successful turn when the prompt has a `qwen-code.api_response` with
+    ///   status 200 (`Effect::TurnSucceeded`).
+    pub(crate) fn resolve_evidence(&mut self, at: i64) {
+        if self.quota_prompt.is_none() && self.success_prompt.is_none() {
             return;
-        };
+        }
         if self.binding.client != AccountClient::QwenCode
             || self.binding.session.verification != AdapterVerification::Verified
         {
@@ -360,19 +593,34 @@ impl Generation {
         let Ok(Some(transcript)) = self.transcript() else {
             return;
         };
-        match api_error_status(&transcript.path, &prompt) {
-            Some(PAYMENT_REQUIRED) => {
-                self.quota_prompt = None;
-                self.binding.limit = Some(AdapterLimit {
-                    kind: AdapterLimitKind::UsageLimit,
-                    resets_at: None,
-                    source: AdapterLimitSource::SessionFile,
-                });
-                self.state(AdapterState::AtLimit, at);
-                self.effects.push(Effect::QuotaExhausted);
+        if let Some(prompt) = self.quota_prompt.clone() {
+            match prompt_evidence(&transcript.path, &prompt).error {
+                Some(error) if error.status == PAYMENT_REQUIRED => {
+                    self.quota_prompt = None;
+                    let subscription = error.is_subscription_quota();
+                    self.binding.limit = Some(AdapterLimit {
+                        kind: if subscription {
+                            AdapterLimitKind::UsageLimit
+                        } else {
+                            AdapterLimitKind::CreditsDepleted
+                        },
+                        resets_at: None,
+                        source: AdapterLimitSource::SessionFile,
+                    });
+                    self.state(AdapterState::AtLimit, at);
+                    if subscription {
+                        self.effects.push(Effect::QuotaExhausted);
+                    }
+                }
+                Some(_) => self.quota_prompt = None,
+                None => {}
             }
-            Some(_) => self.quota_prompt = None,
-            None => {}
+        }
+        if let Some(prompt) = self.success_prompt.clone()
+            && prompt_evidence(&transcript.path, &prompt).succeeded
+        {
+            self.success_prompt = None;
+            self.effects.push(Effect::TurnSucceeded);
         }
     }
 
@@ -381,26 +629,83 @@ impl Generation {
     }
 }
 
-/// The status of the last `qwen-code.api_error` of `prompt` in the file's tail.
-fn api_error_status(path: &Path, prompt: &str) -> Option<u64> {
-    let mut file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+/// The API error of a prompt, as the session file's `qwen-code.api_error` event holds it.
+struct ApiError {
+    status: u64,
+    auth_type: Option<String>,
+    message: Option<String>,
+}
+
+impl ApiError {
+    /// The vendor's handler turns a 402 into the subscription quota error only for the
+    /// `qwen-subscription` auth type with `code: "insufficient_quota"` in the body, and then
+    /// replaces the message with the formatted credits text (qw-src `errorHandler.ts`,
+    /// `subscription-quota.ts`). The code itself is not kept in the event, so that text is the
+    /// evidence of it.
+    fn is_subscription_quota(&self) -> bool {
+        self.status == PAYMENT_REQUIRED
+            && self.auth_type.as_deref() == Some(SUBSCRIPTION_AUTH)
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|message| message.starts_with(SUBSCRIPTION_QUOTA_TEXT))
+    }
+}
+
+#[derive(Default)]
+struct PromptEvidence {
+    error: Option<ApiError>,
+    succeeded: bool,
+}
+
+/// What the file's tail holds of `prompt`: the last `qwen-code.api_error`, and whether a
+/// `qwen-code.api_response` with status 200 came after no error of it.
+fn prompt_evidence(path: &Path, prompt: &str) -> PromptEvidence {
+    let mut evidence = PromptEvidence::default();
+    let Ok(mut file) = File::open(path) else {
+        return evidence;
+    };
+    let Ok(length) = file.metadata().map(|meta| meta.len()) else {
+        return evidence;
+    };
     let start = length.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
-    String::from_utf8_lossy(&tail)
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(TAIL_BYTES).read_to_end(&mut tail).is_err()
+    {
+        return evidence;
+    }
+    for line in String::from_utf8_lossy(&tail)
         .lines()
         // A tail that starts inside a line has a partial first line.
         .skip(usize::from(start > 0))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|row| row["type"] == "system" && row["subtype"] == "ui_telemetry")
-        .map(|row| row["systemPayload"]["uiEvent"].clone())
-        .filter(|event| {
-            event["event.name"] == "qwen-code.api_error" && event["prompt_id"] == prompt
-        })
-        .filter_map(|event| event["status_code"].as_u64())
-        .last()
+    {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["type"] != "system" || row["subtype"] != "ui_telemetry" {
+            continue;
+        }
+        let event = &row["systemPayload"]["uiEvent"];
+        if event["prompt_id"] != prompt {
+            continue;
+        }
+        match event["event.name"].as_str() {
+            Some("qwen-code.api_error") => {
+                evidence.error = event["status_code"].as_u64().map(|status| ApiError {
+                    status,
+                    auth_type: event["auth_type"].as_str().map(str::to_owned),
+                    message: event["error_message"].as_str().map(str::to_owned),
+                });
+                evidence.succeeded = false;
+            }
+            Some("qwen-code.api_response") if event["status_code"].as_u64() == Some(200) => {
+                evidence.succeeded = true;
+            }
+            _ => {}
+        }
+    }
+    evidence
 }
 
 /// One response of a Qwen Code session file (adapters.md 7).
@@ -430,6 +735,13 @@ pub(crate) fn decode(
             .get(key)
             .map_or(Ok(0), |value: &Value| value.as_u64().ok_or(()))
     };
+    // The converter leaves the prompt and candidate counts out when the provider reports only a
+    // total (qw-src `converter.ts`). Such a record has no input or output to book, and the
+    // total alone is not output: it is not counted (adapters.md 7).
+    let absent = |key: &str| usage.get(key).is_none_or(Value::is_null);
+    if absent("promptTokenCount") && absent("candidatesTokenCount") {
+        return Ok(None);
+    }
     let (prompt, cached) = (
         count("promptTokenCount")?,
         count("cachedContentTokenCount")?,
@@ -439,9 +751,14 @@ pub(crate) fn decode(
         count("thoughtsTokenCount")?,
         count("totalTokenCount")?,
     );
-    // The total decides whether the reasoning is inside the candidates (adapters.md 7).
+    // qw-src `gen-ai-usage.ts` `outputTokenCount`: a total inside the band that both
+    // conventions allow decides; otherwise the provider's convention does. Every auth type but
+    // Gemini, Vertex and Anthropic counts the reasoning inside the candidates, and the record
+    // does not say which one ran, so the candidates stand.
     let output = match total.checked_sub(prompt) {
-        Some(derived) if derived >= candidates => derived,
+        Some(derived) if total > 0 && derived >= candidates && derived <= candidates + thoughts => {
+            derived
+        }
         _ => candidates,
     };
     let model = row["model"].as_str().or(launch_model).unwrap_or_default();
@@ -465,4 +782,165 @@ pub(crate) fn decode(
             reasoning_tokens: usage.get("thoughtsTokenCount").map(|_| thoughts),
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use ade_platform::Environment;
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        claude::LaunchAccount,
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    fn set(env: &mut Environment, name: &str, value: &str) {
+        env.set(name, value);
+    }
+
+    #[test]
+    fn comments_and_a_byte_order_mark_are_read_as_qwen_reads_them() {
+        let text =
+            "\u{feff}{ // line\n \"a\": \"x // y /* z */\", /* block\n */ \"b\": [1, 2] // end";
+        let value: Value = serde_json::from_str(&strip_comments(text)).unwrap();
+        assert_eq!(value, json!({"a": "x // y /* z */", "b": [1, 2]}));
+        // An escaped quote does not end a string, so a comment mark after it stays inside.
+        let value: Value =
+            serde_json::from_str(&strip_comments(r#"{"a": "q\" // not", "b": 1}"#)).unwrap();
+        assert_eq!(value, json!({"a": "q\" // not", "b": 1}));
+        // An unfinished block comment runs to the end, as in the vendor's parser.
+        assert_eq!(strip_comments("{} /* open").trim(), "{}");
+    }
+
+    #[test]
+    fn variables_are_expanded_as_the_vendors_resolver_does() {
+        let mut env = Environment::new();
+        set(&mut env, "ROOT", "/data");
+        assert_eq!(expand_variables("$ROOT/a", &env), "/data/a");
+        assert_eq!(expand_variables("${ROOT}/a", &env), "/data/a");
+        assert_eq!(expand_variables("${NONE:-/tmp}/a", &env), "/tmp/a");
+        assert_eq!(expand_variables("${ROOT:-/tmp}/a", &env), "/data/a");
+        // A name that is not set and has no default stays as written.
+        assert_eq!(expand_variables("$NONE/a", &env), "$NONE/a");
+        assert_eq!(expand_variables("${NONE}/a", &env), "${NONE}/a");
+        assert_eq!(expand_variables("cost $ 5 $", &env), "cost $ 5 $");
+    }
+
+    /// Adapter review B3: the order of qw-src `getRuntimeBaseDir` and `setRuntimeBaseDir`.
+    #[test]
+    fn the_runtime_directory_follows_the_environment_then_the_settings_then_the_home() {
+        let root = tempfile::tempdir().unwrap();
+        let (owner, cwd) = (root.path().join("owner"), root.path().join("work"));
+        let account = root.path().join("account");
+        fs::create_dir_all(&account).unwrap();
+        fs::create_dir_all(cwd.join(".qwen")).unwrap();
+        let system = root.path().join("system.json");
+        let defaults = root.path().join("defaults.json");
+        let mut env = Environment::new();
+        env.set("QWEN_CODE_SYSTEM_SETTINGS_PATH", system.as_os_str());
+        env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", defaults.as_os_str());
+        let dir = |env: &Environment, home: Option<&Path>| runtime_dir(env, &cwd, &owner, home);
+        let setting = |path: &Path, value: &str| {
+            fs::write(
+                path,
+                json!({"advanced": {"runtimeOutputDir": value}}).to_string(),
+            )
+            .unwrap();
+        };
+
+        // No setting: the global directory, which is the account's home when it has one.
+        assert_eq!(dir(&env, None), owner.join(".qwen"));
+        assert_eq!(dir(&env, Some(&account)), account);
+
+        // The settings, lowest layer first: system defaults, user, workspace, system.
+        setting(&defaults, "/from/defaults");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/defaults"));
+        setting(&account.join("settings.json"), "/from/user");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/user"));
+        setting(&cwd.join(".qwen/settings.json"), "/from/workspace");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/workspace"));
+        setting(&system, "/from/system");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+
+        // The environment outranks every setting; an empty value is no value.
+        set(&mut env, "QWEN_RUNTIME_DIR", "/from/environment");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/environment"));
+        set(&mut env, "QWEN_RUNTIME_DIR", "");
+        assert_eq!(dir(&env, Some(&account)), Path::new("/from/system"));
+    }
+
+    #[test]
+    fn a_relative_or_home_runtime_directory_resolves_as_qwen_resolves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (owner, cwd) = (root.path().join("owner"), root.path().join("work"));
+        let mut env = Environment::new();
+        let mut dir = |value: &str| {
+            set(&mut env, "QWEN_RUNTIME_DIR", value);
+            runtime_dir(&env, &cwd, &owner, None)
+        };
+        assert_eq!(dir("rel/dir"), cwd.join("rel/dir"));
+        assert_eq!(dir("./a/../b"), cwd.join("b"));
+        assert_eq!(dir("~"), owner);
+        assert_eq!(dir("~/runtime"), owner.join("runtime"));
+        assert_eq!(dir("~\\runtime"), owner.join("runtime"));
+        assert_eq!(dir("/abs/./x/../y"), Path::new("/abs/y"));
+
+        // A setting may use the launch environment.
+        let account = root.path().join("account");
+        fs::create_dir_all(&account).unwrap();
+        fs::write(
+            account.join("settings.json"),
+            r#"{"advanced": {"runtimeOutputDir": "${DATA}/qwen"}}"#,
+        )
+        .unwrap();
+        let mut env = Environment::new();
+        set(&mut env, "DATA", "/mnt/data");
+        env.set(
+            "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+            root.path().join("none.json").as_os_str(),
+        );
+        assert_eq!(
+            runtime_dir(&env, &cwd, &owner, Some(&account)),
+            Path::new("/mnt/data/qwen")
+        );
+    }
+
+    /// Adapter review B3: the generation keeps the directory the launch resolved.
+    #[test]
+    fn a_launch_keeps_the_resolved_runtime_directory_for_the_session_lookups() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        let mut env = Environment::new();
+        env.set("QWEN_RUNTIME_DIR", runtime.as_os_str());
+        let account = LaunchAccount {
+            account_id: "account".into(),
+            resolved_by: ResolvedBy::ClientDefault,
+            kind: AccountKind::Subscription,
+            program: root.path().join("qwen"),
+            home: None,
+            client_version: Some("0.29.9".into()),
+        };
+        let plan = launch(
+            LaunchRequest {
+                terminal_id: "terminal",
+                role_id: "role",
+                generation: 1,
+                cwd: root.path(),
+                owner_home: root.path(),
+                account: &account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: Path::new("/forwarder"),
+                generation_dir: &root.path().join("generation"),
+            },
+            env,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plan.generation.home, runtime);
+    }
 }

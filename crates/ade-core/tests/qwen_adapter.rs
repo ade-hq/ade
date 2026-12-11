@@ -32,6 +32,12 @@ const HOOKS: &str = include_str!("fixtures/qwen/hooks.jsonl");
 const SESSION_TOOL: &str = include_str!("fixtures/qwen/session-tool.jsonl");
 const SESSION_PLAIN: &str = include_str!("fixtures/qwen/session-plain-resumed.jsonl");
 const SESSION_QUOTA: &str = include_str!("fixtures/qwen/session-quota.jsonl");
+/// The same file with the subscription's `auth_type` and credits text, made from the vendor's
+/// source: the subscription flow was not recorded (`fixtures/qwen/README.md`).
+const SESSION_QUOTA_SUBSCRIPTION: &str =
+    include_str!("fixtures/qwen/session-quota-subscription.jsonl");
+/// What the vendor's handler puts in `error_details` for the subscription's quota error.
+const CREDITS_TEXT: &str = "You've used up your credits. Please try again after the reset.";
 /// `SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE` of qwen-code v0.29.9.
 const SIGN_IN: &str = "Your login credentials are no longer valid. Run /auth to sign in again.";
 
@@ -52,6 +58,17 @@ fn plan(
     resume: Option<&AdapterSession>,
     prompt: Option<&str>,
 ) -> io::Result<LaunchPlan> {
+    plan_in(root, version, resume, prompt, |_| {})
+}
+
+/// `plan`, with the owner's environment changed by `setup` before the launch.
+fn plan_in(
+    root: &Path,
+    version: Option<&str>,
+    resume: Option<&AdapterSession>,
+    prompt: Option<&str>,
+    setup: impl FnOnce(&mut Environment),
+) -> io::Result<LaunchPlan> {
     let account = account(root, version);
     let mut env = Environment::new();
     env.set("QWEN_HOME", "inherited");
@@ -63,6 +80,7 @@ fn plan(
         "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
         root.join("system-defaults.json").as_os_str(),
     );
+    setup(&mut env);
     LaunchPlan::build_qwen(
         LaunchRequest {
             terminal_id: TERMINAL,
@@ -115,17 +133,24 @@ fn home(root: &Path) -> PathBuf {
 }
 
 fn session_file(root: &Path, id: &str) -> PathBuf {
-    home(root)
+    session_path(&home(root), id)
+}
+
+/// Where Qwen Code keeps a session under its runtime directory.
+fn session_path(runtime: &Path, id: &str) -> PathBuf {
+    runtime
         .join("projects/-project-work/chats")
         .join(format!("{id}.jsonl"))
 }
 
 /// A generation and the ids of its recording: the first id of a scenario stands for the one ADE chose.
 struct Run {
-    root: tempfile::TempDir,
+    _root: tempfile::TempDir,
     state: Generation,
     chosen: String,
     recorded_id: Option<String>,
+    /// The directory the session files are in, as Qwen reports their paths.
+    runtime: PathBuf,
     at: i64,
 }
 
@@ -138,13 +163,21 @@ impl Run {
 
     fn from(root: tempfile::TempDir, plan: LaunchPlan) -> Self {
         let chosen = plan.generation.binding.session.id.clone().unwrap();
+        let runtime = home(root.path());
         Self {
-            root,
+            _root: root,
             state: plan.generation,
             chosen,
             recorded_id: None,
+            runtime,
             at: NOW,
         }
+    }
+
+    /// The session files are under `runtime`, as when its settings or environment say so.
+    fn in_runtime(mut self, runtime: PathBuf) -> Self {
+        self.runtime = runtime;
+        self
     }
 
     fn send(&mut self, event: &str, payload: &Value) -> bool {
@@ -160,7 +193,7 @@ impl Run {
     /// A report as it stands: its id is not mapped to the launch's.
     fn deliver(&mut self, event: &str, mut payload: Value) -> bool {
         let id = payload["session_id"].as_str().unwrap().to_owned();
-        payload["transcript_path"] = json!(session_file(self.root.path(), &id));
+        payload["transcript_path"] = json!(session_path(&self.runtime, &id));
         self.at += 1000;
         self.state.report(
             &ReportArgs {
@@ -183,7 +216,7 @@ impl Run {
     }
 
     fn put_session(&self, text: &str) {
-        let path = session_file(self.root.path(), &self.chosen);
+        let path = session_path(&self.runtime, &self.chosen);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -292,11 +325,12 @@ fn an_old_version_or_disabled_hooks_run_a_plain_launch_and_refuse_resume() {
                 .notes
                 .contains(&AdapterNote::UnsupportedVersion)
         );
+        // The owner's own path is theirs: ADE writes no replacement, so Qwen still reads it.
         assert_eq!(
             plan.spec
                 .env
                 .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH")),
-            None
+            Some(root.path().join("system-defaults.json").as_os_str())
         );
     }
     let session = verified(OTHER);
@@ -505,6 +539,22 @@ fn clear_rebinds_by_transition_and_any_other_id_unverifies() {
     assert_eq!(run.state.binding.state, AdapterState::Unknown);
 }
 
+/// The play of a 402: the hook error, the record that arrives later, the prompt that clears it.
+fn failed_turn(run: &mut Run, session: &str, details: Option<&str>) {
+    let events = recorded("quota_402");
+    run.play("quota_402", 2);
+    let (failure_event, failure) = events
+        .iter()
+        .find(|(event, _)| event == "StopFailure")
+        .unwrap();
+    let mut failure = failure.clone();
+    if let Some(details) = details {
+        failure["error_details"] = json!(details);
+    }
+    run.put_session(session);
+    assert!(run.send(failure_event, &failure));
+}
+
 #[test]
 fn a_402_is_a_limit_only_with_the_status_in_the_session_file() {
     let mut run = Run::new();
@@ -530,7 +580,8 @@ fn a_402_is_a_limit_only_with_the_status_in_the_session_file() {
     );
     assert!(run.state.binding.limit.is_none());
     assert!(run.state.take_effects().is_empty());
-    // The record arrives; the next report of the generation finds it.
+    // The record arrives; the next report of the generation finds it. The recorded 402 is an
+    // OpenAI-compatible provider's, so the role is at a limit and the account has no quota news.
     run.put_session(SESSION_QUOTA);
     let notification = events
         .iter()
@@ -539,10 +590,9 @@ fn a_402_is_a_limit_only_with_the_status_in_the_session_file() {
     assert!(run.send(&notification.0, &notification.1));
     assert_eq!(run.state.binding.state, AdapterState::AtLimit);
     let limit = run.state.binding.limit.clone().unwrap();
-    assert_eq!(limit.kind, AdapterLimitKind::UsageLimit);
+    assert_eq!(limit.kind, AdapterLimitKind::CreditsDepleted);
     assert_eq!(limit.source, AdapterLimitSource::SessionFile);
     assert!(limit.resets_at.is_none());
-    assert_eq!(run.state.take_effects(), [QwenEffect::QuotaExhausted]);
     assert!(run.state.take_effects().is_empty());
     // Found once, counted once.
     assert!(run.send(&notification.0, &notification.1));
@@ -568,11 +618,112 @@ fn a_402_is_a_limit_only_with_the_status_in_the_session_file() {
 
     // With the record already written, the failure itself decides.
     let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA, None);
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+}
+
+/// Adapter review B4: only the Qwen subscription's quota error is the account's quota.
+#[test]
+fn only_the_subscriptions_quota_error_is_the_accounts_quota() {
+    // The subscription: its auth type, status 402 and the vendor's credits text.
+    let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA_SUBSCRIPTION, Some(CREDITS_TEXT));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert_eq!(
+        run.state.binding.limit.as_ref().unwrap().kind,
+        AdapterLimitKind::UsageLimit
+    );
+    assert_eq!(run.state.take_effects(), [QwenEffect::QuotaExhausted]);
+
+    // A provider's billing 402 sets the role's state with the provider's error and nothing else.
+    let mut run = Run::new();
+    failed_turn(&mut run, SESSION_QUOTA, None);
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert_eq!(
+        run.state.binding.limit.as_ref().unwrap().kind,
+        AdapterLimitKind::CreditsDepleted
+    );
+    assert_eq!(
+        run.state.binding.last_error.as_deref(),
+        Some("billing_error")
+    );
+    assert!(
+        run.state.take_effects().is_empty(),
+        "a provider's 402 was taken for the subscription's quota"
+    );
+
+    // The same words from another auth type are a provider's own message.
+    let mut run = Run::new();
+    let worded = SESSION_QUOTA.replace("402 quota exhausted", CREDITS_TEXT);
+    failed_turn(&mut run, &worded, Some(CREDITS_TEXT));
+    assert!(run.state.take_effects().is_empty());
+
+    // The subscription's auth type with the gateway's own message (another code) is not quota.
+    let mut run = Run::new();
+    let other = SESSION_QUOTA_SUBSCRIPTION.replace(CREDITS_TEXT, "Payment required");
+    failed_turn(&mut run, &other, Some("Payment required"));
+    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
+    assert!(run.state.take_effects().is_empty());
+}
+
+/// The turn of `tool_approval` up to its `Stop` (index 8), with its session file in place or not.
+fn tool_turn(run: &mut Run, file_before_stop: bool) {
+    let events = recorded("tool_approval");
+    for (event, payload) in events.iter().take(8) {
+        assert!(run.send(event, payload), "{event}");
+    }
+    if file_before_stop {
+        run.put_session(SESSION_TOOL);
+    }
+    let (event, payload) = &events[8];
+    assert_eq!(event, "Stop");
+    assert!(run.send(event, payload));
+}
+
+/// Adapter review B6: a turn that the session file shows succeeded is reported once.
+#[test]
+fn a_stop_is_a_successful_turn_only_when_the_session_file_says_so() {
+    let mut run = Run::new();
+    tool_turn(&mut run, true);
+    assert_eq!(run.state.take_effects(), [QwenEffect::TurnSucceeded]);
+    assert_eq!(run.state.binding.state, AdapterState::WaitingInput);
+    let (event, payload) = recorded("tool_approval").remove(9);
+    assert!(run.send(&event, &payload));
+    assert!(run.state.take_effects().is_empty(), "reported twice");
+
+    // The record may land after the hook: the next report finds it.
+    let mut run = Run::new();
+    tool_turn(&mut run, false);
+    assert!(run.state.take_effects().is_empty());
+    run.put_session(SESSION_TOOL);
+    assert!(run.send(&event, &payload));
+    assert_eq!(run.state.take_effects(), [QwenEffect::TurnSucceeded]);
+
+    // A failed request of the prompt is not a success, even with a `Stop` after it.
+    let mut run = Run::new();
     run.play("quota_402", 2);
     run.put_session(SESSION_QUOTA);
-    assert!(run.send(failure_event, failure));
-    assert_eq!(run.state.binding.state, AdapterState::AtLimit);
-    assert_eq!(run.state.take_effects(), [QwenEffect::QuotaExhausted]);
+    let mut stop = recorded("tool_approval").remove(8).1;
+    stop["prompt_id"] = json!("00000000-0000-4000-8000-000000000003########0");
+    assert!(run.send("Stop", &stop));
+    assert!(run.state.take_effects().is_empty());
+}
+
+/// Adapter review B5: signing in again in the running session is reported.
+#[test]
+fn signing_in_again_in_the_session_is_reported() {
+    let mut run = Run::new();
+    run.play("plain", 2);
+    let mut notification = recorded("plain").remove(3).1;
+    assert_eq!(notification["notification_type"], "idle_prompt");
+    assert!(run.send("Notification", &notification));
+    assert!(run.state.take_effects().is_empty());
+    notification["notification_type"] = json!("auth_success");
+    notification["message"] = json!("Successfully authenticated with qwen-subscription");
+    let before = run.state.binding.state;
+    assert!(run.send("Notification", &notification));
+    assert_eq!(run.state.take_effects(), [QwenEffect::SignedIn]);
+    assert_eq!(run.state.binding.state, before);
 }
 
 #[test]
@@ -715,30 +866,30 @@ fn a_partial_last_line_waits_and_a_broken_line_is_unreadable() {
 
 #[test]
 fn the_total_decides_whether_reasoning_is_inside_the_output() {
-    let line = |total: u64, usage: &str| {
+    let line = |name: &str, usage: &str| {
         let extra = if usage.is_empty() {
             String::new()
         } else {
             format!(",\"usageMetadata\":{usage}")
         };
         format!(
-            "{{\"type\":\"assistant\",\"uuid\":\"u-{total}\",\"model\":\"m\",\"timestamp\":\"2026-12-11T00:00:00.000Z\"{extra}}}\n"
+            "{{\"type\":\"assistant\",\"uuid\":\"{name}\",\"model\":\"m\",\"timestamp\":\"2026-12-11T00:00:00.000Z\"{extra}}}\n"
         )
     };
     let root = tempfile::tempdir().unwrap();
     let text = [
         // Reasoning added to the candidates (Gemini convention): 10 + 5 + 3.
         line(
-            18,
+            "added",
             "{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":3,\"totalTokenCount\":18,\"cachedContentTokenCount\":0}",
         ),
         // Reasoning inside the candidates (OpenAI convention): 10 + 5.
         line(
-            15,
+            "inside",
             "{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":3,\"totalTokenCount\":15,\"cachedContentTokenCount\":4}",
         ),
         // No usage on the record: nothing to count.
-        line(0, ""),
+        line("none", ""),
     ]
     .concat();
     usage_home(root.path(), &[(TOOL_ID, &text)]);
@@ -750,6 +901,72 @@ fn the_total_decides_whether_reasoning_is_inside_the_output() {
             .map(|record| record.1)
             .collect::<Vec<_>>(),
         [tokens(10, 0, 8, Some(3)), tokens(6, 4, 5, Some(3))]
+    );
+}
+
+/// Adapter review B7: a total that no split explains is neither output nor a guess.
+#[test]
+fn a_total_without_a_split_is_not_booked_and_a_total_outside_the_band_does_not_decide() {
+    let line = |name: &str, usage: &str| {
+        format!(
+            "{{\"type\":\"assistant\",\"uuid\":\"{name}\",\"model\":\"m\",\"timestamp\":\"2026-12-11T00:00:00.000Z\",\"usageMetadata\":{usage}}}\n"
+        )
+    };
+    let root = tempfile::tempdir().unwrap();
+    let text = [
+        // The converter's record for a provider that sends only a total: no counts of the split.
+        line(
+            "total-only",
+            "{\"thoughtsTokenCount\":0,\"totalTokenCount\":100,\"cachedContentTokenCount\":0}",
+        ),
+        // The same with explicit nulls.
+        line(
+            "total-null",
+            "{\"promptTokenCount\":null,\"candidatesTokenCount\":null,\"totalTokenCount\":100}",
+        ),
+        // A total far above prompt + candidates + thoughts: the candidates stand, not 20.
+        line(
+            "too-high",
+            "{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":3,\"totalTokenCount\":30,\"cachedContentTokenCount\":0}",
+        ),
+        // A total below the prompt cannot be a split either.
+        line(
+            "too-low",
+            "{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":0,\"totalTokenCount\":7,\"cachedContentTokenCount\":0}",
+        ),
+        // Zeros with a zero total are a real, empty response.
+        line(
+            "empty",
+            "{\"promptTokenCount\":0,\"candidatesTokenCount\":0,\"thoughtsTokenCount\":0,\"totalTokenCount\":0}",
+        ),
+    ]
+    .concat();
+    usage_home(root.path(), &[(TOOL_ID, &text)]);
+    let (records, read_bytes, unreadable) = read(root.path(), TOOL_ID);
+    assert!(!unreadable);
+    assert_eq!(
+        read_bytes,
+        text.len() as u64,
+        "a skipped record stalled the cursor"
+    );
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.0.as_str())
+            .collect::<Vec<_>>(),
+        ["too-high", "too-low", "empty"],
+        "a total-only record was booked"
+    );
+    assert_eq!(
+        records
+            .into_iter()
+            .map(|record| record.1)
+            .collect::<Vec<_>>(),
+        [
+            tokens(10, 0, 5, Some(3)),
+            tokens(10, 0, 5, Some(0)),
+            tokens(0, 0, 0, Some(0))
+        ]
     );
 }
 
@@ -812,4 +1029,194 @@ fn the_registered_hook_command_runs_as_the_cli_runs_it_and_stays_silent_without_
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}
+
+/// Adapter review B2: the owner's defaults file is read as Qwen reads it.
+#[test]
+fn owner_defaults_with_a_byte_order_mark_and_comments_keep_their_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("system-defaults.json"),
+        "\u{feff}{\n  // the owner's own hook\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"owner-stop\"}]}]},\n  /* a block\n     comment */\n  \"model\": {\"name\": \"kept\"},\n  \"note\": \"http://example.test // not a comment\"\n}\n",
+    )
+    .unwrap();
+    let plan = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    let settings = plan.settings.expect("hooks are on");
+    assert!(
+        plan.generation
+            .binding
+            .notes
+            .contains(&AdapterNote::HooksPending),
+        "the owner's file hid the hooks"
+    );
+    assert_eq!(settings["model"]["name"], "kept");
+    assert_eq!(settings["note"], "http://example.test // not a comment");
+    let stop = settings["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop.len(), 2);
+    assert_eq!(stop[0]["hooks"][0]["command"], "owner-stop");
+}
+
+/// Adapter review B2: a path of the owner's that ADE replaces nothing under stays theirs.
+#[test]
+fn a_custom_defaults_path_stays_when_adehq_writes_no_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let custom = root.path().join("owner/defaults.json");
+    fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    fs::write(&custom, r#"{"model": {"name": "kept"}}"#).unwrap();
+    let keep = |env: &mut Environment| {
+        env.set("QWEN_CODE_SYSTEM_DEFAULTS_PATH", custom.as_os_str());
+    };
+
+    // An older Qwen Code: no replacement is written.
+    let old = plan_in(root.path(), Some("0.29.8"), None, None, keep).unwrap();
+    assert!(old.settings.is_none());
+    assert_eq!(
+        old.spec
+            .env
+            .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH")),
+        Some(custom.as_os_str())
+    );
+
+    // The owner turned hooks off in their settings.
+    fs::create_dir_all(home(root.path())).unwrap();
+    fs::write(
+        home(root.path()).join("settings.json"),
+        r#"{"disableAllHooks": true}"#,
+    )
+    .unwrap();
+    let off = plan_in(root.path(), Some("0.29.9"), None, None, keep).unwrap();
+    assert!(off.settings.is_none());
+    assert_eq!(
+        off.spec
+            .env
+            .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH")),
+        Some(custom.as_os_str())
+    );
+}
+
+/// Adapter review B2: a defaults file that cannot be read is never replaced by an empty one.
+#[test]
+fn an_unreadable_owner_defaults_file_is_left_to_qwen_and_the_launch_goes_on_without_hooks() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("system-defaults.json"),
+        r#"{"hooks": {"Stop": [ this is not json"#,
+    )
+    .unwrap();
+    let launch = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    assert!(launch.settings.is_none(), "ADE wrote a replacement");
+    assert_eq!(
+        launch
+            .spec
+            .env
+            .get(OsStr::new("QWEN_CODE_SYSTEM_DEFAULTS_PATH")),
+        Some(root.path().join("system-defaults.json").as_os_str())
+    );
+    assert!(
+        launch
+            .generation
+            .binding
+            .notes
+            .contains(&AdapterNote::HooksDisabled)
+    );
+    assert_eq!(launch.generation.binding.state, AdapterState::Unknown);
+    // Resume needs the hooks.
+    let session = verified(OTHER);
+    let refused = plan(root.path(), Some("0.29.9"), Some(&session), None).err();
+    assert_eq!(refused.unwrap().kind(), io::ErrorKind::Unsupported);
+}
+
+/// Adapter review B3: Qwen's runtime directory setting moves the session files, and ADE follows.
+#[test]
+fn the_runtime_directory_setting_moves_the_session_file_and_the_binding_follows() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime-elsewhere");
+    fs::create_dir_all(home(root.path())).unwrap();
+    fs::write(
+        home(root.path()).join("settings.json"),
+        json!({"advanced": {"runtimeOutputDir": runtime}}).to_string(),
+    )
+    .unwrap();
+    let launch = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    let mut run = Run::from(root, launch).in_runtime(runtime.clone());
+    run.play("tool_approval", 2);
+    run.put_session(SESSION_TOOL);
+    let transcript = run
+        .state
+        .transcript()
+        .expect("the reported path is under the runtime directory")
+        .expect("the file exists");
+    assert_eq!(transcript.path, session_path(&runtime, &run.chosen));
+
+    // The setting's relative and home forms are resolved by the same rules (unit tests of
+    // `runtime_dir` in the adapter); here a relative one lands under the working directory.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home(root.path())).unwrap();
+    fs::write(
+        home(root.path()).join("settings.json"),
+        r#"{"advanced": {"runtimeOutputDir": "rel/runtime"}}"#,
+    )
+    .unwrap();
+    let relative = root.path().join("rel/runtime");
+    let launch = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    let mut run = Run::from(root, launch).in_runtime(relative.clone());
+    run.play("tool_approval", 2);
+    run.put_session(SESSION_TOOL);
+    assert_eq!(
+        run.state.transcript().unwrap().unwrap().path,
+        session_path(&relative, &run.chosen)
+    );
+}
+
+/// Adapter review B3: the session path Qwen reports counts when it has a session file's layout.
+#[test]
+fn the_session_path_qwen_reports_counts_wherever_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let launch = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+    let elsewhere = root.path().join("not-in-any-setting");
+    let mut run = Run::from(root, launch).in_runtime(elsewhere.clone());
+    run.play("tool_approval", 2);
+    run.put_session(SESSION_TOOL);
+    assert_eq!(
+        run.state.transcript().unwrap().unwrap().path,
+        session_path(&elsewhere, &run.chosen)
+    );
+    assert_eq!(
+        run.state.binding.session.verification,
+        AdapterVerification::Verified
+    );
+
+    // A path that is not a session file of that layout is refused.
+    type Shape = fn(&Path, &str) -> PathBuf;
+    let shapes: [Shape; 3] = [
+        |root, id| root.join("projects/-p/other").join(format!("{id}.jsonl")),
+        |root, _| root.join("projects/-p/chats/another.jsonl"),
+        |root, id| root.join("chats").join(format!("{id}.jsonl")),
+    ];
+    for shape in shapes {
+        let root = tempfile::tempdir().unwrap();
+        let launch = plan(root.path(), Some("0.29.9"), None, None).unwrap();
+        let mut other = Run::from(root, launch);
+        let bad = shape(&elsewhere, &other.chosen);
+        let mut start = recorded("tool_approval").remove(0).1;
+        start["session_id"] = json!(other.chosen);
+        start["transcript_path"] = json!(bad);
+        other.state.report(
+            &ReportArgs {
+                terminal_id: TERMINAL.into(),
+                generation: 1,
+                source: AdapterReportSource::QwenHook,
+                event: Some("SessionStart".into()),
+                payload_bytes: start.to_string().len() as u64,
+                payload: start.as_object().unwrap().clone(),
+                truncated: false,
+            },
+            NOW,
+        );
+        assert!(
+            other.state.transcript().is_err(),
+            "{} was taken as a session file",
+            bad.display()
+        );
+    }
 }
