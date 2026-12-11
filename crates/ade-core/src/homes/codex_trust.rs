@@ -791,16 +791,15 @@ mod tests {
     }
 
     /// The stdio client against a scripted server: the requests it sends and the records it reads.
-    #[cfg(unix)]
     #[test]
     fn the_stdio_client_speaks_the_app_server_protocol() {
-        use std::os::unix::net::UnixStream;
-        let (client_end, server_end) = UnixStream::pair().unwrap();
+        let (server_reads, client_writes) = std::io::pipe().unwrap();
+        let (client_reads, server_writes) = std::io::pipe().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         let server = std::thread::spawn(move || {
-            let mut reader = std::io::BufReader::new(server_end.try_clone().unwrap());
-            let mut writer = server_end;
+            let mut reader = std::io::BufReader::new(server_reads);
+            let mut writer = server_writes;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 {
@@ -834,11 +833,8 @@ mod tests {
                 writeln!(writer, "{}", json!({"id": id, "result": result})).unwrap();
             }
         });
-        let mut client = StdioAppServer::open(
-            std::io::BufReader::new(client_end.try_clone().unwrap()),
-            client_end,
-        )
-        .unwrap();
+        let mut client =
+            StdioAppServer::open(std::io::BufReader::new(client_reads), client_writes).unwrap();
         assert_eq!(
             client.user_layer().unwrap(),
             UserLayer {

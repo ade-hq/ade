@@ -80,10 +80,9 @@ pub fn processes_in_home(table: &dyn ProcessTable, home: &ClientHome) -> Vec<u32
         .collect()
 }
 
-/// `/proc` on Linux.
+/// `/proc` on Linux. Elsewhere it lists nothing; the platform cards bring their own tables.
 pub struct ProcTable;
 
-#[cfg(target_os = "linux")]
 impl ProcessTable for ProcTable {
     fn pids(&self) -> Vec<u32> {
         let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -101,11 +100,11 @@ impl ProcessTable for ProcTable {
             programs.push(exe);
         }
         if let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-            use std::os::unix::ffi::OsStrExt;
             programs.extend(
                 line.split(|byte| *byte == 0)
                     .take(2)
-                    .map(|argument| Path::new(std::ffi::OsStr::from_bytes(argument)))
+                    .filter_map(|argument| std::str::from_utf8(argument).ok())
+                    .map(Path::new)
                     .filter(|argument| argument.is_absolute())
                     .filter_map(|argument| std::fs::canonicalize(argument).ok()),
             );
@@ -114,28 +113,13 @@ impl ProcessTable for ProcTable {
     }
 
     fn variable(&self, pid: u32, name: &str) -> Result<Option<OsString>, Unreadable> {
-        use std::os::unix::ffi::OsStrExt;
         let environment = std::fs::read(format!("/proc/{pid}/environ")).map_err(|_| Unreadable)?;
         let prefix = format!("{name}=");
         Ok(environment
             .split(|byte| *byte == 0)
             .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
-            .map(|value| std::ffi::OsStr::from_bytes(value).to_owned()))
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-impl ProcessTable for ProcTable {
-    fn pids(&self) -> Vec<u32> {
-        Vec::new()
-    }
-
-    fn programs(&self, _pid: u32) -> Vec<PathBuf> {
-        Vec::new()
-    }
-
-    fn variable(&self, _pid: u32, _name: &str) -> Result<Option<OsString>, Unreadable> {
-        Err(Unreadable)
+            .and_then(|value| String::from_utf8(value.to_vec()).ok())
+            .map(OsString::from))
     }
 }
 

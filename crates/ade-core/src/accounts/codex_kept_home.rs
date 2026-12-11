@@ -5,8 +5,7 @@
 //! such a plugin hook.
 
 use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
+    io::{BufRead, BufReader, PipeReader, PipeWriter, Write},
     path::Path,
     sync::{Arc, Mutex},
     thread,
@@ -17,9 +16,13 @@ use serde_json::{Value, json};
 
 use super::{ACCOUNT_READ, LIMITS_READ, exchange};
 
-fn fake_app_server(stream: UnixStream, home: &Path, seen: Arc<Mutex<Vec<String>>>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut writer = stream;
+fn fake_app_server(
+    requests: PipeReader,
+    mut writer: PipeWriter,
+    home: &Path,
+    seen: Arc<Mutex<Vec<String>>>,
+) {
+    let mut reader = BufReader::new(requests);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -61,19 +64,21 @@ fn the_probe_of_a_kept_home_sends_no_hooks_list_and_leaves_no_hook_trust() {
     )
     .unwrap();
     for request in [ACCOUNT_READ, LIMITS_READ] {
-        let (client, server) = UnixStream::pair().unwrap();
+        let (server_reads, client_writes) = std::io::pipe().unwrap();
+        let (client_reads, server_writes) = std::io::pipe().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         let served = home.clone();
-        let fake = thread::spawn(move || fake_app_server(server, &served, log));
+        let fake =
+            thread::spawn(move || fake_app_server(server_reads, server_writes, &served, log));
+        // The probe's input closes when it returns, which ends the fake server.
         let result = exchange(
-            Box::new(client.try_clone().unwrap()),
-            Box::new(client.try_clone().unwrap()),
+            Box::new(client_writes),
+            Box::new(client_reads),
             request,
             Instant::now() + Duration::from_secs(10),
         );
         assert!(result.is_some(), "the probe got its answer");
-        client.shutdown(std::net::Shutdown::Both).unwrap();
         fake.join().unwrap();
         let seen = seen.lock().unwrap().clone();
         assert!(

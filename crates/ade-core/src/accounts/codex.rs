@@ -33,7 +33,7 @@ const ACCOUNT_READ: &str =
 const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
 const OUTPUT_BYTES: usize = 1024 * 1024;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "codex_kept_home.rs"]
 mod kept_home;
 

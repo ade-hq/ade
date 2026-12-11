@@ -235,17 +235,12 @@ pub fn start_time(pid: u32) -> Option<u64> {
 }
 
 /// The hook host of the running forwarder: its parent, which the `exec` in ADE's command makes
-/// the Codex process that ran the hook.
+/// the Codex process that ran the hook. Read from `/proc/self/stat` (field 4); `None` elsewhere.
 pub fn hook_host() -> Option<ProcessStamp> {
-    #[cfg(unix)]
-    {
-        let pid = std::os::unix::process::parent_id();
-        start_time(pid).map(|start| ProcessStamp { pid, start })
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let pid: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
+    start_time(pid).map(|start| ProcessStamp { pid, start })
 }
 
 #[cfg(test)]
