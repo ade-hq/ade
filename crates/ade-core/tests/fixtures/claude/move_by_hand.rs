@@ -32,10 +32,20 @@ struct Launch {
     args: Vec<String>,
 }
 
-/// Holds the `/usage` reads of one home from the moment it is set until it is
+/// The client command a hold stops.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// The `/usage` read of a move's check.
+    Usage,
+    /// The version probe of a launch's planning.
+    Version,
+}
+
+/// Holds one command of one home from the moment it is set until it is
 /// released: a move waits there, so the test can act while it waits.
 struct Hold {
     home: PathBuf,
+    on: Held,
     reached: AtomicBool,
     released: AtomicBool,
 }
@@ -62,15 +72,30 @@ struct Claude {
 }
 
 impl Claude {
-    /// Hold every `/usage` read of `home` from now on.
-    fn hold(&self, home: &Path) -> Arc<Hold> {
+    /// Hold every `on` command of `home` from now on.
+    fn hold(&self, home: &Path, on: Held) -> Arc<Hold> {
         let hold = Arc::new(Hold {
             home: home.to_owned(),
+            on,
             reached: AtomicBool::new(false),
             released: AtomicBool::new(false),
         });
         *self.hold.lock().unwrap() = Some(hold.clone());
         hold
+    }
+
+    /// Waits while a hold on `on` of `home` is set; false once the process is gone.
+    fn held(&self, home: &Path, on: Held, process: &ProcCtx) -> bool {
+        let hold = self.hold.lock().unwrap().clone();
+        if let Some(hold) = hold.filter(|hold| hold.home == home && hold.on == on) {
+            hold.reached.store(true, Atomic::SeqCst);
+            while !hold.released.load(Atomic::SeqCst) {
+                if process.sleep(Duration::from_millis(10)).is_err() {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn launches(&self) -> usize {
@@ -136,7 +161,12 @@ fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
             let home = config.clone().unwrap_or_else(|| default_home.clone());
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             match args.as_slice() {
-                ["--version"] => process.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
+                ["--version"] => {
+                    if !shared.held(&home, Held::Version, &process) {
+                        return;
+                    }
+                    process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                }
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     let method = shared
                         .method
@@ -157,14 +187,8 @@ fn moving(confirm_ms: u64) -> Option<(Fixture, Arc<Claude>)> {
                         .unwrap()
                         .entry(home.clone())
                         .or_default() += 1;
-                    let hold = shared.hold.lock().unwrap().clone();
-                    if let Some(hold) = hold.filter(|hold| hold.home == home) {
-                        hold.reached.store(true, Atomic::SeqCst);
-                        while !hold.released.load(Atomic::SeqCst) {
-                            if process.sleep(Duration::from_millis(10)).is_err() {
-                                return;
-                            }
-                        }
+                    if !shared.held(&home, Held::Usage, &process) {
+                        return;
                     }
                     let usage = shared
                         .usage
@@ -502,6 +526,22 @@ impl Setup {
         self.target_home
             .join("projects/fixture")
             .join(format!("{}.jsonl", id.as_str().unwrap()))
+    }
+
+    /// The move ends rolled back with the refusal `code`, and nothing was
+    /// launched on the target: the source's generation is the only one
+    /// started after the move began.
+    fn rolled_back_without_the_target(&mut self, started: &Value, code: &str) {
+        let (generation, tab) = (self.generation(), self.tab());
+        self.fixture.mv_wait_generation(&tab, generation + 1);
+        let source_file = self.fixture.transcript(&self.first);
+        self.resume_confirmed(generation + 1, &source_file);
+        let done = self.fixture.mv_wait(&started["move_id"], "failed");
+        assert_eq!(done["outcome"], "rolled_back");
+        assert_eq!(done["failure"]["code"], code);
+        let launches = self.claude.launches.lock().unwrap();
+        assert_eq!(launches.len(), 2);
+        assert!(launches.iter().all(|launch| launch.config.is_none()));
     }
 
     fn resume_confirmed(&mut self, generation: u64, transcript: &Path) {
@@ -1207,10 +1247,9 @@ fn a_crash_in_each_state_of_a_move_settles_it_as_interrupted() {
 #[test]
 fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
     let Some(mut setup) = at_limit() else { return };
-    let (generation, tab) = (setup.generation(), setup.tab());
     let started = setup.start_move();
     // The move reads the target again right before it would spawn.
-    let hold = setup.claude.hold(&setup.target_home);
+    let hold = setup.claude.hold(&setup.target_home, Held::Usage);
     poll("the check before the spawn", || {
         hold.reached().then_some(())
     });
@@ -1222,15 +1261,84 @@ fn a_target_made_metered_while_the_move_runs_is_never_spawned() {
     ));
     hold.release();
     // The move rolls back to the source account and spawns nothing on the target.
+    setup.rolled_back_without_the_target(&started, "metered_target");
+}
+
+#[test]
+fn a_target_made_metered_during_the_launch_planning_is_never_spawned() {
+    let Some(mut setup) = at_limit() else { return };
+    let started = setup.start_move();
+    // The launch's own probe of the client's version runs after the move's
+    // check and without the store's lock held. It runs in the base
+    // environment, so the fake sees the client's default home.
+    let default_home = setup.fixture.account_home.clone();
+    let hold = setup.claude.hold(&default_home, Held::Version);
+    poll("the launch planning", || hold.reached().then_some(()));
+    let target = setup.target.clone();
+    ok(setup.fixture.read(
+        "account.update",
+        json!({"account_id":target,"overage":"unknown"}),
+    ));
+    hold.release();
+    setup.rolled_back_without_the_target(&started, "metered_target");
+}
+
+#[test]
+fn input_is_refused_as_moving_while_the_source_has_ended_and_the_target_has_not_started() {
+    let Some(mut setup) = at_limit() else { return };
+    let generation = setup.generation();
+    // A control stream of the source generation, attached while it runs.
+    let tab = setup.tab();
+    let mut typist = Typist::attach(&setup.fixture, &tab);
+    let started = setup.start_move();
+    // The move holds at the check before the target's spawn: the source is stopped.
+    let hold = setup.claude.hold(&setup.target_home, Held::Usage);
+    poll("the check before the spawn", || {
+        hold.reached().then_some(())
+    });
+    let refused = typist.type_text(&setup.fixture, generation, "draft");
+    assert_eq!(failed(refused, "conflict", false)["state"], "moving");
+    hold.release();
     setup.fixture.mv_wait_generation(&tab, generation + 1);
+    let carried = setup.carried();
+    setup.resume_confirmed(generation + 1, &carried);
+    setup.fixture.mv_wait(&started["move_id"], "done");
+}
+
+#[test]
+fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
+    let Some(mut setup) = at_limit() else { return };
+    let (generation, tab) = (setup.generation(), setup.tab());
+    let started = setup.start_move();
+    setup.fixture.mv_wait(&started["move_id"], "verifying");
+    let current = generation + 1;
+    // The matching hook, and at once a status line of another session: the
+    // adapter keeps its confirmation and un-verifies the binding.
+    let carried = setup.carried();
+    setup.resume_confirmed(current, &carried);
+    let recorded: Value = serde_json::from_str(include_str!("recorded.json")).unwrap();
+    let mut line = recorded["statusline"].clone();
+    line["session_id"] = json!("018f0000-0000-7000-8000-0000000000aa");
+    setup.fixture.mv_report(&tab, current, None, line);
+    // The target does not count as moved: the source resumes in its place.
+    setup.fixture.mv_wait_generation(&tab, current + 1);
     let source_file = setup.fixture.transcript(&setup.first);
-    setup.resume_confirmed(generation + 1, &source_file);
+    setup.resume_confirmed(current + 1, &source_file);
     let done = setup.fixture.mv_wait(&started["move_id"], "failed");
     assert_eq!(done["outcome"], "rolled_back");
-    assert_eq!(done["failure"]["code"], "metered_target");
-    let launches = setup.claude.launches.lock().unwrap();
-    assert_eq!(launches.len(), 2);
-    assert!(launches.iter().all(|launch| launch.config.is_none()));
+    assert_eq!(done["failure"]["code"], "not_resumable");
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        setup.fixture.mv_count(
+            "SELECT COUNT(*) FROM role_accounts WHERE role_id = ?1",
+            [&role]
+        ),
+        0
+    );
+    assert_eq!(
+        setup.fixture.mv_tab(&tab)["accounts"][0]["account_id"],
+        setup.source
+    );
 }
 
 #[test]

@@ -734,10 +734,13 @@ impl Manager {
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
         let key = (connection, args.stream);
-        let (session, process) = self.control(key, args.expect_generation)?;
         // A move keeps the tab's input out: text typed while a generation is
-        // stopped for a rollback would be lost (accounts.md 5.4).
-        session.refuse_moving()?;
+        // stopped for a rollback would be lost (accounts.md 5.4). It is
+        // asked first, so every phase answers the same: with the source
+        // stopped and the target not yet started `control` would answer that
+        // the terminal has ended.
+        self.find_stream(key)?.0.refuse_moving()?;
+        let (session, process) = self.control(key, args.expect_generation)?;
         // Only input the queue admits claims the size: capacity is reserved first.
         let reserved = process.writer.reserve_input(data.len())?;
         {

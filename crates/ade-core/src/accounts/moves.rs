@@ -80,6 +80,14 @@ fn non_metered(row: &AccountRecord) -> bool {
     row.account.kind == AccountKind::Subscription && row.account.overage == AccountOverage::None
 }
 
+/// The refusal of a move's target that is not a subscription without
+/// overage, for the check that runs where the spawn is committed.
+pub(crate) fn metered_refusal(
+    row: &AccountRecord,
+) -> Option<crate::wire::common::Error<ErrorCode>> {
+    (!non_metered(row)).then(|| metered(&row.account.id, false))
+}
+
 impl Service {
     /// The owner's target against the four checks of accounts.md 5.3, then the
     /// gates of 4.4. Check 4 comes before check 3, so a metered target says so

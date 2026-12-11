@@ -606,6 +606,8 @@ export function RoleTabHeader(props: {
             );
             if (!to) return;
             setMoving(false);
+            // A new move is followed from its first read.
+            setFailedReads(0);
             guarded(text.moveApply, (at) =>
               props.controls.moveAccount({
                 terminal_id: props.terminal.id,

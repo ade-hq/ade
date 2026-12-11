@@ -117,9 +117,10 @@ fn departure_until(limit_until: Option<i64>, evidence: &AccountMoveEvidence) -> 
 /// Whether the generation the move verified is still the one running with the
 /// moved session (accounts.md 5.4): a `Confirmed` outlives its process.
 fn still_moved(
-    running: Option<u64>,
+    (running, root_alive): (Option<u64>, bool),
     generation: u64,
     confirmation: Option<&Confirmation>,
+    binding: &AdapterSession,
     session_id: &str,
 ) -> std::result::Result<(), Failure> {
     let confirmed = matches!(
@@ -127,7 +128,11 @@ fn still_moved(
         Some(Confirmation::Confirmed(evidence))
             if evidence.source == StartSource::Resume && evidence.session_id == session_id
     );
-    if running == Some(generation) && confirmed {
+    // The confirmation is history: a later status line can have unverified
+    // the binding, and the watcher can keep the slot while the root is gone.
+    let bound = binding.verification == AdapterVerification::Verified
+        && binding.id.as_deref() == Some(session_id);
+    if running == Some(generation) && root_alive && confirmed && bound {
         Ok(())
     } else {
         Err(not_resumable("unverified"))
@@ -653,6 +658,7 @@ impl Run {
         .map_err(Exit::Failed)?;
         launch.saves_account = false;
         launch.rollback = rollback;
+        launch.non_metered = !rollback;
         let generation = launch.row.generation;
         self.manager()
             .launch_role(
@@ -730,10 +736,17 @@ impl Run {
 
     /// The generation is the one running, with the moved session.
     fn target_is_live(&self, generation: u64, adapter: &Generation) -> Step {
+        // The platform's exit state of the root, not the generation slot, which
+        // stays while the watcher drains the output.
+        let running = self.session.running();
+        let root_alive = running
+            .as_ref()
+            .is_some_and(|process| matches!(process.tree.try_wait(), Ok(None)));
         still_moved(
-            self.session.running().map(|process| process.generation),
+            (running.map(|process| process.generation), root_alive),
             generation,
             adapter.confirmation.as_ref(),
+            &adapter.binding.session,
             &self.record.vendor_session_id,
         )
         .map_err(Exit::Failed)
@@ -973,23 +986,55 @@ mod tests {
         })
     }
 
+    fn binding(verification: AdapterVerification, id: &str) -> AdapterSession {
+        AdapterSession {
+            client: AccountClient::ClaudeCode,
+            id: Some(id.to_owned()),
+            bound_by: None,
+            verification,
+            resumable: true,
+            bound_at: None,
+        }
+    }
+
     #[test]
     fn a_confirmation_counts_only_for_the_running_generation_with_the_moved_session() {
         let resumed = confirmed(StartSource::Resume, MOVED);
-        assert!(still_moved(Some(2), 2, Some(&resumed), MOVED).is_ok());
+        let bound = binding(AdapterVerification::Verified, MOVED);
+        let alive = (Some(2), true);
+        assert!(still_moved(alive, 2, Some(&resumed), &bound, MOVED).is_ok());
         // The generation exited, or another one runs: a confirmation outlives its process.
-        assert!(still_moved(None, 2, Some(&resumed), MOVED).is_err());
-        assert!(still_moved(Some(3), 2, Some(&resumed), MOVED).is_err());
+        assert!(still_moved((None, true), 2, Some(&resumed), &bound, MOVED).is_err());
+        assert!(still_moved((Some(3), true), 2, Some(&resumed), &bound, MOVED).is_err());
         // Another session, a start that was not a resume, or no confirmation at all.
         let other = confirmed(StartSource::Resume, "018f0000-0000-7000-8000-000000000002");
-        assert!(still_moved(Some(2), 2, Some(&other), MOVED).is_err());
+        assert!(still_moved(alive, 2, Some(&other), &bound, MOVED).is_err());
         let fresh = confirmed(StartSource::Startup, MOVED);
-        assert!(still_moved(Some(2), 2, Some(&fresh), MOVED).is_err());
-        assert!(still_moved(Some(2), 2, None, MOVED).is_err());
+        assert!(still_moved(alive, 2, Some(&fresh), &bound, MOVED).is_err());
+        assert!(still_moved(alive, 2, None, &bound, MOVED).is_err());
         let ended = Confirmation::Ended {
             generation: 2,
             input_seen: false,
         };
-        assert!(still_moved(Some(2), 2, Some(&ended), MOVED).is_err());
+        assert!(still_moved(alive, 2, Some(&ended), &bound, MOVED).is_err());
+    }
+
+    #[test]
+    fn a_dead_root_or_an_unverified_binding_does_not_keep_a_historic_confirmation_valid() {
+        let resumed = confirmed(StartSource::Resume, MOVED);
+        let bound = binding(AdapterVerification::Verified, MOVED);
+        // The watcher keeps the slot while it drains the output of a root that has exited.
+        assert!(still_moved((Some(2), false), 2, Some(&resumed), &bound, MOVED).is_err());
+        // A status line of another session unverified the binding after the hook.
+        let unverified = binding(AdapterVerification::Unverified, MOVED);
+        assert!(still_moved((Some(2), true), 2, Some(&resumed), &unverified, MOVED).is_err());
+        let pending = binding(AdapterVerification::Pending, MOVED);
+        assert!(still_moved((Some(2), true), 2, Some(&resumed), &pending, MOVED).is_err());
+        // A verified binding of another session is not the moved one.
+        let other = binding(
+            AdapterVerification::Verified,
+            "018f0000-0000-7000-8000-000000000002",
+        );
+        assert!(still_moved((Some(2), true), 2, Some(&resumed), &other, MOVED).is_err());
     }
 }

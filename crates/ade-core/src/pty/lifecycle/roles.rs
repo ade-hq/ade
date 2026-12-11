@@ -34,6 +34,10 @@ pub(super) struct RoleLaunch {
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
+    /// A move's target must be a subscription without overage at the moment
+    /// the spawn is committed: an owner's edit during the launch planning
+    /// refuses it (accounts.md 5.3).
+    pub(super) non_metered: bool,
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -474,6 +478,7 @@ impl Manager {
             saves_account,
             gated,
             rollback,
+            non_metered,
         } = launch;
         pty_size(row.size)?;
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
@@ -492,6 +497,14 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                // The kind and the overage are read here, in the section that
+                // commits the spawn, because the planning before it ran without
+                // the store's lock and the owner can edit the account meanwhile.
+                if non_metered
+                    && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                {
+                    return Err(refusal);
+                }
                 // The gates again right before the spawn: a limit or a reading
                 // can change while a relaunch waits (accounts.md 4.4).
                 if let Some(refusal) = crate::accounts::gate::start_refusal(
@@ -949,6 +962,7 @@ pub(super) fn plan_role(
         saves_account: true,
         gated: options.gated,
         rollback: false,
+        non_metered: false,
     })
 }
 
