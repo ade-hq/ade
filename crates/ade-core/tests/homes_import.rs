@@ -762,6 +762,11 @@ fn a_home_with_a_rulesync_hint_is_not_offered_and_one_without_is() {
         ".config/rulesync/rulesync.jsonc",
         r#"{ "targets": ["claudecode"], "features": ["rules", "skills"], "delete": false }"#,
     );
+    put(
+        &user,
+        ".config/rulesync/.rulesync/rules/overview.md",
+        "rule\n",
+    );
     let plain = user.join(".claude");
     put(&plain, "CLAUDE.md", "plain\n");
     put(&plain, "skills/s1/SKILL.md", "---\nname: s1\n---\n");

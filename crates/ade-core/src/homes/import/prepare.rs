@@ -536,15 +536,24 @@ impl Preview {
             if replaces && !approval.replace.contains(item) {
                 return Err(ImportError::new(Code::Collision, item.clone()));
             }
+            let put: Vec<(String, Vec<u8>)> = self
+                .staged
+                .iter()
+                .filter(|staged| &staged.item == item)
+                .map(|staged| (staged.rel.clone(), staged.bytes.clone()))
+                .collect();
             if replaces && item.starts_with("skills/") {
-                change.remove.push(format!(".rulesync/{item}"));
+                // The old folder goes whole: each of its files the new one lacks is removed, and
+                // the files of the new one are put over the rest.
+                let base = format!(".rulesync/{item}");
+                let mut old = Vec::new();
+                files_below(fs, &repo.dir().join(&base), &base, 0, &mut old);
+                change.remove.extend(
+                    old.into_iter()
+                        .filter(|rel| !put.iter().any(|(kept, _)| kept == rel)),
+                );
             }
-            change.put.extend(
-                self.staged
-                    .iter()
-                    .filter(|staged| &staged.item == item)
-                    .map(|staged| (staged.rel.clone(), staged.bytes.clone())),
-            );
+            change.put.extend(put);
         }
         let copied: Vec<String> = approval.items.iter().cloned().collect();
         if change.put.is_empty() {
@@ -576,6 +585,29 @@ impl Preview {
             copied,
             settings,
         })
+    }
+}
+
+/// The regular files below `dir` in ADE's own source, as paths relative to the repository.
+fn files_below(fs: &dyn HomeFs, dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+    let Ok(entries) = fs.read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let name = entry.text();
+        match entry.kind {
+            EntryKind::File => out.push(format!("{rel}/{name}")),
+            EntryKind::Dir if depth < 16 => {
+                files_below(
+                    fs,
+                    &dir.join(&entry.name),
+                    &format!("{rel}/{name}"),
+                    depth + 1,
+                    out,
+                );
+            }
+            _ => {}
+        }
     }
 }
 
