@@ -782,6 +782,8 @@ for (const width of [1024, 1440]) {
     await open(page, width, `/?project=${projectId}&tab=agents`);
     const bar = page.getByRole("tablist", { name: "Разделы проекта" });
     const last = bar.getByRole("tab", { name: "Настройки", exact: true });
+    // Measure the row only once its tabs have rendered.
+    await expect(last).toBeVisible();
     const fits = () =>
       bar.evaluate((element) => element.scrollWidth <= element.clientWidth);
     if (width === 1440) {
@@ -821,6 +823,10 @@ test("the client's mark does not touch its name in the roster", async ({
   page,
 }) => {
   await open(page, 1440, `/?project=${projectId}&tab=agents`);
+  // The rows render after the page opens: measure only once one is there.
+  await expect(
+    page.locator(".agent-row-model .client-name").first(),
+  ).toBeVisible();
   const gap = await page.evaluate(() => {
     const name = document.querySelector(".agent-row-model .client-name");
     const mark = name?.querySelector(".client-mark");
