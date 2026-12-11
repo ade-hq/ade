@@ -3,7 +3,8 @@
 // examples). The page stands in for the Tauri bridge; the core below plans
 // from the wizard's answers, runs the five steps with events, and can fail a
 // step once, change the plan once, hold a run at a step, drop the
-// connection and answer `operation.get`, cancel a running or failed
+// connection and replay its event journal to the window that resumes,
+// answer `operation.get`, cancel a running or failed
 // creation, dismiss it and restore a registration. A team project at 320,
 // 390 and 1440 px, then at 1440 px: a failed start with «Выбрать аккаунт»
 // and the re-approved plan, a missing client and «Повторить», a retry that
@@ -285,8 +286,30 @@ function coreBridge(setup: Setup) {
     message.set(payload, 1);
     channel?.({ index: index++, message });
   };
-  const emit = (name: string, data: object) =>
-    send({ t: "evt", sub: 1, ev: ++ev, name, data: clone(data) });
+  /**
+   * The event journal (core-ipc 7.3): a window that reconnects to the same
+   * core resumes from its cursor and gets the events it missed.
+   */
+  const journal: {
+    t: "evt";
+    sub: number;
+    ev: number;
+    name: string;
+    data: object;
+  }[] = [];
+  /** A resume from before this event gets `cursor_expired` (core-ipc 7.3). */
+  let journalFrom = 0;
+  const emit = (name: string, data: object) => {
+    const event = {
+      t: "evt" as const,
+      sub: 1,
+      ev: ++ev,
+      name,
+      data: clone(data),
+    };
+    journal.push(event);
+    send(event);
+  };
   const answer = (frameId: number, outcome: { ok: boolean; body: object }) =>
     send(
       outcome.ok
@@ -886,6 +909,10 @@ function coreBridge(setup: Setup) {
     ADE_OFFLINE: (on: boolean) => {
       offline = on;
     },
+    /** The journal no longer reaches the window's cursor: it gets a snapshot. */
+    ADE_EXPIRE: () => {
+      journalFrom = ev + 1;
+    },
     /** How an operation stands in the core, or null when it never came. */
     ADE_OUTCOME: (opId: string) => {
       if (!admitted.has(opId)) return null;
@@ -956,7 +983,21 @@ function coreBridge(setup: Setup) {
               case "core.status":
                 reply({ ...status, limits });
                 break;
-              case "events.subscribe":
+              case "events.subscribe": {
+                // A resume replays the journal after the cursor and sends no
+                // snapshot; `result.cursor` is the request's (core-ipc 4.2, 7.3).
+                const resume = frame.args.cursor as
+                  { epoch: string; ev: number } | undefined;
+                if (resume) {
+                  if (resume.epoch !== epoch || resume.ev < journalFrom) {
+                    answer(frame.id, refusal("cursor_expired"));
+                    break;
+                  }
+                  reply({ sub: 1, cursor: resume });
+                  for (const event of journal)
+                    if (event.ev > resume.ev) send(event);
+                  break;
+                }
                 reply({
                   sub: 1,
                   cursor: { epoch, ev },
@@ -970,6 +1011,7 @@ function coreBridge(setup: Setup) {
                   },
                 });
                 break;
+              }
               case "project.list":
                 reply({
                   root,
@@ -1170,6 +1212,13 @@ async function offline(page: Page, on: boolean) {
         value,
       ),
     on,
+  );
+}
+
+/** The window was away longer than the core's journal reaches (core-ipc 7.3). */
+async function expire(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { ADE_EXPIRE: () => void }).ADE_EXPIRE(),
   );
 }
 
@@ -1604,7 +1653,7 @@ test("the browser's back and a lost connection keep the approved creation", asyn
   }
 });
 
-test("a creation opened from the Projects row learns its end after a reconnect", async ({
+test("a creation opened from the Projects row learns its end from the core once its journal has moved on", async ({
   page,
 }) => {
   await openCore(page, 1440, { holdAt: { step: "register", run: 1 } });
@@ -1629,10 +1678,16 @@ test("a creation opened from the Projects row learns its end after a reconnect",
     box.getByRole("heading", { name: "Создаём проект" }),
   ).toBeVisible();
   expect((await kept(page)).approval ?? null).toBeNull();
-  // It ends while the connection is down: the list sent again leaves it out,
-  // and the core's stored outcome of its operation opens the project.
+  // It ends while the core is out of reach, and the window stays away longer
+  // than the journal reaches: the resume gets a snapshot, the list sent
+  // again leaves the creation out, and the core's stored outcome of its
+  // operation opens the project.
+  await offline(page, true);
   await drop(page);
   await release(page);
+  await expect.poll(() => outcome(page, create?.op_id ?? "")).toBe("succeeded");
+  await expire(page);
+  await offline(page, false);
   await teamCreated(page);
   const asked = await sent(page, "operation.get");
   expect(asked.map((request) => request.args)).toContainEqual({
