@@ -260,6 +260,11 @@ fn committed_subscription_examples_use_the_journal_encoder() {
         if wire.get("sub").is_none() || wire.get("ev").is_none() {
             continue;
         }
+        // Only a connection that negotiated `agents` is sent this event; the next
+        // test covers it.
+        if wire["name"] == "terminal.dialogue_updated" {
+            continue;
+        }
         let event: SubscriptionData = serde_json::from_value(wire.clone()).unwrap();
         hub.publish(event, None);
         wire.as_object_mut()
@@ -280,6 +285,48 @@ fn committed_subscription_examples_use_the_journal_encoder() {
         count += 1;
     }
     assert!(count >= 12);
+}
+
+#[test]
+fn dialogue_example_reaches_only_connections_that_negotiated_agents() {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let example = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| &case["message"])
+        .find(|message| message["name"] == "terminal.dialogue_updated")
+        .expect("terminal.dialogue_updated example");
+    let event: SubscriptionData = serde_json::from_value(example.clone()).unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let subscribe_to_terminals = |connection| {
+        hub.subscribe(
+            connection,
+            1,
+            SubscribeArgs {
+                topics: vec![Topic::Terminals],
+                cursor: None,
+                project_id: None,
+                snapshot: None,
+            },
+            None,
+        )
+        .unwrap();
+        next(&hub, connection)["result"]["sub"].clone()
+    };
+    let (plain, _) = hub.attach();
+    subscribe_to_terminals(plain);
+    let (agents, _) = hub.attach_with_features(true, false);
+    let sub = subscribe_to_terminals(agents);
+    hub.publish(event, None);
+    assert!(hub.next(plain).is_none());
+    let mut wire = example.clone();
+    wire["sub"] = sub;
+    wire["ev"] = json!(hub.head());
+    assert_eq!(next(&hub, agents), wire);
 }
 
 #[test]
