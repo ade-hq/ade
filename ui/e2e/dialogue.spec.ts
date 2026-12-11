@@ -14,6 +14,11 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import {
+  addCoreBridge,
+  shot as checkedShot,
+  type FixtureBuild,
+} from "./support/core-build";
 import type {
   Common_DialogueItem,
   Common_Project,
@@ -219,7 +224,9 @@ function coreBridge({
   lines,
   sessionId,
   reason,
-}: {
+  build,
+  desktop,
+}: FixtureBuild & {
   project: Common_Project;
   terminal: Common_Terminal;
   epoch: string;
@@ -234,8 +241,8 @@ function coreBridge({
     boot: "fixture",
     state: "ready",
     started_at: at,
-    // The window's own build is "0.1.0" below: the same build, so no banner.
-    build: "0.1.0",
+    // The window's own build is `desktop.own`: the same build, so no banner.
+    build,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -372,7 +379,7 @@ function coreBridge({
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -474,7 +481,7 @@ async function open(
     width: options.width,
     height: options.height ?? (options.width < 700 ? 844 : 1400),
   });
-  await page.addInitScript(coreBridge, {
+  await addCoreBridge(page, coreBridge, {
     project,
     terminal: roleTab(options.verification ?? "verified"),
     epoch,
@@ -489,7 +496,7 @@ async function open(
 }
 
 async function shot(target: Locator | Page, info: TestInfo, name: string) {
-  await target.screenshot({
+  await checkedShot(target, {
     path: info.outputPath(`${info.project.name}-${name}.png`),
     animations: "disabled",
   });

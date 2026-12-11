@@ -68,6 +68,10 @@ export async function shot(
 export async function shot(
   target: Page | Locator,
   options?: PageShot & ElementShot,
+): Promise<Buffer>;
+export async function shot(
+  target: Page | Locator,
+  options?: PageShot & ElementShot,
 ): Promise<Buffer> {
   const page = "page" in target ? target.page() : target;
   await noBuildBanner(page);
