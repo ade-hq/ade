@@ -159,8 +159,11 @@ impl Machine {
                 } else if let Some(pair) = line.strip_prefix("env: ") {
                     let (name, value) = pair.split_once('=').unwrap();
                     invocation.env.insert(name.to_owned(), value.to_owned());
-                } else if let Some(folder) = line.strip_prefix("folder: ") {
-                    invocation.folder = Some(folder.to_owned());
+                }
+            } else if let Some(folder) = line.strip_prefix("folder: ") {
+                // The fake writes this after the block of the run it belongs to.
+                if let Some(last) = all.last_mut() {
+                    last.folder = Some(folder.to_owned());
                 }
             }
         }
