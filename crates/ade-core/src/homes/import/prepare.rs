@@ -55,6 +55,8 @@ pub struct ItemPreview {
     /// The name in the home.
     pub from: String,
     pub bytes: usize,
+    /// The file had no front matter, so the source copy has a block in front of its text.
+    pub wrapped: bool,
     /// The source already holds this item.
     pub collides: bool,
 }
@@ -91,6 +93,21 @@ struct Staged {
     bytes: Vec<u8>,
     /// The bits the source file is written with: an executable file stays executable.
     mode: u32,
+}
+
+/// Rulesync v46.0.0 refuses a rule file that does not begin with a front matter block ("Missing
+/// frontmatter"), and a client's own rule file often has none, so one run over the source would
+/// fail for every item. A rule without a block gets this one in front; its own text follows it
+/// unchanged. A rule with a block is copied as it is.
+const FRONT_MATTER: &str =
+    "---\nroot: false\ntargets: [\"*\"]\ndescription: Imported rule\nglobs: [\"**/*\"]\n---\n";
+
+fn has_front_matter(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    bytes
+        .split(|&byte| byte == b'\n')
+        .next()
+        .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"---")
 }
 
 const EXECUTABLE: u32 = 0o755;
@@ -254,6 +271,12 @@ impl Builder<'_> {
             }
         };
         let rel = format!(".rulesync/{item}");
+        let wrapped = !has_front_matter(&bytes);
+        let bytes = if wrapped {
+            [FRONT_MATTER.as_bytes(), &bytes].concat()
+        } else {
+            bytes
+        };
         let refused = check_item(&rel, &bytes);
         if !refused.is_empty() {
             self.preview
@@ -265,6 +288,7 @@ impl Builder<'_> {
             item: item.clone(),
             from: from.to_owned(),
             bytes: bytes.len(),
+            wrapped,
             collides: source_item_exists(self.home.fs, self.repo, &item),
         });
         self.stage(&item, rel, bytes, PLAIN);
@@ -306,6 +330,11 @@ impl Builder<'_> {
         );
         let main = format!("{item}/SKILL.md");
         let verdict = match copied.iter().find(|file| file.rel == main) {
+            // A skill file with no front matter has no name or description to generate from.
+            Some(file) if !has_front_matter(&file.bytes) => vec![RefusedItem {
+                item: item.clone(),
+                why: RefusedWhy::Invalid,
+            }],
             Some(file) => check_item(&format!(".rulesync/{}", file.rel), &file.bytes),
             None => vec![RefusedItem {
                 item: item.clone(),

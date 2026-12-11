@@ -701,14 +701,14 @@ fn a_linked_home_of_another_manager_is_imported_and_boots_with_the_manager_absen
         fs::read_to_string(tree.join("skills/linked/SKILL.md")).unwrap(),
         "---\nname: linked\n---\nlinked body\n"
     );
-    assert_eq!(
-        fs::read_to_string(tree.join("rules/shared.md")).unwrap(),
-        "Shared rule\n"
-    );
-    assert_eq!(
-        fs::read_to_string(tree.join("rules/claude-md.md")).unwrap(),
-        "Plain rules\n"
-    );
+    // A rule with no front matter gets Rulesync's block in front; its own text follows unchanged.
+    let wrapped = |name: &str, text: &str| {
+        let copy = fs::read_to_string(tree.join(name)).unwrap();
+        assert!(copy.starts_with("---\nroot: false\n"), "{name}");
+        assert!(copy.ends_with(&format!("---\n{text}")), "{name}");
+    };
+    wrapped("rules/shared.md", "Shared rule\n");
+    wrapped("rules/claude-md.md", "Plain rules\n");
     assert!(!has_link(&tree));
     let revision = repo.head().unwrap();
     let checkout = world.paths.dirs().state.join("boot-check");
