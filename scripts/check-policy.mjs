@@ -830,26 +830,40 @@ function checkPrivateCheckFixtures() {
       fail(self, `the private-check order rule misjudges ${what}`);
 }
 
-// A quick run (ADE-116) is not a gate: where a workflow has a `gate` job, its
-// `if` must come out false for the quick lane, so merge-guard never sees a
-// successful gate from a run that skipped the builds and tests.
-function checkQuickLane(file, jobs) {
-  if (!jobs.gate) return;
-  const context = {
-    github: {
-      event_name: "push",
-      repository: ownRepository,
-      ref: "refs/heads/some-branch",
-      event: {},
-    },
-    needs: { plan: { result: "success", outputs: { lane: "quick" } } },
-  };
-  try {
-    if (runsFor(jobs.gate.if, context))
-      fail(file, "job gate runs in the quick lane: a quick run is no gate");
-  } catch (error) {
-    fail(file, `job gate: if cannot be evaluated: ${error.message}`);
-  }
+// A skipped required check counts as passing, so a run on a branch push must
+// not publish a check named `gate` at all (ADE-116): a workflow with a `gate`
+// job, by id or by name, takes pushes to main only. The quick lane lives in a
+// workflow without such a job, so for a branch the required check stays missing
+// until a manual run of the gate.
+function checkGateName(file, workflow, jobs) {
+  const named = Object.entries(jobs).some(
+    ([id, job]) =>
+      id.toLowerCase() === "gate" ||
+      String(job?.name ?? "").toLowerCase() === "gate",
+  );
+  if (!named) return;
+  const on = workflow?.on;
+  const push =
+    on && typeof on === "object" && !Array.isArray(on) ? on.push : undefined;
+  const pushes =
+    typeof on === "string"
+      ? on === "push"
+      : Array.isArray(on)
+        ? on.includes("push")
+        : on && typeof on === "object" && "push" in on;
+  const branches = push && typeof push === "object" ? push.branches : undefined;
+  if (
+    pushes &&
+    !(
+      Array.isArray(branches) &&
+      branches.length === 1 &&
+      branches[0] === "main"
+    )
+  )
+    fail(
+      file,
+      "a workflow with a gate job takes pushes to main only: a branch push must publish no gate check",
+    );
 }
 
 function checkWorkflows() {
@@ -873,7 +887,7 @@ function checkWorkflows() {
       continue;
     }
     for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
-    checkQuickLane(file, jobs);
+    checkGateName(file, workflow, jobs);
     for (const name of privateCheckLate(jobs))
       fail(
         file,

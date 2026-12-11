@@ -1,0 +1,163 @@
+name: ADE quick
+
+# The quick lane for a push to a branch other than main: the quick checks, the
+# check and the unit tests, on Linux only. It has no job named `gate`, and
+# gate.yml has no branch-push trigger: GitHub counts a skipped required check as
+# passing, so a quick run must leave the required `gate` check missing, and
+# scripts/check-policy.mjs enforces that. The full gate of a branch is a manual
+# run of gate.yml, started by scripts/ci/full-gate.mjs. The rules of gate.yml
+# hold here too: GitHub-hosted runners, and only in ade-hq/ade.
+on:
+  # Every branch but main, no tags.
+  push:
+    branches: ["**", "!main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-quick-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # The quick checks run first and pick the lane (scripts/ci/lane.mjs): `quick`,
+  # or `docs` when only documents changed, where nothing is built or tested.
+  plan:
+    name: Plan and quick checks
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # First, before any step that can print source (see gate.yml).
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+
+      - name: Choose the lane
+        id: lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: node scripts/ci/lane.mjs >> "$GITHUB_OUTPUT"
+
+      - &bun
+        name: Install pinned Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - &restore-bun
+        name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - &install
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Format, lint, types and the policy checks
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
+
+  unit:
+    name: Unit tests
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup-node
+      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - *restore-bun
+      - *install
+      - &restore-cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run unit tests
+        run: bun run test
+      # ADE-86: with a marker file in a temporary HOME and CI unset, as on the owner's workstation,
+      # every test entry point refuses, and the escape lets through one named script or spec.
+      - name: Prove the local-test guard
+        run: bash scripts/ci/check-local-test-guard.sh
+
+  # `npm run check` is check:source and check:targets; the quick lane runs
+  # check:source and the stand bundle check, and leaves the targets to the gate.
+  check:
+    name: Check
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.lane == 'quick'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - name: Install pinned Bun and the build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - *restore-bun
+      - *install
+      - *restore-cargo
+      - name: Run the source checks, the web build and Clippy
+        run: bun run check:source
+      - name: Check the built UI as a stand publication would
+        run: bash scripts/publish-stand.sh --check-bundle
+
+  # The quick lane's own result. It is not the gate and carries no such name.
+  quick:
+    name: quick
+    needs: [plan, check, unit]
+    if: ${{ always() && github.repository == 'ade-hq/ade' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the quick lane to pass
+        shell: bash
+        env:
+          LANE: ${{ needs.plan.outputs.lane }}
+          PLAN: ${{ needs.plan.result }}
+          CHECK: ${{ needs.check.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT"
+          echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
+          [[ $PLAN == success ]]
+          case $LANE in
+            quick) [[ $CHECK == success && $UNIT == success ]] ;;
+            docs) [[ $CHECK == skipped && $UNIT == skipped ]] ;;
+            *) exit 1 ;;
+          esac

@@ -4,16 +4,19 @@
 //
 // - full: every job. Schedules, manual runs and pull requests are always full,
 //   and so is a push to main this script cannot judge.
-// - quick: a push to a branch other than main. The quick checks, the check and
-//   the unit tests run, on Linux only, and the `gate` job is skipped, so the
-//   run never counts as a gate: only a full run does (ADE-116). The full gate
-//   of a branch is started on demand by scripts/ci/full-gate.mjs.
+// - quick: a push to a branch other than main (quick.yml, which has no job
+//   named `gate`: a skipped required check counts as passing, so a quick run
+//   must publish none). The quick checks, the check and the unit tests run on
+//   Linux. The full gate of a branch is a manual run, started by
+//   scripts/ci/full-gate.mjs (ADE-116).
 // - docs: only documents changed since the base (a pull request's base; for a
 //   branch, where it left main; for main, the previous push), so the quick
-//   checks and the history scan run and the builds and tests do not.
-// - green: a push to main of a commit whose gate already passed in a full run
-//   on another branch of this repository (a push before ADE-116, or a manual
-//   run). The jobs are not run again; the gate names that run.
+//   checks run and the builds and tests do not (gate.yml adds the history
+//   scan).
+// - green: a push to main of a commit whose gate already passed in a manual
+//   run (workflow_dispatch) on another branch of this repository. A branch push
+//   is only quick or docs, so a manual run is the one full evidence. The jobs
+//   are not run again; the gate names that run.
 import { execFileSync } from "node:child_process";
 
 // Documents no build or test reads. The quick checks, the private-content
@@ -53,8 +56,7 @@ function gh(endpoint) {
   );
 }
 
-// The run's `gate` job succeeded. A quick run succeeds as a run, with its
-// gate job skipped, so the run's own conclusion is not enough.
+// The run's `gate` job succeeded, not only the run.
 function gatePassed(repository, runId) {
   const { jobs } = gh(
     `repos/${repository}/actions/runs/${runId}/jobs?per_page=100`,
@@ -65,29 +67,28 @@ function gatePassed(repository, runId) {
   );
 }
 
-// A push or a manual run on another branch, on this commit, whose gate
-// passed: a full run, or a docs run as before, never a quick one.
+// A manual run of the gate on another branch, on this commit, whose `gate`
+// job succeeded. A manual run is always full; a push or a pull request run, a
+// docs run among them, never counts.
 function greenElsewhere() {
   const repository = process.env.GITHUB_REPOSITORY;
   const sha = process.env.GITHUB_SHA;
   try {
-    for (const event of ["push", "workflow_dispatch"]) {
-      const { workflow_runs: runs } = gh(
-        `repos/${repository}/actions/workflows/gate.yml/runs?head_sha=${sha}&event=${event}&status=success&per_page=100`,
-      );
-      const run = runs.find(
-        (candidate) =>
-          candidate.head_sha === sha &&
-          candidate.conclusion === "success" &&
-          candidate.event === event &&
-          candidate.head_branch !== "main" &&
-          candidate.head_repository?.full_name === repository &&
-          candidate.path === ".github/workflows/gate.yml" &&
-          String(candidate.id) !== process.env.GITHUB_RUN_ID &&
-          gatePassed(repository, candidate.id),
-      );
-      if (run) return String(run.id);
-    }
+    const { workflow_runs: runs } = gh(
+      `repos/${repository}/actions/workflows/gate.yml/runs?head_sha=${sha}&event=workflow_dispatch&status=success&per_page=100`,
+    );
+    const run = runs.find(
+      (candidate) =>
+        candidate.head_sha === sha &&
+        candidate.conclusion === "success" &&
+        candidate.event === "workflow_dispatch" &&
+        candidate.head_branch !== "main" &&
+        candidate.head_repository?.full_name === repository &&
+        candidate.path === ".github/workflows/gate.yml" &&
+        String(candidate.id) !== process.env.GITHUB_RUN_ID &&
+        gatePassed(repository, candidate.id),
+    );
+    if (run) return String(run.id);
   } catch (error) {
     // Without the answer the run is full, never skipped.
     console.error(`could not read earlier runs: ${error.message}`);

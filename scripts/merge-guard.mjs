@@ -3,9 +3,9 @@
 // latest gate check passed on that exact commit, in a GitHub-hosted runner,
 // in a run of this repository's own gate workflow for a push or a manual or
 // scheduled run. A pull request's run does not count: a fork's pull request
-// runs its own copy of the workflow. A quick run (a push to a branch, ADE-116)
-// skips its gate job, so it never counts either: the head needs a full run, which
-// scripts/ci/full-gate.mjs starts.
+// runs its own copy of the workflow. A quick run (a push to a branch, quick.yml,
+// ADE-116) publishes no gate check at all, so a head with only quick runs has
+// none: it needs a manual full run, which scripts/ci/full-gate.mjs starts.
 import { execFileSync } from "node:child_process";
 
 const repository = "ade-hq/ade";
@@ -65,7 +65,7 @@ const gates = response
   .flatMap((page) => page.check_runs)
   .filter((run) => run.name === "gate");
 gates.sort((a, b) => Number(b.id) - Number(a.id));
-if (!gates.length) fail("no gate check run on exact head");
+if (!gates.length) fail("no gate check run on exact head: run the full gate");
 function api(endpoint, what) {
   try {
     return JSON.parse(
@@ -78,13 +78,10 @@ function api(endpoint, what) {
     fail(`could not read ${what}`);
   }
 }
-// The newest gate check whose run is not a pull request's decides. A skipped
-// gate belongs to a quick run and decides nothing, so a later quick push of the
-// same commit does not hide the full run.
+// The newest gate check whose run is not a pull request's decides.
 let gate;
 let job;
 let run;
-let skipped = 0;
 for (const candidate of gates) {
   if (
     candidate.app?.slug !== "github-actions" ||
@@ -92,10 +89,6 @@ for (const candidate of gates) {
     candidate.id <= 0
   )
     fail("gate check is not a GitHub Actions job");
-  if (candidate.status === "completed" && candidate.conclusion === "skipped") {
-    skipped++;
-    continue;
-  }
   job = api(`repos/${repository}/actions/jobs/${candidate.id}`, "gate job");
   if (!Number.isSafeInteger(job?.run_id) || job.run_id <= 0)
     fail("gate job has no run");
@@ -104,8 +97,6 @@ for (const candidate of gates) {
   gate = candidate;
   break;
 }
-if (!gate && skipped && skipped === gates.length)
-  fail("only quick runs on exact head: run the full gate");
 if (!gate) fail("no gate run of this repository on exact head");
 if (
   gate.head_sha !== sha ||
