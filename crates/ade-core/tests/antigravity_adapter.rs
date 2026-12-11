@@ -34,6 +34,21 @@ const TRANSCRIPT_PLAIN: &str = include_str!("fixtures/antigravity/transcripts/pl
 const TRANSCRIPT_TOOL: &str = include_str!("fixtures/antigravity/transcripts/tool_approval.jsonl");
 const TRANSCRIPT_THINKING: &str = include_str!("fixtures/antigravity/transcripts/thinking.jsonl");
 
+/// The variables a subscription launch removes: the key and Google Cloud routes of
+/// adapters.md 4.5 "Credential variables".
+const ROUTES: [&str; 8] = [
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_ADC_AUTH",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+];
+/// Variables that only qualify a route another variable switches on.
+const KEPT: [&str; 2] = ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"];
+
 use AdapterState::{AtLimit, Running, Starting, Unknown, WaitingApproval, WaitingInput};
 
 fn account(root: &Path, version: Option<&str>, kind: AccountKind) -> LaunchAccount {
@@ -57,8 +72,9 @@ fn plan(
     let account = account(root, version, kind);
     let mut env = Environment::new();
     env.set("HOME", root.as_os_str());
-    env.set("GEMINI_API_KEY", "owner-key");
-    env.set("GOOGLE_GEMINI_BASE_URL", "https://owner.example");
+    for name in ROUTES.iter().chain(&KEPT) {
+        env.set(name, "owner-value");
+    }
     LaunchPlan::build_antigravity(
         LaunchRequest {
             terminal_id: TERMINAL,
@@ -253,17 +269,10 @@ fn launch_adds_the_settings_file_and_the_plugin_folder_and_no_session_id() {
     );
     assert_eq!(plan.recorded["args"][8], "--prompt-interactive=<prompt>");
     assert_eq!(plan.recorded["session_id"], Value::Null);
-    // The plain home and the owner's key setup are left as they are (adapters.md 4.5).
+    // The plain home is kept (adapters.md 4.5); the key and Cloud routes are not.
     let env = &plan.spec.env;
     assert_eq!(env.get(OsStr::new("HOME")), Some(root.path().as_os_str()));
-    assert_eq!(
-        env.get(OsStr::new("GEMINI_API_KEY")),
-        Some(OsStr::new("owner-key"))
-    );
-    assert_eq!(
-        env.get(OsStr::new("GOOGLE_GEMINI_BASE_URL")),
-        Some(OsStr::new("https://owner.example"))
-    );
+    assert_routes(env, false);
     assert_eq!(
         env.get(OsStr::new("ADE_TERMINAL_ID"))
             .and_then(OsStr::to_str),
@@ -326,14 +335,102 @@ fn launch_adds_the_settings_file_and_the_plugin_folder_and_no_session_id() {
     }
 }
 
+/// Whether the key and Cloud routes are in the child's environment, and the qualifiers always are.
+fn assert_routes(env: &Environment, present: bool) {
+    for name in ROUTES {
+        assert_eq!(
+            env.get(OsStr::new(name)).is_some(),
+            present,
+            "{name} on this launch"
+        );
+    }
+    for name in KEPT {
+        assert_eq!(env.get(OsStr::new(name)), Some(OsStr::new("owner-value")));
+    }
+}
+
 #[test]
-fn an_api_key_account_keeps_the_owners_provider() {
+fn an_api_key_account_keeps_the_owners_provider_and_environment() {
     let root = tempfile::tempdir().unwrap();
     for kind in [AccountKind::ApiKey, AccountKind::Prepaid] {
         let plan = plan(root.path(), Some("1.5.28"), kind, None, None).unwrap();
+        assert_routes(&plan.spec.env, true);
         let settings = plan.settings.unwrap();
         assert!(settings.get("modelProvider").is_none(), "{kind:?}");
         assert!(settings["statusLine"]["command"].is_string());
+    }
+}
+
+/// ADE-91 review B2 and B3: a Gemini key, its endpoint and the ADC switch (`AGY_ADC_AUTH=true`
+/// among them) never reach a subscription role, on any version and with or without a detected one.
+#[test]
+fn a_subscription_launch_removes_the_key_and_adc_routes_on_every_version() {
+    let root = tempfile::tempdir().unwrap();
+    for version in [Some("1.5.28"), Some("1.6.0"), Some("1.5.27"), None] {
+        let plan = plan(root.path(), version, AccountKind::Subscription, None, None).unwrap();
+        assert_routes(&plan.spec.env, false);
+        let names = plan.recorded["env_names"].as_array().unwrap();
+        assert!(
+            names
+                .iter()
+                .all(|name| !ROUTES.contains(&name.as_str().unwrap())),
+            "{version:?}: {names:?}"
+        );
+    }
+}
+
+fn owner_files(root: &Path, provider: Option<&str>, adc: bool) {
+    fs::create_dir_all(home(root)).unwrap();
+    let settings = provider.map_or_else(|| json!({}), |value| json!({"modelProvider": value}));
+    fs::write(home(root).join("settings.json"), settings.to_string()).unwrap();
+    fs::create_dir_all(root.join(".gemini/config")).unwrap();
+    fs::write(
+        root.join(".gemini/config/config.json"),
+        json!({"userSettings": {"enableAdc": adc}}).to_string(),
+    )
+    .unwrap();
+}
+
+/// ADE-91 review B2 and B3: where `--settings` cannot override the owner's files, a subscription
+/// launch is refused rather than left to a key or to Cloud credentials.
+#[test]
+fn an_old_or_unknown_version_refuses_a_subscription_the_owners_files_could_route() {
+    let subscription = AccountKind::Subscription;
+    for (provider, adc) in [
+        (Some("gemini"), false),
+        (None, true),
+        (Some("gemini"), true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        owner_files(root.path(), provider, adc);
+        for version in [Some("1.5.27"), None] {
+            let error = plan(root.path(), version, subscription, None, None)
+                .err()
+                .unwrap_or_else(|| panic!("{provider:?} {adc} {version:?} launched"));
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(error.to_string().contains("refused"), "{error}");
+            // Another kind of account keeps the owner's setup and is not refused.
+            for kind in [AccountKind::ApiKey, AccountKind::Prepaid] {
+                let plan = plan(root.path(), version, kind, None, None).unwrap();
+                assert_routes(&plan.spec.env, true);
+            }
+        }
+        // 1.5.28 passes its own settings, which outrank the file's provider: no refusal.
+        let plan = plan(root.path(), Some("1.5.28"), subscription, None, None).unwrap();
+        assert_eq!(plan.settings.unwrap()["modelProvider"], "");
+        assert_routes(&plan.spec.env, false);
+    }
+
+    // Nothing routes in the files: an old version is a plain launch, and an empty provider or a
+    // disabled switch is no route.
+    for (provider, adc) in [(None, false), (Some(""), false)] {
+        let root = tempfile::tempdir().unwrap();
+        owner_files(root.path(), provider, adc);
+        for version in [Some("1.5.27"), None] {
+            let plan = plan(root.path(), version, subscription, None, None).unwrap();
+            assert!(plan.settings.is_none());
+            assert_routes(&plan.spec.env, false);
+        }
     }
 }
 
