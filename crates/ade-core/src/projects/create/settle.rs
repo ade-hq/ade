@@ -111,6 +111,17 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
         publish_operation(service, &guard, operation.request.op_id);
         return;
     };
+    // The operation's plan names a Git step only while one is in flight; between steps there is
+    // no Git process, whatever the generic recovery could not prove for a row with no trees.
+    let in_flight = operation
+        .progress
+        .plan
+        .as_ref()
+        .is_some_and(|plan| plan.get("launch").is_some());
+    let mut progress = operation.progress.clone();
+    if !in_flight {
+        progress.survivors = Survivors::None;
+    }
     let step = super::current_step(&record);
     let mut failure = interrupted(&step_text(step));
     failure
@@ -119,7 +130,7 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
     failure
         .details
         .insert("step".into(), json!(step_text(step)));
-    if operation.progress.survivors == Survivors::Possible {
+    if progress.survivors == Survivors::Possible {
         failure
             .details
             .insert("survivors".into(), json!("possible"));
@@ -135,7 +146,7 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
     if guard
         .update_operation(
             operation.request.op_id,
-            &operation.progress,
+            &progress,
             Some(&outcome),
             now(),
             &[Change::PutCreation(&record)],
@@ -147,7 +158,7 @@ fn interrupt(service: &Service, store: &Mutex<Store>, operation: &OperationRecor
         publish_updated(service, &record);
         // Nothing of the Git step outlives a core that stopped: the flag clears now when the
         // recorded processes are proven ended, so the owner's continue is not held for a restart.
-        if operation.progress.survivors == Survivors::Possible {
+        if progress.survivors == Survivors::Possible {
             clear_survivors(service, store, &record.id);
         }
     }
