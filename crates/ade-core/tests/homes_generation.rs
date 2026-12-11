@@ -14,10 +14,12 @@ use ade_core::{
         Client, Feature, ProjectionError, Reason, Scope, StdFs,
         hashing::tree_digest,
         hooks::{HookApproval, hook_hash},
-        project::{Approvals, Engine, Generated, Handover, ProjectRequest},
+        project::{Approvals, Engine, Generated, Handover, OwnerRoot, ProjectRequest},
         rows::{HomeClass, HomeSpec},
         rulesync::Runtime,
-        source::{CONFIG, Change, RefusedWhy, ReviseError, RunnerGit, SourceRepo, is_revision},
+        source::{
+            CONFIG, Change, RefusedWhy, ReviseError, RunnerGit, SourceGit, SourceRepo, is_revision,
+        },
     },
     store::UnitKind,
 };
@@ -132,6 +134,7 @@ fn reviewed_hooks() -> Vec<HookApproval> {
         .into_iter()
         .map(|client| HookApproval {
             client,
+            event: "sessionStart".to_owned(),
             hook: hook_hash(&hook),
         })
         .collect()
@@ -631,7 +634,13 @@ fn the_owners_trees_are_input_roots_in_order_and_join_the_revision() {
                 client,
                 features: &Feature::ALL,
                 revision: &revision,
-                owner_trees: owner,
+                owner_trees: &owner
+                    .iter()
+                    .map(|tree| OwnerRoot {
+                        tree: tree.clone(),
+                        approved: tree.clone(),
+                    })
+                    .collect::<Vec<_>>(),
                 home: spec,
                 approvals: &consent,
                 active: None,
@@ -934,4 +943,100 @@ fn an_interrupted_initialization_is_made_again() {
     let head = repo.head().unwrap();
     let again = SourceRepo::open(&*tools.paths, &git).unwrap();
     assert_eq!(again.head().unwrap(), head);
+}
+
+/// A Git that cannot be started: every call fails, as a launch failure or a timeout does.
+struct BrokenGit;
+
+impl SourceGit for BrokenGit {
+    fn run(
+        &self,
+        _cwd: &Path,
+        _args: &[&str],
+    ) -> Result<Vec<u8>, ade_core::homes::ProjectionError> {
+        Err(ade_core::homes::ProjectionError::new(Reason::Source, "git"))
+    }
+}
+
+#[test]
+fn a_git_that_fails_never_leads_to_the_source_being_deleted() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    let head = repo.revise(&change()).unwrap();
+    let dir = tools.paths.dirs().data.join("source");
+    // A Git that times out or fails to start is an error; nothing of the repository is touched.
+    assert!(SourceRepo::open(&*tools.paths, &BrokenGit).is_err());
+    assert!(dir.join(".git").exists());
+    assert_eq!(repo.head().unwrap(), head);
+    assert!(dir.join(".rulesync/rules/overview.md").exists());
+
+    // A repository with refs but a HEAD that does not resolve is not an unborn one either.
+    fs::write(dir.join(".git/HEAD"), "ref: refs/heads/missing\n").unwrap();
+    assert!(SourceRepo::open(&*tools.paths, &git).is_err());
+    assert!(dir.join(".git/refs").exists());
+
+    // A repository positively without any commit is made again.
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    git.run(&dir, &["init", "--template=", "-b", "main"])
+        .unwrap();
+    let again = SourceRepo::open(&*tools.paths, &git).unwrap();
+    assert!(is_revision(&again.head().unwrap()));
+}
+
+#[test]
+fn a_name_with_wildcard_characters_is_never_a_pattern_for_other_files() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    repo.revise(&change()).unwrap();
+    // `*.md` is a legal name under `rules/`, and a pattern if Git reads it as one.
+    let head = repo
+        .revise(&Change {
+            put: vec![(
+                ".rulesync/rules/[a]*.md".into(),
+                b"---\nroot: false\ntargets: [\"*\"]\ndescription: w\nglobs: [\"**/*\"]\n---\nw\n"
+                    .to_vec(),
+            )],
+            remove: vec![".rulesync/rules/*.md".into()],
+            message: "Wildcard".into(),
+        })
+        .unwrap();
+    assert_eq!(repo.head().unwrap(), head);
+    let rules = repo.dir().join(".rulesync/rules");
+    assert!(rules.join("overview.md").exists());
+    assert!(rules.join("second.md").exists());
+    assert!(rules.join("[a]*.md").exists());
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.dir())
+        .args(["show", "--name-only", "--format=", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        ".rulesync/rules/[a]*.md"
+    );
+}
+
+#[test]
+fn a_cleanup_that_fails_is_reported_beside_the_original_error() {
+    let tools = Tools::new();
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    // A checkout that is already gone is not a failure.
+    repo.release(&tools.root.join("never-made")).unwrap();
+    // One that cannot be removed is: here a plain file stands where a checkout should be.
+    let file = tools.root.join("not-a-checkout");
+    fs::write(&file, "x").unwrap();
+    assert_eq!(repo.release(&file).unwrap_err().reason, Reason::Io);
+    let error = ade_core::homes::ProjectionError::new(Reason::Rulesync, "the run")
+        .with_cleanup(&["checkout".to_owned(), "projection-scratch".to_owned()]);
+    assert_eq!(error.reason, Reason::Rulesync);
+    assert_eq!(
+        error.item.as_deref(),
+        Some("the run; cleanup failed: checkout, projection-scratch")
+    );
+    let bare = ade_core::homes::ProjectionError::bare(Reason::Rulesync);
+    assert_eq!(bare.clone().with_cleanup(&[]), bare);
 }

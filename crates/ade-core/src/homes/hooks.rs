@@ -10,10 +10,14 @@ use super::{
     jsonc,
 };
 
-/// One hook the owner reviewed and enabled for one client.
+/// One hook the owner reviewed and enabled for one client under one event. The event is part of
+/// the identity: the same command under another event runs at another moment and needs its own
+/// review.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookApproval {
     pub client: Client,
+    /// The event name as the source file spells it (`sessionStart`, `stop`).
+    pub event: String,
     /// [`hook_hash`] of the hook as reviewed.
     pub hook: String,
 }
@@ -24,15 +28,15 @@ pub fn hook_hash(hook: &Value) -> String {
 }
 
 fn keep_approved(hooks: &mut Map<String, Value>, client: Client, approvals: &[HookApproval]) {
-    hooks.retain(|_, entries| {
+    hooks.retain(|event, entries| {
         let Value::Array(list) = entries else {
             return false;
         };
         list.retain(|hook| {
             let hash = hook_hash(hook);
-            approvals
-                .iter()
-                .any(|approval| approval.client == client && approval.hook == hash)
+            approvals.iter().any(|approval| {
+                approval.client == client && approval.event == *event && approval.hook == hash
+            })
         });
         !list.is_empty()
     });
@@ -79,6 +83,7 @@ mod tests {
         .to_string();
         let approvals = [HookApproval {
             client: Client::ClaudeCode,
+            event: "sessionStart".to_owned(),
             hook: hook_hash(&reviewed),
         }];
         let kept: Value = serde_json::from_slice(
@@ -88,6 +93,12 @@ mod tests {
         assert_eq!(
             kept,
             json!({"version": 1, "hooks": {"sessionStart": [reviewed]}, "claudecode": {"hooks": {}}})
+        );
+        // The same body under another event is not approved: it runs at another moment.
+        let moved = json!({"hooks": {"stop": [reviewed]}}).to_string();
+        assert_eq!(
+            approved_only(moved.as_bytes(), Client::ClaudeCode, &approvals),
+            None
         );
         // The same approval does not cover another client, and nothing approved means no file.
         assert_eq!(

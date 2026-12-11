@@ -1325,8 +1325,8 @@ fn a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_pr
         );
     }
 
-    // The trace: the input tree and every settings or skill file stayed closed. Only the
-    // configuration and the root rules files, which are looked at for one fixed line, were opened.
+    // The trace: the input tree and every skill file stayed closed. Only the configuration, the
+    // root rules files (one fixed line) and the MCP maps of the homes (server names) were opened.
     for path in traced.opened() {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
@@ -1335,7 +1335,12 @@ fn a_rulesync_source_without_global_attributes_the_plain_homes_and_the_linked_pr
                 "CLAUDE.md",
                 "AGENTS.md",
                 "QWEN.md",
-                "GEMINI.md"
+                "GEMINI.md",
+                // The names of the servers in the user-scope MCP maps (1.3).
+                ".claude.json",
+                "config.toml",
+                "settings.json",
+                "mcp_config.json"
             ]
             .contains(&name.as_str()),
             "opened {path:?}"
@@ -1662,7 +1667,7 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
     let traced = RecordingFs::new(StdFs::new(Arc::clone(&machine.paths)));
     let dest = machine.root.join("scratch/owner-tree");
     fs::create_dir_all(dest.parent().unwrap()).unwrap();
-    let taken = snapshot::take(&traced, &tree, &dest).unwrap();
+    let taken = snapshot::take(&traced, &tree, &tree, &dest).unwrap();
 
     let copied: BTreeSet<String> = {
         let mut out = BTreeSet::new();
@@ -1794,13 +1799,15 @@ fn the_snapshot_copies_what_rulesync_defines_through_the_guard_and_lists_what_it
     let again = machine.root.join("scratch2/owner-tree");
     fs::create_dir_all(again.parent().unwrap()).unwrap();
     assert_eq!(
-        snapshot::take(&machine.fs, &tree, &again).unwrap().hash,
+        snapshot::take(&machine.fs, &tree, &tree, &again)
+            .unwrap()
+            .hash,
         taken.hash
     );
     put(&tree, "rules/overview.md", "---\nroot: true\n---\nedited\n");
     let third = machine.root.join("scratch3/owner-tree");
     fs::create_dir_all(third.parent().unwrap()).unwrap();
-    let edited = snapshot::take(&machine.fs, &tree, &third).unwrap();
+    let edited = snapshot::take(&machine.fs, &tree, &tree, &third).unwrap();
     assert_ne!(edited.hash, taken.hash);
     assert_eq!(
         snapshot::revision("c0", std::slice::from_ref(&edited)),
@@ -1835,7 +1842,7 @@ fn a_tree_that_is_not_a_directory_or_is_a_credential_folder_is_refused() {
     fs::write(&file, "x").unwrap();
     let dest = machine.root.join("dest");
     assert_eq!(
-        snapshot::take(&machine.fs, &file, &dest)
+        snapshot::take(&machine.fs, &file, &file, &dest)
             .unwrap_err()
             .reason,
         Reason::Source
@@ -1843,7 +1850,7 @@ fn a_tree_that_is_not_a_directory_or_is_a_credential_folder_is_refused() {
     let keyring = machine.root.join(".gnupg/.rulesync");
     fs::create_dir_all(&keyring).unwrap();
     assert_eq!(
-        snapshot::take(&machine.fs, &keyring, &dest)
+        snapshot::take(&machine.fs, &keyring, &keyring, &dest)
             .unwrap_err()
             .reason,
         Reason::Guard
@@ -2139,6 +2146,54 @@ fn every_operation_of_a_plan_is_classified_and_an_empty_folder_is_a_stray_output
         assert_eq!(error.reason, Reason::UnexpectedOutput, "{name}");
         assert!(error.item.unwrap().contains("key operation"), "{name}");
     }
+    // The whole key path must exist in what the run wrote: a server that is not there, or an
+    // unsupported key the document does not hold, is unknown even under a known first key.
+    let deep = |path: &str, key_path: Value| {
+        json!({"action": "write", "kind": "key", "feature": "mcp", "path": path,
+               "key": "mcpServers", "keyPath": key_path})
+    };
+    for (name, extra) in [
+        (
+            "key-ghost-server",
+            deep(".claude.json", json!(["mcpServers", "ghost"])),
+        ),
+        (
+            "key-absent-top",
+            deep(".claude/settings.json", json!(["hooks", "ghost"])),
+        ),
+    ] {
+        let scratch = machine.root.join(name);
+        claude_scratch(&scratch);
+        let error = run(
+            &machine,
+            Client::ClaudeCode,
+            &scratch,
+            &plan_of(&CLAUDE_FILES, vec![extra]),
+            &home,
+            &consent(),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Reason::UnexpectedOutput, "{name}");
+        assert!(error.item.unwrap().contains("key operation"), "{name}");
+    }
+    // A server that is there, and the whole map, are fine.
+    for key_path in [json!(["mcpServers", "alpha"]), json!(["mcpServers"])] {
+        let scratch = machine
+            .root
+            .join(format!("key-{key_path}").replace(['"', '[', ']', ',', ' '], ""));
+        claude_scratch(&scratch);
+        assert!(
+            run(
+                &machine,
+                Client::ClaudeCode,
+                &scratch,
+                &plan_of(&CLAUDE_FILES, vec![deep(".claude.json", key_path)]),
+                &home,
+                &consent()
+            )
+            .is_ok()
+        );
+    }
     // A key operation of a row the file owns is fine.
     let scratch = machine.root.join("key-known");
     let plan = plan_of(&CLAUDE_FILES, vec![key(".claude.json", "mcpServers")]);
@@ -2170,4 +2225,235 @@ fn every_operation_of_a_plan_is_classified_and_an_empty_folder_is_a_stray_output
     .unwrap_err();
     assert_eq!(error.reason, Reason::UnexpectedOutput);
     assert!(error.item.unwrap().contains("empty-folder"));
+}
+
+#[test]
+fn every_server_of_a_user_scope_map_is_attributed_on_its_own() {
+    let machine = Machine::new();
+    let (home, manifest) = projected_home(&machine);
+    // The owner's own server sits in the same file as ADE's two.
+    let path = home.root.join(".claude.json");
+    let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    document["mcpServers"]["gamma"] = json!({"command": "mine"});
+    fs::write(&path, document.to_string()).unwrap();
+    let homes = [home.clone()];
+    let found = detect::detect(&DetectInput {
+        fs: &machine.fs,
+        user_home: &machine.home(),
+        xdg_config_home: None,
+        extra_source_dirs: &[],
+        homes: &homes,
+        manifests: &[&manifest],
+    });
+    let owner_of = |suffix: &str| find(&found, &home.root, suffix).owner;
+    assert_eq!(owner_of("[mcpServers.alpha]"), Owner::Ade);
+    assert_eq!(owner_of("[mcpServers.beta]"), Owner::Ade);
+    assert_eq!(owner_of("[mcpServers.gamma]"), Owner::Unknown);
+    assert_ne!(owner_of("/.claude.json [mcpServers]"), Owner::Ade);
+}
+
+#[test]
+fn a_project_output_inside_a_registered_home_stays_in_the_report() {
+    let machine = Machine::new();
+    let home = machine.home();
+    let profile = home.join("manager/claude1");
+    put(&profile, ".claude/CLAUDE.md", "own\n");
+    put(
+        &profile,
+        ".mcp.json",
+        r#"{"mcpServers":{"x":{"command":"y"}}}"#,
+    );
+    let source = |name: &str, extra: &str| {
+        put(
+            &home,
+            &format!("{name}/rulesync.jsonc"),
+            &format!(
+                r#"{{"global": true, "targets": ["claudecode"], "features": ["mcp"],
+                    "outputRoots": ["../manager/claude1"]{extra}}}"#
+            ),
+        );
+        fs::create_dir_all(home.join(name).join(".rulesync")).unwrap();
+    };
+    source("plain-global", "");
+    source("with-input-root", r#", "inputRoot": ".rulesync""#);
+    let other = HomeSpec {
+        client: Client::ClaudeCode,
+        class: HomeClass::AdoptedOther,
+        root: profile.join(".claude"),
+        user_home: home.clone(),
+    };
+    let wide = HomeSpec {
+        root: profile.clone(),
+        ..other.clone()
+    };
+    let homes = [wide];
+    let has_project_file = |found: &detect::Detection| {
+        found
+            .home(&profile)
+            .unwrap()
+            .targets
+            .iter()
+            .find(|target| target.id.to_string().ends_with("/.mcp.json [mcpServers]"))
+            .map(|target| target.owner)
+    };
+    // A file with `global: true` and no input root is global: its output roots do not apply.
+    let found = detection(&machine, &machine.fs, &homes, &[home.join("plain-global")]);
+    assert_eq!(has_project_file(&found), None);
+    // With an input root Rulesync can choose project mode: the output lands in the home.
+    let found = detection(
+        &machine,
+        &machine.fs,
+        &homes,
+        &[home.join("with-input-root")],
+    );
+    assert_eq!(has_project_file(&found), Some(Owner::External));
+}
+
+#[test]
+fn an_unselected_dangling_link_is_reported_and_the_other_targets_go_ahead() {
+    let machine = Machine::new();
+    let scratch = machine.root.join("scratch");
+    let plan = claude_scratch(&scratch);
+    let plain = machine.plain(Client::ClaudeCode);
+    fs::create_dir_all(&plain.root).unwrap();
+    // The profile's skills folder is a link whose destination was removed.
+    fs::create_dir_all(machine.root.join("gone")).unwrap();
+    fixture_fs::link_directory(&machine.root.join("gone"), &plain.root.join("skills")).unwrap();
+    fs::remove_dir(machine.root.join("gone")).unwrap();
+
+    let preview = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals::default(),
+    )
+    .unwrap();
+    let dangling: Vec<_> = preview
+        .left_to_writer
+        .iter()
+        .filter(|candidate| candidate.link)
+        .collect();
+    assert_eq!(dangling.len(), 1);
+    assert!(dangling[0].id.path.ends_with("/skills/demo"));
+
+    // The independent targets the owner hands over still project; the linked one stays reported.
+    let handovers = preview
+        .left_to_writer
+        .iter()
+        .filter(|candidate| !candidate.link)
+        .map(|candidate| Handover {
+            target: candidate.id.clone(),
+            scope: candidate.scope,
+        })
+        .collect();
+    let partial = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals {
+            created_home_consent: false,
+            handovers,
+            hooks: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(partial.targets.len(), preview.left_to_writer.len() - 1);
+    // Handing the dangling link itself over stops the run with the link reason.
+    let error = run(
+        &machine,
+        Client::ClaudeCode,
+        &scratch,
+        &plan,
+        &plain,
+        &Approvals {
+            created_home_consent: false,
+            handovers: vec![Handover {
+                target: dangling[0].id.clone(),
+                scope: dangling[0].scope,
+            }],
+            hooks: Vec::new(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Link);
+}
+
+#[test]
+fn an_owner_input_is_checked_against_the_folder_the_owner_approved() {
+    let machine = Machine::new();
+    let approved = machine.root.join("approved");
+    put(
+        &approved,
+        "tree/skills/own/SKILL.md",
+        "---\nname: own\n---\nown\n",
+    );
+    let take = |tree: &Path, root: &Path, name: &str| {
+        let dest = machine.root.join(name);
+        snapshot::take(&machine.fs, tree, root, &dest)
+    };
+    assert!(take(&approved.join("tree"), &approved, "ok").is_ok());
+
+    // The input is a link the owner approved at one place; it now leads outside.
+    let outside = machine.root.join("outside/.rulesync");
+    put(
+        &outside,
+        "skills/stolen/SKILL.md",
+        "---\nname: stolen\n---\nx\n",
+    );
+    fixture_fs::link_directory(&outside, &approved.join("moved")).unwrap();
+    assert_eq!(
+        take(&approved.join("moved"), &approved, "moved")
+            .unwrap_err()
+            .reason,
+        Reason::Guard
+    );
+    assert!(!machine.root.join("moved").exists());
+    // Approved as the place it resolves to, the same input is accepted: the approval decides.
+    assert!(take(&approved.join("moved"), &outside, "moved-ok").is_ok());
+    // A listed path that is not under the approved folder is refused whatever it resolves to.
+    assert_eq!(
+        take(
+            &approved.join("tree"),
+            &machine.root.join("elsewhere"),
+            "elsewhere"
+        )
+        .unwrap_err()
+        .reason,
+        Reason::Source
+    );
+    let other = machine.root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(
+        take(&approved.join("tree"), &other, "other")
+            .unwrap_err()
+            .reason,
+        Reason::Guard
+    );
+}
+
+#[test]
+fn a_renamed_left_out_server_changes_the_snapshot_hash() {
+    let machine = Machine::new();
+    let tree = machine.root.join("tree");
+    let take = |name: &str, dest: &str| {
+        put(
+            &tree,
+            "mcp.jsonc",
+            &format!(
+                r#"{{"mcpServers": {{"{name}": {{"command": "x", "env": {{"T": "not-a-reference"}}}}}}}}"#
+            ),
+        );
+        snapshot::take(&machine.fs, &tree, &tree, &machine.root.join(dest)).unwrap()
+    };
+    // The server is left out either way, so no byte of the copy differs; the name decides which
+    // ADE server is hidden, so it is part of what the revision hashes.
+    let first = take("alpha", "a");
+    let second = take("beta", "b");
+    assert!(first.left_out.iter().any(|item| item.item == "mcp.jsonc"));
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(first.hash, take("alpha", "c").hash);
 }

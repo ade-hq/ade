@@ -15,7 +15,7 @@ use super::{
     guard::{Guard, refused_name},
     hashing::{
         FILE_LIMIT, FileDigest, canonical_json, digest_tree, dir_hash, parse_document, sha256_hex,
-        value_hash,
+        value_at, value_hash,
     },
     hooks::{self, HookApproval},
     manifest::{Manifest, ManifestEntry},
@@ -255,24 +255,35 @@ pub fn translate(
     if let Some(stray) = written.symmetric_difference(&planned).next() {
         return Err(ProjectionError::new(Reason::UnexpectedOutput, *stray));
     }
-    // Every key operation is classified too: it must name a mixed file the run wrote, and a key
-    // that one of the file's rows owns (or that is dropped or known as unsupported). The
-    // translation below reads the rows, not the plan, so this only has to refuse the unknown.
+    // Every key operation is classified too, whole: it must name a mixed file the run wrote, its
+    // first key must be one that a row of the file owns (or is dropped, or known as unsupported),
+    // and its full key path must exist in the document the run wrote. Whole-map operations
+    // (`mcpServers`, `mcp_servers`) are the one-segment case. The translation below reads the
+    // rows, not the plan, so this only has to refuse the unknown.
     for op in request.plan.operations.iter().filter(|op| op.kind == "key") {
-        let top = op.key_path.as_deref().and_then(<[String]>::first);
-        let known = match (rows::classify(request.client, &op.path), top) {
-            (Class::Mixed(spec), Some(top)) if written.contains(op.path.as_str()) => {
-                spec.rows.iter().any(|row| row.top == top)
-                    || spec.dropped.contains(&top.as_str())
-                    || spec.unsupported.iter().any(|(key, _)| key == top)
-            }
-            _ => false,
-        };
-        if !known {
-            return Err(ProjectionError::new(
+        let refuse = || {
+            ProjectionError::new(
                 Reason::UnexpectedOutput,
                 format!("{} (key operation)", op.path),
-            ));
+            )
+        };
+        let key_path = op.key_path.as_deref().ok_or_else(refuse)?;
+        let top = key_path.first().ok_or_else(refuse)?;
+        let Class::Mixed(spec) = rows::classify(request.client, &op.path) else {
+            return Err(refuse());
+        };
+        let owned = spec.rows.iter().any(|row| row.top == *top)
+            || spec.dropped.contains(&top.as_str())
+            || spec.unsupported.iter().any(|(key, _)| key == top);
+        let file = files
+            .iter()
+            .find(|file| file.rel == op.path && written.contains(file.rel.as_str()))
+            .ok_or_else(refuse)?;
+        let bytes = read(fs, file)?;
+        let present = parse_document(Path::new(&file.rel), &bytes)
+            .is_some_and(|document| value_at(&document, key_path).is_some());
+        if !(owned && present) {
+            return Err(refuse());
         }
     }
 
@@ -562,8 +573,17 @@ fn place(
         .strip_prefix(&placement.base)
         .unwrap_or(Path::new(""));
     let expected = canonical(&placement.base)?.join(below);
-    let resolved = canonical(&placement.listed)?;
-    let link = resolved != expected;
+    // A link whose destination is gone cannot be resolved. That is a link all the same: it is
+    // identified by the path the row lists and reported (or stops the run only when the owner
+    // handed it over), never an I/O abort of the independent targets.
+    let (resolved, link) = match fs.canonicalize(&placement.listed) {
+        Ok(resolved) => {
+            let link = resolved != expected;
+            (resolved, link)
+        }
+        Err(_) if has_link_below(fs, &placement.base, below) => (expected, true),
+        Err(_) => return Err(ProjectionError::new(Reason::Io, draft.rel.clone())),
+    };
     Ok(Placed {
         id: TargetId {
             path: resolved.to_string_lossy().into_owned(),
@@ -580,6 +600,16 @@ fn place(
     })
 }
 
+/// Whether a component of `below`, taken from `base` down, is a link (looked at, not followed).
+fn has_link_below(fs: &dyn HomeFs, base: &Path, below: &Path) -> bool {
+    let mut current = base.to_owned();
+    below.components().any(|component| {
+        current.push(component);
+        fs.metadata(&current)
+            .is_ok_and(|meta| meta.kind == super::fs::EntryKind::Link)
+    })
+}
+
 /// Everything one scratch generation needs from the core. Scratch directories and the source
 /// checkout live in ADE's own state folder, taken from the platform's paths and never from the
 /// caller.
@@ -588,6 +618,15 @@ pub struct Engine<'a> {
     pub fs: &'a dyn HomeFs,
     pub runtime: &'a Runtime,
     pub source: &'a SourceRepo<'a>,
+}
+
+/// One owner input root as the owner approved it: the folder as listed in his configuration, and
+/// the folder his approval covers. The listed path and the place it resolves to must both lie
+/// under `approved`; a link retargeted elsewhere is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerRoot {
+    pub tree: PathBuf,
+    pub approved: PathBuf,
 }
 
 pub struct ProjectRequest<'a> {
@@ -602,7 +641,7 @@ pub struct ProjectRequest<'a> {
     /// The owner's `.rulesync` folders, in the order of his input roots (1.6), when he chose the
     /// layer or an adoption for a detected Rulesync source. Each is read through the guard,
     /// copied into scratch and never written; later roots win, and ADE's own source comes first.
-    pub owner_trees: &'a [PathBuf],
+    pub owner_trees: &'a [OwnerRoot],
     pub home: &'a HomeSpec,
     pub approvals: &'a Approvals,
     pub active: Option<&'a Manifest>,
@@ -674,12 +713,23 @@ impl Engine<'_> {
             .ensure_private_dir(&scratch)
             .map_err(|_| ProjectionError::new(Reason::Io, "projection-scratch"))?;
         let run = self.run(request, &scratch, &checkout);
-        let released = self.source.release(&checkout);
-        let removed = std::fs::remove_dir_all(&scratch);
-        let generated = run?;
-        released?;
-        removed.map_err(|_| ProjectionError::new(Reason::Io, "projection-scratch cleanup"))?;
-        Ok(generated)
+        let mut failures = Vec::new();
+        if let Err(error) = self.source.release(&checkout) {
+            failures.push(format!("checkout {}", error.item.unwrap_or_default()));
+        }
+        if let Err(error) = std::fs::remove_dir_all(&scratch)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            failures.push("projection-scratch".to_owned());
+        }
+        match run {
+            Ok(generated) if failures.is_empty() => Ok(generated),
+            Ok(_) => Err(
+                ProjectionError::new(Reason::Io, "projection-scratch cleanup")
+                    .with_cleanup(&failures),
+            ),
+            Err(error) => Err(error.with_cleanup(&failures)),
+        }
     }
 
     fn run(
@@ -695,10 +745,11 @@ impl Engine<'_> {
         std::fs::create_dir_all(&input)
             .map_err(|_| ProjectionError::new(Reason::Io, ".rulesync"))?;
         let mut snapshots: Vec<Snapshot> = Vec::new();
-        for (index, tree) in request.owner_trees.iter().enumerate() {
+        for (index, owner) in request.owner_trees.iter().enumerate() {
             snapshots.push(snapshot::take(
                 self.fs,
-                tree,
+                &owner.tree,
+                &owner.approved,
                 &scratch.join(snapshot::folder(index)),
             )?);
         }

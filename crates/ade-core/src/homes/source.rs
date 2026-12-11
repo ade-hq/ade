@@ -275,8 +275,22 @@ impl<'a> SourceRepo<'a> {
             .ensure_private_dir(&dir)
             .map_err(|_| ProjectionError::new(Reason::Io, "source"))?;
         let repo = SourceRepo { dir, git };
-        if !repo.dir.join(".git").exists() || repo.head().is_err() {
-            let git_dir = repo.dir.join(".git");
+        let git_dir = repo.dir.join(".git");
+        // Only a repository that is positively an unborn one (or an empty `.git` that a stopped
+        // `git init` left) is made again. A Git that fails to start or times out, or a repository
+        // that has refs but a HEAD that does not resolve, is an error: nothing is deleted.
+        let make_again = if !git_dir.exists() {
+            true
+        } else if repo.head().is_ok() {
+            false
+        } else if std::fs::read_dir(&git_dir).is_ok_and(|mut entries| entries.next().is_none())
+            || repo.git(&["for-each-ref", "--count=1"])?.is_empty()
+        {
+            true
+        } else {
+            return Err(ProjectionError::new(Reason::Source, "source repository"));
+        };
+        if make_again {
             if git_dir.exists() {
                 std::fs::remove_dir_all(&git_dir)
                     .map_err(|_| ProjectionError::new(Reason::Io, "source"))?;
@@ -363,10 +377,17 @@ impl<'a> SourceRepo<'a> {
     /// Stages the paths of the change and nothing else.
     fn stage(&self, change: &Change) -> Result<(), ProjectionError> {
         for rel in &change.remove {
-            self.git(&["rm", "-r", "-q", "--ignore-unmatch", "--", rel])?;
+            self.git(&[
+                "rm",
+                "-r",
+                "-q",
+                "--ignore-unmatch",
+                "--",
+                &format!(":(literal){rel}"),
+            ])?;
         }
         for (rel, _) in &change.put {
-            self.git(&["add", "--", rel])?;
+            self.git(&["add", "--", &format!(":(literal){rel}")])?;
         }
         Ok(())
     }
@@ -422,13 +443,23 @@ impl<'a> SourceRepo<'a> {
             .map(|_| ())
     }
 
-    /// Removes a checkout made by [`SourceRepo::checkout`].
+    /// Removes a checkout made by [`SourceRepo::checkout`]. A checkout that is already gone is
+    /// not a failure; any other failure to remove it is.
     pub fn release(&self, dest: &Path) -> Result<(), ProjectionError> {
         let removed = dest
             .to_str()
             .map(|dest| self.git(&["worktree", "remove", "--force", "--", dest]));
         if !matches!(removed, Some(Ok(_))) {
-            let _ = std::fs::remove_dir_all(dest);
+            match std::fs::remove_dir_all(dest) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(ProjectionError::new(
+                        Reason::Io,
+                        dest.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
             self.git(&["worktree", "prune"])?;
         }
         Ok(())

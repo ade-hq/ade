@@ -322,6 +322,21 @@ impl ProjectionError {
     }
 }
 
+impl ProjectionError {
+    /// The error with the cleanup failures of the same run named beside it: the original reason
+    /// stays, and a failed cleanup is never hidden behind it.
+    pub fn with_cleanup(mut self, failures: &[String]) -> Self {
+        if !failures.is_empty() {
+            let note = format!("cleanup failed: {}", failures.join(", "));
+            self.item = Some(match self.item.take() {
+                Some(item) => format!("{item}; {note}"),
+                None => note,
+            });
+        }
+        self
+    }
+}
+
 impl fmt::Display for ProjectionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "projection_failed ({})", self.reason.name())?;

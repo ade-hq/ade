@@ -80,15 +80,31 @@ struct Copied {
     mode: u32,
 }
 
-/// Copies the owner's tree (his `.rulesync` folder) into `dest`, which must not exist yet. Every
-/// path is read under the tree's own resolved root.
-pub fn take(fs: &dyn HomeFs, tree: &Path, dest: &Path) -> Result<Snapshot, ProjectionError> {
+/// Copies the owner's tree (his `.rulesync` folder) into `dest`, which must not exist yet.
+/// `approved` is the folder the owner approved for this input (from the caller's approval, never
+/// from the input itself): the listed path and its resolved destination must both lie under it,
+/// so a link retargeted outside it is refused. Every read below is then under the tree's own
+/// resolved root.
+pub fn take(
+    fs: &dyn HomeFs,
+    tree: &Path,
+    approved: &Path,
+    dest: &Path,
+) -> Result<Snapshot, ProjectionError> {
     let tree_error = |reason| ProjectionError::new(reason, FOLDER);
+    let approved_root = fs
+        .canonicalize(approved)
+        .map_err(|_| tree_error(Reason::Source))?;
+    if !(tree.starts_with(approved) || tree.starts_with(&approved_root)) {
+        return Err(tree_error(Reason::Guard));
+    }
+    Guard::new(fs, &approved_root)
+        .admit(tree)
+        .map_err(|_| tree_error(Reason::Guard))?;
     let root = fs
         .canonicalize(tree)
         .map_err(|_| tree_error(Reason::Source))?;
     let guard = Guard::new(fs, &root);
-    guard.admit(tree).map_err(|_| tree_error(Reason::Guard))?;
     if fs
         .metadata(&root)
         .map_err(|_| tree_error(Reason::Source))?
@@ -115,6 +131,15 @@ pub fn take(fs: &dyn HomeFs, tree: &Path, dest: &Path) -> Result<Snapshot, Proje
             path: file.rel.clone(),
             mode: hashed_mode(file.mode),
             sha256: sha256_hex(&file.bytes),
+        });
+    }
+    // The names of the servers that hide ADE's servers decide what the run outputs, so they join
+    // the hash (names only; a left-out server's values are never kept).
+    for name in &protected {
+        digests.push(FileDigest {
+            path: format!("protected-mcp/{name}"),
+            mode: 0,
+            sha256: sha256_hex(name.as_bytes()),
         });
     }
     left_out.sort_by(|a, b| a.item.cmp(&b.item));

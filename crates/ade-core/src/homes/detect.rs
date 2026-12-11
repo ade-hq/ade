@@ -130,6 +130,30 @@ fn global_rows(client: Client, feature: Feature) -> &'static [(&'static str, Sha
     }
 }
 
+/// The server names in the user-scope MCP map `id` names, read through the guard: names only, the
+/// parser keeps no value. A map that cannot be read gives none.
+fn server_names(fs: &dyn HomeFs, placement: &super::rows::Placement, id: &TargetId) -> Vec<String> {
+    let Some(key_path) = id.key_path.as_deref() else {
+        return Vec::new();
+    };
+    if !matches!(key_path, [map] if map == "mcpServers" || map == "mcp_servers") {
+        return Vec::new();
+    }
+    let Ok(resolved) = Guard::new(fs, &placement.base).admit(Path::new(&id.path)) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = fs.read(&resolved, CONFIG_LIMIT) else {
+        return Vec::new();
+    };
+    match super::hashing::parse_document(&resolved, &bytes)
+        .as_ref()
+        .and_then(|document| super::hashing::value_at(document, key_path))
+    {
+        Some(Value::Object(servers)) => servers.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// A row of Rulesync's project layout, relative to an output root.
 fn project_rows(client: Client, feature: Feature) -> &'static [(&'static str, Shape)] {
     use Feature::*;
@@ -386,7 +410,9 @@ fn hints(input: &DetectInput<'_>, sources: &[SourceHint]) -> Evidence {
                         }
                     }
                 }
-                if source.global == Some(true) {
+                // A file that says `global: true` is global, unless it also names an input root:
+                // Rulesync can then choose project mode when the command leaves `--global` out.
+                if source.global == Some(true) && source.input_roots.is_empty() {
                     continue;
                 }
                 let roots = source
@@ -612,6 +638,29 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                             );
                         }
                     }
+                    // The servers the map holds today, by name only (1.3 "MCP server names"):
+                    // each is attributed on its own. ADE's are listed above; any other keeps the
+                    // owner the map's evidence gives, and is never ADE's.
+                    if linked_into.is_none() && kind == TargetKind::Key {
+                        for name in server_names(fs, &placement, &id) {
+                            let server = TargetId::key(
+                                id.path.clone(),
+                                &[
+                                    id.key_path.as_ref().map_or("", |path| path[0].as_str()),
+                                    &name,
+                                ],
+                            );
+                            targets
+                                .entry((server.clone(), TargetKind::Key))
+                                .or_insert_with(|| Attribution {
+                                    id: server,
+                                    kind: TargetKind::Key,
+                                    owner,
+                                    scope: placement.scope,
+                                    evidence: evidence.clone(),
+                                });
+                        }
+                    }
                     targets.insert(
                         (id.clone(), kind),
                         Attribution {
@@ -624,6 +673,29 @@ pub fn detect(input: &DetectInput<'_>) -> Detection {
                     );
                 }
             }
+        }
+        // A project-layout output that a Rulesync source writes and that lands in this home at a
+        // path no global row names (another file or key of the same home) stays in the report.
+        for ((id, kind), notes) in &hinted {
+            if targets.contains_key(&(id.clone(), *kind))
+                || !Path::new(&id.path).starts_with(&own_root)
+            {
+                continue;
+            }
+            targets.insert(
+                (id.clone(), *kind),
+                Attribution {
+                    id: id.clone(),
+                    kind: *kind,
+                    owner: Owner::External,
+                    scope: if home.class == HomeClass::Created {
+                        Scope::CreatedHome
+                    } else {
+                        Scope::AdoptedHome
+                    },
+                    evidence: notes.clone(),
+                },
+            );
         }
         homes.push(HomeReport {
             client: home.client,
