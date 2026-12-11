@@ -676,7 +676,7 @@ fn another_conversation_after_the_binding_unverifies_it() {
             payload["conversationId"].as_str()
         };
         let counted = run.send(event, payload);
-        if id.is_some_and(|id| id != first) && changed.is_none() {
+        if id.is_some_and(|id| !id.is_empty() && id != first) && changed.is_none() {
             changed = Some(index);
             assert!(!counted, "the first report of the other conversation");
         }
