@@ -970,6 +970,9 @@ pub trait Paths: Send + Sync {
     fn ensure_private_file(&self, file: &std::fs::File) -> Result<(), PlatformError>;
     fn create_private_file(&self, path: &Path) -> Result<std::fs::File, PlatformError>;
     fn repair_private_file(&self, path: &Path) -> Result<(), PlatformError>;
+    /// Makes `link` a symbolic link to the directory `target` (4.6). `link` must not exist; its parent
+    /// must. Windows creates a directory symbolic link, which needs the privilege or Developer Mode.
+    fn link_directory(&self, target: &Path, link: &Path) -> Result<(), PlatformError>;
     /// An ADE-owned, private, empty directory, for `git -c core.hooksPath=<it>` (4.7).
     fn empty_dir(&self) -> Result<PathBuf, PlatformError>;
     /// 4.3. `path` must be absolute. Resolves links in the part that exists; the rest must be plain
@@ -1063,6 +1066,8 @@ Win32 paths stop at `MAX_PATH` (260) unless both the registry value `HKLM\SYSTEM
 - New state files (`create_private_file`): open exclusively with mode 0600 on Unix and check the open handle before writing. For legacy state (`repair_private_file`, Linux), pin the named file with a no-follow handle and set mode 0600 only for a regular file owned by the current user.
 - Files (`ensure_private_file`, Linux): `fstat` on the open file must show a regular file owned by our uid; any other mode is narrowed to 0600 with `fchmod` on the same descriptor. The core calls it on a new temporary file before writing its first byte, and on an existing secret file before reading it (core-ipc.md 4.7, 4.8), so a copy made outside the private directory with permissions kept stays the owner's. macOS and Windows return `Unsupported` until their cards, as `ensure_private_dir` does there now.
 - Windows: `CreateDirectoryW` with a security descriptor whose owner is the user's SID and whose protected DACL (nothing inherited) grants full control to that SID and to SYSTEM ([CreateDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createdirectoryw), [SetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo)). An existing directory is opened with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` and refused if it is a reparse point (a symbolic link, a junction or a mounted folder, [reparse points](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points)) or owned by someone else; otherwise its DACL is replaced by the protected one.
+
+- Links (`link_directory`): `symlink(2)` on Linux and macOS, `CreateSymbolicLinkW` with `SYMBOLIC_LINK_FLAG_DIRECTORY` on Windows ([CreateSymbolicLinkW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createsymboliclinkw)), which needs the privilege or Developer Mode there. It refuses a `link` that exists. The caller makes `target` private first (`ensure_private_dir`) and canonicalizes through the link afterwards (4.3), so a launch can check where the link leads. ADE-95 uses it for the shared Codex store (accounts.md 2.4).
 
 ### 4.7 Git on every OS
 

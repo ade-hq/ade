@@ -489,6 +489,39 @@
       }
     },
     {
+      "name": "account move response for a Qwen Code session",
+      "ref": "accounts.schema.json#/$defs/move_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "move": {
+            "move_id": "019c0000-0000-7000-8000-000000000013",
+            "terminal_id": "019c0000-0000-7000-8000-000000000012",
+            "role_id": "019c0000-0000-7000-8000-000000000014",
+            "client": "qwen_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000011",
+            "to_account_id": "019c0000-0000-7000-8000-000000000015",
+            "trigger": "manual",
+            "evidence": {
+              "signal": "qwen_quota_exhausted",
+              "detail": "the subscription's quota error (402); no input since",
+              "reading": null
+            },
+            "vendor_session_id": "00000000-0000-4000-8000-000000000001",
+            "state": "preparing",
+            "outcome": null,
+            "lost": [],
+            "failure": null,
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
       "name": "account move get request",
       "ref": "accounts.schema.json#/$defs/move_get_request",
       "message": {
