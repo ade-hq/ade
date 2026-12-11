@@ -56,6 +56,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const fixture = JSON.parse(process.env.ADE_FIXTURE);
   console.log(JSON.stringify({
     head_sha: "${sha}",
+    head_branch: fixture.branch,
     event: fixture.event,
     path: fixture.path,
     head_repository: { full_name: fixture.repository },
@@ -73,6 +74,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     runner: "GitHub Actions 7",
     group: "GitHub Actions",
     event: "push",
+    branch: "full/DXVSI/task",
     path: ".github/workflows/gate.yml",
     repository: "ade-hq/ade",
     // The check runs of the head, as the API lists them.
@@ -81,9 +83,20 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
   const cases = [
     { name: "a push run on a hosted runner", fixture: hosted, error: null },
     {
-      name: "a manual run on a hosted runner",
-      fixture: { ...hosted, event: "workflow_dispatch" },
+      name: "a push to main on a hosted runner",
+      fixture: { ...hosted, branch: "main" },
       error: null,
+    },
+    {
+      // The ruleset counts only the gate check of a push run.
+      name: "a manual run: its check does not count for main's ruleset",
+      fixture: { ...hosted, event: "workflow_dispatch" },
+      error: "merge-guard: gate run is not this repository's own gate workflow",
+    },
+    {
+      name: "a push to a branch that is neither main nor full/",
+      fixture: { ...hosted, branch: "DXVSI/task" },
+      error: "merge-guard: gate run is not a push to main or to a full/ branch",
     },
     {
       name: "a self-hosted runner",

@@ -7,11 +7,13 @@ name: ADE gate
 # runner of ours is available to this repository, and scripts/check-policy.mjs
 # accepts only GitHub-hosted labels here.
 on:
-  # Main only, no tags. A push to any other branch runs the quick lane
+  # Main and full/**, no tags. A push to any other branch runs the quick lane
   # (quick.yml), which has no job named `gate`: a skipped required check counts
-  # as passing, so the gate of a branch is a manual run (scripts/ci/full-gate.mjs).
+  # as passing. The ruleset counts a `gate` check of a push run only, so the
+  # full gate of a branch is a push of its head to full/<branch>
+  # (scripts/ci/full-gate.mjs).
   push:
-    branches: [main]
+    branches: [main, "full/**"]
   pull_request:
     branches: [main]
   # The nightly full run of main, whatever the lanes skipped during the day.

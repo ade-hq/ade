@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Approves a merge into main of ade-hq/ade only for the reviewed commit whose
 // latest gate check passed on that exact commit, in a GitHub-hosted runner,
-// in a run of this repository's own gate workflow for a push or a manual or
-// scheduled run. A pull request's run does not count: a fork's pull request
-// runs its own copy of the workflow. A quick run (a push to a branch, quick.yml,
-// ADE-116) publishes no gate check at all, so a head with only quick runs has
-// none: it needs a manual full run, which scripts/ci/full-gate.mjs starts.
+// in a push run of this repository's own gate workflow, on main or on a
+// full/<branch> ref (scripts/ci/full-gate.mjs pushes the head there). Main's
+// ruleset counts the gate check of a push run only, so a manual or scheduled
+// run does not count here either. A pull request's run does not count: a
+// fork's pull request runs its own copy of the workflow. A quick run (a push to
+// another branch, quick.yml, ADE-116) publishes no gate check at all, so a
+// head with only quick runs has none: it needs the full gate.
 import { execFileSync } from "node:child_process";
 
 const repository = "ade-hq/ade";
@@ -117,9 +119,11 @@ if (
   run.head_sha !== sha ||
   run.path !== ".github/workflows/gate.yml" ||
   run.head_repository?.full_name !== repository ||
-  !["push", "workflow_dispatch", "schedule"].includes(run.event)
+  run.event !== "push"
 )
   fail("gate run is not this repository's own gate workflow");
+if (run.head_branch !== "main" && !run.head_branch?.startsWith("full/"))
+  fail("gate run is not a push to main or to a full/ branch");
 if (git("status", "--porcelain", "--untracked-files=all"))
   fail("working tree is not clean");
 if (dry) console.log(`git merge --ff-only ${sha}`);

@@ -830,11 +830,12 @@ function checkPrivateCheckFixtures() {
       fail(self, `the private-check order rule misjudges ${what}`);
 }
 
-// A skipped required check counts as passing, so a run on a branch push must
-// not publish a check named `gate` at all (ADE-116): a workflow with a `gate`
-// job, by id or by name, takes pushes to main only. The quick lane lives in a
-// workflow without such a job, so for a branch the required check stays missing
-// until a manual run of the gate.
+// A skipped required check counts as passing, and main's ruleset counts the
+// `gate` check of a push run only (ADE-116). So a workflow with a `gate` job,
+// by id or by name, takes pushes to main and to full/** and no other branch;
+// the full gate of a branch is a push of its head to full/<branch>. A run on
+// any other branch push publishes no gate check at all, and for a branch the
+// required check stays missing until that push.
 function checkGateName(file, workflow, jobs) {
   const named = Object.entries(jobs).some(
     ([id, job]) =>
@@ -843,26 +844,26 @@ function checkGateName(file, workflow, jobs) {
   );
   if (!named) return;
   const on = workflow?.on;
-  const push =
-    on && typeof on === "object" && !Array.isArray(on) ? on.push : undefined;
   const pushes =
     typeof on === "string"
       ? on === "push"
       : Array.isArray(on)
         ? on.includes("push")
-        : on && typeof on === "object" && "push" in on;
-  const branches = push && typeof push === "object" ? push.branches : undefined;
+        : Boolean(on) && typeof on === "object" && "push" in on;
+  if (!pushes) return;
+  const branches =
+    on && typeof on === "object" && !Array.isArray(on)
+      ? on.push?.branches
+      : undefined;
+  const allowed = ["main", "full/**"];
   if (
-    pushes &&
-    !(
-      Array.isArray(branches) &&
-      branches.length === 1 &&
-      branches[0] === "main"
-    )
+    !Array.isArray(branches) ||
+    branches.length !== allowed.length ||
+    !allowed.every((branch) => branches.includes(branch))
   )
     fail(
       file,
-      "a workflow with a gate job takes pushes to main only: a branch push must publish no gate check",
+      "a workflow with a gate job takes pushes to main and full/** only: a quick push must publish no gate check",
     );
 }
 
