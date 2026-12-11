@@ -3,12 +3,9 @@
 //! vendor client is started; the test plays what Codex does with the entry: start the command with
 //! the variables of its `env_vars` and talk newline-delimited JSON-RPC over stdio.
 
-#![cfg(unix)]
-
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -23,6 +20,12 @@ use ade_core::{ade_mcp::install_launcher, homes::mcp_record::Snapshot};
 use serde_json::{Value, json};
 
 const CORE: &str = env!("CARGO_BIN_EXE_ade-core");
+/// The fakes are shell scripts and loopback servers started through the entry, which is a link to
+/// the core binary: the tests run on Linux and macOS and return at once on Windows.
+fn posix() -> bool {
+    ade_platform::host_os() != ade_platform::HostOs::Windows
+}
+
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn data_with(servers: &str) -> tempfile::TempDir {
@@ -85,6 +88,9 @@ impl Session {
 
 #[test]
 fn without_its_name_in_the_variable_the_entry_answers_the_handshake_with_no_tools() {
+    if !posix() {
+        return;
+    }
     let data = data_with(r#"{"mcpServers": {"docs": {"command": "/nonexistent"}}}"#);
     for variables in [
         vec![],
@@ -105,6 +111,9 @@ fn without_its_name_in_the_variable_the_entry_answers_the_handshake_with_no_tool
 
 #[test]
 fn with_its_name_the_entry_becomes_the_fake_local_server_with_the_launch_variables() {
+    if !posix() {
+        return;
+    }
     let data = tempfile::tempdir().unwrap();
     // The fake server: answers `tools/list` with the value of the variable the entry gave it.
     let script = data.path().join("fake-server.sh");
@@ -113,7 +122,7 @@ fn with_its_name_the_entry_becomes_the_fake_local_server_with_the_launch_variabl
         "#!/bin/sh\nwhile read -r line; do\n  case \"$line\" in\n    *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"%s\"}]}}\\n' \"$DOCS_TOKEN\";;\n  esac\ndone\n",
     )
     .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ade_platform::fixture_fs::set_file_mode(&script, 0o755).unwrap();
     let servers = json!({"mcpServers": {"docs": {
         "command": script, "env": {"DOCS_TOKEN": "${DOCS_VALUE}"}}}})
     .to_string();
@@ -247,6 +256,9 @@ fn serve(
 
 #[test]
 fn a_remote_server_gets_the_notification_before_tool_discovery_and_the_header_from_a_variable() {
+    if !posix() {
+        return;
+    }
     let remote = remote("fake-bearer-value");
     let servers = json!({"mcpServers": {"remote": {
         "url": remote.url, "headers": {"Authorization": "Bearer ${REMOTE_TOKEN}"}}}})
@@ -277,6 +289,9 @@ fn a_remote_server_gets_the_notification_before_tool_discovery_and_the_header_fr
 
 #[test]
 fn requests_after_the_handshake_run_together() {
+    if !posix() {
+        return;
+    }
     // A call that takes a while does not hold back the one behind it.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());

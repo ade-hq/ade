@@ -673,10 +673,7 @@ impl SourceGit for StdGit {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
+            .env("GIT_CONFIG_GLOBAL", cwd.join(".no-gitconfig"))
             .args(args)
             .output()
             .map_err(|_| ade_core::homes::ProjectionError::new(Reason::Source, "git"))?;
