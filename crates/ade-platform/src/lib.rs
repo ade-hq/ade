@@ -143,6 +143,22 @@ pub fn permission_bits(metadata: &std::fs::Metadata) -> u32 {
     }
 }
 
+/// Exchanges two entries of one directory in one step (`renameat2` with `RENAME_EXCHANGE` on
+/// Linux): after it, each name holds what the other held. Both must exist. Unsupported on an OS
+/// without such a call; nothing weaker is tried.
+pub fn exchange_entries(first: &std::path::Path, second: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::exchange_entries(first, second);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (first, second);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "an atomic exchange of two entries",
+        ))
+    }
+}
+
 /// Sets the permission bits of a file; a no-op on an OS whose files have none.
 pub fn set_permission_bits(path: &std::path::Path, bits: u32) -> std::io::Result<()> {
     #[cfg(unix)]

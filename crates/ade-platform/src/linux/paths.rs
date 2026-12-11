@@ -88,6 +88,43 @@ fn open_dir(dir: &Path, flags: i32) -> io::Result<File> {
         .open(path)
 }
 
+/// `renameat2(RENAME_EXCHANGE)` of two entries of one directory, opened without following a link.
+pub(crate) fn exchange_entries(first: &Path, second: &Path) -> io::Result<()> {
+    let (Some(parent), Some(other)) = (first.parent(), second.parent()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an exchange without a parent directory",
+        ));
+    };
+    if parent != other {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an exchange across directories",
+        ));
+    }
+    let dir = open_dir(parent, 0)?;
+    let name = |path: &Path| {
+        path.file_name()
+            .and_then(|name| CString::new(name.as_bytes()).ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a file name"))
+    };
+    let (first_name, second_name) = (name(first)?, name(second)?);
+    // SAFETY: the names are NUL-terminated and dir pins their common parent.
+    let status = unsafe {
+        libc::renameat2(
+            dir.as_raw_fd(),
+            first_name.as_ptr(),
+            dir.as_raw_fd(),
+            second_name.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    dir.sync_all()
+}
+
 pub(crate) fn repair_private_file(path: &Path) -> Result<(), PlatformError> {
     let file = match OpenOptions::new()
         .read(true)

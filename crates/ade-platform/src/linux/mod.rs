@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::{NativeContext, Platform, PlatformError};
 
-pub(crate) use paths::repair_private_file;
+pub(crate) use paths::{exchange_entries, repair_private_file};
 
 pub(crate) fn native(ctx: Arc<NativeContext>) -> Result<Platform, PlatformError> {
     let processes = process::supervisor(&ctx)?;

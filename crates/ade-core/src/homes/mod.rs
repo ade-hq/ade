@@ -1,9 +1,16 @@
 //! The generation engine for the generated files in client homes (docs/contracts/homes.md, S11-a).
 //!
-//! Reads only: nothing here writes into a client home, an owner's Rulesync source, or anything
-//! outside ADE's data folder and the scratch directory. Every read of a home goes through
-//! [`HomeFs`], and every path in it passes the credential guard of section 5 first.
+//! The generation engine (S11-a) reads only: nothing in it writes into a client home, an owner's
+//! Rulesync source, or anything outside ADE's data folder and the scratch directory. Every read
+//! of a home goes through [`HomeFs`], and every path in it passes the credential guard of
+//! section 5 first. Activation (S11-b: `activate`, `journal`, `projector`, `running` and the Codex
+//! modules) is the one part that writes, into created homes and handed-over targets only.
 
+pub mod activate;
+pub mod catalogue;
+pub mod codex_hooks;
+pub mod codex_process;
+pub mod codex_trust;
 pub mod detect;
 pub mod drift;
 pub mod fs;
@@ -11,15 +18,18 @@ pub mod guard;
 pub mod hashing;
 pub mod hooks;
 pub mod import;
+pub mod journal;
 pub mod jsonc;
 pub mod layer;
 pub mod manifest;
 pub mod mcp_record;
 pub mod plan;
 pub mod project;
+pub mod projector;
 pub mod provision;
 pub mod rows;
 pub mod rulesync;
+pub mod running;
 pub mod secrets;
 pub mod snapshot;
 pub mod source;
@@ -208,6 +218,8 @@ pub enum Approval {
     CreatedHomeConsent,
     /// The handover of this target in an adoption (1.5).
     Handover,
+    /// The hook dialog of 3.2, for ADE's two Codex trust keys.
+    HookDialog,
 }
 
 impl Approval {
@@ -215,13 +227,18 @@ impl Approval {
         match self {
             Approval::CreatedHomeConsent => "created_home_consent",
             Approval::Handover => "handover",
+            Approval::HookDialog => "hook_dialog",
         }
     }
 
     pub fn parse(name: &str) -> Option<Approval> {
-        [Approval::CreatedHomeConsent, Approval::Handover]
-            .into_iter()
-            .find(|approval| approval.name() == name)
+        [
+            Approval::CreatedHomeConsent,
+            Approval::Handover,
+            Approval::HookDialog,
+        ]
+        .into_iter()
+        .find(|approval| approval.name() == name)
     }
 }
 
