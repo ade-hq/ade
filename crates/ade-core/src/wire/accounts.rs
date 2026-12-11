@@ -201,6 +201,9 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<AccountLimitGate>,
     pub projection: Projection,
+    /// ADE's projection into the home (homes.md 1.9), only when `projection` is `ade`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection_state: Option<AccountProjectionState>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -659,6 +662,69 @@ pub struct SetDefaultResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallResult {
     pub install: AccountInstall,
+}
+
+wire_enum!(ProjectionStateName {
+    Ok,
+    Waiting,
+    Paused,
+    Failed
+});
+
+/// The account's projection (homes.md 1.8, 1.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountProjectionState {
+    pub state: ProjectionStateName,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub reason: Option<String>,
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<AccountProjectionPause>,
+}
+
+/// What the owner reviews before a resolution answers the pause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountProjectionPause {
+    pub pause_id: Uuid7,
+    pub targets: Vec<AccountPausedTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountPausedTarget {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<Vec<String>>,
+    /// `None` for a removed target or one holding entries the guard refuses.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub hash: Option<String>,
+    pub refused: Vec<String>,
+}
+
+args!(ProjectionRollbackArgs { account_id: Uuid7, manifest: u64 } optional {});
+
+wire_enum!(ProjectionChoice {
+    TakeChanges,
+    Restore
+});
+
+args!(ProjectionResolveArgs { account_id: Uuid7, pause_id: Uuid7, choice: ProjectionChoice } optional {});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectionResult {
+    pub account_id: Uuid7,
+    pub projection: AccountProjectionState,
+}
+
+wire_enum!(ResolveOutcome { Resolved, Refused });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectionResolveResult {
+    pub account_id: Uuid7,
+    pub projection: AccountProjectionState,
+    pub outcome: ResolveOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

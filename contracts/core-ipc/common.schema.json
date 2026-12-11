@@ -1410,6 +1410,23 @@
         },
         {
           "if": {
+            "properties": { "code": { "const": "projection_failed" } }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["account_id", "reason"],
+                "properties": {
+                  "account_id": { "$ref": "#/$defs/Uuid7" },
+                  "reason": { "$ref": "#/$defs/AccountProjectionReason" },
+                  "path": { "$ref": "#/$defs/AbsPath" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
             "properties": { "code": { "const": "not_resumable" } }
           },
           "then": {
@@ -2627,6 +2644,10 @@
           "description": "Who writes skills and rules into the home (2.5): ade (S11 projection), external (another generator, such as Rulesync, owns it; ADE writes nothing), none (ADE writes nothing). An adopted home starts as none and becomes ade only with the owner's confirmation that no other writer targets it (confirm_sole_writer).",
           "enum": ["ade", "external", "none"]
         },
+        "projection_state": {
+          "description": "The state of ADE's projection into the home (homes.md 1.9). Present only when projection is ade.",
+          "$ref": "#/$defs/AccountProjectionState"
+        },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "updated_at": { "$ref": "#/$defs/Timestamp" }
       }
@@ -2904,7 +2925,7 @@
       "description": "Error codes the accounts feature adds (accounts.md 6.4). A core sends them only on a connection that negotiated the accounts feature (core-ipc 2.7, 2.9).",
       "enum": [
         "no_account", "account_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
-        "no_move_target", "metered_target", "move_not_supported", "projection_needs_confirm"
+        "no_move_target", "metered_target", "move_not_supported", "projection_needs_confirm", "projection_failed"
       ]
     },
     "AccountTopic": { "description": "Event topic the accounts feature adds (accounts.md 6.3).", "const": "accounts" },
@@ -3185,6 +3206,87 @@
       "type": "object",
       "required": ["move"],
       "properties": { "move": { "$ref": "#/$defs/AccountMove" } }
+    },
+    "AccountProjectionState": {
+      "description": "The account's projection (homes.md 1.8, 1.9): ok (the home holds the active manifest), waiting (reason client_running: it runs once no process of the home is left), paused (reason foreign_write: targets changed outside ADE; pause names them for a resolution), failed (reason: a projection_failed reason). paths are the targets concerned, empty for ok.",
+      "type": "object",
+      "required": ["state", "reason", "paths"],
+      "properties": {
+        "state": { "enum": ["ok", "waiting", "paused", "failed"] },
+        "reason": { "oneOf": [{ "$ref": "#/$defs/AccountProjectionReason" }, { "type": "null" }] },
+        "paths": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/AbsPath" } },
+        "pause": { "$ref": "#/$defs/AccountProjectionPause" }
+      },
+      "additionalProperties": false
+    },
+    "AccountProjectionReason": {
+      "description": "client_running and foreign_write explain waiting and paused; the others are the reasons of projection_failed (homes.md 1.1, 1.7, 1.8).",
+      "enum": [
+        "client_running", "foreign_write", "link", "not_approved", "plan_version", "unsupported_source", "unexpected_output", "literal_secret",
+        "guard", "rulesync", "source", "io"
+      ]
+    },
+    "AccountProjectionPause": {
+      "description": "What the owner reviews before a resolution answers this pause (homes.md 1.9).",
+      "type": "object",
+      "required": ["pause_id", "targets"],
+      "properties": {
+        "pause_id": { "$ref": "#/$defs/Uuid7" },
+        "targets": { "type": "array", "minItems": 1, "maxItems": 1024, "items": { "$ref": "#/$defs/AccountPausedTarget" } }
+      },
+      "additionalProperties": false
+    },
+    "AccountPausedTarget": {
+      "description": "A paused target with the content hash found: null when it was removed (a link counts as removed) or holds entries the credential guard refuses. A target with refused entries offers neither choice until the owner removes them.",
+      "type": "object",
+      "required": ["path", "hash", "refused"],
+      "properties": {
+        "path": { "$ref": "#/$defs/AbsPath" },
+        "key_path": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "hash": { "oneOf": [{ "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "null" }] },
+        "refused": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1, "maxLength": 4096 } }
+      },
+      "additionalProperties": false
+    },
+    "account_projection_args": {
+      "description": "get reads the state; apply projects the source's current revision through homes.md 1.7 and 1.8.",
+      "type": "object",
+      "required": ["account_id"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+      "additionalProperties": false
+    },
+    "account_projection_rollback_args": {
+      "description": "Projects the revision of a kept manifest again (homes.md 1.10).",
+      "type": "object",
+      "required": ["account_id", "manifest"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "manifest": { "$ref": "#/$defs/Seq" } },
+      "additionalProperties": false
+    },
+    "account_projection_resolve_args": {
+      "description": "Answers the pause the owner reviewed (homes.md 1.9): take_changes imports the changed targets into a new source revision, restore writes the active manifest's revision back.",
+      "type": "object",
+      "required": ["account_id", "pause_id", "choice"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "pause_id": { "$ref": "#/$defs/Uuid7" },
+        "choice": { "enum": ["take_changes", "restore"] }
+      },
+      "additionalProperties": false
+    },
+    "account_projection_result": {
+      "type": "object",
+      "required": ["account_id", "projection"],
+      "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "projection": { "$ref": "#/$defs/AccountProjectionState" } }
+    },
+    "account_projection_resolve_result": {
+      "description": "refused: the paused content changed after the review; projection holds the refreshed pause to review again.",
+      "type": "object",
+      "required": ["account_id", "projection", "outcome"],
+      "properties": {
+        "account_id": { "$ref": "#/$defs/Uuid7" },
+        "projection": { "$ref": "#/$defs/AccountProjectionState" },
+        "outcome": { "enum": ["resolved", "refused"] }
+      }
     },
     "account_install_args": {
       "description": "Install a client that detection does not find, with the vendor's own installer, after the owner confirmed the plan (op_id, accounts.md 2.7).",

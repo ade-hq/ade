@@ -228,6 +228,14 @@ fn response(example: &Example) -> Value {
         | "accounts.schema.json#/$defs/project_set_response" => {
             round_trip::<Success<accounts::AccountProjectResult>>(example)
         }
+        "accounts.schema.json#/$defs/projection_get_response"
+        | "accounts.schema.json#/$defs/projection_apply_response"
+        | "accounts.schema.json#/$defs/projection_rollback_response" => {
+            round_trip::<Success<accounts::ProjectionResult>>(example)
+        }
+        "accounts.schema.json#/$defs/projection_resolve_response" => {
+            round_trip::<Success<accounts::ProjectionResolveResult>>(example)
+        }
         "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
         "agents.schema.json#/$defs/relaunch_response" => {
             round_trip::<agents::RelaunchResponse>(example)

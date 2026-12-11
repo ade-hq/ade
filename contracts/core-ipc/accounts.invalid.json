@@ -1013,6 +1013,212 @@
           "scan_partial": false
         }
       }
+    },
+    {
+      "name": "invalid account projection get request without an account",
+      "ref": "accounts.schema.json#/$defs/projection_get_request",
+      "why": "the account is required",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.projection.get",
+        "args": {}
+      }
+    },
+    {
+      "name": "invalid account projection get response with an unknown state",
+      "ref": "accounts.schema.json#/$defs/projection_get_response",
+      "why": "the state is closed",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "projection": {
+            "state": "stale",
+            "reason": null,
+            "paths": []
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account projection apply request with an op_id",
+      "ref": "accounts.schema.json#/$defs/projection_apply_request",
+      "why": "apply takes no op_id",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.projection.apply",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        },
+        "op_id": "019c0000-0000-7000-8000-000000000006"
+      }
+    },
+    {
+      "name": "invalid account projection apply response without the state",
+      "ref": "accounts.schema.json#/$defs/projection_apply_response",
+      "why": "the state is the result",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "invalid account projection rollback request without a manifest",
+      "ref": "accounts.schema.json#/$defs/projection_rollback_request",
+      "why": "the manifest is required",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.projection.rollback",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "invalid account projection rollback response with an unknown reason",
+      "ref": "accounts.schema.json#/$defs/projection_rollback_response",
+      "why": "reasons are closed",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "projection": {
+            "state": "failed",
+            "reason": "disk_full",
+            "paths": []
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account projection resolve request without the pause",
+      "ref": "accounts.schema.json#/$defs/projection_resolve_request",
+      "why": "a resolution names the pause it answers",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.projection.resolve",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "choice": "restore"
+        }
+      }
+    },
+    {
+      "name": "invalid account projection resolve response without an outcome",
+      "ref": "accounts.schema.json#/$defs/projection_resolve_response",
+      "why": "the outcome is required",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "projection": {
+            "state": "ok",
+            "reason": null,
+            "paths": []
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account.projection.updated event without an account",
+      "ref": "events.schema.json#/$defs/account_projection_updated",
+      "why": "the account is required",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 2,
+        "name": "account.projection.updated",
+        "data": {
+          "projection": {
+            "state": "ok",
+            "reason": null,
+            "paths": []
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid account.updated event with a projection state without a reason",
+      "ref": "events.schema.json#/$defs/account_updated",
+      "why": "reason is required, null when none",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 3,
+        "name": "account.updated",
+        "data": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "claude_code",
+            "label": "Fixture subscription",
+            "kind": "subscription",
+            "overage": "none",
+            "home": {
+              "path": "/fixture/accounts/claude_code/a",
+              "canonical_path": "/fixture/accounts/claude_code/a",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": true,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "projection_state": {
+              "state": "paused",
+              "paths": []
+            },
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid projection_failed account error without a reason",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "why": "the reason is required",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "projection_failed",
+          "message": "Fixture error",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "account_id": "019c0000-0000-7000-8000-000000000001"
+          }
+        }
+      }
     }
   ]
 }

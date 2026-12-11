@@ -105,6 +105,7 @@ wire_enum!(ErrorCode {
     MeteredTarget,
     MoveNotSupported,
     ProjectionNeedsConfirm,
+    ProjectionFailed,
     RoleRunning,
     SingleAgentProject,
     NotResumable,

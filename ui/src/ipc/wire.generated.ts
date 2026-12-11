@@ -506,6 +506,26 @@ export type Wire = {
       result: Common_account_project_set_result;
       idempotent: false;
     };
+    "account.projection.get": {
+      args: Common_account_projection_args;
+      result: Common_account_projection_result;
+      idempotent: false;
+    };
+    "account.projection.apply": {
+      args: Common_account_projection_args;
+      result: Common_account_projection_result;
+      idempotent: false;
+    };
+    "account.projection.rollback": {
+      args: Common_account_projection_rollback_args;
+      result: Common_account_projection_result;
+      idempotent: false;
+    };
+    "account.projection.resolve": {
+      args: Common_account_projection_resolve_args;
+      result: Common_account_projection_resolve_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -1185,6 +1205,32 @@ export type Common_account_project_set_result = {
   settings: Common_AccountProjectSettings;
 };
 
+export type Common_account_projection_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_account_projection_result = {
+  account_id: Common_Uuid7;
+  projection: Common_AccountProjectionState;
+};
+
+export type Common_account_projection_rollback_args = {
+  account_id: Common_Uuid7;
+  manifest: Common_Seq;
+};
+
+export type Common_account_projection_resolve_args = {
+  account_id: Common_Uuid7;
+  pause_id: Common_Uuid7;
+  choice: "take_changes" | "restore";
+};
+
+export type Common_account_projection_resolve_result = {
+  account_id: Common_Uuid7;
+  projection: Common_AccountProjectionState;
+  outcome: "resolved" | "refused";
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -1361,7 +1407,8 @@ export type Events_subscription_event =
   | Events_account_project_updated
   | Events_account_move_updated
   | Events_account_install_updated
-  | Events_account_move_blocked;
+  | Events_account_move_blocked
+  | Events_account_projection_updated;
 
 export type Events_events_lagged = Envelope_sub_notice_base & {
   name?: "events.lagged";
@@ -1451,6 +1498,7 @@ export type Common_Account = {
   limits: Common_AccountLimitReading | null;
   ceiling?: Common_AccountLimitGate;
   projection: "ade" | "external" | "none";
+  projection_state?: Common_AccountProjectionState;
   created_at: Common_Timestamp;
   updated_at: Common_Timestamp;
 };
@@ -1904,6 +1952,13 @@ export type Common_AccountProjectEntry = {
   spend_cap: Common_AccountSpendCap | null;
 };
 
+export type Common_AccountProjectionState = {
+  state: "ok" | "waiting" | "paused" | "failed";
+  reason: Common_AccountProjectionReason | null;
+  paths: Common_AbsPath[];
+  pause?: Common_AccountProjectionPause;
+};
+
 export type Session_Feature = string;
 
 export type Session_AuthScheme =
@@ -1947,6 +2002,7 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -2251,6 +2307,11 @@ export type Events_account_move_blocked = Envelope_sub_event_base & {
   data?: Common_account_move_blocked_data;
 };
 
+export type Events_account_projection_updated = Envelope_sub_event_base & {
+  name?: "account.projection.updated";
+  data?: Common_account_projection_result;
+};
+
 export type Envelope_sub_notice_base = {
   t: "evt";
   sub: Common_U32;
@@ -2473,6 +2534,25 @@ export type Common_AccountSpendCap = {
   period: "day" | "week" | "month";
 };
 
+export type Common_AccountProjectionReason =
+  | "client_running"
+  | "foreign_write"
+  | "link"
+  | "not_approved"
+  | "plan_version"
+  | "unsupported_source"
+  | "unexpected_output"
+  | "literal_secret"
+  | "guard"
+  | "rulesync"
+  | "source"
+  | "io";
+
+export type Common_AccountProjectionPause = {
+  pause_id: Common_Uuid7;
+  targets: Common_AccountPausedTarget[];
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -2574,6 +2654,13 @@ export type Common_AccountInstallNote =
   | "needs_secret_service"
   | "clears_quarantine";
 
+export type Common_AccountPausedTarget = {
+  path: Common_AbsPath;
+  key_path?: string[];
+  hash: string | null;
+  refused: string[];
+};
+
 export type Common_AccountMoveBlocked = {
   block_id: Common_Uuid7;
   terminal_id: Common_Uuid7;
@@ -2666,7 +2753,8 @@ export type Common_AccountErrorCode =
   | "no_move_target"
   | "metered_target"
   | "move_not_supported"
-  | "projection_needs_confirm";
+  | "projection_needs_confirm"
+  | "projection_failed";
 
 export type Common_CreationErrorCode =
   | "plan_changed"

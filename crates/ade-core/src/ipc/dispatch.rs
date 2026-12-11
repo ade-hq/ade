@@ -692,6 +692,30 @@ fn dispatch_module(
                 &call.args.project_id,
             )
             .map(object),
+        Request::AccountProjectionGet(call) => service
+            .projection_get(
+                &store.lock().expect("store poisoned"),
+                &call.args.account_id,
+            )
+            .map(object),
+        Request::AccountProjectionApply(call) => service
+            .projection_change(
+                &store.lock().expect("store poisoned"),
+                &call.args.account_id,
+            )
+            .map(object),
+        Request::AccountProjectionRollback(call) => service
+            .projection_change(
+                &store.lock().expect("store poisoned"),
+                &call.args.account_id,
+            )
+            .map(object),
+        Request::AccountProjectionResolve(call) => service
+            .projection_change(
+                &store.lock().expect("store poisoned"),
+                &call.args.account_id,
+            )
+            .map(object),
         Request::AccountProjectSet(call) => service
             .set_account_project(
                 &mut store.lock().expect("store poisoned"),

@@ -261,6 +261,13 @@
         "data": { "$ref": "common.schema.json#/$defs/account_install_data" }
       }
     },
+    "account_projection_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "account.projection.updated" },
+        "data": { "$ref": "common.schema.json#/$defs/account_projection_result" }
+      }
+    },
     "account_move_blocked": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -323,7 +330,8 @@
         { "$ref": "#/$defs/account_project_updated" },
         { "$ref": "#/$defs/account_move_updated" },
         { "$ref": "#/$defs/account_install_updated" },
-        { "$ref": "#/$defs/account_move_blocked" }
+        { "$ref": "#/$defs/account_move_blocked" },
+        { "$ref": "#/$defs/account_projection_updated" }
       ]
     },
     "events_lagged": {

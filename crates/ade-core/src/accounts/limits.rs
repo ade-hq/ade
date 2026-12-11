@@ -463,6 +463,7 @@ mod qwen_tests {
                 limits: None,
                 ceiling: None,
                 projection: Projection::None,
+                projection_state: None,
                 created_at: timestamp(AT),
                 updated_at: timestamp(AT),
             },

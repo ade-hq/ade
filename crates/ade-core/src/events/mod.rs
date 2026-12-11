@@ -413,7 +413,8 @@ impl Hub {
             | AccountProjectUpdated { .. }
             | AccountInstallUpdated { .. }
             | AccountMoveUpdated { .. }
-            | AccountMoveBlocked { .. } => (Topic::Accounts, None),
+            | AccountMoveBlocked { .. }
+            | AccountProjectionUpdated { .. } => (Topic::Accounts, None),
         };
         let mut state = self.lock();
         state.head += 1;

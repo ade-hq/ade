@@ -12,6 +12,7 @@ pub(crate) use launch::{CODEX_OVERRIDES, is_account_variable};
 pub(crate) mod limits;
 pub(crate) mod moves;
 pub(crate) mod probe;
+mod projection;
 pub mod scan;
 use probe::vendor_output;
 mod sign_in;
@@ -720,6 +721,7 @@ impl Service {
             self.accounts.limits.refresh_verdict(reading, at, false);
         }
         account.home.state = home_state(row.canonical.as_path());
+        self.with_projection_state(&mut account);
         let mut observed = self
             .accounts
             .observed
@@ -745,6 +747,7 @@ impl Service {
             now(),
         );
         account.home.state = home_state(row.canonical.as_path());
+        self.with_projection_state(&mut account);
         self.accounts
             .observed
             .lock()
@@ -913,6 +916,7 @@ fn new_account(
             limits: None,
             ceiling: None,
             projection: Projection::None,
+            projection_state: None,
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },

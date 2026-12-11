@@ -402,6 +402,7 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             limits: optional_json(row, "reading")?,
             ceiling: None,
             projection: from_text(row, "projection")?,
+            projection_state: None,
             created_at: timestamp(created_at),
             updated_at: timestamp(updated_at),
         },

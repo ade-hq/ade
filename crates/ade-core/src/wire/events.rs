@@ -101,6 +101,11 @@ pub enum SubscriptionData {
     AccountMoveUpdated { r#move: AccountMove },
     #[serde(rename = "account.move.blocked")]
     AccountMoveBlocked { block: AccountMoveBlocked },
+    #[serde(rename = "account.projection.updated")]
+    AccountProjectionUpdated {
+        account_id: Uuid7,
+        projection: super::accounts::AccountProjectionState,
+    },
     #[serde(rename = "role.added")]
     RoleAdded { role: AdapterRole },
     #[serde(rename = "role.updated")]

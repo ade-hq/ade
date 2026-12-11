@@ -431,6 +431,90 @@
           "$ref": "common.schema.json#/$defs/account_project_set_result"
         }
       }
+    },
+    "projection_get_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.projection.get"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_projection_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "projection_get_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_projection_result"
+        }
+      }
+    },
+    "projection_apply_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.projection.apply"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_projection_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "projection_apply_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_projection_result"
+        }
+      }
+    },
+    "projection_rollback_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.projection.rollback"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_projection_rollback_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "projection_rollback_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_projection_result"
+        }
+      }
+    },
+    "projection_resolve_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "account.projection.resolve"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/account_projection_resolve_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "projection_resolve_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/account_projection_resolve_result"
+        }
+      }
     }
   }
 }

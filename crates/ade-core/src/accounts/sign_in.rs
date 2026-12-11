@@ -545,6 +545,7 @@ mod tests {
                 limits: None,
                 ceiling: None,
                 projection: Projection::None,
+                projection_state: None,
                 created_at: timestamp(MARKED),
                 updated_at: timestamp(MARKED),
             },

@@ -61,6 +61,10 @@ requests! {
     AccountInstall(IdempotentCall<accounts::InstallArgs>) => "account.install", "accounts", "install_request";
     AccountInstallGet(Call<accounts::InstallGetArgs>) => "account.install.get", "accounts", "install_get_request";
     AccountClientIcons(Call<EmptyArgs>) => "account.client_icons", "accounts", "client_icons_request";
+    AccountProjectionGet(Call<accounts::AccountIdArgs>) => "account.projection.get", "accounts", "projection_get_request";
+    AccountProjectionApply(Call<accounts::AccountIdArgs>) => "account.projection.apply", "accounts", "projection_apply_request";
+    AccountProjectionRollback(Call<accounts::ProjectionRollbackArgs>) => "account.projection.rollback", "accounts", "projection_rollback_request";
+    AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
     AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
