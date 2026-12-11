@@ -779,6 +779,7 @@ mod tests {
             "[plugins.\"demo@market\"]\nenabled = true\n",
         )
         .unwrap();
+        std::fs::create_dir_all(&fixture.data).unwrap();
         let marker = fixture.data.join("started");
         let program = fixture.data.join("codex");
         std::fs::write(

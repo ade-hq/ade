@@ -297,7 +297,16 @@ mod tests {
                 json!({"timestamp": at, "type": "event_msg", "payload": {"type": kind}})
             )
         };
-        std::fs::write(&rollout, record("2026-12-11T00:00:01.000Z", "task_started")).unwrap();
+        // A rollout opens with its `session_meta` line, which names the session.
+        let meta = json!({"type": "session_meta", "payload": {"id": "s-1"}});
+        std::fs::write(
+            &rollout,
+            format!(
+                "{meta}\n{}",
+                record("2026-12-11T00:00:01.000Z", "task_started")
+            ),
+        )
+        .unwrap();
         follow_rollout(&mut state, 2);
         assert_eq!(state.binding.state, AdapterState::Running);
         let mut text = std::fs::read_to_string(&rollout).unwrap();
