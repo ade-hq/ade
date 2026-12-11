@@ -157,14 +157,16 @@ pub fn set_permission_bits(path: &std::path::Path, bits: u32) -> std::io::Result
     }
 }
 
-/// Exchanges two existing directories in one step (`renameat2` with `RENAME_EXCHANGE` on Linux),
-/// so a reader that opens either path sees the old tree or the new one and never a missing path.
-/// `ErrorKind::Unsupported` where the OS or the file system has no such call; nothing changed then.
+/// Exchanges two existing directories in one step, so a reader that opens either path sees the old
+/// tree or the new one and never a missing path: `renameat2` with `RENAME_EXCHANGE` on Linux
+/// (renameat2(2)), `renamex_np` with `RENAME_SWAP` on macOS (renamex_np(3)).
+/// `ErrorKind::Unsupported` where the OS or the file system has no such call, and on Windows,
+/// which has no atomic swap of two directories; nothing changed then.
 pub fn exchange_directories(
     first: &std::path::Path,
     second: &std::path::Path,
 ) -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::{ffi::CString, io, os::unix::ffi::OsStrExt};
         let name = |path: &std::path::Path| {
@@ -173,6 +175,7 @@ pub fn exchange_directories(
         };
         let (first, second) = (name(first)?, name(second)?);
         // SAFETY: both names are NUL-terminated and outlive the call.
+        #[cfg(target_os = "linux")]
         let status = unsafe {
             libc::renameat2(
                 libc::AT_FDCWD,
@@ -182,6 +185,10 @@ pub fn exchange_directories(
                 libc::RENAME_EXCHANGE,
             )
         };
+        // SAFETY: both names are NUL-terminated and outlive the call.
+        #[cfg(target_os = "macos")]
+        let status =
+            unsafe { libc::renamex_np(first.as_ptr(), second.as_ptr(), libc::RENAME_SWAP) };
         if status == 0 {
             return Ok(());
         }
@@ -194,7 +201,7 @@ pub fn exchange_directories(
             _ => Err(error),
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (first, second);
         Err(std::io::Error::new(

@@ -7,12 +7,14 @@
 //! ADE may delete it.
 
 use std::{
+    ffi::OsStr,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use ade_platform::Paths;
+use ade_platform::{Paths, Shells};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{
     LayerItems, LayerPaths, build,
@@ -185,9 +187,18 @@ impl StateStore<'_> {
 pub struct LineContext<'a> {
     pub paths: &'a dyn Paths,
     pub fs: &'a dyn HomeFs,
+    pub shells: &'a dyn Shells,
     /// The folder of his `rulesync.jsonc`.
     pub dir: &'a Path,
-    pub path_dirs: &'a [PathBuf],
+    /// The `PATH` a shell of his would search for `rulesync`.
+    pub path: &'a OsStr,
+}
+
+/// What the owner approved in the dialog: the file and its exact content, together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approved<'a> {
+    pub destination: &'a Path,
+    pub content: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,8 +210,12 @@ pub enum WriteOutcome {
     Shown(Vec<Blocker>),
     /// The owner has not chosen the layer in the dialog that showed the file's content.
     NotChosen,
-    /// His files changed since the dialog: the content ADE would write is not what he saw.
+    /// His files changed since the dialog, or the dialog showed another folder: what ADE would
+    /// write, or where, is not what he saw.
     Changed,
+    /// ADE already created a file for another source and it still exists: turn the layer off
+    /// there first. The recorded file is never overwritten in the record.
+    OtherSourceActive(PathBuf),
 }
 
 /// The plan for the dialog: the file's path and exact content, the blockers, and the assumptions.
@@ -210,7 +225,7 @@ pub fn preview(context: &LineContext<'_>) -> Result<config::LayerPlan, Projectio
         .canonicalize(context.dir)
         .map_err(|_| ProjectionError::new(Reason::Io, "the Rulesync folder"))?;
     let source = LayerSource::read(context.fs, &dir)?;
-    let version = rulesync_version(context.fs, context.path_dirs);
+    let version = rulesync_version(context.fs, context.shells, context.path);
     Ok(config::plan(
         &source,
         version,
@@ -218,13 +233,13 @@ pub fn preview(context: &LineContext<'_>) -> Result<config::LayerPlan, Projectio
     ))
 }
 
-/// Creates `rulesync.local.jsonc` when the owner chose the layer (`consent` is the exact content
-/// the dialog showed) and all five conditions hold; otherwise writes nothing and records that the
-/// line was shown. The layer folder must exist first: Rulesync fails a run whose first root is
-/// missing.
+/// Creates `rulesync.local.jsonc` when the owner chose the layer (`approved` is the canonical
+/// destination and the exact content the dialog showed) and all five conditions hold; otherwise
+/// writes nothing and records that the line was shown. The layer folder must exist first:
+/// Rulesync fails a run whose first root is missing.
 pub fn apply(
     context: &LineContext<'_>,
-    consent: Option<&str>,
+    approved: Option<Approved<'_>>,
 ) -> Result<WriteOutcome, ProjectionError> {
     let plan = preview(context)?;
     let store = StateStore {
@@ -232,6 +247,14 @@ pub fn apply(
         fs: context.fs,
     };
     let previous = store.read()?;
+    // A file ADE created for another source, still there: that source is settled first.
+    if previous.state == LineState::Written
+        && let Some(recorded) = &previous.local_file
+        && *recorded != plan.line.local_file
+        && context.fs.metadata(recorded).is_ok()
+    {
+        return Ok(WriteOutcome::OtherSourceActive(recorded.clone()));
+    }
     if !plan.writable() {
         if previous.state == LineState::Off {
             store.write(&LayerState {
@@ -242,10 +265,10 @@ pub fn apply(
         }
         return Ok(WriteOutcome::Shown(plan.blockers));
     }
-    let Some(shown) = consent else {
+    let Some(approved) = approved else {
         return Ok(WriteOutcome::NotChosen);
     };
-    if shown != plan.line.content {
+    if approved.destination != plan.line.local_file || approved.content != plan.line.content {
         return Ok(WriteOutcome::Changed);
     }
     let layer = LayerPaths::new(context.paths).layer;
@@ -266,40 +289,60 @@ pub fn apply(
         ..previous.clone()
     })?;
     match create_exclusive(&path, plan.line.content.as_bytes()) {
+        // Whether or not the last flush succeeded, the file is there and the state says so.
         Ok(()) => Ok(WriteOutcome::Written {
             path,
             hash: plan.line.content_hash,
         }),
-        Err(error) => {
+        Err(Created::Exists) => {
             store.write(&previous)?;
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                Ok(WriteOutcome::Shown(vec![Blocker::ExistingLocalFile]))
-            } else {
-                Err(ProjectionError::new(Reason::Io, LOCAL_NAME))
-            }
+            Ok(WriteOutcome::Shown(vec![Blocker::ExistingLocalFile]))
+        }
+        Err(Created::Failed) => {
+            store.write(&previous)?;
+            Err(ProjectionError::new(Reason::Io, LOCAL_NAME))
         }
     }
 }
 
 const LOCAL_NAME: &str = config::LOCAL_FILE;
 
-/// `O_EXCL`: an existing file, a link included, is never opened. A file that was created and then
-/// could not be completed is removed again.
-fn create_exclusive(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
+enum Created {
+    /// The name was taken: nothing was created.
+    Exists,
+    /// Nothing was created.
+    Failed,
+}
+
+/// A temporary file in the same folder gets the whole content and is flushed; then it is linked
+/// to the final name, which fails if the name exists, and removed. The final name therefore
+/// never holds a partial file, and an existing file, a link included, is never opened. An error
+/// after the link keeps the file and is not reported: the content is whole and recorded.
+fn create_exclusive(path: &Path, content: &[u8]) -> Result<(), Created> {
+    let parent = path.parent().ok_or(Created::Failed)?;
+    let temporary = parent.join(format!(".{LOCAL_NAME}.{}.tmp", Uuid::now_v7().simple()));
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)?;
-    let done = file.write_all(content).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = done {
-        let _ = std::fs::remove_file(path);
-        return Err(error);
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(content)?;
+            file.sync_all()
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(Created::Failed);
     }
-    if let Some(parent) = path.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
+    let linked = std::fs::hard_link(&temporary, path);
+    let _ = std::fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => {
+            let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Created::Exists),
+        Err(_) => Err(Created::Failed),
     }
-    Ok(())
 }
 
 /// What happened to the file ADE created.
@@ -311,6 +354,9 @@ pub enum LocalFileOutcome {
     AlreadyGone(PathBuf),
     /// Its content changed, so it stays: the owner removes the line himself.
     Changed(PathBuf),
+    /// The file changed and the name was taken again before ADE could put it back: it was left
+    /// at this private name for the owner.
+    Moved(PathBuf),
     /// ADE never created one: the line was only shown, or the layer was never chosen.
     NotCreated,
 }
@@ -348,7 +394,10 @@ pub fn disable(
     };
     // A file the owner must still remove keeps the state `written`: the layer is off but his line
     // remains, and the hash stays for the next time.
-    if !matches!(local_file, LocalFileOutcome::Changed(_)) {
+    if !matches!(
+        local_file,
+        LocalFileOutcome::Changed(_) | LocalFileOutcome::Moved(_)
+    ) {
         state = LayerState::default();
     }
     store.write(&state)?;
@@ -369,6 +418,10 @@ pub fn disable(
     })
 }
 
+/// Moves the file to a private name in its folder first, so an editor that saves in the meantime
+/// writes a new file under the old name and is never deleted. The moved file is hashed: equal, it
+/// is deleted; different, it is linked back (which fails if the name is taken again) and the
+/// private name goes.
 fn remove_if_unchanged(
     fs: &dyn HomeFs,
     path: &Path,
@@ -386,16 +439,31 @@ fn remove_if_unchanged(
         Ok(_) => {}
     }
     let parent = path.parent().unwrap_or(Path::new("/"));
+    let private = parent.join(format!(".{LOCAL_NAME}.{}.off", Uuid::now_v7().simple()));
+    match std::fs::rename(path, &private) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(LocalFileOutcome::AlreadyGone(path.to_owned()));
+        }
+        Err(_) => return Err(ProjectionError::new(Reason::Io, LOCAL_NAME)),
+    }
     let current = Guard::new(fs, parent)
-        .admit(path)
+        .admit(&private)
         .ok()
         .and_then(|resolved| fs.read(&resolved, LOCAL_LIMIT).ok())
         .map(|bytes| sha256_hex(&bytes));
-    if current.as_deref() != Some(hash) {
-        return Ok(LocalFileOutcome::Changed(path.to_owned()));
+    if current.as_deref() == Some(hash) {
+        std::fs::remove_file(&private).map_err(|_| ProjectionError::new(Reason::Io, LOCAL_NAME))?;
+        return Ok(LocalFileOutcome::Removed(path.to_owned()));
     }
-    std::fs::remove_file(path).map_err(|_| ProjectionError::new(Reason::Io, LOCAL_NAME))?;
-    Ok(LocalFileOutcome::Removed(path.to_owned()))
+    match std::fs::hard_link(&private, path) {
+        Ok(()) => {
+            std::fs::remove_file(&private)
+                .map_err(|_| ProjectionError::new(Reason::Io, LOCAL_NAME))?;
+            Ok(LocalFileOutcome::Changed(path.to_owned()))
+        }
+        Err(_) => Ok(LocalFileOutcome::Moved(private)),
+    }
 }
 
 #[cfg(test)]

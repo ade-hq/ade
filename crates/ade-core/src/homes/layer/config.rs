@@ -7,16 +7,19 @@
 //! credential guard under its own folder. Nothing is run, and nothing is written here.
 
 use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
     fmt,
     path::{Component, Path, PathBuf},
 };
 
+use ade_platform::{Environment, Shells};
 use serde_json::{Value, json};
 
 use crate::homes::{
     Client, Feature, ProjectionError, Reason,
     fs::{EntryKind, HomeFs},
-    guard::{Guard, refused_name},
+    guard::Guard,
     hashing::sha256_hex,
     jsonc,
 };
@@ -33,27 +36,6 @@ pub const MINIMUM_VERSION: Version = Version {
 const CONFIG_LIMIT: u64 = 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const ANCESTORS: usize = 6;
-/// The names of Rulesync's own configuration keys: a `.json` or `.jsonc` file of his folder that
-/// has one of them could be the base file a wrapper passes with `--config` (1.5 condition 3).
-const RULESYNC_KEYS: [&str; 16] = [
-    "targets",
-    "features",
-    "inputRoot",
-    "inputRoots",
-    "outputRoots",
-    "global",
-    "delete",
-    "baseDirs",
-    "preserveUnmanagedRuleContent",
-    "preserveUnownedMcpServers",
-    "preserveUnownedHooks",
-    "simulateCommands",
-    "simulateSubagents",
-    "simulateSkills",
-    "modularMcp",
-    "experimentalGlobal",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub major: u64,
@@ -98,18 +80,17 @@ pub enum RulesyncVersion {
     Unknown,
 }
 
-/// The program `rulesync` resolves to on `PATH`, by realpath: the `version` key of its npm
+/// The program `rulesync` that a shell would run for `path`: the first executable file of that
+/// name, found by the platform's own search, then read by realpath: the `version` key of its npm
 /// package's `package.json`, or the version folder of a Homebrew install. Nothing is run.
-pub fn rulesync_version(fs: &dyn HomeFs, path_dirs: &[PathBuf]) -> RulesyncVersion {
-    let found = path_dirs
-        .iter()
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("rulesync"))
-        .find(|candidate| {
-            fs.metadata(candidate)
-                .is_ok_and(|meta| matches!(meta.kind, EntryKind::File | EntryKind::Link))
-        });
-    let Some(real) = found.and_then(|candidate| fs.canonicalize(&candidate).ok()) else {
+pub fn rulesync_version(fs: &dyn HomeFs, shells: &dyn Shells, path: &OsStr) -> RulesyncVersion {
+    let mut env = Environment::new();
+    env.set("PATH", path);
+    let Some(real) = shells
+        .resolve_program(OsStr::new("rulesync"), &env)
+        .ok()
+        .and_then(|program| fs.canonicalize(&program).ok())
+    else {
         return RulesyncVersion::Unknown;
     };
     package_version(fs, &real)
@@ -157,8 +138,15 @@ fn homebrew_version(real: &Path) -> Option<Version> {
 /// The keys of one Rulesync configuration file that the layer reads.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConfigKeys {
+    /// The targets named: a list, or the keys of the object form.
     pub targets: Option<Vec<String>>,
+    /// The object form of `targets`: a target and the features it takes.
+    pub target_features: BTreeMap<String, Vec<String>>,
     pub features: Option<Vec<String>>,
+    /// The object form of `features`: a target and its features.
+    pub features_by_target: BTreeMap<String, Vec<String>>,
+    /// The file has an `outputRoots` key: a run may write into a project (1.3).
+    pub has_output_roots: bool,
     /// Whether the file has a `global` key at all, whatever its value (1.5 condition 4).
     pub has_global: bool,
     pub global: Option<bool>,
@@ -166,28 +154,27 @@ pub struct ConfigKeys {
     pub input_roots: Option<Vec<String>>,
     /// A root key of the wrong type.
     pub roots_invalid: bool,
-    /// The file has at least one of Rulesync's own key names.
-    pub has_rulesync_key: bool,
 }
 
-fn strings(value: Option<&Value>) -> Option<Vec<String>> {
-    Some(match value? {
+/// A list of names: a text, a list of texts, or `true` for everything.
+fn names(value: &Value) -> Vec<String> {
+    match value {
         Value::String(text) => vec![text.clone()],
         Value::Array(items) => items
             .iter()
             .filter_map(|item| item.as_str().map(str::to_owned))
             .collect(),
-        // A map from a target to its features: the union of its lists, or of the keys set true.
-        Value::Object(map) => map
-            .iter()
-            .flat_map(|(key, item)| match item {
-                Value::Array(_) | Value::String(_) => strings(Some(item)).unwrap_or_default(),
-                Value::Bool(true) => vec![key.clone()],
-                _ => Vec::new(),
-            })
-            .collect(),
+        Value::Bool(true) => vec!["*".to_owned()],
         _ => Vec::new(),
-    })
+    }
+}
+
+/// The object form of `targets` or `features`: each target with its list.
+fn by_target(map: &serde_json::Map<String, Value>) -> BTreeMap<String, Vec<String>> {
+    map.iter()
+        .map(|(target, value)| (target.clone(), names(value)))
+        .filter(|(_, list)| !list.is_empty())
+        .collect()
 }
 
 fn read_keys(fs: &dyn HomeFs, dir: &Path, path: &Path) -> Result<ConfigKeys, ProjectionError> {
@@ -229,14 +216,29 @@ fn read_keys(fs: &dyn HomeFs, dir: &Path, path: &Path) -> Result<ConfigKeys, Pro
         }
     };
     Ok(ConfigKeys {
-        targets: strings(map.get("targets")),
-        features: strings(map.get("features")),
+        targets: match map.get("targets") {
+            None => None,
+            Some(Value::Object(targets)) => Some(targets.keys().cloned().collect()),
+            Some(other) => Some(names(other)),
+        },
+        target_features: match map.get("targets") {
+            Some(Value::Object(targets)) => by_target(targets),
+            _ => BTreeMap::new(),
+        },
+        features: match map.get("features") {
+            None | Some(Value::Object(_)) => None,
+            Some(other) => Some(names(other)),
+        },
+        features_by_target: match map.get("features") {
+            Some(Value::Object(features)) => by_target(features),
+            _ => BTreeMap::new(),
+        },
+        has_output_roots: map.contains_key("outputRoots"),
         has_global: map.contains_key("global"),
         global: map.get("global").and_then(Value::as_bool),
         input_root,
         input_roots,
         roots_invalid,
-        has_rulesync_key: RULESYNC_KEYS.iter().any(|key| map.contains_key(*key)),
     })
 }
 
@@ -312,18 +314,18 @@ impl LayerSource {
             .map_err(|_| ProjectionError::new(Reason::Io, "the Rulesync folder"))?
         {
             let name = entry.text();
+            // Any other `.jsonc` file of the folder could be a base file a wrapper passes with
+            // `--config`, and one ADE cannot read cannot be ruled out: either way the line is
+            // only shown (1.5 condition 3). `rulesync.json` is the alternate name of the base.
+            let candidate = name.ends_with(".jsonc") || name == "rulesync.json";
             if !matches!(entry.kind, EntryKind::File | EntryKind::Link)
-                || !(name.ends_with(".json") || name.ends_with(".jsonc"))
+                || !candidate
                 || Some(&entry.name) == base_name.as_ref()
                 || name == LOCAL_FILE
-                || refused_name(&name).is_some()
             {
                 continue;
             }
-            // Key names only; a file that does not read or parse is not counted.
-            if read_keys(fs, dir, &dir.join(&entry.name)).is_ok_and(|keys| keys.has_rulesync_key) {
-                other_base_files.push(name);
-            }
+            other_base_files.push(name);
         }
         Ok(LayerSource {
             dir: dir.to_owned(),
@@ -361,10 +363,20 @@ impl LayerSource {
             .collect()
     }
 
-    /// The features his run generates; none listed, or `*`, is all of them.
-    pub fn features(&self) -> Vec<Feature> {
+    /// The features his run generates for `client`: the target's own list in the object form of
+    /// `targets` or `features`, else the plain list; none listed, or `*`, is all of them.
+    pub fn features_for(&self, client: Client) -> Vec<Feature> {
+        let name = client.rulesync_target();
         let names = self
-            .effective(|keys| keys.features.clone())
+            .effective(|keys| {
+                keys.target_features
+                    .get(name)
+                    .or_else(|| keys.target_features.get("*"))
+                    .or_else(|| keys.features_by_target.get(name))
+                    .or_else(|| keys.features_by_target.get("*"))
+                    .or(keys.features.as_ref())
+                    .cloned()
+            })
             .unwrap_or_default();
         if names.is_empty() || names.iter().any(|name| name == "*") {
             return Feature::ALL.to_vec();
@@ -373,6 +385,27 @@ impl LayerSource {
             .iter()
             .filter_map(|name| Feature::parse(name))
             .collect()
+    }
+
+    /// Whether his run may write into a project and not into the plain homes: his file says
+    /// `global: false`, or has `outputRoots` and no `global` key (a command line `--global` could
+    /// still turn global mode on, which ADE cannot see).
+    pub fn project_scope(&self) -> bool {
+        match self.global() {
+            Some(global) => !global,
+            None => {
+                self.base.has_output_roots
+                    || self.local_keys().is_some_and(|keys| keys.has_output_roots)
+            }
+        }
+    }
+
+    /// His roots without the layer: what the check reads as his own tree. The layer is among
+    /// `his_roots` once ADE wrote the local file.
+    pub fn owner_roots(&self, layer: &Path) -> Vec<PathBuf> {
+        let mut roots = self.his_roots().roots;
+        roots.retain(|root| root != layer);
+        roots
     }
 
     /// The `global` value of the effective configuration, if either file sets one.
@@ -736,6 +769,62 @@ mod tests {
         assert_eq!(layered.targets(), Client::ALL.to_vec());
         // `inputRoots` still comes from the base; it wins over `inputRoot`.
         assert_eq!(layered.his_roots().roots, [PathBuf::from("/base")]);
-        assert_eq!(layered.features(), Feature::ALL.to_vec());
+        assert_eq!(layered.features_for(Client::Codex), Feature::ALL.to_vec());
+    }
+
+    #[test]
+    fn features_follow_the_target_in_either_object_form() {
+        let mut by_targets = source(ConfigKeys::default());
+        by_targets.base.targets = Some(vec!["claudecode".into(), "codexcli".into()]);
+        by_targets.base.target_features = BTreeMap::from([
+            ("claudecode".to_owned(), vec!["skills".to_owned()]),
+            ("codexcli".to_owned(), vec!["rules".to_owned()]),
+        ]);
+        assert_eq!(
+            by_targets.targets(),
+            [Client::ClaudeCode, Client::Codex].to_vec()
+        );
+        assert_eq!(
+            by_targets.features_for(Client::ClaudeCode),
+            [Feature::Skills]
+        );
+        assert_eq!(by_targets.features_for(Client::Codex), [Feature::Rules]);
+
+        let mut by_features = source(ConfigKeys::default());
+        by_features.base.features = Some(vec!["mcp".into()]);
+        by_features.base.features_by_target = BTreeMap::from([(
+            "qwencode".to_owned(),
+            vec!["rules".to_owned(), "skills".to_owned()],
+        )]);
+        assert_eq!(
+            by_features.features_for(Client::QwenCode),
+            [Feature::Rules, Feature::Skills]
+        );
+        assert_eq!(by_features.features_for(Client::Codex), [Feature::Mcp]);
+    }
+
+    #[test]
+    fn output_roots_without_a_global_key_may_be_a_project_run() {
+        let mut project = source(ConfigKeys::default());
+        assert!(!project.project_scope());
+        project.base.has_output_roots = true;
+        assert!(project.project_scope());
+        project.base.global = Some(true);
+        project.base.has_global = true;
+        assert!(!project.project_scope());
+        project.base.global = Some(false);
+        assert!(project.project_scope());
+    }
+
+    #[test]
+    fn the_owner_roots_leave_the_layer_out_wherever_it_stands() {
+        let mut after = source(keys(Some(&["/a/.rulesync"]), None));
+        after.local = Some(LocalFile {
+            keys: Some(keys(Some(&[LAYER, "/a/.rulesync", "/b/.rulesync"]), None)),
+        });
+        assert_eq!(
+            after.owner_roots(Path::new(LAYER)),
+            [PathBuf::from("/a/.rulesync"), PathBuf::from("/b/.rulesync")]
+        );
     }
 }

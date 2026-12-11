@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -24,8 +25,8 @@ use ade_core::{
             },
             marker,
             state::{
-                LayerState, LineContext, LineState, LocalFileOutcome, StateStore, WriteOutcome,
-                apply, disable, preview,
+                Approved, LayerState, LineContext, LineState, LocalFileOutcome, StateStore,
+                WriteOutcome, apply, disable, preview,
             },
         },
         project::OwnerRoot,
@@ -38,6 +39,7 @@ use ade_platform::{
     Environment, Paths, Platform, PlatformConfig,
     fake::test_paths,
     fixture_fs::{link_directory, link_file},
+    set_permission_bits,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -133,24 +135,30 @@ fn rulesync_folder(machine: &Machine, base: impl Fn(&Path) -> String) -> PathBuf
     dir
 }
 
-/// A fake `rulesync` on `PATH`: a link into an npm-style package folder.
-fn rulesync_on_path(machine: &Machine, version: Option<&str>) -> Vec<PathBuf> {
+/// A fake `rulesync` on `PATH`: an executable link into an npm-style package folder. Returns the
+/// `PATH` value.
+fn rulesync_on_path(machine: &Machine, version: Option<&str>) -> OsString {
     let bin = machine.root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     match version {
         Some(version) => {
             let package = machine.root.join("lib/node_modules/rulesync");
-            write(&package.join("dist/cli/index.js"), "// fake\n");
+            let entry = package.join("dist/cli/index.js");
+            write(&entry, "// fake\n");
+            set_permission_bits(&entry, 0o755).unwrap();
             write(
                 &package.join("package.json"),
                 &json!({"name": "rulesync", "version": version}).to_string(),
             );
-            link_file(&package.join("dist/cli/index.js"), &bin.join("rulesync")).unwrap();
+            link_file(&entry, &bin.join("rulesync")).unwrap();
         }
         // A single-binary install: no package metadata anywhere above it.
-        None => write(&bin.join("rulesync"), "binary\n"),
+        None => {
+            write(&bin.join("rulesync"), "binary\n");
+            set_permission_bits(&bin.join("rulesync"), 0o755).unwrap();
+        }
     }
-    vec![bin]
+    bin.into_os_string()
 }
 
 enum Consent {
@@ -183,21 +191,29 @@ fn case(
     }
     fs::create_dir_all(machine.layer()).unwrap();
     let fs_ = machine.fs();
-    let path_dirs = rulesync_on_path(&machine, version);
+    let path = rulesync_on_path(&machine, version);
     let context = LineContext {
         paths: &*machine.paths,
         fs: &fs_,
+        shells: &*machine.platform.shells,
         dir: &dir,
-        path_dirs: &path_dirs,
+        path: &path,
     };
     let content = preview(&context).unwrap().line.content;
+    let destination = dir.join("rulesync.local.jsonc");
     let before = tree_digest(&dir).unwrap();
     let outcome = apply(
         &context,
         match consent {
-            Consent::Shown => Some(content.as_str()),
+            Consent::Shown => Some(Approved {
+                destination: &destination,
+                content: &content,
+            }),
             Consent::None => None,
-            Consent::Stale => Some("{}\n"),
+            Consent::Stale => Some(Approved {
+                destination: &destination,
+                content: "{}\n",
+            }),
         },
     )
     .unwrap();
@@ -264,17 +280,25 @@ fn a_base_file_with_absolute_roots_gives_the_layer_then_his_roots_created_exclus
 
     // A second try finds the file and writes nothing: it is never opened for writing.
     let fs_ = written.machine.fs();
-    let path_dirs = rulesync_on_path_again(&written.machine);
+    let path = written.machine.root.join("bin").into_os_string();
     let context = LineContext {
         paths: &*written.machine.paths,
         fs: &fs_,
+        shells: &*written.machine.platform.shells,
         dir: &written.dir,
-        path_dirs: &path_dirs,
+        path: &path,
     };
     let again = preview(&context).unwrap();
     let digest = tree_digest(&written.dir).unwrap();
     assert_eq!(
-        apply(&context, Some(&again.line.content)).unwrap(),
+        apply(
+            &context,
+            Some(Approved {
+                destination: &local,
+                content: &again.line.content
+            })
+        )
+        .unwrap(),
         WriteOutcome::Shown(vec![Blocker::ExistingLocalFile])
     );
     assert_eq!(tree_digest(&written.dir).unwrap(), digest);
@@ -310,10 +334,6 @@ fn a_base_file_with_absolute_roots_gives_the_layer_then_his_roots_created_exclus
     );
 }
 
-fn rulesync_on_path_again(machine: &Machine) -> Vec<PathBuf> {
-    vec![machine.root.join("bin")]
-}
-
 /// A failed condition: its name, his base file, extra files, the version on `PATH`, the blockers.
 type Row<'a> = (
     &'a str,
@@ -340,6 +360,8 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
         "wrapper.jsonc",
         r#"{ "targets": ["codexcli"], "inputRoots": ["/elsewhere/.rulesync"] }"#,
     );
+    let silent = ("alt.jsonc", r#"{ "silent": true }"#);
+    let unreadable = ("broken.jsonc", "{ not json");
     let plain_json = ("package.json", r#"{ "name": "x", "version": "1.0.0" }"#);
     let local = ("rulesync.local.jsonc", r#"{ "targets": ["claudecode"] }"#);
     let local_global = ("rulesync.local.jsonc", r#"{ "global": false }"#);
@@ -367,6 +389,20 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
             vec![wrapper],
             Some("43.20.0"),
             vec![Blocker::SecondBaseFile("wrapper.jsonc".into())],
+        ),
+        (
+            "a second base file with only the silent key",
+            Box::new(absolute_roots),
+            vec![silent],
+            Some("43.20.0"),
+            vec![Blocker::SecondBaseFile("alt.jsonc".into())],
+        ),
+        (
+            "a candidate file that cannot be read",
+            Box::new(absolute_roots),
+            vec![unreadable],
+            Some("43.20.0"),
+            vec![Blocker::SecondBaseFile("broken.jsonc".into())],
         ),
         (
             "an existing local file",
@@ -434,12 +470,13 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
     let none = Machine::new();
     let dir = rulesync_folder(&none, |_| r#"{ "targets": ["claudecode"] }"#.to_owned());
     let fs_ = none.fs();
-    let path_dirs = rulesync_on_path(&none, Some("43.20.0"));
+    let path = rulesync_on_path(&none, Some("43.20.0"));
     let plan = preview(&LineContext {
         paths: &*none.paths,
         fs: &fs_,
+        shells: &*none.platform.shells,
         dir: &dir,
-        path_dirs: &path_dirs,
+        path: &path,
     })
     .unwrap();
     assert_eq!(plan.line.base_file, dir.join("rulesync.jsonc"));
@@ -459,8 +496,8 @@ fn every_failed_condition_writes_nothing_and_shows_the_line_with_its_reason() {
 
 fn rulesync_version_of(text: &str) -> RulesyncVersion {
     let machine = Machine::new();
-    let path_dirs = rulesync_on_path(&machine, Some(text));
-    rulesync_version(&machine.fs(), &path_dirs)
+    let path = rulesync_on_path(&machine, Some(text));
+    rulesync_version(&machine.fs(), &*machine.platform.shells, &path)
 }
 
 #[test]
@@ -503,19 +540,49 @@ fn the_version_row_reads_package_metadata_and_runs_nothing() {
         );
     }
     let machine = Machine::new();
+    let shells = &*machine.platform.shells;
     let single = rulesync_on_path(&machine, None);
     assert_eq!(
-        rulesync_version(&machine.fs(), &single),
+        rulesync_version(&machine.fs(), shells, &single),
         RulesyncVersion::Unknown
     );
     assert_eq!(
-        rulesync_version(&machine.fs(), &[]),
+        rulesync_version(&machine.fs(), shells, OsStr::new("")),
         RulesyncVersion::Unknown
     );
     // A relative `PATH` entry is not the program.
     assert_eq!(
-        rulesync_version(&machine.fs(), &[PathBuf::from("bin")]),
+        rulesync_version(&machine.fs(), shells, OsStr::new("bin")),
         RulesyncVersion::Unknown
+    );
+
+    // The first executable `rulesync` wins, as in a shell: an earlier entry that cannot execute
+    // (an npm link left behind by a reinstall) does not speak for the installation that runs.
+    let old = Machine::new();
+    let running = rulesync_on_path(&old, Some("43.10.0"));
+    let left_behind = old.root.join("left-behind");
+    let package = old.root.join("npm/lib/node_modules/rulesync");
+    write(&package.join("dist/cli/index.js"), "// not executable\n");
+    write(
+        &package.join("package.json"),
+        &json!({"name": "rulesync", "version": "43.20.0"}).to_string(),
+    );
+    fs::create_dir_all(&left_behind).unwrap();
+    link_file(
+        &package.join("dist/cli/index.js"),
+        &left_behind.join("rulesync"),
+    )
+    .unwrap();
+    let mut both = left_behind.into_os_string();
+    both.push(":");
+    both.push(running);
+    assert_eq!(
+        rulesync_version(&old.fs(), &*old.platform.shells, &both),
+        RulesyncVersion::Known(Version {
+            major: 43,
+            minor: 10,
+            patch: 0
+        })
     );
 }
 
@@ -531,11 +598,11 @@ fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
         r#"{ // override
             "targets": ["*"], "global": false, "other": "dropped" }"#,
     );
-    write(
-        &dir.join("notes.json"),
-        r#"{ "targets": "not a base file? it has the key" }"#,
-    );
-    write(&dir.join("auth.json"), r#"{ "targets": ["never opened"] }"#);
+    // Any other `.jsonc` file could be a base file a wrapper passes with `--config`, whatever it
+    // holds, and a plain `.json` file is none.
+    write(&dir.join("alt.jsonc"), r#"{ "silent": true }"#);
+    write(&dir.join("broken.jsonc"), "{ not json");
+    write(&dir.join("notes.json"), r#"{ "targets": "not read" }"#);
     let fs_ = machine.fs();
     let source = LayerSource::read(&fs_, &dir).unwrap();
     assert!(
@@ -546,8 +613,9 @@ fn the_local_file_row_reads_keys_and_the_second_base_file_by_name() {
     );
     assert_eq!(source.targets(), Client::ALL.to_vec());
     assert_eq!(source.global(), Some(false));
-    // `notes.json` holds a Rulesync key name; `auth.json` is a credential name and is not read.
-    assert_eq!(source.other_base_files, ["notes.json"]);
+    let mut others = source.other_base_files.clone();
+    others.sort();
+    assert_eq!(others, ["alt.jsonc", "broken.jsonc"]);
     assert_eq!(
         source.his_roots().roots,
         [dir.join(".rulesync"), dir.join("second/.rulesync")]
@@ -783,10 +851,22 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
         runtime: &runtime,
     };
     let source = LayerSource::read(&fs_, &dir).unwrap();
-    let roots = [OwnerRoot {
-        tree: his_tree.clone(),
-        approved: dir.clone(),
-    }];
+    // The list may hold the layer (his roots after ADE wrote the line) and a root that is absent:
+    // the layer is never his own tree, and Rulesync takes an absent later root as empty.
+    let roots = [
+        OwnerRoot {
+            tree: machine.layer(),
+            approved: dir.clone(),
+        },
+        OwnerRoot {
+            tree: his_tree.clone(),
+            approved: dir.clone(),
+        },
+        OwnerRoot {
+            tree: dir.join("absent/.rulesync"),
+            approved: dir.clone(),
+        },
+    ];
     let check = |revision: &str, held: &LayerItems| {
         checker
             .check(&CheckRequest {
@@ -900,7 +980,9 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
     }
 
     // A skill turned off leaves the layer, and its generated copy stays in his homes: his
-    // Rulesync runs with `delete: false`. The dialog lists it.
+    // Rulesync runs with `delete: false`. The dialog lists it, from what the last check saw as
+    // coming from the layer.
+    let last = check(&second, &rebuilt.items).statuses;
     let narrowed = builder
         .build(&second, &Selection::Only(items(&["team"], &["extra"])))
         .unwrap();
@@ -908,7 +990,7 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
     assert!(!machine.layer().join("skills/demo").exists());
     his_run(&machine, &runtime, &his_tree, &[claude, codex]);
     assert!(home.join(".claude/skills/demo/SKILL.md").exists());
-    let remaining = leftovers(&fs_, &home, &[claude, codex], &narrowed.removed);
+    let remaining = leftovers(&last, &narrowed.removed);
     let listed: BTreeSet<PathBuf> = remaining
         .iter()
         .map(|remnant| remnant.path.clone())
@@ -922,6 +1004,66 @@ fn the_layer_is_built_checked_updated_and_its_removed_items_listed() {
         .into()
     );
     assert!(remaining.iter().all(|remnant| !remnant.folded));
+    // His own skill of the same name as the layer's `extra` is never listed as a remnant of ADE.
+    assert!(leftovers(&last, &items(&[], &["extra"])).is_empty());
+
+    // Object-form `targets`: each target takes its own features.
+    let mapped = machine.home().join("mapped");
+    write(
+        &mapped.join("rulesync.jsonc"),
+        &format!(
+            r#"{{ "targets": {{ "claudecode": ["skills"], "codexcli": ["rules"] }},
+                "inputRoots": ["{}"] }}"#,
+            his_tree.display()
+        ),
+    );
+    let mapped_source = LayerSource::read(&fs_, &mapped).unwrap();
+    let by_target = checker
+        .check(&CheckRequest {
+            layer: &machine.layer(),
+            revision: &second,
+            items: &narrowed.items,
+            source: &mapped_source,
+            owner_roots: &roots,
+            user_home: &machine.home(),
+        })
+        .unwrap();
+    let kinds: BTreeSet<(Client, ItemKind)> = by_target
+        .statuses
+        .iter()
+        .map(|status| (status.client, status.item.kind))
+        .collect();
+    assert_eq!(kinds, [(claude, skill), (codex, rule)].into());
+
+    // `outputRoots` without a `global` key may be a project run: unverified, never missing.
+    let project = machine.home().join("project-run");
+    write(
+        &project.join("rulesync.jsonc"),
+        &format!(
+            r#"{{ "targets": ["claudecode"], "outputRoots": ["/srv/o/project"],
+                "inputRoots": ["{}"] }}"#,
+            his_tree.display()
+        ),
+    );
+    let project_source = LayerSource::read(&fs_, &project).unwrap();
+    let in_project = checker
+        .check(&CheckRequest {
+            layer: &machine.layer(),
+            revision: &second,
+            items: &narrowed.items,
+            source: &project_source,
+            owner_roots: &roots,
+            user_home: &machine.home(),
+        })
+        .unwrap();
+    assert!(!in_project.statuses.is_empty());
+    assert!(
+        in_project
+            .statuses
+            .iter()
+            .all(|status| status.state == ItemState::Unverified(Unverified::ProjectScope))
+    );
+
     let upon = disable(
         &*machine.paths,
         &fs_,
@@ -951,4 +1093,233 @@ fn a_layer_never_follows_a_link_and_the_live_folder_is_never_a_link() {
     let error = disable(&*machine.paths, &machine.fs(), &[]).unwrap_err();
     assert_eq!(error.reason, ade_core::homes::Reason::Link);
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+fn context<'a>(
+    machine: &'a Machine,
+    fs_: &'a StdFs,
+    dir: &'a Path,
+    path: &'a OsString,
+) -> LineContext<'a> {
+    LineContext {
+        paths: &*machine.paths,
+        fs: fs_,
+        shells: &*machine.platform.shells,
+        dir,
+        path,
+    }
+}
+
+fn leftover_names(dir: &Path) -> Vec<String> {
+    names(dir)
+        .into_iter()
+        .filter(|name| name.contains(".tmp") || name.ends_with(".off"))
+        .collect()
+}
+
+#[test]
+fn approval_binds_the_destination_and_a_written_file_blocks_another_source() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let machine = Machine::new();
+    let fs_ = machine.fs();
+    fs::create_dir_all(machine.layer()).unwrap();
+    let path = rulesync_on_path(&machine, Some("43.20.0"));
+    // Two Rulesync folders that name the same absolute roots, so the same file content.
+    let first = rulesync_folder(&machine, absolute_roots);
+    let roots_of_first = absolute_roots(&first);
+    let second = machine.home().join("other-rulesync");
+    write(&second.join("rulesync.jsonc"), &roots_of_first);
+    let (a, b) = (
+        context(&machine, &fs_, &first, &path),
+        context(&machine, &fs_, &second, &path),
+    );
+    let (plan_a, plan_b) = (preview(&a).unwrap(), preview(&b).unwrap());
+    assert_eq!(plan_a.line.content, plan_b.line.content);
+    let approved_a = Approved {
+        destination: &plan_a.line.local_file,
+        content: &plan_a.line.content,
+    };
+    let approved_b = Approved {
+        destination: &plan_b.line.local_file,
+        content: &plan_b.line.content,
+    };
+
+    // The approval shown for folder A does not create a file beside folder B's base.
+    assert_eq!(apply(&b, Some(approved_a)).unwrap(), WriteOutcome::Changed);
+    assert!(!second.join("rulesync.local.jsonc").exists());
+
+    assert!(matches!(
+        apply(&a, Some(approved_a)).unwrap(),
+        WriteOutcome::Written { .. }
+    ));
+    // While A's file exists, a switch to B is refused and the record keeps A's file.
+    assert_eq!(
+        apply(&b, Some(approved_b)).unwrap(),
+        WriteOutcome::OtherSourceActive(plan_a.line.local_file.clone())
+    );
+    assert!(!second.join("rulesync.local.jsonc").exists());
+    let store = StateStore {
+        paths: &*machine.paths,
+        fs: &fs_,
+    };
+    assert_eq!(
+        store.read().unwrap().local_file,
+        Some(plan_a.line.local_file.clone())
+    );
+
+    // Once the layer is off there, B may be written.
+    let report = disable(&*machine.paths, &fs_, &[]).unwrap();
+    assert_eq!(
+        report.local_file,
+        LocalFileOutcome::Removed(plan_a.line.local_file.clone())
+    );
+    assert!(matches!(
+        apply(&b, Some(approved_b)).unwrap(),
+        WriteOutcome::Written { .. }
+    ));
+    assert_eq!(
+        store.read().unwrap().local_file,
+        Some(plan_b.line.local_file)
+    );
+}
+
+#[test]
+fn creating_and_removing_the_file_leave_no_temporary_names_and_keep_an_edited_file() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let result = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
+    let local = result.dir.join("rulesync.local.jsonc");
+    assert!(matches!(result.outcome, WriteOutcome::Written { .. }));
+    // The final name holds the whole content, and the temporary file is gone.
+    let content = fs::read_to_string(&local).unwrap();
+    assert!(serde_json::from_str::<Value>(&content).is_ok());
+    assert!(leftover_names(&result.dir).is_empty());
+
+    // An edit is kept, with its content and under its name; no private name remains.
+    fs::write(&local, "{ \"edited\": true }\n").unwrap();
+    let report = disable(&*result.machine.paths, &result.machine.fs(), &[]).unwrap();
+    assert_eq!(report.local_file, LocalFileOutcome::Changed(local.clone()));
+    assert_eq!(
+        fs::read_to_string(&local).unwrap(),
+        "{ \"edited\": true }\n"
+    );
+    assert!(leftover_names(&result.dir).is_empty());
+
+    // A file that is unchanged is deleted, again with no private name left.
+    let again = case(absolute_roots, &[], Some("43.20.0"), Consent::Shown);
+    let report = disable(&*again.machine.paths, &again.machine.fs(), &[]).unwrap();
+    assert!(matches!(report.local_file, LocalFileOutcome::Removed(_)));
+    assert!(leftover_names(&again.dir).is_empty());
+}
+
+#[test]
+fn an_exchange_swaps_two_folders_and_a_missing_one_is_an_error() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let machine = Machine::new();
+    let (live, next) = (machine.root.join("live"), machine.root.join("next"));
+    write(&live.join("old"), "old\n");
+    write(&next.join("new"), "new\n");
+    ade_platform::exchange_directories(&next, &live).unwrap();
+    assert!(live.join("new").exists() && !live.join("old").exists());
+    assert!(next.join("old").exists() && !next.join("new").exists());
+    assert!(ade_platform::exchange_directories(&live, &machine.root.join("none")).is_err());
+}
+
+#[test]
+fn his_own_run_reads_the_base_and_the_local_file_and_the_check_agrees() {
+    if std::env::consts::OS != "linux" {
+        return;
+    }
+    let machine = Machine::new();
+    let git = RunnerGit(&machine.runner);
+    let repo = SourceRepo::open(&*machine.paths, &git).unwrap();
+    let revision = repo.revise(&layer_change("Team body one")).unwrap();
+    let fs_ = machine.fs();
+    let built = LayerBuilder {
+        paths: &*machine.paths,
+        fs: &fs_,
+        source: &repo,
+    }
+    .build(&revision, &Selection::All)
+    .unwrap();
+    let dir = rulesync_folder(&machine, absolute_roots);
+    let path = rulesync_on_path(&machine, Some("43.20.0"));
+    let line = context(&machine, &fs_, &dir, &path);
+    let plan = preview(&line).unwrap();
+    assert!(matches!(
+        apply(
+            &line,
+            Some(Approved {
+                destination: &plan.line.local_file,
+                content: &plan.line.content
+            })
+        )
+        .unwrap(),
+        WriteOutcome::Written { .. }
+    ));
+
+    // The owner's run: his working folder, his base file and the local file ADE created, a fake
+    // HOME, `--global`, and no root on the command line.
+    let runtime = Runtime::new(on_path("node"), package_dir());
+    let output = std::process::Command::new(on_path("node"))
+        .arg(package_dir().join(ade_core::homes::rulesync::ENTRY))
+        .args(["generate", "--global"])
+        .current_dir(&dir)
+        .env_clear()
+        .env("HOME", machine.home())
+        .env("HOME_DIR", machine.home())
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let home = machine.home();
+    // The layer's skill and rule came through the local file, and his own through the base file.
+    assert!(home.join(".claude/skills/demo/SKILL.md").exists());
+    assert!(home.join(".claude/skills/own/SKILL.md").exists());
+    assert!(home.join(".claude/rules/team.md").exists());
+    assert!(home.join(".claude/rules/mine.md").exists());
+
+    // Reading the source again after the line exists gives his roots with the layer among them;
+    // the check takes them without it and agrees with the run.
+    let source = LayerSource::read(&fs_, &dir).unwrap();
+    assert!(source.his_roots().roots.contains(&machine.layer()));
+    let owner: Vec<PathBuf> = source.owner_roots(&machine.layer());
+    assert_eq!(owner, [dir.join(".rulesync"), dir.join("second/.rulesync")]);
+    let roots: Vec<OwnerRoot> = owner
+        .into_iter()
+        .map(|tree| OwnerRoot {
+            tree,
+            approved: dir.clone(),
+        })
+        .collect();
+    let checked = Checker {
+        platform: &machine.platform,
+        fs: &fs_,
+        runtime: &runtime,
+    }
+    .check(&CheckRequest {
+        layer: &machine.layer(),
+        revision: &revision,
+        items: &built.items,
+        source: &source,
+        owner_roots: &roots,
+        user_home: &machine.home(),
+    })
+    .unwrap();
+    let seen = states(&checked.statuses);
+    let (claude, skill, rule) = (Client::ClaudeCode, ItemKind::Skill, ItemKind::Rule);
+    assert_eq!(
+        seen[&(claude, skill, "demo".to_owned())],
+        ItemState::Present
+    );
+    assert_eq!(seen[&(claude, rule, "team".to_owned())], ItemState::Present);
 }

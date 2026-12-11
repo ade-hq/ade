@@ -462,8 +462,10 @@ fn publish(layer: &LayerPaths, files: &[OutFile]) -> Result<Vec<String>, Project
 }
 
 /// Makes `next` the live folder. A live folder that is a link is refused (ADE never writes through
-/// one). Where the exchange is not available the live folder is renamed aside first, which leaves
-/// a moment without it.
+/// one). Linux and macOS exchange the two folders in one step. Elsewhere, until that platform's
+/// card, the live folder is renamed aside and `next` renamed into its place, which leaves a moment
+/// without the folder; every error is returned, and a failed second rename puts the old tree
+/// back.
 fn swap_in(next: &Path, live: &Path) -> Result<Vec<String>, ProjectionError> {
     let io_error = |what: &str| ProjectionError::new(Reason::Io, what.to_owned());
     match std::fs::symlink_metadata(live) {
@@ -481,25 +483,26 @@ fn swap_in(next: &Path, live: &Path) -> Result<Vec<String>, ProjectionError> {
         Ok(meta) if !meta.is_dir() => return Err(io_error("layer")),
         Ok(_) => {}
     }
-    match ade_platform::exchange_directories(next, live) {
-        Ok(()) => {}
+    let leftover = match ade_platform::exchange_directories(next, live) {
+        // `next` now holds the previous layer.
+        Ok(()) => next.to_owned(),
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             let old: PathBuf = live.with_extension("old");
             remove_tree(&old).map_err(|_| io_error("layer.old"))?;
             std::fs::rename(live, &old).map_err(|_| io_error("layer"))?;
             if std::fs::rename(next, live).is_err() {
-                let _ = std::fs::rename(&old, live);
-                return Err(io_error("layer"));
+                return Err(match std::fs::rename(&old, live) {
+                    Ok(()) => io_error("layer"),
+                    Err(_) => io_error("layer (the previous layer is left at layer.old)"),
+                });
             }
-            // `next` is gone, so the old tree sits at `old`: move it back to where cleanup looks.
-            let _ = std::fs::rename(&old, next);
+            old
         }
         Err(_) => return Err(io_error("layer")),
-    }
-    // `next` now holds the previous layer.
-    Ok(match remove_tree(next) {
+    };
+    Ok(match remove_tree(&leftover) {
         Ok(()) => Vec::new(),
-        Err(_) => vec![next.to_string_lossy().into_owned()],
+        Err(_) => vec![leftover.to_string_lossy().into_owned()],
     })
 }
 

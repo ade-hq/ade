@@ -259,8 +259,17 @@ impl Checker<'_> {
         // His roots after the layer, read through the snapshot of 1.6: his item wins.
         let owner = run.join("owner");
         std::fs::create_dir(&owner).map_err(|_| io_error("owner"))?;
+        // The layer is never his own tree, and a root that is absent is skipped, as Rulesync does
+        // for every root after the first.
         let mut snapshots = Vec::new();
-        for (index, root) in request.owner_roots.iter().enumerate() {
+        let present = request.owner_roots.iter().filter(|root| {
+            root.tree != request.layer
+                && !self
+                    .fs
+                    .metadata(&root.tree)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        });
+        for (index, root) in present.enumerate() {
             snapshots.push(snapshot::take(
                 self.fs,
                 &root.tree,
@@ -277,15 +286,15 @@ impl Checker<'_> {
         std::fs::create_dir(&cwd).map_err(|_| io_error("cwd"))?;
         std::fs::write(cwd.join("rulesync.jsonc"), CONFIG).map_err(|_| io_error("cwd"))?;
 
-        let features: Vec<Feature> = request
-            .source
-            .features()
-            .into_iter()
-            .filter(|feature| matches!(feature, Feature::Rules | Feature::Skills))
-            .collect();
-        let project_scope = request.source.global() == Some(false);
+        let project_scope = request.source.project_scope();
         let mut statuses = Vec::new();
         for client in request.source.targets() {
+            let features: Vec<Feature> = request
+                .source
+                .features_for(client)
+                .into_iter()
+                .filter(|feature| matches!(feature, Feature::Rules | Feature::Skills))
+                .collect();
             let items: Vec<LayerItem> = request
                 .items
                 .list()
@@ -434,46 +443,23 @@ impl Checker<'_> {
 }
 
 /// Copies of removed items that his homes still hold (1.5, "Removed items may remain"): the
-/// dialog lists them, and ADE never deletes them. A path that cannot be verified is not listed.
-pub fn leftovers(
-    fs: &dyn HomeFs,
-    user_home: &Path,
-    clients: &[Client],
-    removed: &LayerItems,
-) -> Vec<Remnant> {
-    let mut found = Vec::new();
-    for &client in clients {
-        for item in removed.list() {
-            let (rel, folded) = scratch_path(client, &item);
-            let Some((listed, base)) = live_path(client, user_home, &rel) else {
-                continue;
-            };
-            if through_link(fs, user_home, &listed) {
-                continue;
-            }
-            let there = if folded {
-                matches!(
-                    markers(fs, &base, &listed),
-                    Markers::Found(found) if found.iter().any(|(rule, _)| *rule == item.name)
-                )
-            } else {
-                let probe = match item.kind {
-                    ItemKind::Skill => probe_dir(fs, &base, &listed),
-                    ItemKind::Rule => probe_file(fs, &base, &listed),
-                };
-                matches!(probe, Probe::Present { .. })
-            };
-            if there {
-                found.push(Remnant {
-                    item,
-                    client,
-                    path: listed,
-                    folded,
-                });
-            }
-        }
-    }
-    found
+/// dialog lists them, and ADE never deletes them. Only what the last check saw as `present`, that
+/// is, output that came from the layer item, is listed; an item of his of the same name never is.
+pub fn leftovers(known: &[ItemStatus], removed: &LayerItems) -> Vec<Remnant> {
+    known
+        .iter()
+        .filter(|status| status.state == ItemState::Present)
+        .filter(|status| match status.item.kind {
+            ItemKind::Rule => removed.rules.contains(&status.item.name),
+            ItemKind::Skill => removed.skills.contains(&status.item.name),
+        })
+        .map(|status| Remnant {
+            item: status.item.clone(),
+            client: status.client,
+            path: status.path.clone(),
+            folded: status.folded,
+        })
+        .collect()
 }
 
 #[cfg(test)]
