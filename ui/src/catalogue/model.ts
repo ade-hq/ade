@@ -127,10 +127,26 @@ export interface LayerCheck {
 /** S11-b's `ProjectionStateName` (accounts wire, ADE-108). */
 export type ProjectionState = "never" | "ok" | "waiting" | "paused" | "failed";
 
+/** S11-b's `AccountProjectionReason`, as merged with ADE-108. */
+export type ProjectionReason =
+  | "client_running"
+  | "foreign_write"
+  | "link"
+  | "not_approved"
+  | "plan_version"
+  | "unsupported_source"
+  | "unexpected_output"
+  | "literal_secret"
+  | "guard"
+  | "rulesync"
+  | "source"
+  | "io";
+
 /** S11-b's `AccountProjectionState`, the fields this screen shows. */
 export interface HomeProjection {
   state: ProjectionState;
-  reason: string | null;
+  reason: ProjectionReason | null;
+  /** Absolute paths, as the wire carries them. */
   paths: string[];
 }
 

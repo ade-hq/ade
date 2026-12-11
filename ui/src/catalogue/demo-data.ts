@@ -165,7 +165,9 @@ function usual(): CatalogueState {
         projection: {
           state: "paused",
           reason: "foreign_write",
-          paths: ["~/.local/share/ade/accounts/qwen-1/.qwen/settings.json"],
+          paths: [
+            `${HOME}/.local/share/ade/accounts/qwen-1/.qwen/settings.json`,
+          ],
         },
         running: 0,
       },
@@ -292,7 +294,7 @@ function worst(): CatalogueState {
         revision: null,
         projection: {
           state: "failed",
-          reason: "generation_failed",
+          reason: "unexpected_output",
           paths: [],
         },
         running: 0,
