@@ -904,6 +904,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 removed_at: None,
                 standing: wanted.standing,
                 first_prompt_set: Some(wanted.prompt.is_some()),
+                handover: None,
             };
             let binding = account.map(|account_id| AccountBinding {
                 client: wanted.client,
