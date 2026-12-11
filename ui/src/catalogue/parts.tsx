@@ -77,6 +77,24 @@ export function Section(props: {
   );
 }
 
+/**
+ * Opens a modal dialog at its top with focus on its title. Left to the
+ * browser, focus goes to the first control, an action at the bottom on a
+ * phone, and the dialog scrolls to it, so the owner would see the approval
+ * before the command and folder he approves (homes.md 1.5 and 4.2). WebKit can
+ * scroll to the focused control a frame later, so the top is set once more
+ * then, unless focus has moved on.
+ */
+export function openAtTop(dialog: HTMLDialogElement) {
+  dialog.showModal();
+  const title = dialog.querySelector<HTMLElement>("[data-dialog-title]");
+  dialog.scrollTop = 0;
+  title?.focus({ preventScroll: true });
+  requestAnimationFrame(() => {
+    if (dialog.open && document.activeElement === title) dialog.scrollTop = 0;
+  });
+}
+
 /** The button that opens a group or a row: a chevron that turns when open. */
 export function Toggle(props: {
   open: boolean;

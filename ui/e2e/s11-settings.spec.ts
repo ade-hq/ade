@@ -59,24 +59,38 @@ function sideways(page: Page): Promise<number> {
   );
 }
 
+/** A dialog opens at its top with focus on its title, not scrolled to its actions. */
+async function expectOpenedAtTop(dialog: Locator) {
+  const title = dialog.locator("[data-dialog-title]");
+  await expect(title).toBeFocused();
+  await expect
+    .poll(() => dialog.evaluate((element) => element.scrollTop))
+    .toBe(0);
+  await expect(title).toBeInViewport();
+}
+
 /**
  * A phone scrolls the document under the sticky header, so a phone view is a
- * full-page capture from the top, and a view lower down or an open dialog is
- * a viewport capture after `scrollIntoView`. The desktop scrolls inside the
- * content pane, so every desktop capture is the viewport.
+ * full-page capture from the top, and a view lower down is a viewport capture
+ * after `scrollIntoView`. An open dialog is captured as it opened, with no
+ * scrolling. The desktop scrolls inside the content pane, so every desktop
+ * capture is the viewport.
  */
 async function capture(
   page: Page,
   info: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "as-opened",
 ) {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
   const width = page.viewportSize()?.width ?? 0;
   const phone = width < 600;
-  if (target) await target.evaluate((element) => element.scrollIntoView());
+  if (target === "as-opened") {
+    // Captured exactly as it is on screen.
+  } else if (target)
+    await target.evaluate((element) => element.scrollIntoView());
   else
     await page.evaluate(() => {
       // The desktop's content pane keeps its own scroll after a click lower down.
@@ -86,7 +100,7 @@ async function capture(
     });
   await shot(page, {
     path: info.outputPath(`${info.project.name}-${width}-s11f-${name}.png`),
-    fullPage: phone && !target,
+    fullPage: phone && target === undefined,
     animations: "disabled",
   });
 }
@@ -219,7 +233,8 @@ for (const size of widths) {
       await expect(dialog.locator("pre")).toContainText(
         "/home/user/.local/share/ade/rulesync-layer",
       );
-      await capture(page, info, "layer", dialog);
+      await expectOpenedAtTop(dialog);
+      await capture(page, info, "layer", "as-opened");
       await dialog.getByRole("button", { name: "Создать файл" }).click();
       await expect(dialog).toBeHidden();
       await expect(
@@ -252,7 +267,8 @@ for (const size of widths) {
       await expect(
         dialog.getByRole("button", { name: "Создать файл" }),
       ).toHaveCount(0);
-      await capture(page, info, "layer-blocked", dialog);
+      await expectOpenedAtTop(dialog);
+      await capture(page, info, "layer-blocked", "as-opened");
       await dialog.getByRole("button", { name: "Закрыть" }).click();
 
       // Long names and paths wrap inside their rows.
@@ -409,14 +425,17 @@ for (const size of widths) {
       await block.locator("[data-open-consent]").click();
       const dialog = page.locator("[data-memory-consent]");
       await expect(dialog).toBeVisible();
-      await expect(dialog.locator("pre")).toContainText(
-        "project add ade-sinitsa",
-      );
+      // It opens at its top: the title and the exact command are on screen
+      // before any scrolling, and approval is not what the owner sees first.
+      await expectOpenedAtTop(dialog);
+      const command = dialog.locator("pre");
+      await expect(command).toContainText("project add ade-sinitsa");
+      await expect(command).toBeInViewport({ ratio: 1 });
+      await capture(page, info, "consent", "as-opened");
       const writes = dialog.locator(".catalogue-writes li");
       await expect(writes).toHaveCount(5);
       await expect(dialog).toContainText("проиндексирует заметки");
       await expect(dialog).toContainText("сверит проекты из config.json");
-      await capture(page, info, "consent", dialog);
       await dialog.getByRole("button", { name: "Включить память" }).click();
       await expect(dialog).toBeHidden();
       await expect(memory).toHaveAttribute("data-effective", "on");

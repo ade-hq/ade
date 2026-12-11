@@ -20,7 +20,7 @@ import {
   type MemoryPlan,
   type ProjectChoices,
 } from "./model";
-import { ChoiceButtons } from "./parts";
+import { ChoiceButtons, openAtTop } from "./parts";
 import "./catalogue.css";
 
 const text = strings.catalogue.project;
@@ -39,7 +39,7 @@ function ConsentDialog(props: {
   let opener: Element | null = null;
   props.bind(() => {
     opener = document.activeElement;
-    dialog?.showModal();
+    if (dialog) openAtTop(dialog);
   });
   return (
     <dialog
@@ -56,7 +56,9 @@ function ConsentDialog(props: {
       <Show when={props.plan}>
         {(plan) => (
           <div class="team-dialog-body catalogue-dialog-body">
-            <h4 id={titleId}>{words.title}</h4>
+            <h4 id={titleId} tabindex="-1" data-dialog-title>
+              {words.title}
+            </h4>
             <p>{words.text}</p>
             <pre translate="no">{plan().command}</pre>
             <div class="catalogue-file">

@@ -8,6 +8,7 @@ import { StatusGlyph } from "../shell/icons";
 import { strings } from "../strings";
 import type { CatalogueSource } from "./demo";
 import { conditions, writable, type Blocker, type Layer } from "./model";
+import { openAtTop } from "./parts";
 
 const text = strings.catalogue.layer;
 
@@ -47,9 +48,7 @@ export function LayerDialog(props: {
   props.bind((next) => {
     then = next;
     opener = document.activeElement;
-    if (!dialog) return;
-    dialog.showModal();
-    dialog.scrollTop = 0;
+    if (dialog) openAtTop(dialog);
   });
 
   const decide = (act: () => void) => {
@@ -119,7 +118,9 @@ function LayerBody(props: {
   const manual = () => shown() || (off() && !canWrite());
   return (
     <div class="team-dialog-body catalogue-dialog-body">
-      <h4 id={props.titleId}>{text.title}</h4>
+      <h4 id={props.titleId} tabindex="-1" data-dialog-title>
+        {text.title}
+      </h4>
       <p id={props.textId}>{text.text}</p>
       <p class="muted" data-layer-state={props.layer.state}>
         {text.state[props.layer.state]}
