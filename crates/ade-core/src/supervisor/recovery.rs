@@ -52,7 +52,6 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     reconcile_projects_and_git(service, store);
 
     // The Git step of a creation is settled (its trees were read above), then the creation.
-    service.trace("creations.settle");
     crate::projects::create::settle_at_startup(service, store);
 
     let mut store = store.lock().expect("store poisoned");
