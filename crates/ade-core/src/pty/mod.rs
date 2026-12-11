@@ -429,14 +429,20 @@ impl Manager {
             return;
         };
         let process = self.get(id).and_then(|session| session.running());
-        view.running = match process.as_ref().map(|process| process.generation) {
-            Some(n) if n == view.from.generation => AdapterHandoverRunning::Outgoing,
-            Some(n) if Some(n) == view.to.generation => AdapterHandoverRunning::Incoming,
+        view.running = match (
+            view.running,
+            process.as_ref().map(|process| process.generation),
+        ) {
+            (AdapterHandoverRunning::Outgoing, Some(n)) if n == view.from.generation => {
+                AdapterHandoverRunning::Outgoing
+            }
+            (AdapterHandoverRunning::Incoming, Some(n)) if Some(n) == view.to.generation => {
+                AdapterHandoverRunning::Incoming
+            }
             _ => AdapterHandoverRunning::None,
         };
-        view.input_held = process.is_some_and(|process| {
-            process.generation == view.from.generation && process.writer.handover_held()
-        });
+        view.input_held = view.running == AdapterHandoverRunning::Outgoing
+            && process.is_some_and(|process| process.writer.handover_held());
     }
 
     pub(crate) fn handover_note_preview(

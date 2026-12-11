@@ -1031,6 +1031,10 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(internal)?;
             role.session = Some(agent.session.clone());
+            if let Some(handover) = &mut role.handover {
+                handover.input_held = false;
+                handover.running = crate::wire::agents::AdapterHandoverRunning::None;
+            }
             let outcome = if generation.forced == Some(true) {
                 StopOutcome::Forced
             } else {

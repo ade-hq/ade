@@ -737,7 +737,7 @@ impl Flow<'_> {
         self.type_note_input(process, request.into_bytes(), deadline)?;
         let carriage = Instant::now() + Duration::from_millis(300);
         while Instant::now() < carriage {
-            if let Some(outcome) = self.note_status(process)?.1 {
+            if let Some(outcome) = self.note_status(process, true)?.1 {
                 return outcome;
             }
             std::thread::sleep(
@@ -747,7 +747,7 @@ impl Flow<'_> {
         self.type_note_input(process, vec![b'\r'], deadline)?;
         let submit = Instant::now() + self.service.note_submit;
         loop {
-            let (submitted, outcome) = self.note_status(process)?;
+            let (submitted, outcome) = self.note_status(process, true)?;
             if let Some(outcome) = outcome {
                 return outcome;
             }
@@ -779,7 +779,7 @@ impl Flow<'_> {
                 .lifecycle
                 .lock()
                 .expect("PTY lifecycle poisoned");
-            if let Some(Err(reason)) = self.note_status(process)?.1 {
+            if let Some(Err(reason)) = self.note_status(process, false)?.1 {
                 return Err(reason);
             }
             process
@@ -791,12 +791,14 @@ impl Flow<'_> {
             match completion.try_recv() {
                 Ok(Ok(_)) => return Ok(()),
                 Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    self.note_status(process)?;
+                    if let Some(Err(reason)) = self.note_status(process, false)?.1 {
+                        return Err(reason);
+                    }
                     return Err(Reason::NotSubmitted);
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
             }
-            if let Some(Err(reason)) = self.note_status(process)?.1 {
+            if let Some(Err(reason)) = self.note_status(process, false)?.1 {
                 return Err(reason);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -810,6 +812,7 @@ impl Flow<'_> {
     fn note_status(
         &self,
         process: &Running,
+        take_success: bool,
     ) -> std::result::Result<(bool, Option<NoteOutcome>), Reason> {
         let db = self.store.lock().expect("store poisoned");
         if self.service.pty.check_stopping().is_err()
@@ -827,7 +830,12 @@ impl Flow<'_> {
             .lock()
             .expect("handover note poisoned");
         let turn = turn.as_mut().ok_or(Reason::Exited)?;
-        Ok((turn.submitted, turn.outcome.take()))
+        let outcome = if take_success || matches!(turn.outcome, Some(Err(_))) {
+            turn.outcome.take()
+        } else {
+            None
+        };
+        Ok((turn.submitted, outcome))
     }
 
     fn stop(&mut self, grace_ms: Option<u32>) -> Result<()> {
@@ -904,9 +912,15 @@ impl Flow<'_> {
     }
 
     fn build(&mut self, rebuild: bool, changed_at_spawn: bool) -> Result<JsonObject> {
-        crate::projects::create::fault::point("handover_building");
         let limit = self.service.handover_build;
-        let deadline = Instant::now() + limit;
+        let elapsed = Duration::from_millis(
+            u64::try_from(now().saturating_sub(self.row.phase_started_at)).unwrap_or_default(),
+        );
+        let deadline = Instant::now() + limit.saturating_sub(elapsed);
+        crate::projects::create::fault::point("handover_building");
+        if Instant::now() >= deadline {
+            return Err(timeout("build", limit));
+        }
         let paths = paths(self.service, &self.row);
         let id = Uuid::parse_str(&self.row.id).map_err(|_| internal())?;
         let snapshot = {
@@ -955,22 +969,26 @@ impl Flow<'_> {
             return Err(timeout("build", limit));
         }
         {
+            let db = self.store.lock().expect("store poisoned");
+            active(&db, &self.row)?;
+        }
+        if rebuild {
+            let root = paths.pack.ancestors().nth(3).ok_or_else(internal)?;
+            PackPaths::prepare(
+                &self.service.git,
+                root,
+                &self.service.platform.paths.dirs().state,
+                id,
+                deadline,
+            )
+            .map_err(|_| internal())?;
+            paths.reset().map_err(|_| internal())?;
+        }
+        pack.write(&paths).map_err(|_| internal())?;
+        {
             let _order = self.operations.lock().expect("role operations poisoned");
             let mut db = self.store.lock().expect("store poisoned");
             active(&db, &self.row)?;
-            if rebuild {
-                let root = paths.pack.ancestors().nth(3).ok_or_else(internal)?;
-                PackPaths::prepare(
-                    &self.service.git,
-                    root,
-                    &self.service.platform.paths.dirs().state,
-                    id,
-                    deadline,
-                )
-                .map_err(|_| internal())?;
-                paths.reset().map_err(|_| internal())?;
-            }
-            pack.write(&paths).map_err(|_| internal())?;
             if Instant::now() >= deadline {
                 return Err(timeout("build", limit));
             }
@@ -1095,6 +1113,14 @@ impl Flow<'_> {
                 gated: true,
             },
         );
+        if let Ok(launch) = &planned {
+            let db = self.store.lock().expect("store poisoned");
+            let location = role_location(self.service, &db, &project, &role_cwd(&launch.row))
+                .map_err(|_| stale())?;
+            if location.cwd != launch.row.cwd_canonical {
+                return Err(stale());
+            }
+        }
         let snapshot = handover::read_pack(&self.row, false);
         if snapshot.changed || !snapshot.pack_kept {
             if !confirmed {
@@ -1129,6 +1155,9 @@ impl Flow<'_> {
             true,
         );
         reload(self.store, &mut self.row)?;
+        if self.row.phase == Phase::Done {
+            crate::projects::create::fault::point("handover_after_spawn_record");
+        }
         result
     }
 }

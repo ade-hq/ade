@@ -418,7 +418,10 @@ impl Manager {
             if stop.is_some() {
                 let terminal = self.load_view(service, &store, row)?;
                 let mut role = role;
-                role.session = terminal.agent.as_ref().map(|agent| agent.session.clone());
+                self.live_handover(&mut role);
+                if let Some(agent) = &terminal.agent {
+                    role.session = Some(agent.session.clone());
+                }
                 let result = object(StopResult {
                     role,
                     terminal,

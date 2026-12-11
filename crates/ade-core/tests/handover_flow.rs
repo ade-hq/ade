@@ -5,13 +5,19 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use ade_platform::{
-    BaseEnvironment, Environment, IpcStream, Platform, PlatformError, ShellInfo, Shells,
+    BaseEnvironment, BootId, Environment, ExactSurvivor, IpcStream, KillOutcome, LaunchSpec,
+    PipedChild, PipedStdio, Platform, PlatformError, ProcessIdentity, ProcessSupervisor, PtyChild,
+    PtyInput, PtyOutput, PtySize, PtySystem, RecordedTree, ShellInfo, Shells, Survivors, UserId,
     fake::{self, Event, FakeConfig, FakeHandle, ProcCtx},
 };
 use rusqlite::{Connection, params};
@@ -49,11 +55,98 @@ impl Shells for ShellPath {
     }
 }
 
+struct FixtureProcesses(Arc<dyn ProcessSupervisor>);
+
+impl ProcessSupervisor for FixtureProcesses {
+    fn spawn_piped(
+        &self,
+        spec: &LaunchSpec,
+        stdio: PipedStdio,
+    ) -> Result<PipedChild, PlatformError> {
+        if spec.program.file_name() == Some(OsStr::new("git")) {
+            let mut spec = spec.clone();
+            spec.env.set("ADE_FIXTURE_GIT_CWD", &spec.cwd);
+            return self.0.spawn_piped(&spec, stdio);
+        }
+        self.0.spawn_piped(spec, stdio)
+    }
+
+    fn find_survivors(&self, recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError> {
+        self.0.find_survivors(recorded)
+    }
+
+    fn kill_survivor(&self, survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
+        self.0.kill_survivor(survivor)
+    }
+
+    fn current(&self) -> Result<ProcessIdentity, PlatformError> {
+        self.0.current()
+    }
+
+    fn boot_id(&self) -> BootId {
+        self.0.boot_id()
+    }
+
+    fn current_user(&self) -> UserId {
+        self.0.current_user()
+    }
+}
+
 struct Launch {
     generation: u64,
     client: &'static str,
     args: Vec<String>,
     input: mpsc::Receiver<(Instant, Vec<u8>)>,
+}
+
+struct FixturePty {
+    inner: Arc<dyn PtySystem>,
+    fail: Arc<AtomicBool>,
+    backpressure: Arc<InputBackpressure>,
+}
+
+#[derive(Default)]
+struct InputBackpressure {
+    block: AtomicBool,
+    writing: AtomicBool,
+}
+
+struct FixtureInput {
+    inner: Box<dyn PtyInput>,
+    backpressure: Arc<InputBackpressure>,
+}
+
+impl PtyInput for FixtureInput {
+    fn write(&mut self, bytes: &[u8], wait: Duration) -> Result<usize, PlatformError> {
+        if self.backpressure.block.load(Ordering::Acquire) {
+            self.backpressure.writing.store(true, Ordering::Release);
+            thread::sleep(wait);
+            return Ok(0);
+        }
+        self.inner.write(bytes, wait)
+    }
+}
+
+impl PtySystem for FixturePty {
+    fn spawn(
+        &self,
+        spec: &LaunchSpec,
+        size: PtySize,
+        output: Arc<dyn PtyOutput>,
+    ) -> Result<PtyChild, PlatformError> {
+        if self.fail.load(Ordering::Acquire) {
+            return Err(PlatformError::NotFound {
+                what: "fixture PTY program",
+                detail: String::new(),
+            });
+        }
+        let mut child = self.inner.spawn(spec, size, output)?;
+        child.input = Box::new(FixtureInput {
+            inner: child.input,
+            backpressure: self.backpressure.clone(),
+        });
+        Ok(child)
+    }
 }
 
 struct Fixture {
@@ -65,6 +158,8 @@ struct Fixture {
     state: PathBuf,
     db: Connection,
     launch: mpsc::Receiver<Launch>,
+    fail_spawn: Arc<AtomicBool>,
+    backpressure: Arc<InputBackpressure>,
     project: Value,
     _temp: TempDir,
 }
@@ -72,7 +167,14 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let (platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
+        let (mut platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
+        let fail_spawn = Arc::new(AtomicBool::new(false));
+        let backpressure = Arc::new(InputBackpressure::default());
+        platform.pty = Arc::new(FixturePty {
+            inner: platform.pty,
+            fail: fail_spawn.clone(),
+            backpressure: backpressure.clone(),
+        });
         let root = platform.paths.home().join("project/handover");
         let state = platform.paths.dirs().state.clone();
         fs::create_dir_all(&root).unwrap();
@@ -84,14 +186,16 @@ impl Fixture {
         );
         let bin = temp.path().join("bin");
         fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("git"), b"").unwrap();
         let git_root = root.clone();
         machine.register_program(
             bin.join("git"),
             Arc::new(move |ctx, args| {
-                let output = git(
-                    &git_root,
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                );
+                let root = ctx
+                    .environment()
+                    .get(OsStr::new("ADE_FIXTURE_GIT_CWD"))
+                    .map_or(git_root.as_path(), Path::new);
+                let output = git(root, &args.iter().map(String::as_str).collect::<Vec<_>>());
                 let _ = ctx.write_out(&output.stdout);
                 ctx.exit(output.status.code().unwrap_or(1) as u32);
             }),
@@ -130,7 +234,7 @@ impl Fixture {
         fs::create_dir_all(&config).unwrap();
         fs::write(
             config.join("config.toml"),
-            "config_version = 1\nnote_submit_ms = 700\n",
+            "config_version = 1\nnote_submit_ms = 1500\n",
         )
         .unwrap();
         let (core, stream) = open(platform, &machine, &bin);
@@ -145,6 +249,8 @@ impl Fixture {
             state,
             db,
             launch,
+            fail_spawn,
+            backpressure,
             project: Value::Null,
             _temp: temp,
         };
@@ -174,6 +280,20 @@ impl Fixture {
             json!({"client": client, "kind": "subscription", "path": home}),
         );
         ok(&registered)["account"]["id"].clone()
+    }
+
+    fn attach(&self, terminal: &Value) -> (Box<dyn IpcStream>, Value) {
+        let mut controller = connect(&self.core);
+        let attached = self.core.request(
+            &mut *controller,
+            11,
+            "terminal.attach",
+            json!({
+                "terminal_id": terminal["id"], "mode": "control",
+                "resume": {"epoch": terminal["output_epoch"], "seq": terminal["seq_head"]}
+            }),
+        );
+        (controller, ok(&attached)["stream"].clone())
     }
 
     fn start(&mut self, client: &str) -> Value {
@@ -266,12 +386,15 @@ fn open(mut platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<
         inner: platform.shells,
         bin: bin.to_owned(),
     });
+    platform.processes = Arc::new(FixtureProcesses(platform.processes));
     let core = Core::start(platform, machine.another_instance());
-    let mut stream = connect(&core);
+    let mut status = core.connect();
+    core.greet(&mut *status);
     assert_eq!(
-        core.wait_initialized(&mut *stream)["result"]["core"]["state"],
+        core.wait_initialized(&mut *status)["result"]["core"]["state"],
         "ready"
     );
+    let stream = connect(&core);
     (core, stream)
 }
 
@@ -510,6 +633,15 @@ fn waiting_idle_and_cancelling_leave_the_original_preferences() {
 }
 
 fn begin_note(fixture: &mut Fixture, source: &Value, session: &str) -> Box<dyn IpcStream> {
+    begin_note_with_limit(fixture, source, session, None)
+}
+
+fn begin_note_with_limit(
+    fixture: &mut Fixture,
+    source: &Value,
+    session: &str,
+    timeout_ms: Option<u32>,
+) -> Box<dyn IpcStream> {
     fixture.report(
         &source["terminal"],
         "Notification",
@@ -518,12 +650,16 @@ fn begin_note(fixture: &mut Fixture, source: &Value, session: &str) -> Box<dyn I
         }),
     );
     let mut relaunch = connect(&fixture.core);
+    let mut handover = json!({"confirm": true});
+    if let Some(timeout_ms) = timeout_ms {
+        handover["note_timeout_ms"] = json!(timeout_ms);
+    }
     fixture.core.write(
         &mut *relaunch,
         &json!({
             "t": "req", "id": 20, "op": "agent.relaunch", "op_id": Uuid::now_v7(), "args": {
                 "role_id": source["role"]["id"], "expect_generation": 1,
-                "session": "new", "handover": {"confirm": true}
+                "session": "new", "handover": handover
             }
         }),
     );
@@ -673,6 +809,178 @@ fn missing_submission_and_permission_requests_fall_back_without_blocking_the_han
 }
 
 #[test]
+fn an_idle_notification_is_required_after_the_candidate() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let terminal = &source["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(terminal, &launch);
+    let mut relaunch = begin_note_with_limit(&mut fixture, &source, &session, Some(60_000));
+    let (typed_at, prompt) = request_bytes(&launch);
+    let marker = prompt
+        .split_once(']')
+        .unwrap()
+        .0
+        .trim_start_matches("[adehq handover ");
+    let mut payload = recorded("Stop");
+    payload["session_id"] = json!(session);
+    payload["last_assistant_message"] = json!(format!("[adehq note {marker}]\nCandidate."));
+    submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
+    fixture.report(terminal, "Stop", payload);
+    let deadline = typed_at + Duration::from_secs(65);
+    while fixture.role()["handover"]["phase"] == "requesting_note" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(150));
+    }
+    let result = fixture.core.read(&mut *relaunch);
+    assert_eq!(ok(&result)["handover"]["note"]["reason"], "timeout");
+}
+
+#[test]
+fn unsent_input_skips_the_note_even_after_confirmed_idle() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let terminal = &source["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(terminal, &launch);
+    let mut submitted = recorded("UserPromptSubmit");
+    submitted["session_id"] = json!(session);
+    fixture.report(terminal, "UserPromptSubmit", submitted);
+    let (mut controller, stream) = fixture.attach(terminal);
+    let input = fixture.core.request(
+        &mut *controller,
+        12,
+        "terminal.input",
+        json!({"stream": stream, "expect_generation": 1, "data": "ZA=="}),
+    );
+    ok(&input);
+    assert_eq!(launch.input.recv_timeout(BOUND).unwrap().1, b"d");
+    thread::sleep(Duration::from_millis(5100));
+    let mut relaunch = begin_note(&mut fixture, &source, &session);
+    let result = fixture.core.read(&mut *relaunch);
+    let note = &ok(&result)["handover"]["note"];
+    assert_eq!(note["state"], "skipped");
+    assert_eq!(note["reason"], "draft_possible");
+    assert!(launch.input.try_recv().is_err());
+}
+
+#[test]
+fn an_input_write_already_in_progress_prevents_the_note_hold() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let terminal = &source["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(terminal, &launch);
+    let (mut controller, stream) = fixture.attach(terminal);
+    fixture.backpressure.block.store(true, Ordering::Release);
+    fixture.core.write(
+        &mut *controller,
+        &json!({
+            "t": "req", "id": 12, "op": "terminal.input",
+            "args": {"stream": stream, "expect_generation": 1, "data": "ZA=="}
+        }),
+    );
+    let deadline = Instant::now() + BOUND;
+    while !fixture.backpressure.writing.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let mut relaunch = begin_note(&mut fixture, &source, &session);
+    let result = fixture.core.read(&mut *relaunch);
+    fixture.backpressure.block.store(false, Ordering::Release);
+    let note = &ok(&result)["handover"]["note"];
+    assert_eq!(note["state"], "skipped");
+    assert_eq!(note["reason"], "not_idle");
+    assert!(launch.input.try_recv().is_err());
+}
+
+#[test]
+fn a_second_role_can_relaunch_while_the_note_is_pending() {
+    let mut fixture = Fixture::new();
+    let source = fixture.start("claude_code");
+    let terminal = &source["terminal"];
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    let session = fixture.bind(terminal, &launch);
+    fixture
+        .db
+        .execute(
+            "UPDATE projects SET agent_mode = 'team' WHERE id = ?1",
+            [fixture.project.as_str().unwrap()],
+        )
+        .unwrap();
+    let account = source["terminal"]["accounts"][0]["account_id"].clone();
+    let other = fixture.write(
+        "agent.start",
+        json!({
+            "project_id": fixture.project, "role": {"key": "lead", "title": "Lead"},
+            "client": "claude_code", "account_id": account
+        }),
+    );
+    let other = ok(&other);
+    fixture.launch.recv_timeout(BOUND).unwrap();
+
+    let mut relaunch = begin_note(&mut fixture, &source, &session);
+    let (typed_at, prompt) = request_bytes(&launch);
+    submit_note(&mut fixture, terminal, &session, &launch, typed_at, prompt);
+    let restarted = fixture.write(
+        "agent.relaunch",
+        json!({
+            "role_id": other["role"]["id"], "expect_generation": 1, "session": "new"
+        }),
+    );
+    assert_eq!(ok(&restarted)["terminal"]["generation"], 2);
+    let roles = fixture.read("role.list", json!({"project_id": fixture.project}));
+    assert!(ok(&roles)["roles"].as_array().unwrap().iter().any(|role| {
+        role["id"] == source["role"]["id"] && role["handover"]["phase"] == "requesting_note"
+    }));
+    let mut permission = recorded("PermissionRequest");
+    permission["session_id"] = json!(session);
+    fixture.report(terminal, "PermissionRequest", permission);
+    let result = fixture.core.read(&mut *relaunch);
+    assert_eq!(ok(&result)["handover"]["note"]["reason"], "tool_requested");
+}
+
+#[test]
+fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
+    for fail_spawn in [false, true] {
+        let mut fixture = Fixture::new();
+        let source = fixture.start("claude_code");
+        let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+        let original = fixture.bind(&source["terminal"], &launch);
+        let codex = fixture.account("codex");
+        let pending = fixture.start_confirmation(&source, "codex", &codex);
+        if fail_spawn {
+            fixture.fail_spawn.store(true, Ordering::Release);
+        } else {
+            let removed = fixture.write("account.remove", json!({"account_id": codex}));
+            ok(&removed);
+        }
+        let result = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+        assert_eq!(
+            result["error"]["code"],
+            if fail_spawn {
+                "spawn_failed"
+            } else {
+                "not_found"
+            },
+            "{result}"
+        );
+        assert_eq!(result["error"]["admitted"], true);
+        let role = fixture.role();
+        assert_eq!(role["client"], "claude_code");
+        assert_eq!(role["model"], "initial-model");
+        assert_eq!(role["session"]["id"], original);
+        assert_eq!(role["handover"]["phase"], "failed");
+        let tabs = fixture.read("terminal.list", json!({"project_id": fixture.project}));
+        let tab = &ok(&tabs)["terminals"][0];
+        assert_eq!(tab["id"], source["terminal"]["id"]);
+        assert_eq!(tab["state"], "exited");
+        assert_eq!(tab["generation"], if fail_spawn { 2 } else { 1 });
+        assert!(fixture.launch.try_recv().is_err());
+    }
+}
+
+#[test]
 fn owner_stop_interrupts_a_pending_note() {
     let mut fixture = Fixture::new();
     let source = fixture.start("claude_code");
@@ -680,23 +988,14 @@ fn owner_stop_interrupts_a_pending_note() {
     let session = fixture.bind(&source["terminal"], &launch);
     let mut relaunch = begin_note(&mut fixture, &source, &session);
     request_bytes(&launch);
-    let mut controller = connect(&fixture.core);
     let tab = &source["terminal"];
-    let attached = fixture.core.request(
-        &mut *controller,
-        11,
-        "terminal.attach",
-        json!({
-            "terminal_id": tab["id"], "mode": "control",
-            "resume": {"epoch": tab["output_epoch"], "seq": tab["seq_head"]}
-        }),
-    );
+    let (mut controller, stream) = fixture.attach(tab);
     let input = fixture.core.request(
         &mut *controller,
         12,
         "terminal.input",
         json!({
-            "stream": ok(&attached)["stream"], "expect_generation": 1, "data": "ZA=="
+            "stream": stream, "expect_generation": 1, "data": "ZA=="
         }),
     );
     assert_eq!(
@@ -717,8 +1016,196 @@ fn owner_stop_interrupts_a_pending_note() {
     assert!(fixture.launch.try_recv().is_err());
 }
 
+#[cfg(feature = "test-loopback")]
+fn send_write(fixture: &Fixture, op: &str, args: Value) -> Box<dyn IpcStream> {
+    let mut stream = connect(&fixture.core);
+    fixture.core.write(
+        &mut *stream,
+        &json!({
+            "t": "req", "id": 20, "op": op, "op_id": Uuid::now_v7(), "args": args
+        }),
+    );
+    stream
+}
+
+#[cfg(feature = "test-loopback")]
 #[test]
-fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
+fn the_spawn_fence_and_build_guards_order_competing_requests() {
+    let cases = [
+        ("build", "handover_building"),
+        ("stop-before", "handover_before_spawn_fence"),
+        ("edit-before", "handover_before_spawn_fence"),
+        ("stop-after", "handover_after_spawn_record"),
+    ];
+    let Some(case) = std::env::var_os("ADE_HANDOVER_FLOW_CASE") else {
+        for (case, point) in cases {
+            let pause = tempfile::tempdir().unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "the_spawn_fence_and_build_guards_order_competing_requests",
+                    "--nocapture",
+                ])
+                .env("ADE_HANDOVER_FLOW_CASE", case)
+                .env("ADE_HANDOVER_FLOW_PAUSE", pause.path())
+                .env(
+                    "ADE_TEST_CREATE_FAULT",
+                    format!("{point}=pause:{}", pause.path().display()),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+        }
+        return;
+    };
+    let case = case.to_str().unwrap();
+    let point = cases.into_iter().find(|(name, _)| *name == case).unwrap().1;
+    let pause = PathBuf::from(std::env::var_os("ADE_HANDOVER_FLOW_PAUSE").unwrap());
+    let mut fixture = Fixture::new();
+    let mut worktree = Value::Null;
+    let source = if case == "build" {
+        let linked = fixture._temp.path().join("linked");
+        assert!(
+            git(
+                &fixture.root,
+                &["worktree", "add", "-b", "linked", linked.to_str().unwrap()],
+            )
+            .status
+            .success()
+        );
+        let list = fixture.read("worktree.list", json!({"project_id": fixture.project}));
+        worktree = ok(&list)["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worktree| worktree["location"] != "main")
+            .unwrap()["id"]
+            .clone();
+        let account = fixture.account("claude_code");
+        let started = fixture.write(
+            "agent.start",
+            json!({
+                "project_id": fixture.project, "role": {"key": "agent", "title": "Agent"},
+                "client": "claude_code", "account_id": account,
+                "cwd": {"kind": "worktree", "worktree_id": worktree}
+            }),
+        );
+        ok(&started).clone()
+    } else {
+        fixture.start("claude_code")
+    };
+    fixture.launch.recv_timeout(BOUND).unwrap();
+    let mut relaunch = send_write(
+        &fixture,
+        "agent.relaunch",
+        json!({
+            "role_id": source["role"]["id"], "expect_generation": 1, "session": "new",
+            "handover": {"confirm": case == "edit-before" || case == "build", "note": "skip"}
+        }),
+    );
+    let mut pending = Value::Null;
+    if case == "edit-before" {
+        pending = ok(&fixture.core.read(&mut *relaunch)).clone();
+        let read = fixture.read(
+            "agent.handover_pack",
+            json!({
+                "role_id": pending["role"]["id"], "handover_id": pending["handover"]["id"]
+            }),
+        );
+        assert_eq!(ok(&read)["changed"], false);
+        relaunch = send_write(
+            &fixture,
+            "agent.handover_confirm",
+            confirm_args(&pending, "start"),
+        );
+    }
+    let reached = pause.join(format!("{point}.reached"));
+    let deadline = Instant::now() + BOUND;
+    while !reached.exists() {
+        assert!(Instant::now() < deadline, "did not reach {point}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut stopped = None;
+    match case {
+        "build" => {
+            let project = fixture.write("project.remove", json!({"project_id": fixture.project}));
+            assert_eq!(
+                project["error"]["code"], "project_has_live_terminals",
+                "{project}"
+            );
+            let worktree = fixture.write(
+                "worktree.remove",
+                json!({
+                    "worktree_id": worktree, "confirm_external": true
+                }),
+            );
+            assert_eq!(
+                worktree["error"]["code"], "worktree_has_holders",
+                "{worktree}"
+            );
+        }
+        "stop-before" => {
+            let stopped = fixture.write(
+                "agent.stop",
+                json!({
+                    "role_id": source["role"]["id"], "expect_generation": 1
+                }),
+            );
+            assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+        }
+        "stop-after" => {
+            assert_eq!(fixture.role()["handover"]["phase"], "done");
+            stopped = Some(send_write(
+                &fixture,
+                "agent.stop",
+                json!({
+                    "role_id": source["role"]["id"], "expect_generation": 2
+                }),
+            ));
+        }
+        "edit-before" => {
+            let pack = fixture
+                .root
+                .join(".adehq/handover")
+                .join(pending["handover"]["id"].as_str().unwrap());
+            fs::write(pack.join("handover.md"), b"Edited before the fence.").unwrap();
+        }
+        _ => unreachable!(),
+    }
+    fs::write(pause.join(format!("{point}.go")), b"").unwrap();
+    let reply = fixture.core.read(&mut *relaunch);
+    match case {
+        "build" => assert_eq!(ok(&reply)["handover"]["phase"], "confirming"),
+        "stop-before" => {
+            assert_eq!(reply["error"]["code"], "interrupted", "{reply}");
+            assert!(fixture.launch.try_recv().is_err());
+        }
+        "stop-after" => {
+            assert_eq!(ok(&reply)["handover"]["phase"], "done");
+            let stop = fixture.core.read(&mut *stopped.unwrap());
+            assert_eq!(ok(&stop)["terminal"]["generation"], 2);
+            assert_eq!(ok(&stop)["terminal"]["state"], "exited");
+        }
+        "edit-before" => {
+            assert_eq!(
+                reply["error"]["details"]["reason"], "pack_changed",
+                "{reply}"
+            );
+            assert_eq!(reply["error"]["admitted"], true);
+            pending["handover"]["pack_sha256"] = reply["error"]["details"]["pack_sha256"].clone();
+            let started = fixture.write("agent.handover_confirm", confirm_args(&pending, "start"));
+            assert_eq!(ok(&started)["handover"]["phase"], "done");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn startup_settles_the_active_handover_receipt_and_generation() {
     use ade_core::{
         store::{
             Admission, Change, GenerationState, OperationProgress, Store, UnitKind, hash_arguments,
@@ -729,14 +1216,35 @@ fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
         },
     };
 
-    for admitted_spawn in [false, true] {
+    use AdapterHandoverPhase::{Building, RequestingNote, Starting, Stopping, WaitingIdle};
+
+    for (phase, phase_name, outgoing_open, admitted_spawn) in [
+        (WaitingIdle, "waiting_idle", true, false),
+        (RequestingNote, "requesting_note", true, false),
+        (Stopping, "stopping", true, false),
+        (Stopping, "stopping", false, false),
+        (Building, "building", false, false),
+        (Starting, "starting", false, false),
+        (Starting, "spawning", false, true),
+    ] {
         let mut fixture = Fixture::new();
         let source = fixture.start("claude_code");
         let launch = fixture.launch.recv_timeout(BOUND).unwrap();
         let original = fixture.bind(&source["terminal"], &launch);
         let account = source["terminal"]["accounts"][0]["account_id"].clone();
         let pending = fixture.start_confirmation(&source, "claude_code", &account);
-        let args = confirm_args(&pending, "start");
+        let confirmation = phase == Starting;
+        let (op, args) = if confirmation {
+            ("agent.handover_confirm", confirm_args(&pending, "start"))
+        } else {
+            (
+                "agent.relaunch",
+                json!({
+                    "role_id": source["role"]["id"], "expect_generation": 1,
+                    "session": "new", "handover": {"confirm": true}
+                }),
+            )
+        };
         let id = Uuid::now_v7();
         let handover = pending["handover"]["id"].as_str().unwrap();
         fixture.core.stop(&mut *fixture.stream);
@@ -751,23 +1259,32 @@ fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
                 .unwrap();
             let mut request = operation.request;
             request.op_id = id;
-            request.op = "agent.handover_confirm".into();
+            request.op = op.into();
             request.args_hash = hash_arguments(args.as_object().unwrap()).unwrap();
-            row.confirm_op_id = Some(id.to_string());
-            row.phase = AdapterHandoverPhase::Starting;
+            if confirmation {
+                row.confirm_op_id = Some(id.to_string());
+            } else {
+                row.op_id = id.to_string();
+            }
+            row.phase = phase;
 
             let mut terminal = store.terminal(&row.terminal_id).unwrap().unwrap();
             let mut generation = store.generation(&row.terminal_id, 1).unwrap().unwrap();
-            if admitted_spawn {
-                row.to_generation = Some(2);
-                terminal.state = State::Starting;
-                terminal.generation = 2;
-                generation.n = 2;
-                generation.op_id = Some(id);
-                generation.state = GenerationState::Spawning;
+            if admitted_spawn || outgoing_open {
+                if admitted_spawn {
+                    row.to_generation = Some(2);
+                    terminal.state = State::Starting;
+                    terminal.generation = 2;
+                    generation.n = 2;
+                    generation.op_id = Some(id);
+                    generation.state = GenerationState::Spawning;
+                    generation.process = None;
+                    generation.tree = None;
+                } else {
+                    terminal.state = State::Running;
+                    generation.state = GenerationState::Running;
+                }
                 generation.unit_kind = UnitKind::Unknown;
-                generation.process = None;
-                generation.tree = None;
                 generation.ended_at = None;
                 generation.end_reason = None;
                 generation.exit_status = None;
@@ -775,21 +1292,14 @@ fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
                 generation.survivors = Survivors::None;
             }
             let progress = OperationProgress {
-                phase: Some(
-                    if admitted_spawn {
-                        "spawning"
-                    } else {
-                        "starting"
-                    }
-                    .into(),
-                ),
+                phase: Some(phase_name.into()),
                 plan: None,
                 trees: Vec::new(),
                 unit_kind: None,
                 survivors: Survivors::None,
             };
             let mut changes = vec![Change::PutHandover(&row)];
-            if admitted_spawn {
+            if admitted_spawn || outgoing_open {
                 changes.extend([
                     Change::PutTerminal(&terminal),
                     Change::PutGeneration(&generation),
@@ -812,23 +1322,10 @@ fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
         assert_eq!(role["session"]["id"], original);
         assert_eq!(role["model"], "initial-model");
         assert_eq!(role["handover"]["phase"], "failed");
-        let replay = write(
-            &fixture.core,
-            &mut *fixture.stream,
-            "agent.handover_confirm",
-            args,
-            id,
-        );
+        let replay = write(&fixture.core, &mut *fixture.stream, op, args, id);
         assert_eq!(replay["error"]["code"], "interrupted", "{replay}");
         assert_eq!(replay["error"]["admitted"], true);
-        assert_eq!(
-            replay["error"]["details"]["phase"],
-            if admitted_spawn {
-                "spawning"
-            } else {
-                "starting"
-            }
-        );
+        assert_eq!(replay["error"]["details"]["phase"], phase_name);
         let state: String = fixture
             .db
             .query_row(
@@ -837,16 +1334,19 @@ fn startup_interrupts_confirmation_on_both_sides_of_spawn_admission() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(state, if admitted_spawn { "lost" } else { "exited" });
-        if admitted_spawn {
+        let lost = admitted_spawn || outgoing_open;
+        assert_eq!(state, if lost { "lost" } else { "exited" });
+        if lost {
             let generation: (String, String, String) = fixture.db.query_row(
-                "SELECT state, end_reason, survivors FROM generations WHERE terminal_id = ?1 AND n = 2",
-                [source["terminal"]["id"].as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                "SELECT state, end_reason, survivors FROM generations WHERE terminal_id = ?1 AND n = ?2",
+                params![source["terminal"]["id"].as_str().unwrap(), if admitted_spawn { 2 } else { 1 }],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             ).unwrap();
-            assert_eq!(
-                generation,
-                ("ended".into(), "core_crash".into(), "possible".into())
-            );
+            assert_eq!(generation.0, "ended");
+            assert_eq!(generation.1, "core_crash");
+            if admitted_spawn {
+                assert_eq!(generation.2, "possible");
+            }
         }
         assert!(!fixture.state.join("handovers").join(handover).exists());
         assert!(fixture.launch.try_recv().is_err());
