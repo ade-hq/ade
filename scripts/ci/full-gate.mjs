@@ -20,8 +20,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const repository = "ade-hq/ade";
 const workflow = "gate.yml";
-// The run appears a moment after the push: 30 looks, 2 seconds apart.
-const looks = 30;
+// The run can take a while to appear in the listing: 90 looks, 2 seconds apart.
+const looks = 90;
 const pause = 2000;
 
 function fail(message) {
@@ -105,5 +105,5 @@ for (let look = 0; look < looks; look++) {
   process.exit(0);
 }
 fail(
-  `no new run of ${workflow} on ${target} appeared; look at the Actions page`,
+  `no new run of ${workflow} on ${target} appeared; look at the Actions page or run gh run list --workflow ${workflow} --branch ${target}`,
 );
