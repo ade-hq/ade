@@ -58,12 +58,15 @@ function coreBridge(setup: Setup) {
   };
   const plan = {
     platform: "linux",
-    command: "curl -fsSL https://qwen.example/install.sh | bash",
-    script_url: "https://qwen.example/install.sh",
-    source_host: "qwen.example",
+    // What the core really sends for Qwen on Linux: the file form, never a pipe into a shell.
+    command: "bash <script>",
+    script_url:
+      "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh",
+    source_host: "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com",
     other_hosts: ["github.com"],
     files: ["~/.local/bin/qwen", "~/.local/lib/qwen-code"],
     profile_edit: "shell_profile",
+    profile_files: ["~/.bashrc"],
     notes: ["alibaba_bucket"],
   };
   let qwenFound = false;
@@ -289,13 +292,14 @@ for (const width of [390, 1440]) {
 
     // The offer: host, command, other hosts, files, profile, notes.
     const offer = client.getByRole("group", { name: /Установка/ });
-    await expect(offer).toContainText("qwen.example");
     await expect(offer).toContainText(
-      "curl -fsSL https://qwen.example/install.sh | bash",
+      "qwen-code-assets.oss-cn-hangzhou.aliyuncs.com",
     );
+    await expect(offer).toContainText("bash <script>");
+    await expect(offer).not.toContainText("curl");
     await expect(offer).toContainText("github.com");
     await expect(offer).toContainText("~/.local/bin/qwen");
-    await expect(offer).toContainText("допишет строку в профиль");
+    await expect(offer).toContainText("допишет строку PATH в ~/.bashrc");
     await expect(offer).toContainText("Alibaba Cloud");
     await expect(offer).toContainText("не выполняет вход");
     await page.evaluate(() => document.fonts.ready);

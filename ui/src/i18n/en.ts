@@ -1993,6 +1993,8 @@ export const en = {
         user_path:
           "The installer adds its folder to your user PATH. adehq does not touch it.",
       },
+      profileFiles: (files: string) =>
+        `The installer adds a PATH line to ${files}. adehq does not touch these files.`,
       notes: {
         alibaba_bucket:
           "The files may come from an Alibaba Cloud bucket in Hangzhou: it is the vendor's own address.",
@@ -2044,7 +2046,9 @@ export const en = {
       details: {
         "timed out": "timed out",
         "could not connect": "could not connect",
-        "refused a redirect": "a redirect was refused",
+        "refused a redirect":
+          "a redirect away from the vendor's address, or too many redirects",
+        "a host that is not the vendor's": "the address is not the vendor's",
         "the request failed": "the request failed",
         "no web client": "no web client",
         "the script is larger than 2 MiB": "the script is larger than 2 MiB",
@@ -2069,6 +2073,8 @@ export const en = {
         "Antigravity works only with its standard folder ~/.gemini/antigravity-cli",
       in_use: "Running terminals use this account. End them and try again.",
       install_running: "This client is already being installed",
+      install_elevated:
+        "adehq runs with administrator rights, so it will not run an installer. Start adehq as your own user.",
       client_installed: "This client is already installed",
     } as Partial<Record<string, string>>,
     start: {

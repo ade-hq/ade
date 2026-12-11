@@ -2,7 +2,7 @@
 // with what will happen, the vendor's output while it runs, and the found
 // client afterwards. The core runs the vendor's own installer; this file only
 // says what that is, asks, and shows. No sign-in is part of it.
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ErrorMessage, createAction } from "../core/parts";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -103,7 +103,12 @@ function Offer(props: {
           {(file) => <li translate="no">{file}</li>}
         </For>
       </ul>
-      <p>{text.profile[props.plan.profile_edit]}</p>
+      <p>
+        {props.plan.profile_edit === "shell_profile" &&
+        props.plan.profile_files.length > 0
+          ? text.profileFiles(props.plan.profile_files.join(", "))
+          : text.profile[props.plan.profile_edit]}
+      </p>
       <For each={props.plan.notes}>{(note) => <p>{text.notes[note]}</p>}</For>
       <p>{text.noSignIn}</p>
       <div class="accounts-install-actions">
@@ -151,10 +156,14 @@ export function createInstallClient(props: {
   const plan = () => props.info?.install;
   const installed = () => props.info?.installed === true;
 
-  // What the core remembers of an install this view did not see start.
-  onSettled(() => {
-    void props.actions.readInstall(props.client).catch(() => undefined);
-  });
+  // What the core remembers of an install this view did not see start, and again whenever the
+  // cached installs were dropped (a new core instance, a journal that did not reach back).
+  createEffect(
+    () => props.actions.installsEpoch(),
+    () => {
+      void props.actions.readInstall(props.client).catch(() => undefined);
+    },
+  );
   createEffect(
     () => install()?.state,
     (state) => {

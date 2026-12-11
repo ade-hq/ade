@@ -294,6 +294,8 @@ export interface AccountActions {
   checkSignIn(accountId: string): Promise<void>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */
   installs(): ReadonlyMap<string, Common_AccountInstall>;
+  /** Changes whenever the cached installs were dropped, so a view reads them again. */
+  installsEpoch(): number;
   /** What the core remembers of a client's latest install; null when it has none. */
   readInstall(
     client: Common_AccountClient,

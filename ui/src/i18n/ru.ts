@@ -1986,6 +1986,8 @@ export const ru = {
         user_path:
           "Установщик добавит свою папку в PATH пользователя. adehq его не трогает.",
       },
+      profileFiles: (files: string) =>
+        `Установщик допишет строку PATH в ${files}. adehq эти файлы не трогает.`,
       notes: {
         alibaba_bucket:
           "Файлы могут прийти из хранилища Alibaba Cloud в Ханчжоу: это собственный адрес производителя.",
@@ -2037,7 +2039,9 @@ export const ru = {
       details: {
         "timed out": "время ожидания истекло",
         "could not connect": "нет соединения",
-        "refused a redirect": "перенаправление отклонено",
+        "refused a redirect":
+          "перенаправление не на адрес поставщика или слишком много перенаправлений",
+        "a host that is not the vendor's": "адрес не принадлежит поставщику",
         "the request failed": "запрос не удался",
         "no web client": "нет веб-клиента",
         "the script is larger than 2 MiB": "скрипт больше 2 МиБ",
@@ -2062,6 +2066,8 @@ export const ru = {
       in_use:
         "Аккаунт используют работающие терминалы. Завершите их и повторите.",
       install_running: "Установка этого клиента уже идёт",
+      install_elevated:
+        "adehq запущен с правами администратора и не станет запускать установщик. Запустите adehq от своего пользователя.",
       client_installed: "Клиент уже установлен",
     } as Partial<Record<string, string>>,
     start: {

@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { CoreClient, CoreError } from "./client";
+import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
 import type { Wire } from "./wire.generated";
 
@@ -69,6 +70,8 @@ export function createCoreStore(
   const [installs, setInstalls] = createSignal<
     ReadonlyMap<string, EventData<"account.install.updated">["install"]>
   >(new Map());
+  // Counts the times the cached installs were dropped, so a view reads them again (accounts.md 2.7).
+  const [installsEpoch, setInstallsEpoch] = createSignal(0);
   const [projectCiUpdates, setProjectCiUpdates] = createSignal<
     ReadonlyMap<string, EventData<"project.ci.updated">["ci"]>
   >(new Map());
@@ -110,6 +113,10 @@ export function createCoreStore(
     setOperations(snapshot.operations ?? []);
     setAccounts(snapshot.accounts ?? []);
     setProjectAccountChanges(new Map());
+    // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
+    // back. An install record seen before it may have missed its end, so views read it again.
+    setInstalls(new Map());
+    setInstallsEpoch((count) => count + 1);
     setLastExit(undefined);
   }
 
@@ -327,13 +334,23 @@ export function createCoreStore(
     accountsLive,
     clientVersions,
     installs,
-    /** An answer of a read or of the install request: kept for a new install, never over an event of the same one. */
+    installsEpoch,
+    /** An answer of a read or of the install request: it replaces a record only if it is fresher. */
     rememberInstall(install: EventData<"account.install.updated">["install"]) {
       setInstalls((current) =>
-        current.get(install.client)?.install_id === install.install_id
-          ? current
-          : new Map(current).set(install.client, install),
+        replacesInstall(install, current.get(install.client))
+          ? new Map(current).set(install.client, install)
+          : current,
       );
+    },
+    /** The core has no install of this client (it restarted): what was cached is gone. */
+    forgetInstall(client: string) {
+      setInstalls((current) => {
+        if (!current.has(client)) return current;
+        const next = new Map(current);
+        next.delete(client);
+        return next;
+      });
     },
     projectCiUpdates,
     dialogueUpdates,

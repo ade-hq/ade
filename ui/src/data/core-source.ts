@@ -338,6 +338,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await live().request("account.check_sign_in", { account_id: accountId });
     },
     installs: () => store.installs(),
+    installsEpoch: () => store.installsEpoch(),
     async readInstall(client) {
       try {
         const { install } = await live().request("account.install.get", {
@@ -346,8 +347,11 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         store.rememberInstall(install);
         return install;
       } catch (error) {
-        if (error instanceof CoreError && error.code === "not_found")
+        if (error instanceof CoreError && error.code === "not_found") {
+          // The core has no install of this client: one cached before a restart is gone.
+          store.forgetInstall(client);
           return null;
+        }
         throw error;
       }
     },
