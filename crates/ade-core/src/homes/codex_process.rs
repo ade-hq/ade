@@ -112,7 +112,9 @@ pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessSta
             .map(|start| ProcessStamp { pid, start })
     };
     match shape {
-        Shape::Native(_) => stamp(root),
+        // R itself, once it runs X: a wrapper that execs something else never matches.
+        Shape::Native(native) if procs.exe(root).as_ref() == Some(native) => stamp(root),
+        Shape::Native(_) => None,
         Shape::NpmLauncher(native) => {
             if procs.exe(root).as_ref() == Some(native) {
                 return stamp(root);
@@ -175,26 +177,11 @@ pub fn admit(recorded: Option<Recorded>, host: Option<ProcessStamp>) -> Admissio
     }
 }
 
-/// The program R runs, read from `/proc`: R's script when R runs the npm launcher (`node` with
-/// `codex.js`), else R's executable.
-fn program_of(root: u32) -> Option<PathBuf> {
-    let script = std::fs::read(format!("/proc/{root}/cmdline"))
-        .ok()
-        .and_then(|line| {
-            let argument = line.split(|byte| *byte == 0).nth(1)?.to_vec();
-            String::from_utf8(argument).ok()
-        })
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.ends_with("bin/codex.js"));
-    script.or_else(|| ProcProcs.exe(root))
-}
-
-/// The launch-time poll of 3.3 for the tab whose PTY root process is `root`, run at the spawn.
-pub fn record_at_launch(root: u32) -> Recorded {
-    match program_of(root) {
-        Some(program) => record(&ProcProcs, root, &shape(&program), &std::thread::sleep),
-        None => Recorded::LaunchShape,
-    }
+/// The launch-time poll of 3.3 for the tab whose PTY root process is `root`, run at the spawn
+/// with the program ADE started there: a wrapper script resolves to no X and ends in
+/// `launch_shape`.
+pub fn record_at_launch(root: u32, program: &Path) -> Recorded {
+    record(&ProcProcs, root, &shape(program), &std::thread::sleep)
 }
 
 /// The parent of a process with its start time, from `/proc/<pid>/stat` (field 4).
@@ -205,15 +192,16 @@ pub fn parent_of(pid: u32) -> Option<ProcessStamp> {
     start_time(parent).map(|start| ProcessStamp { pid: parent, start })
 }
 
-/// A report on the core's socket: admitted only when the kernel's peer (the forwarder) is a
-/// child of the recorded N, and the host the report names is N too.
+/// A report on the core's socket: admitted only when the parent of the kernel's peer (the
+/// forwarder), read when the core accepted the connection, is the recorded N and the host the
+/// report names.
 pub fn admit_report(
     recorded: Option<Recorded>,
-    peer: Option<u32>,
+    peer_parent: Option<ProcessStamp>,
     host: Option<ProcessStamp>,
 ) -> Admission {
     match admit(recorded, host) {
-        Admission::Admitted if peer.and_then(parent_of) == host => Admission::Admitted,
+        Admission::Admitted if peer_parent.is_some() && peer_parent == host => Admission::Admitted,
         Admission::Admitted => Admission::Dropped,
         other => other,
     }
@@ -334,7 +322,8 @@ mod tests {
         std::fs::write(&native_program, b"\x7fELF").unwrap();
         let shape = shape_for(&native_program, platform);
         assert_eq!(shape, Shape::Native(native_program.clone()));
-        let table = Table::default();
+        let mut table = Table::default();
+        table.exe.insert(10, native_program.clone());
         assert_eq!(
             run(&table, 10, &shape),
             Recorded::Native(ProcessStamp {
@@ -342,6 +331,10 @@ mod tests {
                 start: 10_000
             })
         );
+        // R running another program than X is no native launch.
+        let mut other = Table::default();
+        other.exe.insert(11, PathBuf::from("/usr/bin/bash"));
+        assert_eq!(run(&other, 11, &shape), Recorded::LaunchShape);
 
         // The npm launcher with execve: R becomes X under the same id after a few polls.
         let (launcher, native) = launcher_tree(&root);
@@ -420,6 +413,52 @@ mod tests {
         assert_eq!(
             admit(Some(Recorded::LaunchShape), Some(native)),
             Admission::Pending
+        );
+        // The report's forwarder must be N's child, read when the core accepted it: a report
+        // naming N from any other process, or whose forwarder had gone, is dropped.
+        assert_eq!(
+            admit_report(recorded, Some(native), Some(native)),
+            Admission::Admitted
+        );
+        assert_eq!(
+            admit_report(recorded, None, Some(native)),
+            Admission::Dropped
+        );
+        assert_eq!(
+            admit_report(
+                recorded,
+                Some(ProcessStamp {
+                    pid: 77,
+                    start: 77_000
+                }),
+                Some(native)
+            ),
+            Admission::Dropped
+        );
+    }
+
+    /// The production poll on real processes, from the program ADE started: a wrapper script is
+    /// `launch_shape` even when its process now runs a binary (it exec'd one); a native program
+    /// ADE started is N once its process runs it.
+    #[test]
+    fn a_wrapper_script_is_a_launch_shape_and_a_native_program_is_n() {
+        let sleep = Path::new("/bin/sleep");
+        if !Path::new("/proc/self/stat").exists() || !sleep.exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("codex");
+        std::fs::write(&wrapper, "#!/bin/sh\nexec /bin/sleep \"$@\"\n").unwrap();
+        let mut child = std::process::Command::new(sleep).arg("5").spawn().unwrap();
+        let pid = child.id();
+        let wrapped = record_at_launch(pid, &wrapper);
+        let native = record_at_launch(pid, sleep);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(wrapped, Recorded::LaunchShape);
+        assert!(
+            matches!(native, Recorded::Native(stamp) if stamp.pid == pid),
+            "{native:?}"
         );
     }
 }

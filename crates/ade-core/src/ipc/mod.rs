@@ -247,8 +247,9 @@ impl Decoder {
 }
 
 pub(crate) enum Authentication {
-    /// The local endpoint, with the kernel's peer process id where the OS gives one.
-    Peer(Option<u32>),
+    /// The local endpoint, with the parent of the kernel's peer process, read at accept time while
+    /// the peer runs (a hook forwarder's parent is the process that ran the hook, homes.md 3.3).
+    Peer(Option<crate::homes::codex_process::ProcessStamp>),
     /// The LAN listener (core IPC §4.7): a paired device's token, or a browser that is pairing.
     Lan,
     /// The remote endpoint (core IPC §4.8): the endpoint id the QUIC handshake proved, paired or
@@ -524,8 +525,8 @@ pub(crate) async fn connection(
     };
     // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
     let local = matches!(auth, Authentication::Peer(_));
-    let peer_pid = match &auth {
-        Authentication::Peer(pid) => *pid,
+    let peer_parent = match &auth {
+        Authentication::Peer(parent) => *parent,
         _ => None,
     };
     let (principal, agents, accounts, create_project, sandbox, size_owner) =
@@ -716,7 +717,7 @@ pub(crate) async fn connection(
                 // a new window. Keep that work off the shared runtime thread.
                 let worker = service.clone();
                 if tokio::task::spawn_blocking(move || {
-                    worker.notification(id, message, agents && local, peer_pid)
+                    worker.notification(id, message, agents && local, peer_parent)
                 })
                 .await
                 .is_err()

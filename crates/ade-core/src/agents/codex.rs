@@ -27,12 +27,26 @@ pub(crate) fn launch(
     mut env: Environment,
     at: i64,
 ) -> io::Result<LaunchPlan> {
-    if request.resume.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Codex resume requires a launch-correlated session",
-        ));
-    }
+    // adapters.md 5.2: only a verified binding resumes, as `codex resume <id>`.
+    let resume = match request.resume {
+        Some(session) => Some(
+            session
+                .id
+                .clone()
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                .filter(|_| {
+                    session.verification == AdapterVerification::Verified
+                        && session.client == AccountClient::Codex
+                })
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Codex resume requires a verified session",
+                    )
+                })?,
+        ),
+        None => None,
+    };
     if let Some(home) = &request.account.home {
         env.set("CODEX_HOME", home.as_os_str());
     } else {
@@ -59,6 +73,9 @@ pub(crate) fn launch(
                 toml::Value::String(effort.into())
             ),
         ]);
+    }
+    if let Some(id) = &resume {
+        args.extend(["resume".into(), id.clone()]);
     }
     let mut recorded_args = args.clone();
     if let Some(prompt) = request.prompt {
@@ -88,9 +105,16 @@ pub(crate) fn launch(
     install_notify(&mut spec, request.owner_home, forwarder);
     // Owner notifier arguments can carry settings that do not belong in launch records.
     recorded_args.splice(0..0, ["-c".into(), "notify=<forwarder>".into()]);
+    // A resume expects its id: the generation binds it once the admitted process reports it
+    // (homes.md 3.3); until then it is pending, and another id makes it unverified.
+    let mode = if resume.is_some() {
+        AdapterSessionMode::Resume
+    } else {
+        AdapterSessionMode::New
+    };
     let session = AdapterSession {
         client: AccountClient::Codex,
-        id: None,
+        id: resume.clone(),
         bound_by: None,
         verification: AdapterVerification::Pending,
         resumable: false,
@@ -99,7 +123,7 @@ pub(crate) fn launch(
     let binding = AdapterBinding {
         role_id: request.role_id.into(),
         client: AccountClient::Codex,
-        session_mode: AdapterSessionMode::New,
+        session_mode: mode,
         model: request.model.map(str::to_owned),
         effort: request.effort.map(str::to_owned),
         session,
@@ -109,14 +133,19 @@ pub(crate) fn launch(
         limit: None,
         last_error: None,
         usage: None,
-        notes: vec![AdapterNote::SessionPending],
+        notes: if resume.is_some() {
+            Vec::new()
+        } else {
+            vec![AdapterNote::SessionPending]
+        },
         gate_stop: None,
     };
-    let generation = Generation::new_unbound(
+    let mut generation = Generation::new_unbound(
         binding,
         request.generation,
         codex_home(&spec, request.owner_home),
     );
+    generation.previous = request.resume.cloned();
     let env_names: Vec<_> = spec
         .env
         .names()
@@ -125,7 +154,7 @@ pub(crate) fn launch(
     let recorded = json!({
         "client": AccountClient::Codex, "program": spec.program, "args": recorded_args,
         "env_names": env_names, "model": request.model, "effort": request.effort,
-        "session_mode": AdapterSessionMode::New, "account_id": request.account.account_id,
+        "session_mode": mode, "account_id": request.account.account_id,
         "resolved_by": request.account.resolved_by,
     });
     Ok(LaunchPlan {

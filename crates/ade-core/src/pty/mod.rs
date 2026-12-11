@@ -171,7 +171,7 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         report: &ReportArgs,
-        peer: Option<u32>,
+        peer: Option<crate::homes::codex_process::ProcessStamp>,
     ) -> ReportOutcome {
         let id = &report.terminal_id;
         let Some(store) = service.store_handle() else {

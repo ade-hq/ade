@@ -243,6 +243,14 @@ impl Transcript {
         if Uuid::parse_str(id).is_err() {
             return Ok(None);
         }
+        if client == AccountClient::Codex {
+            return Ok(
+                crate::dialogue::codex::find(&home.join("sessions"), id)?.map(|path| Self {
+                    path,
+                    session_id: id.into(),
+                }),
+            );
+        }
         if client == AccountClient::Antigravity {
             let path = crate::agents::antigravity::transcript_path(home, id);
             return Ok(fs::symlink_metadata(&path)

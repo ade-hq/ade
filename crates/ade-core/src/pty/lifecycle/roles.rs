@@ -869,7 +869,7 @@ fn select_client(
     role.effort = effort.or(role.effort.take());
 }
 
-/// Where the session files of the agent CLI are: Claude Code's account home, or for Qwen Code the
+/// Where the session files of the agent CLI are: Claude Code's or Codex's account home, or for Qwen Code the
 /// runtime directory its environment and settings name (adapters.md 4.4 "Home").
 fn resume_home(
     client: AccountClient,
@@ -883,6 +883,10 @@ fn resume_home(
             crate::agents::qwen::runtime_dir(env, cwd, owner_home, account_home)
         }
         AccountClient::Antigravity => crate::agents::antigravity::agy_home(owner_home),
+        // As the launch sets `CODEX_HOME`: the account's home, else Codex's default.
+        AccountClient::Codex => {
+            account_home.map_or_else(|| owner_home.join(".codex"), Path::to_path_buf)
+        }
         _ => account_home.map_or_else(|| owner_home.join(".claude"), Path::to_path_buf),
     }
 }
@@ -1405,6 +1409,161 @@ mod tests {
         assert_eq!(
             resume_home(AccountClient::ClaudeCode, &env, &cwd, &owner, None),
             owner.join(".claude")
+        );
+    }
+
+    /// Fix round 2 B6: the relaunch path resumes a verified Codex session. The rollout is found
+    /// under the account's `CODEX_HOME`, the plan runs `codex resume <id>`, and the generation binds
+    /// only on the admitted report of the expected id; another id leaves it unverified.
+    #[test]
+    fn a_verified_codex_session_resumes_and_binds_on_the_expected_id() {
+        use crate::{
+            agents::{
+                claude::{LaunchAccount, LaunchRequest},
+                codex_binding,
+            },
+            wire::agents::{AdapterBoundBy, AdapterReportSource, AdapterVerification, ReportArgs},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let (owner, cwd) = (root.path().join("owner"), root.path().join("work"));
+        let account_home = root.path().join("account-home");
+        let id = "019c0000-0000-7000-8000-0000000000c1";
+        let day = account_home.join("sessions/2026/12/11");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-12-11T10-00-00-{id}.jsonl")),
+            format!(
+                "{}\n",
+                json!({"type": "session_meta", "payload": {"id": id}})
+            ),
+        )
+        .unwrap();
+        let session = AdapterSession {
+            client: AccountClient::Codex,
+            id: Some(id.into()),
+            bound_by: Some(AdapterBoundBy::Launch),
+            verification: AdapterVerification::Verified,
+            resumable: true,
+            bound_at: None,
+        };
+        let role = AdapterRole {
+            session: Some(session.clone()),
+            ..serde_json::from_value(json!({
+                "id": "019c0000-0000-7000-8000-0000000000c2",
+                "project_id": "019c0000-0000-7000-8000-0000000000c3",
+                "key": "dev",
+                "title": "Dev",
+                "client": "codex",
+                "history": [],
+                "state": "ended",
+                "created_at": "2026-12-11T10:00:00.000Z",
+                "updated_at": "2026-12-11T10:00:00.000Z"
+            }))
+            .unwrap()
+        };
+        let binding = verified_binding(&role).unwrap();
+        let env = Environment::new();
+        let home = resume_home(
+            AccountClient::Codex,
+            &env,
+            &cwd,
+            &owner,
+            Some(&account_home),
+        );
+        assert_eq!(home, account_home);
+        assert_eq!(
+            resume_home(AccountClient::Codex, &env, &cwd, &owner, None),
+            owner.join(".codex")
+        );
+        check_transcript(&home, binding).unwrap();
+        let mut gone = binding.clone();
+        gone.id = Some("019c0000-0000-7000-8000-0000000000c9".into());
+        assert!(check_transcript(&home, &gone).is_err());
+
+        let account = LaunchAccount {
+            account_id: "019c0000-0000-7000-8000-0000000000c4".into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::Subscription,
+            program: root.path().join("codex"),
+            home: Some(account_home.clone()),
+            client_version: None,
+        };
+        let forwarder = root.path().join("ade-core");
+        let generation_dir = root.path().join("generation");
+        let request = |resume| LaunchRequest {
+            terminal_id: "019c0000-0000-7000-8000-0000000000c5",
+            role_id: &role.id,
+            generation: 2,
+            cwd: &cwd,
+            owner_home: &owner,
+            account: &account,
+            resume,
+            model: None,
+            effort: None,
+            prompt: Some("go on"),
+            title: "Dev",
+            forwarder: &forwarder,
+            generation_dir: &generation_dir,
+        };
+        let plan =
+            crate::agents::codex::launch(request(Some(binding)), Environment::new(), 0).unwrap();
+        let args: Vec<String> = plan
+            .spec
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|arg| arg == "resume").unwrap();
+        assert_eq!(args[at + 1], id);
+        assert_eq!(&args[at + 2..], ["--", "go on"]);
+        assert_eq!(plan.generation.home, account_home);
+        assert_eq!(plan.recorded["session_mode"], "resume");
+        let pending = &plan.generation.binding;
+        assert_eq!(pending.session_mode, AdapterSessionMode::Resume);
+        assert_eq!(pending.session.id.as_deref(), Some(id));
+        assert_eq!(pending.session.verification, AdapterVerification::Pending);
+
+        // An unverified or another client's session is refused before any spawn.
+        let mut unverified = session.clone();
+        unverified.verification = AdapterVerification::Unverified;
+        assert!(
+            crate::agents::codex::launch(request(Some(&unverified)), Environment::new(), 0)
+                .is_err()
+        );
+
+        let report = |session_id: &str| ReportArgs {
+            terminal_id: "019c0000-0000-7000-8000-0000000000c5".into(),
+            generation: 2,
+            source: AdapterReportSource::CodexHook,
+            event: Some("SessionStart".into()),
+            payload: json!({"session_id": session_id, "source": "resume"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            truncated: false,
+            payload_bytes: 2,
+            host: None,
+        };
+        let mut resumed = plan.generation;
+        assert!(codex_binding::observe(&mut resumed, &report(id), 1));
+        assert_eq!(
+            resumed.binding.session.verification,
+            AdapterVerification::Verified
+        );
+        assert_eq!(resumed.binding.session.id.as_deref(), Some(id));
+
+        let mut other = crate::agents::codex::launch(request(Some(binding)), Environment::new(), 0)
+            .unwrap()
+            .generation;
+        assert!(codex_binding::observe(
+            &mut other,
+            &report("019c0000-0000-7000-8000-0000000000c9"),
+            1
+        ));
+        assert_eq!(
+            other.binding.session.verification,
+            AdapterVerification::Unverified
         );
     }
 }

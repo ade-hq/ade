@@ -443,6 +443,7 @@ impl Manager {
                 plan.generation.binding.client == crate::wire::accounts::AccountClient::Codex
             })
             .map(|plan| plan.recorded["account_id"].as_str().map(str::to_owned));
+        let launched_program = spec.program.clone();
         let progress = progress("spawning");
         // Attachments outlive a generation, and the owner may have changed
         // while no process ran: the new generation starts at the size the
@@ -655,7 +656,14 @@ impl Manager {
             }
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
             if let Some(account_id) = codex_account.clone() {
-                record_codex(service, &shared_store, &process, &row.id, account_id);
+                record_codex(
+                    service,
+                    &shared_store,
+                    &process,
+                    &row.id,
+                    account_id,
+                    launched_program.clone(),
+                );
             }
             self.publish_updated(service, &store, row.clone())?;
             publish_project(service, &store, row.project_id.as_deref());
@@ -1720,6 +1728,7 @@ fn record_codex(
     process: &Arc<Running>,
     terminal_id: &str,
     account_id: Option<String>,
+    program: std::path::PathBuf,
 ) {
     use crate::{homes::codex_process, wire::agents::AdapterNote};
     let service = Arc::clone(service);
@@ -1728,7 +1737,7 @@ fn record_codex(
     let terminal_id = terminal_id.to_owned();
     let root = process.tree.identity().pid;
     std::thread::spawn(move || {
-        let recorded = codex_process::record_at_launch(root);
+        let recorded = codex_process::record_at_launch(root, &program);
         let _ = process.codex_native.set(recorded);
         let mut notes = Vec::new();
         if recorded == codex_process::Recorded::LaunchShape {

@@ -240,8 +240,26 @@ async fn forward(report: &ReportNotification) -> Option<()> {
     if !welcome.features.iter().any(|feature| feature == FEATURE) {
         return None;
     }
-    wire.send(&serde_json::to_string(report).ok()?).await.ok()
+    wire.send(&serde_json::to_string(report).ok()?).await.ok()?;
+    // The core handles a notification before it reads the connection's next frame, so the answer
+    // to this request is the report's disposition: the forwarder, whose parent admits a Codex
+    // report (homes.md 3.3), lives until the core is done with it.
+    wire.send(&json!({"t": "req", "id": 1, "op": "core.status", "args": {}}).to_string())
+        .await
+        .ok()?;
+    loop {
+        let Receive::Text(text) = wire.receive(DISPOSITION_BYTES).await else {
+            return None;
+        };
+        let answer: serde_json::Value = serde_json::from_str(&text).ok()?;
+        if answer["t"] == "res" && answer["id"] == 1 {
+            return Some(());
+        }
+    }
 }
+
+/// The largest frame the forwarder reads while it waits for the disposition.
+const DISPOSITION_BYTES: u64 = 1 << 20;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReportOutcome {
@@ -292,7 +310,7 @@ impl Service {
         self: &Arc<Self>,
         message: Value,
         agents: bool,
-        peer: Option<u32>,
+        peer: Option<crate::homes::codex_process::ProcessStamp>,
     ) {
         if !agents {
             self.record_adapter_report(None, ReportOutcome::FeatureAbsent);

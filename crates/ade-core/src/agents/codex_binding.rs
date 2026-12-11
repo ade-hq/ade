@@ -43,6 +43,20 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
                 }
             }
         }
+        // homes.md 3.3: a resume binds when the admitted process reports the expected id.
+        (AdapterReportSource::CodexHook, Some("SessionStart"))
+            if state.binding.session_mode == AdapterSessionMode::Resume
+                && state.binding.session.verification == AdapterVerification::Pending
+                && same_session
+                && text("source") == Some("resume") =>
+        {
+            if let Some(id) = bound_id.as_deref() {
+                state.bind(id, AdapterBoundBy::Launch, at);
+                if state.binding.state == AdapterState::Starting {
+                    state.state(AdapterState::WaitingInput, at);
+                }
+            }
+        }
         // adapters.md 5.2: the admitted process reports another session, so the binding no longer
         // names what runs; a resume of the bound session keeps it.
         (AdapterReportSource::CodexHook, Some("SessionStart"))

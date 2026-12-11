@@ -453,10 +453,16 @@ impl Generation {
         if self.binding.state == AdapterState::Ended {
             return;
         }
-        if matches!(
-            self.binding.client,
-            AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
-        ) && self.confirmation.is_none()
+        // A Codex resume that ended before the expected id was reported (homes.md 3.3).
+        let codex_resume = self.binding.client == AccountClient::Codex
+            && self.binding.session_mode == AdapterSessionMode::Resume
+            && self.binding.session.verification == AdapterVerification::Pending;
+        if (codex_resume
+            || matches!(
+                self.binding.client,
+                AccountClient::ClaudeCode | AccountClient::QwenCode | AccountClient::Antigravity
+            ))
+            && self.confirmation.is_none()
         {
             let input_seen = self.last_input.is_some();
             self.confirmation = Some(Confirmation::Ended {
