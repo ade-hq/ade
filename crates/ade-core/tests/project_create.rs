@@ -174,11 +174,21 @@ impl Core {
         } else {
             fs::write(base.join("config/config.toml"), "config_version = 1\n").unwrap();
         }
-        if let Some(profile) = &setup.profile {
-            for name in [".bash_profile", ".profile", ".zprofile"] {
-                fs::write(home.join(name), profile).unwrap();
-            }
+        // The core finds a client on the login shell's PATH: the fixture lives in ~/.local/bin.
+        let profile = format!(
+            "{}export PATH=\"$HOME/.local/bin:$PATH\"\n",
+            setup.profile.as_deref().unwrap_or_default()
+        );
+        for name in [".bash_profile", ".profile", ".zprofile"] {
+            fs::write(home.join(name), &profile).unwrap();
         }
+        let fish = home.join(".config/fish");
+        fs::create_dir_all(&fish).unwrap();
+        fs::write(
+            fish.join("config.fish"),
+            "fish_add_path --prepend $HOME/.local/bin\n",
+        )
+        .unwrap();
         if let Some(config) = &setup.gitconfig {
             fs::write(home.join(".gitconfig"), config).unwrap();
         }
@@ -252,6 +262,9 @@ impl Core {
     }
 
     fn restart(&mut self, fault: Option<&str>) {
+        // A core that stopped without cleaning up leaves its port file, which a new core will not
+        // overwrite.
+        let _ = fs::remove_file(self.base.join("port.json"));
         let child = Self::spawn(&self.base, &self.home, &self.xdg, &self.suffix, fault);
         self.main = Client::connect_when_up(&self.platform, &child);
         self.child = Some(child);
