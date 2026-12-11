@@ -7,7 +7,10 @@ use std::{
 };
 
 use ade_core::{
-    claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest},
+    claude::{
+        Confirmation, Generation, LaunchAccount, LaunchPlan, LaunchRequest, SessionStartEvidence,
+        StartSource,
+    },
     dialogue,
     git::{GitRunner, refresh_git},
     handover::{
@@ -227,7 +230,14 @@ impl Fixture {
         self.from.session_id = Some(id.clone());
         let folder = home.join("projects/fixture");
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+        let transcript = folder.join(format!("{id}.jsonl"));
+        fs::write(&transcript, text).unwrap();
+        generation.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+            generation: 1,
+            source: StartSource::Startup,
+            session_id: id,
+            transcript_path: Some(transcript),
+        }));
         generation
     }
 
@@ -284,7 +294,7 @@ fn text(pack: &Pack, name: &str) -> String {
     pack.files()
         .into_iter()
         .find(|file| file.name == name)
-        .unwrap()
+        .unwrap_or_else(|| panic!("pack is missing {name}"))
         .text
 }
 
@@ -441,7 +451,10 @@ fn recorded_excerpt_filters_messages_and_failed_tools_before_any_cut() {
     assert!(!excerpt.contains("[adehq handover"));
     assert!(!excerpt.contains("Partial note"));
     assert!(!excerpt.contains("sk-"));
-    assert!(!text(&preview, "task.md").contains(&secret));
+    assert_eq!(
+        text(&preview, "task.md"),
+        format!("First task with {REDACTED}")
+    );
     assert!(preview.prompt.contains(REDACTED));
     assert!(!preview.prompt.contains(&secret));
     let paths = fixture.prepare(build.id);
