@@ -5,6 +5,7 @@
 // involved. Screenshots of the three states at 390 and 1440 go to the CI
 // artifacts.
 import { expect, test, type Page } from "@playwright/test";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type { Common_AccountInstall } from "../src/ipc/wire.generated";
 
 const epoch = "01a254bc-f780-7000-8000-820000000000";
@@ -19,7 +20,7 @@ type Bridge = {
   found(): void;
 };
 
-type Setup = { epoch: string; at: string; installId: string };
+type Setup = { epoch: string; at: string; installId: string } & FixtureBuild;
 
 /** The core's side of the desktop bridge, in the page before the app loads. */
 function coreBridge(setup: Setup) {
@@ -29,7 +30,7 @@ function coreBridge(setup: Setup) {
     boot: "fixture",
     state: "ready",
     started_at: setup.at,
-    build: "0.1.0",
+    build: setup.build,
   };
   const limits = {
     max_frame_bytes: 4194304,
@@ -147,7 +148,7 @@ function coreBridge(setup: Setup) {
             index = 0;
             return { conn: 1 };
           case "desktop_build":
-            return { own: "0.1.0", development: false, sibling: null };
+            return setup.desktop;
           case "list_repositories":
             return [];
           case "core_send": {
@@ -235,7 +236,7 @@ function coreBridge(setup: Setup) {
 
 async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-  await page.addInitScript(coreBridge, { epoch, at, installId });
+  await addCoreBridge(page, coreBridge, { epoch, at, installId });
   await page.goto("/?section=settings&settings=accounts");
 }
 
@@ -303,7 +304,7 @@ for (const width of [390, 1440]) {
     await expect(offer).toContainText("Alibaba Cloud");
     await expect(offer).toContainText("не выполняет вход");
     await page.evaluate(() => document.fonts.ready);
-    await client.screenshot({
+    await shot(client, {
       path: info.outputPath(`install-offer-${width}.png`),
       animations: "disabled",
     });
@@ -328,7 +329,7 @@ for (const width of [390, 1440]) {
     await expect(progress.getByRole("button", { name: "Закрыть" })).toHaveCount(
       0,
     );
-    await client.screenshot({
+    await shot(client, {
       path: info.outputPath(`install-progress-${width}.png`),
       animations: "disabled",
     });
@@ -356,7 +357,7 @@ for (const width of [390, 1440]) {
     await expect(
       client.getByRole("button", { name: "Установить", exact: true }),
     ).toHaveCount(0);
-    await client.screenshot({
+    await shot(client, {
       path: info.outputPath(`install-done-${width}.png`),
       animations: "disabled",
     });

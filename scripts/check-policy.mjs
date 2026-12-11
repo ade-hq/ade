@@ -266,6 +266,87 @@ function checkProduct() {
   }
 }
 
+// ADE-93: a spec under ui/e2e fakes the desktop bridge and takes its
+// screenshots through ui/e2e/support/core-build.ts, so the window and the fake
+// core report one build and a build banner cannot reach a screenshot unseen.
+// core-build.spec.ts tests the banner and keeps its own mismatched builds.
+const e2eModule = "ui/e2e/support/core-build.ts";
+
+/** The text inside the parentheses that open at `open`, or "" when unclosed. */
+function callArguments(code, open) {
+  let depth = 0;
+  for (let index = open; index < code.length; index++) {
+    if (code[index] === "(") depth++;
+    if (code[index] === ")" && --depth === 0) return code.slice(open, index);
+  }
+  return "";
+}
+
+/** What a spec does that bypasses the shared module, or null. */
+function e2eBypass(contents) {
+  const code = withoutComments(contents, false);
+  if (/\.screenshot\s*\(/.test(code))
+    return `takes a screenshot directly; call shot from ${e2eModule}, which refuses a page with the build banner`;
+  for (const call of code.matchAll(/\.addInitScript\s*\(/g)) {
+    const args = callArguments(code, call.index + call[0].length - 1);
+    const bridge = /^\(\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(args)?.[1];
+    const start = bridge ? code.indexOf(`function ${bridge}`) : -1;
+    const body =
+      start < 0 ? "" : code.slice(start, code.indexOf("\n}\n", start));
+    if (args.includes("desktop_build") || body.includes("desktop_build"))
+      return `fakes the desktop bridge through addInitScript; call addCoreBridge from ${e2eModule}, which reports one build for the window and the core`;
+  }
+  return null;
+}
+
+function checkE2eFixtures() {
+  const self = "scripts/check-policy.mjs";
+  for (const [name, source, refused] of [
+    ["a direct screenshot", "await page.screenshot({ path });", true],
+    [
+      "a chained screenshot",
+      "await page\n  .locator('.a')\n  .screenshot();",
+      true,
+    ],
+    [
+      "a bridge function behind addInitScript",
+      'function coreBridge(setup) {\n  switch (c) {\n    case "desktop_build":\n      return 1;\n  }\n}\nawait page.addInitScript(coreBridge, {});',
+      true,
+    ],
+    [
+      "an inline bridge",
+      'await page.addInitScript(() => { invoke("desktop_build"); });',
+      true,
+    ],
+    ["a screenshot in a comment", "// page.screenshot() is wrapped\n", false],
+    ["the shared screenshot", "await shot(page, { path });", false],
+    [
+      "the shared bridge",
+      'function coreBridge(setup) {\n  const x = "desktop_build";\n}\nawait addCoreBridge(page, coreBridge, {});',
+      false,
+    ],
+    [
+      "an unrelated init script",
+      "await page.addInitScript(() => { window.a = 1; });",
+      false,
+    ],
+  ])
+    if ((e2eBypass(source) !== null) !== refused)
+      fail(self, `the e2e rule misjudges ${name}`);
+}
+
+function checkE2e() {
+  checkE2eFixtures();
+  for (const file of files.filter(
+    (path) =>
+      /^ui\/e2e\/(?:.+\/)?[^/]+\.spec\.ts$/.test(path) &&
+      path !== "ui/e2e/core-build.spec.ts",
+  )) {
+    const problem = e2eBypass(read(file));
+    if (problem) fail(file, problem);
+  }
+}
+
 // Workflows run in ade-hq/ade on GitHub-hosted runners only. No job names a
 // runner of ours, a runner group or a secret; tokens are read-only; actions are
 // GitHub's own, pinned by commit, and container images by digest. Each job's
@@ -780,6 +861,7 @@ function checkWorkflows() {
 
 if (!policy || policy === "product") {
   checkProduct();
+  checkE2e();
   checkColours();
 }
 if (!policy || policy === "workflows") checkWorkflows();
