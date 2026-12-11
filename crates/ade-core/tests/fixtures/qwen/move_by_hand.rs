@@ -7,6 +7,7 @@
 use std::sync::Mutex;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use tokio::io::AsyncReadExt;
 
 use super::*;
 
@@ -490,16 +491,15 @@ fn text_typed_after_the_limit_makes_the_session_not_idle() {
     greeting["features"] = json!(["agents", "accounts"]);
     setup.fixture.core.write(&mut *connection, &greeting);
     assert_eq!(setup.fixture.core.read(&mut *connection)["t"], "welcome");
-    let attached = ok(setup.fixture.core.request(
+    let attached = ok(stream_request(
+        &setup.fixture.core,
         &mut *connection,
         30,
         "terminal.attach",
         json!({"terminal_id":setup.tab(),"mode":"control"}),
     ));
-    // The snapshot event follows the response.
-    let snapshot = setup.fixture.core.read(&mut *connection);
-    assert_eq!(snapshot["name"], "stream.snapshot", "{snapshot}");
-    ok(setup.fixture.core.request(
+    ok(stream_request(
+        &setup.fixture.core,
         &mut *connection,
         31,
         "terminal.input",
@@ -509,6 +509,41 @@ fn text_typed_after_the_limit_makes_the_session_not_idle() {
         }),
     ));
     assert_eq!(setup.refused(), "not_idle");
+}
+
+/// A request on a connection with an attached tab: the events before its response and the tab's
+/// output chunks (binary frames) are skipped.
+fn stream_request(
+    core: &Core,
+    stream: &mut dyn IpcStream,
+    id: u32,
+    op: &str,
+    args: Value,
+) -> Value {
+    core.write(
+        stream,
+        &json!({"t": "req", "id": id, "op": op, "args": args}),
+    );
+    loop {
+        let frame: Value = core.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let size = stream.read_u32().await.unwrap() as usize;
+                    let kind = stream.read_u8().await.unwrap();
+                    let mut body = vec![0; size - 1];
+                    stream.read_exact(&mut body).await.unwrap();
+                    if kind == 0 {
+                        return serde_json::from_slice(&body).unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("bounded local I/O")
+        });
+        if frame["t"] == "res" && frame["id"] == id {
+            return frame;
+        }
+    }
 }
 
 #[test]
