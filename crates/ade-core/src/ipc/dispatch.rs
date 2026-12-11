@@ -632,9 +632,10 @@ impl Service {
         connection: ConnectionId,
         message: Value,
         agents: bool,
+        peer: Option<u32>,
     ) {
         if message.get("op").and_then(Value::as_str) == Some(REPORT_OP) {
-            self.adapter_report(message, agents);
+            self.adapter_report(message, agents, peer);
             return;
         }
         match self.decoder.requests.decode_notification(message) {

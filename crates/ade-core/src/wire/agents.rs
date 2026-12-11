@@ -78,6 +78,7 @@ wire_enum!(AdapterUsageSource {
 wire_enum!(AdapterNote {
     HooksDisabled,
     HooksPending,
+    LaunchShape,
     UnsupportedVersion,
     SessionPending,
     SessionUnverified,

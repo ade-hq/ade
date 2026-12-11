@@ -175,11 +175,9 @@ pub fn admit(recorded: Option<Recorded>, host: Option<ProcessStamp>) -> Admissio
     }
 }
 
-/// The admission of a report for the tab whose PTY root process is `root`, read from `/proc` when
-/// the report arrives: the program is R's script when R runs the npm launcher (`node` with
+/// The program R runs, read from `/proc`: R's script when R runs the npm launcher (`node` with
 /// `codex.js`), else R's executable.
-pub fn admit_live(root: u32, host: Option<ProcessStamp>) -> Admission {
-    let procs = ProcProcs;
+fn program_of(root: u32) -> Option<PathBuf> {
     let script = std::fs::read(format!("/proc/{root}/cmdline"))
         .ok()
         .and_then(|line| {
@@ -188,12 +186,37 @@ pub fn admit_live(root: u32, host: Option<ProcessStamp>) -> Admission {
         })
         .map(PathBuf::from)
         .filter(|path| path.is_absolute() && path.ends_with("bin/codex.js"));
-    let Some(program) = script.or_else(|| procs.exe(root)) else {
-        return Admission::Pending;
-    };
-    let recorded =
-        observe(&procs, root, &shape(&program)).map_or(Recorded::LaunchShape, Recorded::Native);
-    admit(Some(recorded), host)
+    script.or_else(|| ProcProcs.exe(root))
+}
+
+/// The launch-time poll of 3.3 for the tab whose PTY root process is `root`, run at the spawn.
+pub fn record_at_launch(root: u32) -> Recorded {
+    match program_of(root) {
+        Some(program) => record(&ProcProcs, root, &shape(&program), &std::thread::sleep),
+        None => Recorded::LaunchShape,
+    }
+}
+
+/// The parent of a process with its start time, from `/proc/<pid>/stat` (field 4).
+pub fn parent_of(pid: u32) -> Option<ProcessStamp> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let parent: u32 = rest.split_whitespace().nth(1)?.parse().ok()?;
+    start_time(parent).map(|start| ProcessStamp { pid: parent, start })
+}
+
+/// A report on the core's socket: admitted only when the kernel's peer (the forwarder) is a
+/// child of the recorded N, and the host the report names is N too.
+pub fn admit_report(
+    recorded: Option<Recorded>,
+    peer: Option<u32>,
+    host: Option<ProcessStamp>,
+) -> Admission {
+    match admit(recorded, host) {
+        Admission::Admitted if peer.and_then(parent_of) == host => Admission::Admitted,
+        Admission::Admitted => Admission::Dropped,
+        other => other,
+    }
 }
 
 /// `/proc` on Linux.

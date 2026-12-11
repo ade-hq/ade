@@ -835,7 +835,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             result = io.local.accept() => {
                 match result {
                     Ok(peer) if peer.peer.user == io.user => {
-                        clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::Peer,
+                        clients.spawn(connection(service.clone(), Local::new(peer.stream), Authentication::Peer(peer.peer.pid),
                             Duration::from_millis(service.limits.hello_timeout_ms)));
                     }
                     Ok(_) | Err(PlatformError::PeerRejected { .. }) => {}

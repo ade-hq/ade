@@ -293,6 +293,38 @@ impl Service {
         }
     }
 
+    /// A projected Codex home whose active manifest has no trust keys yet: its hooks wait for the
+    /// owner's trust (homes.md 3.2), so the role shows `hooks_pending`.
+    pub(crate) fn codex_trust_pending(&self, account_id: &str) -> bool {
+        let record = self.store_handle().and_then(|store| {
+            store
+                .lock()
+                .expect("store poisoned")
+                .account(account_id)
+                .ok()
+                .flatten()
+        });
+        let Some(record) = record else {
+            return false;
+        };
+        if record.account.projection != Projection::Ade
+            || record.account.client != AccountClient::Codex
+        {
+            return false;
+        }
+        let manifests = crate::homes::manifest::ManifestStore::new(
+            self.platform.paths.dirs().data.join("projection"),
+            Arc::clone(&self.platform.paths),
+        );
+        matches!(
+            manifests.active(account_id),
+            Ok(Some(active)) if !active
+                .entries
+                .iter()
+                .any(|entry| entry.scope == crate::homes::Scope::CodexTrustKeys)
+        )
+    }
+
     fn journal_left(&self, account_id: &str) -> bool {
         self.platform
             .paths

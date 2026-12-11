@@ -247,7 +247,8 @@ impl Decoder {
 }
 
 pub(crate) enum Authentication {
-    Peer,
+    /// The local endpoint, with the kernel's peer process id where the OS gives one.
+    Peer(Option<u32>),
     /// The LAN listener (core IPC §4.7): a paired device's token, or a browser that is pairing.
     Lan,
     /// The remote endpoint (core IPC §4.8): the endpoint id the QUIC handshake proved, paired or
@@ -406,8 +407,10 @@ impl Authentication {
             _ => {}
         }
         let via = match (self, &hello.auth) {
-            (Self::Peer, None) => AuthScheme::Peer,
-            (Self::Peer, Some(auth)) if auth.scheme == AuthScheme::Peer && auth.proof.is_none() => {
+            (Self::Peer(_), None) => AuthScheme::Peer,
+            (Self::Peer(_), Some(auth))
+                if auth.scheme == AuthScheme::Peer && auth.proof.is_none() =>
+            {
                 AuthScheme::Peer
             }
             #[cfg(feature = "test-loopback")]
@@ -520,7 +523,11 @@ pub(crate) async fn connection(
         Err(_) => Err(Fault::BadFrame("before_welcome")),
     };
     // The forwarder (adapters.md 3) and the sandbox use the local endpoint only.
-    let local = matches!(auth, Authentication::Peer);
+    let local = matches!(auth, Authentication::Peer(_));
+    let peer_pid = match &auth {
+        Authentication::Peer(pid) => *pid,
+        _ => None,
+    };
     let (principal, agents, accounts, create_project, sandbox, size_owner) =
         match hello.and_then(|hello| {
             let agents = hello
@@ -709,7 +716,7 @@ pub(crate) async fn connection(
                 // a new window. Keep that work off the shared runtime thread.
                 let worker = service.clone();
                 if tokio::task::spawn_blocking(move || {
-                    worker.notification(id, message, agents && local)
+                    worker.notification(id, message, agents && local, peer_pid)
                 })
                 .await
                 .is_err()

@@ -83,6 +83,9 @@ struct Session {
 }
 
 struct Running {
+    /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
+    codex_role: bool,
+    codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
     sign_in_account: Option<String>,
     generation: u64,
     tag: String,
@@ -168,12 +171,24 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         report: &ReportArgs,
+        peer: Option<u32>,
     ) -> ReportOutcome {
         let id = &report.terminal_id;
         let Some(store) = service.store_handle() else {
             return ReportOutcome::StoreUnavailable;
         };
         let session = self.get(id);
+        // A report that comes before the launch-time poll of 3.3 has ended waits for it, outside
+        // the tab's locks; the poll is bounded at 5 s.
+        if report.source == crate::wire::agents::AdapterReportSource::CodexHook
+            && let Some(process) = session.as_ref().and_then(|session| session.running())
+            && process.codex_role
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+            while process.codex_native.get().is_none() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
         let _lifecycle = session
             .as_ref()
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
@@ -215,8 +230,9 @@ impl Manager {
             // dropped and changes nothing.
             if report.source == AdapterReportSource::CodexHook
                 && running.as_ref().is_none_or(|process| {
-                    crate::homes::codex_process::admit_live(
-                        process.tree.identity().pid,
+                    crate::homes::codex_process::admit_report(
+                        process.codex_native.get().copied(),
+                        peer,
                         report
                             .host
                             .map(|host| crate::homes::codex_process::ProcessStamp {

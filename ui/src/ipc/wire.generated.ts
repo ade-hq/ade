@@ -2462,6 +2462,7 @@ export type Common_AdapterTokens = {
 export type Common_AdapterNote =
   | "hooks_disabled"
   | "hooks_pending"
+  | "launch_shape"
   | "unsupported_version"
   | "session_pending"
   | "session_unverified"

@@ -288,7 +288,12 @@ impl ReportDiagnostics {
 }
 
 impl Service {
-    pub(crate) fn adapter_report(self: &Arc<Self>, message: Value, agents: bool) {
+    pub(crate) fn adapter_report(
+        self: &Arc<Self>,
+        message: Value,
+        agents: bool,
+        peer: Option<u32>,
+    ) {
         if !agents {
             self.record_adapter_report(None, ReportOutcome::FeatureAbsent);
             return;
@@ -300,7 +305,7 @@ impl Service {
         let args = report.args;
         let outcome = match validate_size(&args) {
             Some(outcome) => outcome,
-            None => self.pty.adapter_report(self, &args),
+            None => self.pty.adapter_report(self, &args, peer),
         };
         self.record_adapter_report(Some(&args.terminal_id), outcome);
     }

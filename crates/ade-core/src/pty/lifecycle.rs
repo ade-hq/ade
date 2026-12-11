@@ -429,6 +429,14 @@ impl Manager {
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
+        let shared_store = Arc::clone(store);
+        // homes.md 3.3: a Codex role's launch records its native process N.
+        let codex_account = role
+            .as_ref()
+            .filter(|plan| {
+                plan.generation.binding.client == crate::wire::accounts::AccountClient::Codex
+            })
+            .map(|plan| plan.recorded["account_id"].as_str().map(str::to_owned));
         let progress = progress("spawning");
         // Attachments outlive a generation, and the owner may have changed
         // while no process ran: the new generation starts at the size the
@@ -575,6 +583,8 @@ impl Manager {
         }
         generation.state = GenerationState::Running;
         let process = Arc::new(Running {
+            codex_role: codex_account.is_some(),
+            codex_native: std::sync::OnceLock::new(),
             generation: row.generation,
             tag: spec.tag.clone(),
             tree: Arc::from(child.tree),
@@ -638,6 +648,9 @@ impl Manager {
                 return Err(cause);
             }
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
+            if let Some(account_id) = codex_account.clone() {
+                record_codex(service, &shared_store, &process, &row.id, account_id);
+            }
             self.publish_updated(service, &store, row.clone())?;
             publish_project(service, &store, row.project_id.as_deref());
             if let Some(receipt) = receipt {
@@ -1691,3 +1704,52 @@ fn spawn_failure(cause: PlatformError) -> Failure {
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod admission_tests;
+
+/// The launch-time poll of homes.md 3.3 for a Codex role, off the spawn's thread. A launch shape
+/// that leaves N unknown shows `launch_shape` and `hooks_pending` (the `/hooks` fallback); so does
+/// a projected home whose hooks ADE has not trusted yet.
+fn record_codex(
+    service: &Arc<Service>,
+    store: &SharedStore,
+    process: &Arc<Running>,
+    terminal_id: &str,
+    account_id: Option<String>,
+) {
+    use crate::{homes::codex_process, wire::agents::AdapterNote};
+    let service = Arc::clone(service);
+    let store = Arc::clone(store);
+    let process = Arc::clone(process);
+    let terminal_id = terminal_id.to_owned();
+    let root = process.tree.identity().pid;
+    std::thread::spawn(move || {
+        let recorded = codex_process::record_at_launch(root);
+        let _ = process.codex_native.set(recorded);
+        let mut notes = Vec::new();
+        if recorded == codex_process::Recorded::LaunchShape {
+            notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
+        }
+        if account_id
+            .as_deref()
+            .is_some_and(|account_id| service.codex_trust_pending(account_id))
+        {
+            notes.push(AdapterNote::HooksPending);
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let mut store = store.lock().expect("store poisoned");
+        if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
+            let before = state.binding.notes.clone();
+            for note in notes {
+                if !state.binding.notes.contains(&note) {
+                    state.binding.notes.push(note);
+                }
+            }
+            if state.binding.notes != before && store.save_claude(&terminal_id, &state).is_ok() {
+                process
+                    .adapter_dirty
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+    });
+}

@@ -2051,7 +2051,7 @@
     "AdapterNote": {
       "description": "Why a role tab shows less than usual (adapters.md 6.1).",
       "enum": [
-        "hooks_disabled", "hooks_pending", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
+        "hooks_disabled", "hooks_pending", "launch_shape", "unsupported_version", "session_pending", "session_unverified", "resume_unconfirmed", "resume_failed",
         "lease_held", "usage_unreadable"
       ]
     },
