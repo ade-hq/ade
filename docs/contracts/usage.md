@@ -44,7 +44,7 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 | --- | --- | --- |
 | `fresh` | A stored reading with at least one window and `as_of − read_at ≤ limit_fresh_ms` (accounts 4.2, 300,000; the merged check counts a reading too old only when its age exceeds the limit, `AccountLimitReading::verdict_at`). A reading with source `qwen_quota_error` is always `fresh`: it holds until a successful turn clears it (accounts 4.1, 4.5). | the windows |
 | `stale` | Such a reading with `as_of − read_at > limit_fresh_ms`. | the windows, muted, with «устарело» and the read time |
-| `empty` | A stored reading with no window. The readers store one when a Codex app-server read fails or returns windows the reader refuses, when the Claude `/usage` probe ran and gave no window, and when a Claude status line's `rate_limits` holds no readable window (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time, not the cause. | «Клиент не прислал ни одного окна», the source and the time |
+| `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), when the Claude `/usage` probe ran and its output gave no window, and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time, not which of these happened. | «Проверка {время} через {источник}: пригодных окон нет», and in the detail that adehq does not keep why |
 | `none` | No stored reading. `why` says what the store shows of the reason. | the reason text of 6.5, no bar |
 
 `why` for `none`, first match wins. Each case rests on a fact the store or the reader's own check holds at `as_of`:
@@ -53,7 +53,7 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 2. `quota_only`: a Qwen Code account. Its only reader is the quota error (accounts 4.1), so without one stored the account has not hit its quota since the last successful turn, or ADE has not seen it.
 3. `probe_blocked`: a Claude Code account with no live session, and a `claude_usage_probe_blocks` row for the reader's CLI version (`claude_usage::VERSION`, accounts 4.1, 7). A live session is the reader's own test, `store/accounts.rs` `has_live_claude_account`: a terminal with a `role_id` in state `starting` or `running` whose current generation's `launch.account_id` is the account. Without one, the reader deletes the stored reading when the probe is blocked (`read_account_limits`).
 4. `probe_not_eligible`: a Claude Code account with no live session for which `claude_usage::eligible` is false at `as_of`. That check covers only what the reader tests before running anything: Linux, a subscription signed in through `claude.ai`, a usable home, and no managed settings files. The core runs the same check; it reads file existence and nothing else. The reader deletes the stored reading in this case too.
-5. `agy_unreadable`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. The one run of `agy usage --json` sets `signed_in` and stores the windows when its report is complete, and otherwise sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, accounts 1.5). So the last run, at `checked_at`, gave no complete report. Why (a missing or old client, a timeout, a report it could not parse) is not stored. `checked_at` is returned.
+5. `agy_no_windows`: an Antigravity account whose `sign_in.state` is `unknown` with a `checked_at`. Its sign-in check tries `agy usage --json` and sets `signed_in` and stores the windows only when that gives a complete report; anything else sets `unknown` with `checked_at` and deletes the reading (`accounts/sign_in.rs` `agy_probe`, `agy_usage::read`, accounts 1.5). So a check was tried at `checked_at` and no usable window came back. That covers a client that is missing or older than the reader's minimum, a home the reader does not accept, a run that did not start or failed, and an incomplete report; in several of these `agy usage` never ran. The store does not tell them apart. `checked_at` is returned, and the source is `agy_usage` by the client.
 6. `no_reading`: anything else. The store keeps no record of a read that gave nothing, so this one case covers: never read; a Claude probe that the CLI version check, the auth status or the plan check (Pro, Max or Ultra) turned down, or that failed (`claude_usage::read_limits` returns nothing and the reader deletes the reading); a Claude account whose live session has sent no status line with limits yet; a Codex account not read since its sign-in changed. The detail says «adehq не хранит, почему чтение не дало данных».
 
 `completeness` of a `fresh` or `stale` reading comes from the verdict the reader stored with it, which the reader computed at `read_at` (`Policy::reading`):
@@ -120,13 +120,19 @@ A gate's percent is not always an observed use. Each `ceiling` and `share` carri
 | `no_current_window` | The gate has a percent and no `window`: every window of the reading has reset or ended (2.3), and the gate counts that as 0%. | «окна сброшены, новых данных нет», never «0%» |
 | `unknown` | Anything else: the gate is `unknown`, or `none` without a percent. | «нет данных» |
 
-`inferred_end` is true when the gate is `at` and its named window has no `resets_at`. The gate's `resets_at` is then `read_at` plus the window's length (`gate.rs` `windows`), and the text says «не позже HH:MM».
+An `at` gate shows when it lifts only when its `resets_at` is not null: «до HH:MM» for a vendor's reset. `inferred_end` is true exactly when the gate is `at`, its `resets_at` is not null, and its named window has no `resets_at` but a known length (`ends_by: length`, 2.3); the gate's `resets_at` is then `read_at` plus that length (`gate.rs` `windows`), and the text says «не позже HH:MM». A window with neither, Qwen's quota, gives an `at` gate with `resets_at` null and `inferred_end` false, and the text names no time.
+
+Qwen Code's quota window (2.3) is its own case, since it has no reset, no length and so no start:
+
+- ceiling: while the quota error stands, the gate is `at` with basis `reached`, `resets_at` null, `inferred_end` false: «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»;
+- share: the share needs a window's start (`gate.rs` `share`), so with a positive limit the gate is `unknown`, and with a null limit `none` without a percent; basis `unknown` in both, with the text «доля не считается: у квоты Qwen Code нет начала окна»;
+- without a stored quota error there is no reading, and both gates are as for any account without one: `unknown` (or `none` without a percent for a share without a limit), basis `unknown`, «нет данных».
 
 Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4).
 
 ### 2.6 Reading on open
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty`, or `none` with `agy_unreadable` or `no_reading`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It does not call it for `signed_out`, `quota_only`, `probe_blocked` or `probe_not_eligible`, where the reader would read nothing. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
+When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty`, or `none` with `agy_no_windows` or `no_reading`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It does not call it for `signed_out`, `quota_only`, `probe_blocked` or `probe_not_eligible`, where the reader would read nothing. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1).
 
 ### 2.7 Updates and `next_change_at`
 
@@ -134,7 +140,7 @@ When the view opens, or the project overview's limits block opens, the UI calls 
 
 - `read_at + limit_fresh_ms + 1 ms` of each `fresh` reading other than a Qwen quota error: a reading is still `fresh` at exactly `read_at + limit_fresh_ms` and `stale` 1 ms later;
 - `ends_at` of each `current` window whose `ends_by` is `reset` or `length`: the window becomes `reset` or `ended` and its gates drop it;
-- for each `used` relation that is the account's only relation to that project, the end of the 720-hour span of its newest bucket (`hour + 720 h`), when the relation lapses.
+- for each `used` relation the result shows, whatever other relations the pair has, the end of the 720-hour span of the pair's newest bucket (`hour + 720 h`), when the flag disappears from the account's `projects` (and the `place` may change).
 
 Every candidate is after `as_of`, so a response never repeats a passed deadline. The view asks again at `next_change_at`.
 
@@ -212,7 +218,7 @@ Basis. An equivalent is what a bucket's tokens would cost at the list price that
 
 What can be priced. These rules decide which entries the rate table (5.11) may hold; the core only matches:
 
-1. An entry names a full model id of one maker. A name the client resolves itself (such as `opus`, `sonnet` or `default`) gets none, since what it resolves to changes over time.
+1. An entry names one exact, full model id of one maker, and only with evidence for that exact id (5.11). There are no prefix or family entries: a snapshot or a new id has no price until it has its own entry. A name the client resolves itself (such as `opus`, `sonnet` or `default`) gets none, since what it resolves to changes over time.
 2. A client whose usage record does not say which provider served a request gets no entry for a model id that providers price differently. Qwen Code's record carries neither its auth type nor its provider (`agents/qwen.rs`: the record "does not say which one ran"), and its model ids can be any OpenAI-compatible provider's. So `qwen_code` has no entries in these cards, and its buckets are `none`.
 3. A model without a public per-token price on its maker's page has no entry.
 
@@ -220,10 +226,9 @@ Limits the ledger sets. A record without its own model counts under the launch's
 
 Lookup, per bucket, deterministic:
 
-1. Selectors. Each entry has exactly one of `model` (the exact id) or `model_prefix`. An exact `model` outranks any prefix; a longer prefix outranks a shorter one. Overlapping selectors are allowed (`example-` and `example-pro-`); identical selectors with the same `from` are not (5.11).
-2. Candidates: the entries of the bucket's client whose selector matches its model and whose `from` is on or before the bucket hour's UTC date.
-3. Among the candidates, those with the highest-ranked selector; among those, the one with the latest `from`. Rule 1 of 5.11 makes it one entry. An exact entry not yet in force on that date does not hide a prefix entry that is.
-4. No candidate: the bucket is unpriced.
+1. Candidates: the entries of the bucket's client whose `model` equals the bucket's model exactly and whose `from` is on or before the bucket hour's UTC date.
+2. The candidate with the latest `from`. Rule 1 of 5.11 makes it one entry.
+3. No candidate: the bucket is unpriced, even when another id shares a prefix with it.
 
 Amount: `input_tokens × input + cache_write_tokens × cache_write + cache_read_tokens × cache_read + output_tokens × output`, with the entry's prices in micro-units of the currency per million tokens, summed exactly over a row's buckets (128-bit integers) and divided by 1,000,000 once per row, rounding half up to a whole micro-unit. Rows are rounded separately, so rows may not add up to the total to the last micro-unit.
 
@@ -397,8 +402,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
         "required": ["state", "why"],
         "properties": {
           "state": { "const": "none" },
-          "why": { "enum": ["signed_out", "quota_only", "probe_blocked", "probe_not_eligible", "agy_unreadable", "no_reading"] },
-          "checked_at": { "description": "With agy_unreadable only.", "$ref": "#/$defs/Timestamp" }
+          "why": { "enum": ["signed_out", "quota_only", "probe_blocked", "probe_not_eligible", "agy_no_windows", "no_reading"] },
+          "checked_at": { "description": "With agy_no_windows only.", "$ref": "#/$defs/Timestamp" }
         }
       },
       {
@@ -528,18 +533,19 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
   "UsageRate": {
     "description": "One entry of the rate table (usage.md 3.4, 5.11). Prices in micro-units of the currency per million tokens.",
     "type": "object",
-    "required": ["id", "client", "from", "currency", "source", "read_on", "evidence", "lower_bound", "micros_per_mtok"],
+    "required": ["id", "client", "model", "from", "currency", "source", "read_on", "evidence", "lower_bound", "micros_per_mtok"],
     "properties": {
       "id": { "$ref": "#/$defs/UsageRateId" },
       "client": { "$ref": "#/$defs/AccountClient" },
-      "model": { "type": "string", "minLength": 1, "maxLength": 200 },
-      "model_prefix": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "model": { "description": "The exact model id; no prefixes (usage.md 3.4).", "type": "string", "minLength": 1, "maxLength": 200 },
       "from": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
       "currency": { "const": "USD" },
       "source": { "type": "string", "pattern": "^https://", "maxLength": 500 },
       "read_on": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-      "evidence": { "description": "The page's own words for the prices and, when it states one, the date they apply from.", "type": "string", "minLength": 1, "maxLength": 500 },
-      "archive": { "description": "An archived copy of the source captured on or after read_on.", "type": "string", "pattern": "^https://", "maxLength": 500 },
+      "evidence": { "description": "The page's own words for the prices of this exact id and, when it states one, the date they apply from (usage.md 5.11).", "type": "string", "minLength": 1, "maxLength": 500 },
+      "id_source": { "description": "The maker's page giving this exact id for the name the pricing page uses, when they differ.", "type": "string", "pattern": "^https://", "maxLength": 500 },
+      "archive": { "description": "An existing archived copy of source.", "type": "string", "pattern": "^https://", "maxLength": 500 },
+      "archived_on": { "description": "The date the archive copy was captured, before or after read_on.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
       "lower_bound": { "type": "boolean" },
       "note": { "type": "string", "maxLength": 300 },
       "micros_per_mtok": {
@@ -554,7 +560,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
         "additionalProperties": false
       }
     },
-    "oneOf": [{ "required": ["model"] }, { "required": ["model_prefix"] }]
+    "dependentRequired": { "archive": ["archived_on"], "archived_on": ["archive"] },
+    "additionalProperties": false
   },
   "UsageCoverage": {
     "description": "Launches in the result's scope and how many have recorded usage, per client (usage.md 3.6).",
@@ -765,7 +772,7 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
         "reading": { "state": "none", "why": "quota_only" }, "projects": [] },
       { "account_id": "01a254bc-f780-700e-800e-5eed0000000e", "client": "antigravity", "label": "Antigravity", "kind": "subscription",
         "is_default": true, "sign_in": "unknown", "place": "other",
-        "reading": { "state": "none", "why": "agy_unreadable", "checked_at": "2026-12-12T08:05:00.000Z" }, "projects": [] } ] } } }
+        "reading": { "state": "none", "why": "agy_no_windows", "checked_at": "2026-12-12T08:05:00.000Z" }, "projects": [] } ] } } }
 ```
 
 ```json
@@ -824,13 +831,13 @@ The response below answers `{"period": "24h", "by": "account", "limit": 2}`. Its
       { "client": "qwen_code", "intake": "supported", "launches": 2, "with_usage": 1 },
       { "client": "antigravity", "intake": "supported", "launches": 1, "with_usage": 1 } ] },
     "rates": [
-      { "id": "example-claude-model-2026-12-12", "client": "claude_code", "model_prefix": "example-claude-model", "from": "2026-12-12",
+      { "id": "example-claude-model-2026-12-12", "client": "claude_code", "model": "example-claude-model", "from": "2026-12-12",
         "currency": "USD", "source": "https://example.invalid/pricing", "read_on": "2026-12-12",
         "evidence": "Example Claude Model: input $3 / MTok, cache write $3.75 / MTok, cache read $0.30 / MTok, output $15 / MTok",
         "lower_bound": true, "note": "higher price above a request size",
         "micros_per_mtok": { "input": 3000000, "cache_write": 3750000, "cache_read": 300000, "output": 15000000 } },
       { "id": "example-gemini-model-2026-12-01", "client": "antigravity", "model": "example-gemini-model", "from": "2026-12-01",
-        "currency": "USD", "source": "https://example.invalid/gemini-pricing", "read_on": "2026-12-12", "archive": "https://archive.example.invalid/2026-12-12/gemini-pricing",
+        "currency": "USD", "source": "https://example.invalid/gemini-pricing", "read_on": "2026-12-12", "archive": "https://archive.example.invalid/2026-12-12/gemini-pricing", "archived_on": "2026-12-12",
         "evidence": "Example Gemini Model, from 1 December 2026: input $2.00, cached input $0.20, output $12.00 per 1M tokens",
         "lower_bound": false,
         "micros_per_mtok": { "input": 2000000, "cache_write": 2000000, "cache_read": 200000, "output": 12000000 } } ] } } }
@@ -841,20 +848,20 @@ The response below answers `{"period": "24h", "by": "account", "limit": 2}`. Its
   "message": { "t": "res", "id": 306, "ok": true, "ev": 402, "result": {
     "as_of": "2026-12-12T08:20:00.000Z", "period": "30d", "from": "2026-11-12T09:00:00.000Z", "to": "2026-12-12T09:00:00.000Z",
     "models": [ { "client": "qwen_code", "model": "example-qwen-model", "sessions": 14, "usage_hours": 40, "roles": 3, "projects": 2,
-      "tokens": { "input_tokens": 9000, "cache_read_tokens": 5000000, "cache_write_tokens": 200000, "output_tokens": 90000, "reasoning_tokens": null },
-      "counted_tokens": 299000,
-      "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 5299000, "lower_bound": false },
+      "tokens": { "input_tokens": 9000, "cache_read_tokens": 5000000, "cache_write_tokens": 0, "output_tokens": 90000, "reasoning_tokens": null },
+      "counted_tokens": 99000,
+      "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 5099000, "lower_bound": false },
       "rate_ids": [],
       "kinds": [
         { "kind": { "source": "role_key", "key": "dev" }, "sessions": 10, "usage_hours": 30, "roles": 2, "projects": 2,
-          "tokens": { "input_tokens": 7000, "cache_read_tokens": 4000000, "cache_write_tokens": 150000, "output_tokens": 70000, "reasoning_tokens": null },
-          "counted_tokens": 227000,
-          "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 4227000, "lower_bound": false },
+          "tokens": { "input_tokens": 7000, "cache_read_tokens": 4000000, "cache_write_tokens": 0, "output_tokens": 70000, "reasoning_tokens": null },
+          "counted_tokens": 77000,
+          "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 4077000, "lower_bound": false },
           "rate_ids": [] },
         { "kind": { "source": "role_key", "key": "review" }, "sessions": 4, "usage_hours": 14, "roles": 1, "projects": 1,
-          "tokens": { "input_tokens": 2000, "cache_read_tokens": 1000000, "cache_write_tokens": 50000, "output_tokens": 20000, "reasoning_tokens": null },
-          "counted_tokens": 72000,
-          "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 1072000, "lower_bound": false },
+          "tokens": { "input_tokens": 2000, "cache_read_tokens": 1000000, "cache_write_tokens": 0, "output_tokens": 20000, "reasoning_tokens": null },
+          "counted_tokens": 22000,
+          "equivalent": { "state": "none", "amount_micros": 0, "currency": "USD", "unpriced_tokens": 1022000, "lower_bound": false },
           "rate_ids": [] } ] } ],
     "coverage": { "model_filter_ignored": false, "clients": [ { "client": "qwen_code", "intake": "supported", "launches": 16, "with_usage": 14 } ] },
     "outcomes": { "state": "unavailable", "reason": "no_task_journal" }, "rates": [] } } }
@@ -896,7 +903,8 @@ The kinds add up: sessions 10 + 4 = 14, tokens and counted tokens to the model's
 | an equivalent with `amount_micros: -1` | `spend_response` | not negative |
 | a `rest` key without `rows` | `spend_response` | the row count is required |
 | a row without `rate_ids` | `spend_response` | every row names its rates |
-| a rate with both `model` and `model_prefix` | `spend_response` | exactly one selector |
+| a rate with `model_prefix` | `spend_response` | entries name exact model ids only (3.4) |
+| a rate with `archive` and no `archived_on` | `spend_response` | a capture carries its date |
 | a rate whose `source` is `http://...` | `spend_response` | sources are HTTPS pages |
 | a rate without `evidence` | `spend_response` | every entry keeps the page's words |
 | coverage with `intake: "recorded"` | `spend_response` | intake is `supported` or `not_built` |
@@ -940,10 +948,10 @@ Who owns what. S4-L1 creates the file as `{"version": 1, "rates": []}`, the load
 
 Each entry is a `UsageRate` of 5.7. Rules of the check:
 
-1. Uniqueness: `id` is unique, and no two entries of one client have the identical selector (the same `model`, or the same `model_prefix`) and the same `from`. Overlapping selectors are allowed (an exact `model` and a prefix of it, or nested prefixes such as `example-` and `example-pro-`); 3.4's precedence picks among them.
+1. Uniqueness: `id` is unique, and no two entries of one client have the same `model` and the same `from`. Every entry names one exact model id; there are no prefixes (3.4).
 2. Every price is a whole number of micro-USD per million tokens.
-3. `from` is the date the price applies from: the date it was read (`read_on`), unless the cited page itself states an earlier date the price took effect, or `archive` is a capture of the page from an earlier date. `read_on` is not after the card's date. Usage before an entry's `from` is not priced by it.
-4. `evidence` holds the page's own words for the four prices (or the ones it states) and, when the page gives one, the date they apply from, so a reviewer can check the entry after the page changes. `archive` holds an existing archived copy of the page captured on or after `read_on` when one exists. Asking an archive service to capture a page is a request to an outside service and needs the lead's word.
+3. `from` is the date the prices apply from, and it is one of three, first that applies: the effective date the page states for these prices, quoted in `evidence`; else `archived_on`, when `archive` is the earliest existing capture that shows these prices for this id (it may be before `read_on`); else `read_on`. `read_on` is not after the card's date. Usage before an entry's `from` is not priced by it.
+4. `evidence` holds the page's own words for the prices of this exact id (or the ones it states), with the id or the name the page uses for it, and, when the page gives one, the date they apply from, so a reviewer can check the entry after the page changes. When the pricing page names the model without its exact id, `id_source` cites the maker's page that gives the id for that name. A historical capture has one representation: `archive`, the URL of an existing archived copy of `source`, with `archived_on`, the date it was captured, before or after `read_on`; the two come together. Asking an archive service to capture a page is a request to an outside service and needs the lead's word.
 5. `cache_write` is the maker's price for writing to the prompt cache; a maker that charges cache writes as ordinary input gets the input price. Reasoning is inside output (adapters 7) and has no field.
 6. `lower_bound` is true when the maker charges some requests of that model more than the entry's prices for a reason a bucket does not keep (a larger single request, a longer cache lifetime, a priority tier); the entry holds the lowest price, and `note` names the reason in a few words.
 7. The pricing rules of 3.4 hold: full model ids only, no entry for a name the client resolves itself, none for `qwen_code`, none without a public per-token price.
@@ -967,7 +975,7 @@ At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); 
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; the completeness line of 2.2; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
-At 1440 px: accounts grouped by client under the client's mark and name, as a table: Аккаунт, 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»). All accounts are shown. The detail opens under its row across the table.
+At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие окна (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
 The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project: the accounts whose `place` is not `other`, at most three rows with «ещё N», and a switch between «5 ч» and «Неделя» (the month window goes: no client reports one). A row with no current window of the chosen class shows the 2.2 or 2.3 text in muted type, never an empty bar. «Все лимиты» opens the rail section with the project's scope.
 
@@ -1003,12 +1011,12 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | Where | Text |
 | --- | --- |
 | reading `stale` | «устарело» |
-| reading `empty` | «Клиент не прислал ни одного окна, {время}» |
+| reading `empty` | «Проверка {время} через {источник}: пригодных окон нет»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было окон» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
 | `none`, `probe_blocked` | «Без запущенной сессии adehq не читает лимиты этой версии Claude Code» |
 | `none`, `probe_not_eligible` | «Без запущенной сессии adehq не может прочитать лимиты этого аккаунта» |
-| `none`, `agy_unreadable` | «agy usage не дал отчёт, {время}» |
+| `none`, `agy_no_windows` | «Проверка {время} через agy usage: окон нет»; detail «клиент не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный; adehq не различает эти случаи» |
 | `none`, `no_reading` | «Нет данных о лимитах»; detail «adehq не хранит, почему чтение не дало данных» |
 | completeness `incomplete` | «Прочитаны не все окна» |
 | completeness `unknown` (detail only) | «Неизвестно, все ли окна прочитаны» |
@@ -1024,7 +1032,8 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `reached` | «Потолок adehq {N}%: окно исчерпано»; «Доля проекта {N}%: окно исчерпано, на проект пришлось {M}%» |
 | `no_current_window` | «окна сброшены, новых данных нет» |
 | `zero_limit` | «Потолок adehq 0%: роли на этом аккаунте не запускаются»; «Доля проекта 0%: роли проекта на этом аккаунте не запускаются» |
-| `inferred_end` | «не позже {время}» |
+| gate `at` with a reset | «до {время}»; with `inferred_end` «не позже {время}»; with `resets_at` null no time |
+| Qwen Code quota | ceiling «Потолок adehq {N}%: квота исчерпана, время сброса неизвестно»; share «доля не считается: у квоты Qwen Code нет начала окна» |
 | gate `unknown` | «нет данных» |
 | relations | `allowed` «в списке проекта», `bound` «работает сейчас», `saved` «сохранён у роли», `used` «расход за 30 д» |
 | folded accounts | «Ещё {N} аккаунтов», «Ещё {N} аккаунтов проекта», «Другие аккаунты · {N}» |
@@ -1053,7 +1062,7 @@ Numbers, money, times and plurals go through the existing formatters (`ui/src/i1
 
 ### 6.6 Demo and worst case
 
-Demo data for the stand: accounts of the four clients in every reading state and `why` of 2.2, a stale reading with a reset window, a window `ended` by its length, a Qwen quota window without a percent, shares with each `basis`, a project with `allowed`, `bound`, `saved` and `used` accounts and two others; spend with each equivalent state, rows with different rates, a `rest` row, an unallocated row and coverage with Codex `not_built` and a supported client with launches without usage; models with two kinds each. The worst case set: 64 accounts, labels of 80 characters, model ids of 200 characters, 1,001 rows with `rest`, token counts up to 10^12, every reading `none`, 40 models with 12 kinds each, and a project with no accounts.
+Demo data for the stand: accounts of the four clients in every reading state and `why` of 2.2, a stale reading with a reset window, a window `ended` by its length, a Qwen quota window without a percent, shares with each `basis`, a project with `allowed`, `bound`, `saved` and `used` accounts and two others; spend with each equivalent state, rows with different rates, a `rest` row, an unallocated row and coverage with Codex `not_built` and a supported client with launches without usage; models with two kinds each. The worst case set: 64 accounts, labels of 80 characters, model ids of 200 characters, 1,001 rows (so 1,000 rows and `rest` with `rows: 1`), token counts up to 10^12, every reading `none`, 40 models with 12 kinds each, and a project with no accounts. The under-cap set: 40 rows, every one reachable from the initial five.
 
 ### 6.7 The phone budget
 
@@ -1065,16 +1074,16 @@ Sizes are my estimate of the change, tests included. Every card adds tests, fixt
 
 | # | Card | Size | Needs | Acceptance |
 | --- | --- | --- | --- | --- |
-| S4-L1 | Core: feature `usage` (5.1) with `usage.limits`, `usage.spend`, `usage.models` and `usage.changed` (5.2 to 5.6); the schema additions, `usage.schema.json`, the event, `AccountLimitSource`, the conformance cases of 5.8 with their counts, and every change of 5.10; reading state, `why`, completeness, windows, headline, relations, order, shares with `basis` and `next_change_at` (2.2 to 2.5, 2.7); periods, rows, filters, `limit`, `rest`, unallocated, equivalents, `rate_ids` and coverage (3.1 to 3.6); models and kinds (4.1 to 4.3); `rates.json` with no entries, the loader with its run-time fallback and the check of 5.11 with its test over the shipped file, the rules tested on a test table; `usage_event_ms`. | 1,400-1,800 | this contract; S10-e, S10-f, S2-6 (merged) | Wire: every case of 5.8 validates and round-trips through `RequestDecoder` and the typed encoder, `account_id` omitted, `null` and a UUID giving three distinct values; the three operations are generated in `wire.generated.ts`; without `usage` they are `unknown_op` and `events.subscribe` with `usage` fails with the topic's pointer; `usage` is not enabled without `accounts` and `agents`; a subscription with `snapshot: true` and `["accounts", "usage"]` gets `accounts` and no usage key; a result above the frame limit gives `response_too_large`, never a shorter list. Readings, driven through the real readers with the vendor doubles the merged fixtures have (the fake app-server, status-line reports and fake vendor programs of `crates/ade-core/tests/fixtures/`): a failed Codex read gives `empty`; a status line whose `rate_limits` hold no window object gives `empty`; a Claude window dropped by `claude_windows` gives `incomplete`, and the same with a reached window gives `unknown`; a failed `agy usage` run gives `agy_unreadable` with its `checked_at`; a Qwen quota error gives the text-only exhausted window and stays `fresh`. A reader with no double in the merged fixtures is seeded instead, and the card's report names it. Seeded: every `why` in its precedence, `probe_blocked` and `probe_not_eligible` with and without a live session, `fresh` at exactly `read_at + limit_fresh_ms` with `next_change_at` 1 ms later and `stale` then, a window `reset` at its `resets_at` and `ended` at `read_at` plus its length, each class including a `seven_day_scoped.1` without minutes, the headline with a reached window without a percent and a tie. Relations: each of `allowed`, `bound`, `saved`, `used` alone and all four together; a removed role's saved account and an `exited` tab do not count; `place` precedence and the order of 2.4 with ties settled by id; a `used` relation lapsing at its `next_change_at`. Shares: a null limit gives `none` with the share; limit 0 gives `zero_limit`; a reached window, Qwen's without a percent included, gives `reached`; all windows reset gives `no_current_window`; a window without `resets_at` gives `inferred_end`. Parity: for each pair in a seed whose window ends and resets are all at least an hour from the test clock, `ceiling.gate` equals `Account.ceiling` from `account.list` and `share.gate` equals the `shares` entry of `account.project.get`, read with no store write between the calls. Spend over a seeded ledger of several projects, accounts, models and roles: totals and rows equal a hand count; a bucket at `from` counts and one at `to` does not; `account_id: null` and `model: ""` select the unallocated buckets; removed rows carry `removed`; `limit: 2` over five rows gives two rows and `rest` with `rows: 3`; 1,001 rows give 1,000 and `rest`; equivalents exact to the micro-unit on the test table, including `partial`, `lower_bound`, an entry starting the day after a bucket, an exact entry not yet in force leaving a prefix entry to apply, exact over prefix, the longer of two nested prefixes winning, and two rows with disjoint `rate_ids`. Coverage: a Codex launch with no bucket gives `not_built` with `launches` 1 and `with_usage` 0; a supported client with two launches, one without buckets, gives 2 and 1; a launch across `from` counts; `client`, `project_id`, `role_id` and `account_id: null` narrow the launches; a `model` filter sets `model_filter_ignored`. Models: sessions, hours with usage, roles, projects and kinds of a seeded ledger; the kinds' tokens add up to the model's; a session under two role keys counts in both kinds; the unknown model last. Events: batches at t0 and t0 + 3 s give exactly two events, at t0 and at t0 + `usage_event_ms`, the second covering both with `first_hour`, `last_hour` and `account_ids`; a third batch at t0 + 12 s gives an event at t0 + 2 × `usage_event_ms`; a subscription with another `project_id` receives none and one without receives all. The check of 5.11 refuses two entries with the same selector and `from`, accepts nested prefixes, and passes on the shipped file. An id never stored gives `not_found`. |
-| S4-L2 | Rate table data: the entries of `crates/ade-core/src/usage/rates.json` for the model ids in ADE's recorded fixtures and the current default and listed models of Claude Code, Codex and Antigravity, each from the maker's pricing page read on the card's date, with `source`, `read_on`, `from`, `evidence`, `archive` where an existing capture exists, `lower_bound` and `note` by 5.11. No `qwen_code` entries (3.4 rule 2). | 100-300 | S4-L1 merged (the file and its check); research can start before | S4-L1's test passes on the filled file. For each entry the reviewer finds the prices of `evidence` in the `archive` capture when there is one, else on the live page during the review; an entry the reviewer cannot confirm in either is fixed or removed before merge. The card's report lists the models it left without an entry and why (an alias, no public per-token price, an unknown provider, a price the bucket cannot apply). |
-| S4-L3 | UI: the rail «Лимиты» and «Ресурсы» with «Расход», «Модели» and «Нагрузка» (6.1 to 6.3), the overview's «Лимиты проекта», «Расход» and «Модели» on the new operations (6.2, 6.4), the reads on open and the updates (2.6, 2.7, 3.8), the address parameters, demo and worst-case data (6.6), the strings of 6.5 in `ru.ts` and `en.ts`; screens designed in code. | 1,200-1,500 | S4-L1 (demo data first) | Screenshots at 390 × 844 and 1440 × 900 in Chromium and WebKit of: «Лимиты» global and with a scope, a row open, every reading state and `why` of 2.2, each window text of 2.3 and each share `basis`; «Расход» by each dimension with a row open, the `rest` row, the unallocated group, each equivalent form and both coverage lines; «Модели» with the no-rating line and a model open; the three overview cards. Phone budget (6.7): at 390 × 844 with the worst case set, each view's initial state needs no vertical scroll in its scrolling element; the spec then taps «Ещё N аккаунтов», «Другие аккаунты», «Остальные», «Без привязки», the coverage line, «Ещё N моделей» and a model's «Ещё N», and counts the entries rendered: they equal the data's counts (64 accounts, every row, every unallocated row, every model and kind), so nothing passes by being hidden. At 1440 px no text overflows its cell. A browser spec on the sandbox project's core opens each view, switches period and dimension, opens a row and sees the breakdown request, reloads and finds the same section, part, period, dimension and scope, and sees «Лимиты» ask `account.read_limits` once for a `no_reading` account and not for a `quota_only` one. No view shows a number where the wire has none: a `none` or `empty` reading draws no bar, a reached window without a percent draws no bar, a `no_current_window` share draws no percent, an equivalent `none` draws «нет цены», models draw no rank numbers. Keyboard reachable with visible focus. |
+| S4-L1 | Core: feature `usage` (5.1) with `usage.limits`, `usage.spend`, `usage.models` and `usage.changed` (5.2 to 5.6); the schema additions, `usage.schema.json`, the event, `AccountLimitSource`, the conformance cases of 5.8 with their counts, and every change of 5.10; reading state, `why`, completeness, windows, headline, relations, order, shares with `basis` and `next_change_at` (2.2 to 2.5, 2.7); periods, rows, filters, `limit`, `rest`, unallocated, equivalents, `rate_ids` and coverage (3.1 to 3.6); models and kinds (4.1 to 4.3); `rates.json` with no entries, the loader with its run-time fallback and the check of 5.11 with its test over the shipped file, the rules tested on a test table; `usage_event_ms`. | 1,400-1,800 | this contract; S10-e, S10-f, S2-6 (merged) | Wire: every valid case of 5.8 validates and round-trips through `RequestDecoder` and the typed encoder, and every invalid case is rejected; `account_id` omitted, `null` and a UUID giving three distinct values; the three operations are generated in `wire.generated.ts`; without `usage` they are `unknown_op` and `events.subscribe` with `usage` fails with the topic's pointer; `usage` is not enabled without `accounts` and `agents`; a subscription with `snapshot: true` and `["accounts", "usage"]` gets `accounts` and no usage key; a result above the frame limit gives `response_too_large`, never a shorter list. Readings, driven through the real readers with the vendor doubles the merged fixtures have (the fake app-server, status-line reports and fake vendor programs of `crates/ade-core/tests/fixtures/`): a failed Codex read and a Codex reply of 33 valid windows each give `empty`; a status line whose `rate_limits` hold no window object gives `empty`; a Claude window dropped by `claude_windows` gives `incomplete`, and the same with a reached window gives `unknown`; a failed `agy usage` run and a missing client each give `agy_no_windows` with its `checked_at`; a Qwen quota error gives the text-only exhausted window and stays `fresh`. A reader with no double in the merged fixtures is seeded instead, and the card's report names it. Seeded: every `why` in its precedence, `probe_blocked` and `probe_not_eligible` with and without a live session, `fresh` at exactly `read_at + limit_fresh_ms` with `next_change_at` 1 ms later and `stale` then, a window `reset` at its `resets_at` and `ended` at `read_at` plus its length, each class including a `seven_day_scoped.1` without minutes, the headline with a reached window without a percent and a tie. Relations: each of `allowed`, `bound`, `saved`, `used` alone and all four together; a removed role's saved account and an `exited` tab do not count; `place` precedence and the order of 2.4 with ties settled by id; a `used` flag lapsing at its `next_change_at` both alone and beside `allowed`. Shares: a null limit gives `none` with the share; limit 0 gives `zero_limit`; a reached window with a percent gives `reached`; all windows reset gives `no_current_window`; an `at` gate on a window with `window_minutes` and no `resets_at` gives `inferred_end` with a non-null gate `resets_at`, and an `at` gate whose `resets_at` is null never does. Qwen Code on its own: with a quota error stored, the ceiling is `at` with basis `reached`, `resets_at` null and `inferred_end` false, and the share is `unknown` with a positive limit and `none` without a percent with a null limit, basis `unknown` in both; without one, both gates are those of an account without a reading. Parity: for each pair in a seed whose window ends and resets are all at least an hour from the test clock, `ceiling.gate` equals `Account.ceiling` from `account.list` and `share.gate` equals the `shares` entry of `account.project.get`, read with no store write between the calls. Spend over a seeded ledger of several projects, accounts, models and roles: totals and rows equal a hand count; a bucket at `from` counts and one at `to` does not; `account_id: null` and `model: ""` select the unallocated buckets; removed rows carry `removed`; `limit: 2` over five rows gives two rows and `rest` with `rows: 3`; 1,001 rows give 1,000 and `rest`; equivalents exact to the micro-unit on the test table, including `partial`, `lower_bound`, an entry starting the day after a bucket, the latest of two entries in force for one id, an id with no entry of its own left unpriced beside a priced id that shares its prefix, and two rows with disjoint `rate_ids`. Coverage: a Codex launch with no bucket gives `not_built` with `launches` 1 and `with_usage` 0; a supported client with two launches, one without buckets, gives 2 and 1; a launch across `from` counts; `client`, `project_id`, `role_id` and `account_id: null` narrow the launches; a `model` filter sets `model_filter_ignored`. Models: sessions, hours with usage, roles, projects and kinds of a seeded ledger; the kinds' tokens add up to the model's; a session under two role keys counts in both kinds; the unknown model last. Events, with each batch seeded on its own bucket hour and account id and every payload asserted: batches at t0 and t0 + 3 s give exactly two events, one at t0 with the first batch's hour and account only, and one at t0 + `usage_event_ms` with the second's only; batches held at t0 + 3 s and t0 + 6 s give one event at t0 + `usage_event_ms` whose `first_hour`, `last_hour` and `account_ids` are their union; a batch at t0 + 12 s after an event at t0 + `usage_event_ms` gives one at t0 + 2 × `usage_event_ms`; a subscription with another `project_id` receives none and one without receives all. The check of 5.11 refuses two entries with the same `model` and `from`, an entry with `model_prefix`, and `archive` without `archived_on`, and passes on the shipped file. An id never stored gives `not_found`. |
+| S4-L2 | Rate table data: the entries of `crates/ade-core/src/usage/rates.json` for the model ids in ADE's recorded fixtures and the current default and listed models of Claude Code, Codex and Antigravity, each from the maker's pricing page read on the card's date, one entry per exact id with evidence for that id, with `source`, `read_on`, `from`, `evidence`, `id_source` where needed, `archive` and `archived_on` where an existing capture exists, `lower_bound` and `note` by 5.11. No `qwen_code` entries (3.4 rule 2). | 100-300 | S4-L1 merged (the file and its check); research can start before | S4-L1's test passes on the filled file. For each entry the reviewer confirms the exact id, the amounts and `from` against `evidence`, `id_source` and the `archive` capture when there is one, else the live page during the review: a stated effective date appears in `evidence`, an `archived_on` before `read_on` shows the same prices for the same id, and otherwise `from` equals `read_on`. An entry the reviewer cannot confirm is fixed or removed before merge. The card's report lists the models it left without an entry and why (an alias, no public per-token price, an unknown provider, a price the bucket cannot apply). |
+| S4-L3 | UI: the rail «Лимиты» and «Ресурсы» with «Расход», «Модели» and «Нагрузка» (6.1 to 6.3), the overview's «Лимиты проекта», «Расход» and «Модели» on the new operations (6.2, 6.4), the reads on open and the updates (2.6, 2.7, 3.8), the address parameters, demo and worst-case data (6.6), the strings of 6.5 in `ru.ts` and `en.ts`; screens designed in code. | 1,200-1,500 | S4-L1 (demo data first) | Screenshots at 390 × 844 and 1440 × 900 in Chromium and WebKit of: «Лимиты» global and with a scope, a row open, every reading state and `why` of 2.2, each window text of 2.3 and each share `basis`; «Расход» by each dimension with a row open, the `rest` row, the unallocated group, each equivalent form and both coverage lines; «Модели» with the no-rating line and a model open; the three overview cards. Phone budget (6.7): at 390 × 844 with the worst case set, each view's initial state needs no vertical scroll in its scrolling element; the spec then taps «Ещё N аккаунтов», «Другие аккаунты», «Остальные», «Без привязки», the coverage line, «Ещё N моделей» and a model's «Ещё N», and counts the entries rendered: 64 accounts, every unallocated row, every model and kind; for the under-cap set all 40 rows after «Остальные · 35»; for the 1,001-row set 1,000 rows and a `rest` row with `rows: 1` that shows «Сузьте период или выберите проект» and does not open. Nothing passes by being hidden, and no row is promised that the wire does not return (no pagination). At 1440 px no text overflows its cell. A browser spec on the sandbox project's core opens each view, switches period and dimension, opens a row and sees the breakdown request, reloads and finds the same section, part, period, dimension and scope, and sees «Лимиты» ask `account.read_limits` once for a `no_reading` account and not for a `quota_only` one. No view shows a number where the wire has none: a `none` or `empty` reading draws no bar, a reached window without a percent draws no bar, a `no_current_window` share draws no percent, an equivalent `none` draws «нет цены», models draw no rank numbers. Keyboard reachable with visible focus. |
 
 ## 8. Risks and open items
 
 | # | Risk | What happens and what ADE does |
 | --- | --- | --- |
 | R1 | A maker changes a list price. | Equivalents keep using the entry in force at each bucket's hour; a release adds a new entry with its own `from`. Between the change and the release the view shows the older price with its date. |
-| R2 | A client starts reporting a new model id, such as a dated snapshot. | Its buckets are unpriced until an entry matches; a `model_prefix` entry covers snapshots of one family. The row says «нет цены», never a neighbour's price. |
+| R2 | A client starts reporting a new model id, such as a dated snapshot. | Its buckets are unpriced until a release adds an entry for that exact id with its own evidence; no prefix entry covers snapshots of one family. The row says «нет цены», never a neighbour's price. |
 | R3 | Prices that depend on request size, cache lifetime or tier. | The bucket does not keep them, so the entry holds the lowest price and the equivalent says «от» (3.4). |
 | R4 | Codex usage is not recorded. | Codex accounts still show their limits and their `bound` and `saved` relations; «Расход» and «Модели» show its launches as `not_built` until the Codex usage card changes `intake`. |
 | R5 | The limit percent and ADE's spend disagree, because the percent includes use outside ADE. | Both views say what they count (6.5); neither is adjusted to the other. |
