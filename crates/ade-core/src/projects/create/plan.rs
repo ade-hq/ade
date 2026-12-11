@@ -324,6 +324,20 @@ pub(crate) fn build(
         (taken, rivals, own_live)
     };
     let register_live = journal.is_some_and(|journal| journal.done("register")) && own_live;
+    // A Git process of this creation may still write: the fence comes first, and nothing at the
+    // target is looked at, so no recovery is shown from a repository that is changing (7.2).
+    let survivors = record.is_some_and(|record| {
+        record
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.error.details.get("survivors"))
+            .and_then(Value::as_str)
+            == Some("possible")
+    });
+    let look = Look {
+        inspect: !survivors,
+        register_live,
+    };
     if let Some(id) = &taken {
         problems.push(problem(
             "project_key_taken",
@@ -369,7 +383,7 @@ pub(crate) fn build(
     };
     match &args.code {
         CreateCode::New if key_ok => {
-            evidence = plan_new_target(service, context, paths, input, root, &mut problems)?;
+            evidence = plan_new_target(service, context, paths, input, root, look, &mut problems)?;
             // A registration the journal calls done whose project is gone is a registration to
             // restore, not a done step.
             if let Some(id) = &own_project
@@ -381,15 +395,8 @@ pub(crate) fn build(
         }
         CreateCode::New => {}
         CreateCode::Folder { path } => {
-            evidence = plan_folder_target(
-                service,
-                context,
-                paths,
-                input,
-                path,
-                register_live,
-                &mut problems,
-            )?;
+            evidence =
+                plan_folder_target(service, context, paths, input, path, look, &mut problems)?;
         }
     }
     if let Some(rival) = rivals.iter().find(|rival| {
@@ -403,15 +410,7 @@ pub(crate) fn build(
         ));
     }
 
-    // Another Git process of this creation may still write: nothing is recovered until it is gone.
-    if let Some(record) = record
-        && record
-            .failure
-            .as_ref()
-            .and_then(|failure| failure.error.details.get("survivors"))
-            .and_then(Value::as_str)
-            == Some("possible")
-    {
+    if survivors && let Some(record) = record {
         problems.push(problem(
             "creation_in_progress",
             None,
@@ -438,9 +437,19 @@ pub(crate) fn build(
         .iter()
         .filter(|role| paths.check_slug(&role.key).is_ok())
         .collect();
+    let started = record.map_or_else(BTreeSet::new, |record| {
+        valid_roles
+            .iter()
+            .filter(|role| started(record, &input.admitted, &role.key))
+            .map(|role| role.key.clone())
+            .collect()
+    });
     let writes = writes(
         &valid_roles,
-        register_live,
+        &Facts {
+            register_live,
+            started,
+        },
         kind,
         root_missing,
         &root_path,
@@ -503,6 +512,20 @@ struct Target {
     repository: Option<(PlanRepository, Option<String>)>,
     /// What a continue found of its own earlier steps at a `new` target.
     leftover: Option<Leftover>,
+}
+
+/// How a target is looked at: not at all while a Git process of the creation may still write, and
+/// with the registration of an earlier step credited only while its project is live.
+#[derive(Clone, Copy)]
+struct Look {
+    inspect: bool,
+    register_live: bool,
+}
+
+/// What the journal and the child evidence say has happened, for the plan's writes.
+struct Facts {
+    register_live: bool,
+    started: BTreeSet<String>,
 }
 
 /// The steps of the repository step that the target already shows (projects.md 7.2).
@@ -586,6 +609,7 @@ fn plan_new_target(
     paths: &dyn Paths,
     input: &Input,
     root: &CanonicalPath,
+    look: Look,
     problems: &mut Vec<PlanProblem>,
 ) -> Result<Target, Error> {
     let args = &input.args;
@@ -610,6 +634,9 @@ fn plan_new_target(
             None,
             json!({"root": root.as_str()}),
         ));
+        return Ok(target);
+    }
+    if !look.inspect {
         return Ok(target);
     }
     // The worktrees of an earlier project with the same key never mix in.
@@ -769,8 +796,13 @@ fn own_leftover(
     let Some(absolute) = probe(&["rev-parse", "--absolute-git-dir"]) else {
         return Ok(None);
     };
-    let whole = exit_code(&absolute.status) == 0
-        && fs::canonicalize(stdout(&absolute)?).ok() == fs::canonicalize(&git_dir).ok();
+    // Git's own answer decides: it ran and named another directory (0), or it ran and said it is
+    // no repository (its fatal exit, 128). A signal, a timeout or any other code is unknown.
+    let whole = match exit_code(&absolute.status) {
+        0 => fs::canonicalize(stdout(&absolute)?).ok() == fs::canonicalize(&git_dir).ok(),
+        128 => false,
+        _ => return Ok(None),
+    };
     if !whole {
         return Ok(Some(Leftover {
             init: false,
@@ -789,7 +821,15 @@ fn own_leftover(
     if exit_code(&status.status) != 0 || !status.stdout.is_empty() {
         return Ok(None);
     }
-    // `main` is unborn when Git says so (exit 1 of a quiet verify); any other answer is unknown.
+    // `HEAD` must name `main` and `main` must be missing: unborn is what Git says of HEAD, not a
+    // missing `refs/heads/main` of a repository whose branch was renamed. Any other answer is
+    // unknown.
+    let Some(head) = probe(&["symbolic-ref", "--quiet", "HEAD"]) else {
+        return Ok(None);
+    };
+    if exit_code(&head.status) != 0 || stdout(&head)? != "refs/heads/main" {
+        return Ok(None);
+    }
     let Some(main) = probe(&["rev-parse", "--verify", "--quiet", "refs/heads/main"]) else {
         return Ok(None);
     };
@@ -829,7 +869,7 @@ fn plan_folder_target(
     paths: &dyn Paths,
     input: &Input,
     path: &str,
-    register_live: bool,
+    look: Look,
     problems: &mut Vec<PlanProblem>,
 ) -> Result<Target, Error> {
     let args = &input.args;
@@ -865,10 +905,13 @@ fn plan_folder_target(
         repository: None,
         leftover: None,
     };
+    if !look.inspect {
+        return Ok(target);
+    }
     // After the registration step the stored evidence stands; the register step checked it, and
     // the registered project is still live (`register_live`).
     if let Some(record) = record
-        && register_live
+        && look.register_live
     {
         target.found = PlanFound::Repository;
         target.repository = record.plan.repository.clone().map(|repository| {
@@ -1059,7 +1102,7 @@ fn client_details(client: AccountClient) -> JsonObject {
 
 fn writes(
     roles: &[&CreateRole],
-    register_live: bool,
+    facts: &Facts,
     kind: CreationKind,
     root_missing: bool,
     root: &PlanPath,
@@ -1123,7 +1166,7 @@ fn writes(
     push(
         CreationStepName::Register,
         PlanWriteKind::Register,
-        state(register_live),
+        state(facts.register_live),
         Some(&target.path.display),
         None,
     );
@@ -1140,7 +1183,7 @@ fn writes(
         push(
             CreationStepName::Start,
             PlanWriteKind::Start,
-            state(done(&format!("start:{}", role.key))),
+            state(facts.started.contains(&role.key)),
             None,
             Some(&role.key),
         );

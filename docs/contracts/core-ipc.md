@@ -1556,9 +1556,11 @@ CREATE UNIQUE INDEX project_creations_live_target ON project_creations(canonical
   WHERE state IN ('running','cancelling','failed') AND dismissed_at IS NULL;
 ALTER TABLE roles ADD COLUMN first_prompt TEXT;  -- the role's brief: used by its first start, kept after it (16.6)
 ALTER TABLE roles ADD COLUMN standing TEXT;      -- JSON {area, reason} or NULL
+-- The sandbox project's mode came from its origin; from this version the column is the source.
+UPDATE projects SET agent_mode = 'team' WHERE json_extract(origin, '$.kind') = 'sandbox';
 ```
 
-The step creates no rows and leaves `projects.agent_mode` as it is. That column exists since version 4 (13.4), and `put_project` fills it with a value derived from the sandbox origin, while the record reader leaves it out and the views derive the mode from the origin again (`crates/ade-core/src/store/entities.rs:433-449`, `:570-575`; `crates/ade-core/src/wire/projects.rs:37-40`). From this version the column is the source: the reader reads it, the views show it, `project.create` writes the requested mode, the sandbox's registration writes `team`, and `project.register` writes `single`, so existing projects keep their modes. Retention: a `done` or `cancelled` row is deleted 30 days after it ended (6.6); a `failed` row stays until it is continued, cancelled or dismissed.
+The step creates no rows. It leaves `projects.agent_mode` as it is, except for the sandbox project: That column exists since version 4 (13.4), and `put_project` fills it with a value derived from the sandbox origin, while the record reader leaves it out and the views derive the mode from the origin again (`crates/ade-core/src/store/entities.rs:433-449`, `:570-575`; `crates/ade-core/src/wire/projects.rs:37-40`). From this version the column is the source: the reader reads it, the views show it, `project.create` writes the requested mode, the sandbox's registration writes `team`, and `project.register` writes `single`, so existing projects keep their modes. Retention: a `done` or `cancelled` row is deleted 30 days after it ended (6.6); a `failed` row stays until it is continued, cancelled or dismissed.
 
 ### 15.5 Changes to earlier rules
 

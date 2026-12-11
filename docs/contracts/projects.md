@@ -170,7 +170,7 @@ The creation row holds a journal (`steps`, section 9). Each step and substep is 
 
 ### 7.2 Failure, crash and continue
 
-A failed step leaves everything before it in place, marks the creation `failed` with `failure: {step, error, next}`, and fails the operation. At start-up a `project.create` still `running` is settled after its Git step is settled by core-ipc 4.4.8 rule 1 and its children by their own rules (core-ipc 4.6): the creation becomes `failed` at the recorded step with `interrupted`. When the Git step's process tree is `possible` (4.4.8 rule 1), the error carries `details.survivors: "possible"` and a continue is refused with `creation_in_progress` until the flag clears by core-ipc 4.5.10, so no Git process still writes while a continue looks at the folder.
+A failed step leaves everything before it in place, marks the creation `failed` with `failure: {step, error, next}`, and fails the operation. At start-up a `project.create` still `running` is settled after its Git step is settled by core-ipc 4.4.8 rule 1 and its children by their own rules (core-ipc 4.6): the creation becomes `failed` at the recorded step with `interrupted`. When the Git step's process tree is `possible` (4.4.8 rule 1), the error carries `details.survivors: "possible"` and a continue is refused with `creation_in_progress` until the flag clears by core-ipc 4.5.10, so no Git process still writes while a continue looks at the folder. The preview obeys the same fence: with that flag it looks at nothing in the target and shows no recovered step. The settlement that clears the flag (4.5.10) also rewrites the creation's `failure`, removing `survivors`, so that the next preview proceeds.
 
 | Failed at | Left behind | Projects shows | Next |
 | --- | --- | --- | --- |

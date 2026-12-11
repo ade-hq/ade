@@ -1524,13 +1524,34 @@ fn a_start_counts_as_made_only_when_its_child_left_a_generation() {
         problems(&response["result"]["plan"]).is_empty(),
         "{response}"
     );
+    // The write is the same fact as the role's: an admitted start is not a pending launch.
+    assert_eq!(state_of(&response["result"]["plan"], "start"), "done");
     let response = choose(&mut core, LOST_ID);
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"]["code"], "invalid_argument");
     assert_eq!(response["error"]["details"]["reason"], "no_such_start");
 }
 
+const RENAMED_ID: &str = "01a254c3-1000-7018-8018-5eed00000c18";
+
 fn seed_git(root: &Path, store: &mut Store, _: &Platform) {
+    // The commit step was entered and Git committed, but nothing was recorded.
+    let dir = root.join("renamed");
+    leftover(&dir, RENAMED_ID);
+    seed_record(
+        store,
+        Seed {
+            id: RENAMED_ID,
+            key: "renamed",
+            kind: CreationKind::New,
+            path: &dir,
+            steps: journal(&["root", "dir", "init"], &["commit"], None, &[]),
+            project_id: None,
+            args: seeded_args("renamed"),
+            plan: seeded_plan("renamed", root),
+            failure: Some(failure("repository", json!({}))),
+        },
+    );
     for (id, key, survivors) in [(ANCESTRY_ID, "anc", false), (SURVIVORS_ID, "surv", true)] {
         let dir = root.join(key);
         leftover(&dir, id);
@@ -1590,12 +1611,48 @@ fn a_recorded_commit_must_lead_to_main_and_a_possible_git_process_blocks_recover
         json!(dir)
     );
 
-    // A Git process of the creation may still write: the plan names it and recovers nothing yet.
+    // A repository whose branch was renamed is not an unborn `main`, and its commit is not proof.
+    let renamed = core.projects.join("renamed");
+    let response = core.plan_continue(RENAMED_ID);
+    assert_eq!(
+        response["result"]["plan"]["found"], "own_leftover",
+        "{response}"
+    );
+    assert_eq!(state_of(&response["result"]["plan"], "commit"), "done");
+    git(&renamed, &["branch", "-m", "main", "other"]);
+    let response = core.plan_continue(RENAMED_ID);
+    let plan = &response["result"]["plan"];
+    assert_ne!(plan["found"], "own_leftover", "{plan}");
+    assert!(codes(plan).contains(&"folder_not_empty"), "{plan}");
+
+    // A Git process of the creation may still write: the plan names it, looks at nothing in the
+    // target and recovers nothing.
     let response = core.plan_continue(SURVIVORS_ID);
     let plan = &response["result"]["plan"];
     let waiting = problem(plan, "creation_in_progress");
     assert_eq!(waiting["details"]["creation_id"], SURVIVORS_ID, "{plan}");
     assert_eq!(waiting["details"]["survivors"], "possible");
+    assert_eq!(plan["found"], "none", "{plan}");
+    assert_eq!(state_of(plan, "git_init"), "pending");
+    // Once the flag is cleared (the settlement rewrites the failure), a fresh preview proceeds.
+    let database = core.platform.paths.dirs().state.join("ade.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        let changed = connection
+            .execute(
+                "UPDATE project_creations
+                 SET failure = json_remove(failure, '$.error.details.survivors') WHERE id = ?1",
+                [SURVIVORS_ID],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+    let response = core.plan_continue(SURVIVORS_ID);
+    let plan = &response["result"]["plan"];
+    assert!(problems(plan).is_empty(), "{plan}");
+    assert_eq!(plan["found"], "own_leftover");
+    assert_eq!(state_of(plan, "git_init"), "done");
 }
 
 fn seed_no_git(root: &Path, store: &mut Store, _: &Platform) {
@@ -1652,14 +1709,28 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
     };
     // Git's empty hooks directory is made when the core starts, not by a preview.
     assert!(core.platform.paths.dirs().data.join("empty").is_dir());
-    // A Claude client that records every time it is run.
+    // A Claude client that reports the account signed in with `claude.ai`, which makes the account
+    // eligible for a usage probe, and records every other time it is run.
+    let created = core.mutate(
+        "account.create",
+        json!({"client": "claude_code", "label": "Fixture", "kind": "subscription"}),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    let id = created["result"]["account"]["id"].clone();
+    let home = created["result"]["account"]["home"]["canonical_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let bin = core.home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     let marker = bin.join("ran");
     let client = bin.join("claude");
     fs::write(
         &client,
-        format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  printf '{{\"configDirectory\":\"%s\",\"authMethod\":\"claude.ai\"}}' '{home}'\n  exit 0\nfi\n: > '{}'\nexit 1\n",
+            marker.display()
+        ),
     )
     .unwrap();
     let chmod = Command::new("chmod")
@@ -1668,12 +1739,16 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
         .status()
         .unwrap();
     assert!(chmod.success());
-    let created = core.mutate(
-        "account.create",
-        json!({"client": "claude_code", "label": "Fixture", "kind": "subscription"}),
+    let signed = core.call("account.check_sign_in", json!({"account_id": id}), None);
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(
+        signed["result"]["account"]["sign_in"]["state"], "signed_in",
+        "{signed}"
     );
-    assert_eq!(created["ok"], true, "{created}");
-    let id = created["result"]["account"]["id"].clone();
+    assert_eq!(
+        signed["result"]["account"]["sign_in"]["method"], "claude.ai",
+        "{signed}"
+    );
     // A ceiling with no reading of the account's limits: the gate is unknown.
     let updated = core.call(
         "account.update",
@@ -1681,20 +1756,31 @@ fn a_plan_reads_gates_as_stored_and_never_refreshes_a_limit() {
         None,
     );
     assert_eq!(updated["ok"], true, "{updated}");
+    let reading = |core: &mut PlanCore| {
+        let listed = core.call("account.list", json!({}), None);
+        let account = listed["result"]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["id"] == id)
+            .unwrap_or_else(|| panic!("{listed}"))
+            .clone();
+        assert_eq!(account["limit_ceiling_percent"], 90, "{account}");
+        account["limits"].clone()
+    };
+    assert!(reading(&mut core).is_null());
     let mut args = single("shop", json!({"kind": "new"}));
     args["roles"][0]["start"] = json!("now");
-    args["roles"][0]["account_id"] = id;
-    // Setting the account up may have run the client (a version read); only the plan is judged.
+    args["roles"][0]["account_id"] = id.clone();
+    // Setting the account up may have run the client; only the plan is judged.
     thread::sleep(Duration::from_millis(500));
     let _ = fs::remove_file(&marker);
     let (plan, _) = core.plan(args);
-    // An unknown ceiling is not a refusal of the plan; the launch reads it.
-    assert!(
-        !problems(&plan)
-            .iter()
-            .any(|problem| problem["details"]["reason"] == "ceiling_unknown"),
-        "{plan}"
-    );
+    // The account resolves, its ceiling is unknown and that is no refusal of the plan: the launch
+    // reads it. The plan neither ran the client nor stored a reading.
+    assert!(problems(&plan).is_empty(), "{plan}");
+    assert_eq!(plan["roles"][0]["account_id"], id, "{plan}");
     thread::sleep(Duration::from_millis(500));
+    assert!(reading(&mut core).is_null(), "the plan stored a reading");
     assert!(!marker.exists(), "the plan ran the vendor client");
 }
