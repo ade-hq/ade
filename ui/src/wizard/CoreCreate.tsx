@@ -16,7 +16,6 @@ import {
 import { ceilingText } from "../accounts/gates";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { ErrorMessage } from "../core/parts";
-import { describeError } from "../core/errors";
 import type {
   AccountActions,
   CreationActions,
@@ -36,6 +35,7 @@ import {
   creationLine,
   draftArgs,
   failedLine,
+  failureText,
   failedStart,
   plannedSteps,
   problemActions,
@@ -200,6 +200,10 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
   const modeName = createUniqueId();
   const modeLabel = createUniqueId();
   const accounts = () => props.accounts?.list() ?? [];
+  // The rows follow the mode alone: rebuilt on every change of the draft,
+  // they would lose the field being typed in and their open settings.
+  const mode = createMemo(() => draft().mode);
+  const team = createMemo(() => members(mode()));
   return (
     <div class="wizard-team-step">
       <p id={modeLabel} class="visually-hidden">
@@ -233,7 +237,7 @@ export function CoreAgentsStep(props: { accounts: AccountActions | null }) {
         </For>
       </div>
       <ul class="wizard-team-list" aria-label={strings.wizard.agents.team}>
-        <For each={members(draft().mode)}>
+        <For each={team()}>
           {(member) => <AgentRow member={member} accounts={accounts()} />}
         </For>
       </ul>
@@ -811,7 +815,7 @@ export function CorePlanStep(props: {
               <Show when={creation().failure}>
                 {(failure) => (
                   <>
-                    <p>{describeError(failure().error).text}</p>
+                    <p>{failureText(failure().error)}</p>
                     <Show when={failure().next.includes("sign_in")}>
                       <p class="muted">{text.signIn}</p>
                     </Show>

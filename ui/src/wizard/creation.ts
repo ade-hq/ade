@@ -12,7 +12,9 @@ import type {
   Common_ProjectCreation,
   Common_ProjectCreationStep,
   Common_ProjectCreationStepName,
+  Common_Error,
 } from "../ipc/wire.generated";
+import { describeError } from "../core/errors";
 import { strings } from "../strings";
 import type { AgentKey, Draft } from "./draft";
 
@@ -250,6 +252,19 @@ export function failedLine(creation: Common_ProjectCreation): string | null {
   return text.failed.start(
     roleTitle(item?.key ?? (creation.agent_mode === "single" ? "agent" : "pm")),
   );
+}
+
+/**
+ * A failed step's error in words (projects.md 7.2): an unusable account names
+ * its reason, signed out or expired, as the accounts screens do.
+ */
+export function failureText(error: Common_Error): string {
+  const reason = error.details.reason;
+  const unusable =
+    error.code === "account_unusable" && typeof reason === "string"
+      ? strings.core.unusable[reason]
+      : undefined;
+  return unusable ?? describeError(error).text;
 }
 
 /** The role whose start failed, which «Выбрать аккаунт» changes (projects.md 7.3). */
