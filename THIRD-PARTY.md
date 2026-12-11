@@ -29,12 +29,13 @@ The Rust crates compiled into the binaries are listed with their licences in `th
 
 ## Frontend
 
-Shipped with the web interface. The font files are in `ui/public/fonts/` with their licence files.
+Shipped with the web interface. The font files are in `ui/public/fonts/` with their licence files. The check also covers every image and font imported from `ui/src`.
 
 | Component | Licence | Use |
 | --- | --- | --- |
 | Inter | SIL Open Font License 1.1, Copyright 2016 The Inter Project Authors (`ui/public/fonts/inter-OFL.txt`) | Interface font, served as woff2 files |
 | JetBrains Mono | SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors (`ui/public/fonts/jetbrains-mono-OFL.txt`) | Terminal and code font |
+| OpenAI Blossom mark (`ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg`) | The vendor's brand terms, not an open licence; source, hash and terms in `ui/src/clients/marks/SOURCES.md`. OpenAI and Codex are trademarks of OpenAI | The vendor's own unmodified mark beside the name of Codex only |
 | solid-js, @solidjs/web, @solidjs/signals, seroval, seroval-plugins, csstype | MIT | The interface framework and its runtime |
 | @xterm/xterm, @xterm/addon-fit, @xterm/addon-webgl | MIT | The terminal view |
 | @tauri-apps/api | Apache-2.0 OR MIT | Calls from the web interface into the desktop shell |

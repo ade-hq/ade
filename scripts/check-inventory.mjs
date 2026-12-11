@@ -41,6 +41,8 @@ export const anchors = [
     id: "node",
     file: "crates/ade-core/src/homes/provision/pins.rs",
     pattern: /pub const NODE_VERSION: &str = "([^"]+)";/,
+    // The platform hashes of the same file are compared whatever the row holds.
+    platforms: true,
   },
   {
     id: "rulesync",
@@ -247,6 +249,7 @@ export function checkInventory(root) {
         anchor.file,
         `pins ${anchor.id} ${pinned}, and the inventory row says ${row.version}`,
       );
+    if (row && anchor.platforms) checkPlatforms(row, anchor.file);
   }
 
   // Every closure lock belongs to a row.
@@ -321,26 +324,27 @@ export function checkInventory(root) {
         );
     }
 
-    if (component.platforms) checkPlatforms(component);
     if (component.closure) checkClosure(component);
   }
 
   // Node's platforms and both hashes of each (the archive and the binary in
   // it) as `node_pin` holds them, in both directions.
-  function checkPlatforms(component) {
-    const file = component.platformsFile;
-    const source = isText(file) ? readText(file) : undefined;
+  function checkPlatforms(component, file) {
+    const source = readText(file);
     if (source === undefined) {
-      fail(file ?? INVENTORY, `${component.id} platforms: no source file`);
+      fail(file, `${component.id} platforms: no source file`);
       return;
     }
+    const table = component.platforms;
+    if (!table || typeof table !== "object" || Object.keys(table).length === 0)
+      fail(INVENTORY, `${component.id} has no platform table of hashes`);
     const found = new Map();
     for (const match of source.matchAll(
       /"((?:linux|darwin|win32|windows)-[a-z0-9]+)",\s*"([0-9a-f]{64})",\s*"([0-9a-f]{64})"/g,
     ))
       found.set(match[1], { archive: match[2], binary: match[3] });
     if (found.size === 0) fail(file, "no platform pins found");
-    const listed = component.platforms ?? {};
+    const listed = table && typeof table === "object" ? table : {};
     for (const [platform, hashes] of found) {
       const row = listed[platform];
       if (!row) fail(file, `pins ${platform} and the inventory has no entry`);
@@ -433,8 +437,18 @@ export function checkInventory(root) {
 
   // What the build inputs ship, whatever the inventory lists.
   function checkShipped() {
-    // Files below ui/public (the fonts) are served by the frontend as they are.
+    // Files below ui/public are served by the frontend as they are, and the
+    // images and fonts below ui/src are imported into it. Each needs an asset
+    // row that covers its path, and the row's files must exist.
     const assets = Array.isArray(inventory.assets) ? inventory.assets : [];
+    const shippedFiles = [];
+    if (existsSync(join(root, "ui/public")))
+      walk(root, "ui/public", (path) => shippedFiles.push(path));
+    if (existsSync(join(root, "ui/src")))
+      walk(root, "ui/src", (path) => {
+        if (/\.(?:svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$/i.test(path))
+          shippedFiles.push(path);
+      });
     for (const asset of assets) {
       for (const field of ["id", "name", "licence", "mention", "prefix"]) {
         if (!isText(asset?.[field]))
@@ -452,22 +466,32 @@ export function checkInventory(root) {
               asset.notice,
               `the licence file of ${asset.id} lacks "${needed}"`,
             );
+      for (const file of asset?.files ?? []) {
+        if (!shippedFiles.includes(file))
+          fail(file, `${asset.id}: the file the inventory lists is missing`);
+      }
+      // Where the notice is a list of sources, it names each covered file with
+      // its SHA-256.
+      if (asset?.noticeNamesFiles && text !== undefined) {
+        for (const file of shippedFiles) {
+          if (!isText(asset.prefix) || !file.startsWith(asset.prefix)) continue;
+          const bytes = read(file);
+          const base = file.split("/").at(-1);
+          if (!text.includes(base) || !text.includes(sha256(bytes)))
+            fail(
+              asset.notice,
+              `the notice of ${asset.id} does not name ${base} with its SHA-256`,
+            );
+        }
+      }
     }
-    if (existsSync(join(root, "ui/public"))) {
-      walk(root, "ui/public", (path) => {
-        if (
-          !assets.some(
-            (asset) => isText(asset?.prefix) && path.startsWith(asset.prefix),
-          )
+    for (const path of shippedFiles) {
+      if (
+        !assets.some(
+          (asset) => isText(asset?.prefix) && path.startsWith(asset.prefix),
         )
-          fail(path, "the frontend ships this file and no asset row covers it");
-      });
-    }
-    if (existsSync(join(root, "ui/src"))) {
-      walk(root, "ui/src", (path) => {
-        if (/\.(?:woff2?|ttf|otf)$/i.test(path))
-          fail(path, "a font in the frontend sources has no asset row");
-      });
+      )
+        fail(path, "the frontend ships this file and no asset row covers it");
     }
 
     // The production closure of package.json: the Rulesync tables cover their
@@ -612,10 +636,10 @@ export function checkInventory(root) {
       if (parts.at(-1) !== "SKILL.md") return;
       if (parts.some((part) => FIXTURE_FOLDERS.has(part))) return;
       const skillName = parts.at(-2) ?? "";
-      const row = skills.find(
-        (skill) =>
-          skill?.name === skillName ||
-          (isText(skill?.nameSha256) && skill.nameSha256 === sha256(skillName)),
+      const row = skills.find((skill) =>
+        isText(skill?.nameSha256)
+          ? skill.nameSha256 === sha256(skillName)
+          : skill?.name === skillName,
       );
       if (!row || row.status !== "ship") {
         fail(

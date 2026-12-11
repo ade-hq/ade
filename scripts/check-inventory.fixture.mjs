@@ -30,6 +30,7 @@ const inputs = [
   "crates/ade-memory/src/bundled.rs",
   "crates/ade-memory/runtime",
   "ui/public",
+  "ui/src/clients/marks",
 ];
 
 function copy() {
@@ -411,4 +412,78 @@ test("each Node platform's archive and binary hashes are compared with node_pin"
     }),
   );
   expectFinding(removed, "pins darwin-x64 and the inventory has no entry");
+});
+
+test("a third-party image imported by the UI needs its row, file and notice", () => {
+  const marks = "ui/src/clients/marks";
+  const row = plant((root) =>
+    editInventory(root, (inventory) => {
+      inventory.assets = inventory.assets.filter(
+        (asset) => asset.id !== "openai-blossom",
+      );
+    }),
+  );
+  expectFinding(
+    row,
+    "OAI_OpenAI-Blossom_White.svg: the frontend ships this file",
+  );
+  const notice = plant((root) => rmSync(join(root, `${marks}/SOURCES.md`)));
+  expectFinding(notice, "openai-blossom has no licence file");
+  const file = plant((root) =>
+    rmSync(join(root, `${marks}/OAI_OpenAI-Blossom_White.svg`)),
+  );
+  expectFinding(file, "the file the inventory lists is missing");
+  const changed = plant((root) =>
+    writeFileSync(
+      join(root, `${marks}/OAI_OpenAI-Blossom_White.svg`),
+      "<svg/>",
+    ),
+  );
+  expectFinding(
+    changed,
+    "does not name OAI_OpenAI-Blossom_White.svg with its SHA-256",
+  );
+  const next = plant((root) =>
+    writeFileSync(join(root, `${marks}/another-mark.svg`), "<svg/>"),
+  );
+  expectFinding(next, "does not name another-mark.svg with its SHA-256");
+  const elsewhere = plant((root) => {
+    mkdirSync(join(root, "ui/src/team"), { recursive: true });
+    writeFileSync(join(root, "ui/src/team/avatar.png"), "x");
+  });
+  expectFinding(
+    elsewhere,
+    "ui/src/team/avatar.png: the frontend ships this file",
+  );
+});
+
+test("a row with a name hash is identified by the hash and not by its label", () => {
+  const approved = "Approved licence text.\n";
+  const label = plant((root) => {
+    editInventory(root, (inventory) => {
+      for (const skill of inventory.skills)
+        if (skill.status === "ship")
+          skill.licenceSha256 = sha256(approved.trim());
+    });
+    const folder = "catalogue/skills/hyperframes skill 2 of 4 (by hash)";
+    mkdirSync(join(root, folder), { recursive: true });
+    writeFileSync(join(root, `${folder}/SKILL.md`), "---\n---\n");
+    writeFileSync(join(root, `${folder}/LICENSE`), approved);
+  });
+  expectFinding(label, "not one of the approved ship skills");
+});
+
+test("the Node platform comparison runs without the inventory's table", () => {
+  for (const drop of [
+    (component) => delete component.platforms,
+    (component) => (component.platforms = {}),
+  ]) {
+    const findings = plant((root) =>
+      editInventory(root, (inventory) =>
+        drop(inventory.components.find((component) => component.id === "node")),
+      ),
+    );
+    expectFinding(findings, "node has no platform table of hashes");
+    expectFinding(findings, "pins linux-x64 and the inventory has no entry");
+  }
 });

@@ -33,8 +33,7 @@
           "archive": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
           "binary": "83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37"
         }
-      },
-      "platformsFile": "crates/ade-core/src/homes/provision/pins.rs"
+      }
     },
     {
       "id": "rulesync",
@@ -535,6 +534,10 @@
       "noticeContains": [
         "SIL Open Font License",
         "The Inter Project Authors"
+      ],
+      "files": [
+        "ui/public/fonts/inter-cyrillic-wght-normal.woff2",
+        "ui/public/fonts/inter-latin-wght-normal.woff2"
       ]
     },
     {
@@ -547,6 +550,27 @@
       "noticeContains": [
         "SIL Open Font License",
         "The JetBrains Mono Project Authors"
+      ],
+      "files": [
+        "ui/public/fonts/jetbrains-mono-bold.woff2",
+        "ui/public/fonts/jetbrains-mono-regular.woff2"
+      ]
+    },
+    {
+      "id": "openai-blossom",
+      "name": "OpenAI Blossom mark",
+      "licence": "vendor brand terms (no open licence)",
+      "mention": "OpenAI Blossom",
+      "prefix": "ui/src/clients/marks/",
+      "files": [
+        "ui/src/clients/marks/OAI_OpenAI-Blossom_White.svg"
+      ],
+      "notice": "ui/src/clients/marks/SOURCES.md",
+      "noticeNamesFiles": true,
+      "noticeContains": [
+        "OpenAI",
+        "Use the logo exactly as provided",
+        "The kit carries no file licence"
       ]
     }
   ],
