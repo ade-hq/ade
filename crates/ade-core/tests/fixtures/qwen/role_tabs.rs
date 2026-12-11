@@ -9,6 +9,8 @@ use super::*;
 fn qwen_fixture() -> (Fixture, PathBuf) {
     let fixture = Fixture::new(FakeContainment::Cgroup);
     fs::create_dir_all(&fixture.bin).unwrap();
+    // A shell tab names the program by its path, and the path has to exist.
+    fs::write(fixture.bin.join("qwen"), "").unwrap();
     fixture.machine.register_program(
         fixture.bin.join("qwen"),
         Arc::new(|process, args| {
