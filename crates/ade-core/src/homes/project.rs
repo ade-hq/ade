@@ -660,6 +660,9 @@ pub struct Generated {
     /// What the snapshots left out, by name and reason (1.6). An item of the second and later
     /// roots is prefixed `root<N>/`.
     pub left_out: Vec<RefusedItem>,
+    /// Every MCP server name of the owner's trees, in any map: an ADE server of that name is left
+    /// out for every client (2.5).
+    pub protected: BTreeSet<String>,
 }
 
 /// An account id is a UUID as ADE writes it, so it cannot name another folder.
@@ -812,6 +815,7 @@ impl Engine<'_> {
                 .map(|snapshot| snapshot.hash)
                 .collect(),
             left_out,
+            protected,
         })
     }
 }

@@ -14,6 +14,7 @@ pub mod codex_trust;
 pub mod detect;
 pub mod drift;
 pub mod fs;
+pub mod generate;
 pub mod guard;
 pub mod hashing;
 pub mod hooks;

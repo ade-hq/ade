@@ -1,0 +1,678 @@
+//! S11-b acceptance with fake created homes (docs/contracts/homes.md section 7): activation,
+//! waiting for the client, re-checks, recovery, pause and resolve, rollback and the Codex
+//! targets, run with the pinned Rulesync and Git. Linux only, as the S11-a fixtures.
+
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use ade_core::{
+    git::{GitRunner, refresh_git},
+    homes::{
+        Client, Feature, Roots, Scope, StdFs, TargetId,
+        activate::{Interrupt, NoSeam, Seam, interrupted},
+        catalogue::{CatalogueServer, Fixed, Place, Transport},
+        generate::{EngineGenerator, SkillImporter},
+        journal::JournalStore,
+        manifest::ManifestStore,
+        project::{Approvals, Engine, OwnerRoot},
+        projector::{CLIENT_RUNNING, Choice, Projector, Resolved, StateName, StateStore},
+        rows::{HomeClass, HomeSpec},
+        rulesync::Runtime,
+        running::{ClientHome, ProcTable, ProcessTable, Unreadable, processes_in_home},
+        source::{Change, RunnerGit, SourceRepo},
+    },
+    store::UnitKind,
+};
+use ade_platform::{Environment, Paths, Platform, PlatformConfig, fake::test_paths};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+const ACCOUNT: &str = "0193f0e8-1111-7222-8333-444455556666";
+
+struct Tools {
+    _dir: TempDir,
+    root: PathBuf,
+    paths: Arc<dyn Paths>,
+    platform: Arc<Platform>,
+    runner: GitRunner,
+    node: PathBuf,
+}
+
+fn on_path(program: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("a PATH");
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{program} on the runner's PATH"))
+}
+
+fn package_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../node_modules/rulesync")
+        .canonicalize()
+        .expect("the locked dependencies are installed")
+}
+
+impl Tools {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let suffix = format!("a{}", &Uuid::now_v7().simple().to_string()[20..]);
+        let paths = test_paths(&root, &suffix).unwrap();
+        fs::create_dir_all(paths.home()).unwrap();
+        let platform = Arc::new(
+            ade_platform::native(PlatformConfig {
+                root_override: Some(root.clone()),
+                instance_suffix: Some(suffix),
+                paths_override: Some(Arc::clone(&paths)),
+                ..PlatformConfig::default()
+            })
+            .unwrap(),
+        );
+        let runner = GitRunner::new(
+            Arc::clone(&platform),
+            Arc::new(Mutex::new(UnitKind::Unknown)),
+        );
+        let mut env = Environment::new();
+        env.set("PATH", std::env::var_os("PATH").unwrap());
+        env.set("HOME", paths.home());
+        refresh_git(&runner, paths.home(), Some(on_path("git")), env).unwrap();
+        Tools {
+            _dir: dir,
+            root,
+            paths,
+            platform,
+            runner,
+            node: on_path("node"),
+        }
+    }
+}
+
+fn rule(root: bool, name: &str, body: &str) -> Vec<u8> {
+    format!(
+        "---\nroot: {root}\ntargets: [\"*\"]\ndescription: {name}\nglobs: [\"**/*\"]\n---\n{body}\n"
+    )
+    .into_bytes()
+}
+
+fn first() -> Change {
+    Change {
+        put: vec![
+            (".rulesync/rules/overview.md".into(), rule(true, "Root", "Root v1")),
+            (".rulesync/rules/second.md".into(), rule(false, "Second", "Second v1")),
+            (
+                ".rulesync/skills/demo/SKILL.md".into(),
+                b"---\nname: demo\ndescription: Demo skill\n---\nDemo skill body\n".to_vec(),
+            ),
+            (".rulesync/skills/demo/helper.sh".into(), b"echo x\n".to_vec()),
+            (
+                ".rulesync/mcp.jsonc".into(),
+                br#"{ "mcpServers": {
+                    "alpha": { "command": "npx", "args": ["-y", "alpha"], "env": { "TOKEN": "${ALPHA_TOKEN}" } }
+                } }"#
+                .to_vec(),
+            ),
+        ],
+        remove: vec![],
+        message: "First revision".into(),
+    }
+}
+
+fn second() -> Change {
+    Change {
+        put: vec![
+            (
+                ".rulesync/rules/overview.md".into(),
+                rule(true, "Root", "Root v2"),
+            ),
+            (
+                ".rulesync/rules/second.md".into(),
+                rule(false, "Second", "Second v2"),
+            ),
+        ],
+        remove: vec![],
+        message: "Second revision".into(),
+    }
+}
+
+/// No process of any client runs.
+struct NoProcesses;
+
+impl ProcessTable for NoProcesses {
+    fn pids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn programs(&self, _pid: u32) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn variable(&self, _pid: u32, _name: &str) -> Result<Option<OsString>, Unreadable> {
+        Ok(None)
+    }
+}
+
+/// Edits a target, or stops the core, right before the last re-check of the target whose path
+/// ends with `suffix`.
+struct EditBefore {
+    suffix: &'static str,
+    crash: bool,
+}
+
+impl Seam for EditBefore {
+    fn before_recheck(&self, id: &TargetId) -> Interrupt {
+        if !id.path.ends_with(self.suffix) {
+            return Interrupt::Continue;
+        }
+        if self.crash {
+            return Interrupt::Crash;
+        }
+        fs::write(&id.path, "the owner's edit\n").unwrap();
+        Interrupt::Continue
+    }
+}
+
+struct Ctx<'a> {
+    projector: Projector<'a>,
+    repo: &'a SourceRepo<'a>,
+    home: &'a Path,
+    user_home: &'a Path,
+    manifests: &'a ManifestStore,
+    journal: &'a JournalStore,
+}
+
+struct Options<'a> {
+    client: Client,
+    table: &'a dyn ProcessTable,
+    programs: Vec<PathBuf>,
+    seam: &'a dyn Seam,
+    owner_trees: Vec<OwnerRoot>,
+}
+
+fn options<'a>(client: Client) -> Options<'a> {
+    Options {
+        client,
+        table: &NoProcesses,
+        programs: Vec::new(),
+        seam: &NoSeam,
+        owner_trees: Vec::new(),
+    }
+}
+
+fn created_home(tools: &Tools, client: Client) -> PathBuf {
+    let home = tools
+        .paths
+        .dirs()
+        .data
+        .join("accounts")
+        .join(client.slug())
+        .join(ACCOUNT);
+    fs::create_dir_all(&home).unwrap();
+    home.canonicalize().unwrap()
+}
+
+fn with<R>(tools: &Tools, options: Options<'_>, body: impl FnOnce(&Ctx<'_>) -> R) -> R {
+    let git = RunnerGit(&tools.runner);
+    let repo = SourceRepo::open(&*tools.paths, &git).unwrap();
+    let fs = StdFs::new(Arc::clone(&tools.paths));
+    let runtime = Runtime::new(tools.node.clone(), package_dir());
+    let engine = Engine {
+        platform: &tools.platform,
+        fs: &fs,
+        runtime: &runtime,
+        source: &repo,
+    };
+    let data = tools.paths.dirs().data.canonicalize().unwrap();
+    let home = created_home(tools, options.client);
+    let user_home = tools.paths.home().canonicalize().unwrap();
+    let spec = HomeSpec {
+        client: options.client,
+        class: HomeClass::Created,
+        root: home.clone(),
+        user_home: user_home.clone(),
+    };
+    let approvals = Approvals {
+        created_home_consent: true,
+        ..Approvals::default()
+    };
+    let server = |name: &str, place, oauth| CatalogueServer {
+        name: name.into(),
+        place,
+        transport: if oauth {
+            Transport::Url("https://mcp.example.com/mcp".into())
+        } else {
+            Transport::Stdio
+        },
+        oauth,
+        variables: vec!["DOCS_TOKEN".into()],
+    };
+    let catalogue = Fixed(vec![
+        server("docs", Place::PerProject, false),
+        server("search", Place::PerProject, false),
+        server("signin", Place::PerProject, true),
+        server("remote", Place::Everywhere, true),
+    ]);
+    let features = [Feature::Rules, Feature::Skills, Feature::Mcp];
+    let generator = EngineGenerator {
+        engine: &engine,
+        account_id: ACCOUNT,
+        client: options.client,
+        features: &features,
+        owner_trees: &options.owner_trees,
+        home: &spec,
+        approvals: &approvals,
+        data: &data,
+        canonical_home: &home,
+        catalogue: &catalogue,
+    };
+    let importer = SkillImporter {
+        fs: &fs,
+        source: &repo,
+        home: &home,
+    };
+    let store_root = data.join("projection");
+    let manifests = ManifestStore::new(store_root.clone(), Arc::clone(&tools.paths));
+    let journal = JournalStore::new(store_root.clone(), Arc::clone(&tools.paths));
+    let states = StateStore::new(store_root, Arc::clone(&tools.paths));
+    let roots = Roots {
+        home: home.clone(),
+        user_home: user_home.clone(),
+    };
+    let client_home = ClientHome {
+        client: options.client,
+        home: home.clone(),
+        plain: user_home.join(options.client.plain_home()),
+        programs: options.programs,
+    };
+    let projector = Projector {
+        account_id: ACCOUNT,
+        generator_name: "rulesync@46.0.0",
+        fs: &fs,
+        paths: &*tools.paths,
+        roots: &roots,
+        manifests: &manifests,
+        journal: &journal,
+        states: &states,
+        table: options.table,
+        home: &client_home,
+        live_generations: 0,
+        generator: &generator,
+        importer: &importer,
+        seam: options.seam,
+    };
+    body(&Ctx {
+        projector,
+        repo: &repo,
+        home: &home,
+        user_home: &user_home,
+        manifests: &manifests,
+        journal: &journal,
+    })
+}
+
+/// Every regular file below `root`, relative, with `/` separators.
+fn files(root: &Path) -> BTreeSet<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+fn linux() -> bool {
+    std::env::consts::OS == "linux"
+}
+
+#[test]
+fn a_created_claude_code_home_gets_exactly_its_rows_and_no_user_path() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let before = ade_core::homes::hashing::tree_digest(tools.paths.home()).unwrap();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert_eq!(
+            files(ctx.home),
+            set(&[
+                ".claude.json",
+                "CLAUDE.md",
+                "rules/second.md",
+                "skills/demo/SKILL.md",
+                "skills/demo/helper.sh"
+            ])
+        );
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+        let document: serde_json::Value =
+            serde_json::from_str(&text(&ctx.home.join(".claude.json"))).unwrap();
+        assert_eq!(
+            document["mcpServers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["alpha"]
+        );
+        let manifest = ctx.manifests.active(ACCOUNT).unwrap().unwrap();
+        assert!(manifest.entries.iter().all(|entry| {
+            entry.scope == Scope::CreatedHome && Path::new(&entry.path).starts_with(ctx.home)
+        }));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        // Nothing reached the OS user's home: no sidecar, no shared skills.
+        assert!(!ctx.user_home.join(".claude.json").exists());
+        assert!(!ctx.user_home.join(".agents").exists());
+    });
+    assert_eq!(
+        ade_core::homes::hashing::tree_digest(tools.paths.home()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_created_codex_home_gets_its_rows_hooks_and_catalogue_keys() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    // The owner's tree defines `docs` in its Codex map only: his server is the one generated, and
+    // ADE adds no `ade-mcp` entry of that name.
+    let owner = tools.root.join("owner");
+    fs::create_dir_all(owner.join(".rulesync")).unwrap();
+    fs::write(
+        owner.join(".rulesync/mcp.jsonc"),
+        r#"{ "mcpServers": {}, "codexcli": { "mcpServers": { "docs": { "command": "own-docs" } } } }"#,
+    )
+    .unwrap();
+    let mut options = options(Client::Codex);
+    options.owner_trees = vec![OwnerRoot {
+        tree: owner.join(".rulesync"),
+        approved: owner.clone(),
+    }];
+    with(&tools, options, |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert_eq!(
+            files(ctx.home),
+            set(&[
+                "AGENTS.md",
+                "config.toml",
+                "hooks.json",
+                "skills/demo/SKILL.md",
+                "skills/demo/helper.sh"
+            ])
+        );
+        let hooks: serde_json::Value =
+            serde_json::from_str(&text(&ctx.home.join("hooks.json"))).unwrap();
+        let data = tools.paths.dirs().data.canonicalize().unwrap();
+        assert_eq!(
+            hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            format!(
+                "exec '{}' --ade-hook codex_hook SessionStart",
+                data.join("bin/ade-hook").display()
+            )
+        );
+        let config: toml::Table = toml::from_str(&text(&ctx.home.join("config.toml"))).unwrap();
+        let servers = config["mcp_servers"].as_table().unwrap();
+        let names: BTreeSet<&str> = servers.keys().map(String::as_str).collect();
+        // alpha from the source, docs from the owner's tree, search through ade-mcp, remote as a
+        // plain URL entry; signin (OAuth by project) gets no Codex entry.
+        assert_eq!(names, BTreeSet::from(["alpha", "docs", "remote", "search"]));
+        assert_eq!(servers["docs"]["command"].as_str(), Some("own-docs"));
+        assert_eq!(
+            servers["search"]["command"].as_str(),
+            Some(data.join("bin/ade-mcp").to_str().unwrap())
+        );
+        assert_eq!(
+            servers["search"]["env_vars"].as_array().unwrap()[0].as_str(),
+            Some("ADE_MCP_ON")
+        );
+        assert_eq!(
+            servers["remote"]
+                .as_table()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["url"]
+        );
+        assert!(!ctx.user_home.join(".agents").exists());
+        assert!(!ctx.user_home.join(".codex").exists());
+    });
+}
+
+#[test]
+fn a_running_client_makes_the_projection_wait_and_it_runs_after_the_exit() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let home = created_home(&tools, Client::Codex);
+    // A fake Codex of this home: it waits on its input and exits when that closes.
+    let program = tools.root.join("bin/codex");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(&program, "#!/bin/sh\nread line\n").unwrap();
+    ade_platform::set_permission_bits(&program, 0o755).unwrap();
+    let mut child = Command::new(&program)
+        .env("CODEX_HOME", &home)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut options = options(Client::Codex);
+    options.table = &ProcTable;
+    options.programs = vec![program.canonicalize().unwrap()];
+    with(&tools, options, |ctx| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while processes_in_home(&ProcTable, ctx.projector.home).is_empty() {
+            assert!(Instant::now() < deadline, "the fake client never showed up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let revision = ctx.repo.revise(&first()).unwrap();
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Waiting);
+        assert_eq!(state.reason.as_deref(), Some(CLIENT_RUNNING));
+        assert!(
+            files(ctx.home).is_empty(),
+            "nothing is written while it runs"
+        );
+
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        let state = ctx.projector.retry().unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(files(ctx.home).contains("AGENTS.md"));
+    });
+}
+
+#[test]
+fn an_edit_between_the_check_and_a_rename_stops_survives_and_the_renamed_go_back() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&second()).unwrap()
+    });
+    let seam = EditBefore {
+        suffix: "rules/second.md",
+        crash: false,
+    };
+    let mut options = options(Client::ClaudeCode);
+    options.seam = &seam;
+    with(&tools, options, |ctx| {
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Paused, "{state:?}");
+        assert_eq!(state.paths.len(), 1);
+        assert!(state.paths[0].ends_with("rules/second.md"));
+        // The renamed root rule went back; the edit survived.
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+        assert_eq!(
+            text(&ctx.home.join("rules/second.md")),
+            "the owner's edit\n"
+        );
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1]);
+    });
+}
+
+#[test]
+fn after_a_crash_and_a_later_owner_edit_recovery_pauses_instead_of_restoring() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    let revision = with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        ctx.repo.revise(&second()).unwrap()
+    });
+    let seam = EditBefore {
+        suffix: "rules/second.md",
+        crash: true,
+    };
+    let mut crashing = options(Client::ClaudeCode);
+    crashing.seam = &seam;
+    with(&tools, crashing, |ctx| {
+        assert_eq!(ctx.projector.apply(&revision), Err(interrupted()));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_some());
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v2"));
+        fs::write(ctx.home.join("CLAUDE.md"), "edited after the crash\n").unwrap();
+    });
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let state = ctx.projector.apply(&revision).unwrap();
+        assert_eq!(state.state, StateName::Paused, "{state:?}");
+        assert!(state.paths[0].ends_with("CLAUDE.md"));
+        assert_eq!(
+            text(&ctx.home.join("CLAUDE.md")),
+            "edited after the crash\n"
+        );
+        assert!(text(&ctx.home.join("rules/second.md")).contains("Second v1"));
+        assert!(ctx.journal.read(ACCOUNT).unwrap().is_none());
+    });
+}
+
+#[test]
+fn a_resolution_is_refused_when_the_paused_content_changed_after_review() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        fs::write(ctx.home.join("CLAUDE.md"), "first edit\n").unwrap();
+        let paused = ctx.projector.check().unwrap();
+        assert_eq!(paused.state, StateName::Paused);
+        let reviewed = paused.pause.unwrap().id;
+        fs::write(ctx.home.join("CLAUDE.md"), "second edit\n").unwrap();
+        let Resolved::Refused(state) = ctx.projector.resolve(&reviewed, Choice::Restore).unwrap()
+        else {
+            panic!("the resolution ran on content the owner did not review");
+        };
+        assert_eq!(state.state, StateName::Paused);
+        assert_ne!(state.pause.unwrap().id, reviewed);
+        assert_eq!(text(&ctx.home.join("CLAUDE.md")), "second edit\n");
+    });
+}
+
+#[test]
+fn a_paused_edit_that_stayed_as_reviewed_resolves_with_either_choice() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let revision = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&revision).unwrap().state, StateName::Ok);
+        let notes = ctx.home.join("skills/demo/notes.md");
+
+        // «Вернуть версию adehq».
+        fs::write(&notes, "the owner's notes\n").unwrap();
+        let pause = ctx.projector.check().unwrap().pause.unwrap();
+        let Resolved::Done(state) = ctx.projector.resolve(&pause.id, Choice::Restore).unwrap()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert!(!notes.exists());
+
+        // «Взять изменения в источник».
+        fs::write(&notes, "the owner's notes\n").unwrap();
+        let pause = ctx.projector.check().unwrap().pause.unwrap();
+        let Resolved::Done(state) = ctx
+            .projector
+            .resolve(&pause.id, Choice::TakeChanges)
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert_eq!(text(&notes), "the owner's notes\n");
+        assert!(
+            ctx.repo
+                .dir()
+                .join(".rulesync/skills/demo/notes.md")
+                .is_file()
+        );
+        assert_eq!(ctx.projector.check().unwrap().state, StateName::Ok);
+    });
+}
+
+#[test]
+fn a_rollback_writes_the_earlier_revision_and_keeps_its_manifest() {
+    if !linux() {
+        return;
+    }
+    let tools = Tools::new();
+    with(&tools, options(Client::ClaudeCode), |ctx| {
+        let first = ctx.repo.revise(&first()).unwrap();
+        assert_eq!(ctx.projector.apply(&first).unwrap().state, StateName::Ok);
+        let second = ctx.repo.revise(&second()).unwrap();
+        assert_eq!(ctx.projector.apply(&second).unwrap().state, StateName::Ok);
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v2"));
+
+        let state = ctx.projector.rollback(1).unwrap();
+        assert_eq!(state.state, StateName::Ok, "{state:?}");
+        assert_eq!(state.pinned, [1]);
+        assert!(text(&ctx.home.join("CLAUDE.md")).contains("Root v1"));
+        assert!(text(&ctx.home.join("rules/second.md")).contains("Second v1"));
+        assert_eq!(ctx.manifests.list(ACCOUNT).unwrap(), [1, 2, 3]);
+
+        // A paused account is resolved first.
+        fs::write(ctx.home.join("CLAUDE.md"), "edit\n").unwrap();
+        assert_eq!(ctx.projector.check().unwrap().state, StateName::Paused);
+        assert!(ctx.projector.rollback(2).is_err());
+    });
+}
