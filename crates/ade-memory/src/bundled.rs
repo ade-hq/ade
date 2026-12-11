@@ -142,23 +142,55 @@ impl ModelNetwork {
     }
 }
 
-/// Whether the embedding model is complete in the runtime's own cache: one snapshot of the model's
-/// repository holds every file FastEmbed needs, each non-empty. A folder that merely exists (a fetch
-/// that stopped half way) is not the model.
-pub fn embedding_model_present(data_dir: &Path) -> bool {
-    let snapshots = fastembed_cache(data_dir)
-        .join(EMBEDDING_CACHE_FOLDER)
-        .join("snapshots");
-    let Ok(revisions) = fs::read_dir(snapshots) else {
-        return false;
+/// What the runtime's cache holds of the embedding model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelState {
+    /// No folder for the model's repository: nothing was fetched.
+    Absent,
+    /// The snapshot the cache selects has every file.
+    Complete,
+    /// A folder is there and the selected snapshot is missing or incomplete (a fetch that stopped).
+    Partial,
+}
+
+/// The state of the model in the runtime's own cache, read the way the pinned clients select it:
+/// FastEmbed asks the Hub client for the `main` revision, which is the commit named in
+/// `refs/main` of the repository's cache folder, and loads `snapshots/<that commit>/` [fastembed-src
+/// `common/model_management.py` `download_model` (local files only); huggingface_hub `_snapshot_download.py`
+/// (`refs/<revision>`, written before the files are transferred)]. An older complete snapshot beside
+/// a ref that names a partial one is therefore not the model.
+pub fn model_state(data_dir: &Path) -> ModelState {
+    let repo = fastembed_cache(data_dir).join(EMBEDDING_CACHE_FOLDER);
+    if !repo.is_dir() {
+        return ModelState::Absent;
+    }
+    let Ok(reference) = fs::read_to_string(repo.join("refs").join("main")) else {
+        return ModelState::Partial;
     };
-    revisions.flatten().any(|revision| {
-        EMBEDDING_FILES.iter().all(|name| {
-            // The snapshot's entries are links into `blobs/`; metadata follows them.
-            fs::metadata(revision.path().join(name))
-                .is_ok_and(|file| file.is_file() && file.len() > 0)
-        })
-    })
+    let commit = reference.trim();
+    let safe = !commit.is_empty()
+        && commit.len() <= 64
+        && commit
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !safe {
+        return ModelState::Partial;
+    }
+    let snapshot = repo.join("snapshots").join(commit);
+    let complete = EMBEDDING_FILES.iter().all(|name| {
+        // The snapshot's entries are links into `blobs/`; metadata follows them.
+        fs::metadata(snapshot.join(name)).is_ok_and(|file| file.is_file() && file.len() > 0)
+    });
+    if complete {
+        ModelState::Complete
+    } else {
+        ModelState::Partial
+    }
+}
+
+/// Whether the model is complete in the cache (see [`model_state`]).
+pub fn embedding_model_present(data_dir: &Path) -> bool {
+    model_state(data_dir) == ModelState::Complete
 }
 
 /// The marker when the runtime is complete: the program exists and the marker names this release

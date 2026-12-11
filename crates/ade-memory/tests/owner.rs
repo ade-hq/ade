@@ -508,3 +508,74 @@ fn nothing_runs_without_the_consent_of_this_plan() {
     assert!(matches!(error, EnableError::PlanChanged));
     assert!(machine.invocations().is_empty());
 }
+
+#[test]
+fn a_config_folder_with_non_ascii_letters_still_shows_the_rows_folder() {
+    if !support::posix() {
+        return;
+    }
+    let mut machine = Machine::new(Some("1.1.0"));
+    machine.config = machine.home.join("Mémoire").join("日本語");
+    machine.seed_config(&["main"], None);
+    let earlier = machine.data.join("earlier-notes");
+    machine.seed_row("ade-shop", &earlier);
+    let mut env = machine.env();
+    env.insert(
+        "BASIC_MEMORY_CONFIG_DIR".into(),
+        machine.config.as_os_str().to_owned(),
+    );
+    let notes = folder(&machine);
+    let found = detect(&env, &machine.home).unwrap();
+    assert_eq!(found.config_dir, machine.config);
+    let shown = plan(&found, "shop", &notes).unwrap();
+    assert!(shown.adopts_existing_row);
+    assert_eq!(shown.effective_folder, earlier);
+    let done = enable(
+        &env,
+        &machine.home,
+        "shop",
+        &notes,
+        &shown,
+        &Consent::for_plan(&shown),
+    )
+    .unwrap();
+    assert_eq!(done.folder, earlier);
+}
+
+#[test]
+fn a_database_that_cannot_be_read_blocks_the_plan() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(Some("1.1.0"));
+    machine.seed_config(&["main"], None);
+    let env = machine.env();
+    let notes = folder(&machine);
+    // A file that is not a database: the row it may hold decides the folder, so there is no plan.
+    fs::write(
+        machine.config.join("memory.db"),
+        b"this is not a database file at all",
+    )
+    .unwrap();
+    let found = detect(&env, &machine.home).unwrap();
+    assert!(matches!(
+        plan(&found, "shop", &notes),
+        Err(PlanError::DatabaseUnreadable)
+    ));
+    // A database with no `project` table is unreadable for the same reason.
+    fs::remove_file(machine.config.join("memory.db")).unwrap();
+    let db = rusqlite::Connection::open(machine.config.join("memory.db")).unwrap();
+    db.execute_batch("CREATE TABLE other (x TEXT)").unwrap();
+    drop(db);
+    assert!(matches!(
+        plan(&found, "shop", &notes),
+        Err(PlanError::DatabaseUnreadable)
+    ));
+    assert!(machine.invocations().is_empty());
+
+    // No file at all, and an empty one, are no row.
+    fs::remove_file(machine.config.join("memory.db")).unwrap();
+    assert!(plan(&found, "shop", &notes).is_ok());
+    fs::write(machine.config.join("memory.db"), b"").unwrap();
+    assert!(plan(&found, "shop", &notes).is_ok());
+}

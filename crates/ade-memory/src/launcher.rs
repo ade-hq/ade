@@ -23,7 +23,7 @@ use ade_platform::{HostOs, host_os, link_executable, replace_process};
 use serde_json::{Value, json};
 
 use crate::{
-    bundled::{self, ModelNetwork, PROJECT_NAME},
+    bundled::{self, ModelNetwork, ModelState, PROJECT_NAME},
     config::{EnvMap, ProjectMode, config_dir, process_env, read_summary},
     detect::{Installation, OwnerOption, choose, detect},
     without_basic_memory,
@@ -55,6 +55,9 @@ pub enum NoToolsReason {
     /// Option B: a config without `auto_update: false` is refused (4.3 "No updates").
     AutoUpdateNotOff,
     RuntimeMissing,
+    /// Option B: the owner chose that the model is never fetched, and the cache holds a partial one
+    /// (a fetch that stopped): the launcher neither connects nor serves a broken model.
+    ModelIncomplete,
 }
 
 impl fmt::Display for NoToolsReason {
@@ -69,6 +72,9 @@ impl fmt::Display for NoToolsReason {
             Self::WorkspaceConfig => "the workspace config is missing or not ADE's",
             Self::AutoUpdateNotOff => "the workspace config does not set auto_update to false",
             Self::RuntimeMissing => "the bundled runtime is not provisioned",
+            Self::ModelIncomplete => {
+                "the embedding model in the cache is incomplete and may not be fetched"
+            }
         })
     }
 }
@@ -191,8 +197,16 @@ fn bundled(env: &EnvMap, data_dir: &Path, dir: &Path) -> Decision {
         .map_or(ModelNetwork::Allowed, |value| {
             ModelNetwork::parse(&value.to_string_lossy())
         });
-    if bundled::embedding_model_present(data_dir) || network == ModelNetwork::Never {
-        child.insert("HF_HUB_OFFLINE".into(), "1".into());
+    match (bundled::model_state(data_dir), network) {
+        (ModelState::Complete, _) | (ModelState::Absent, ModelNetwork::Never) => {
+            child.insert("HF_HUB_OFFLINE".into(), "1".into());
+        }
+        // The cache names a partial model: with the network allowed it stays online so FastEmbed
+        // can repair it; with the network off it is reported, not served.
+        (ModelState::Partial, ModelNetwork::Never) => {
+            return Decision::NoTools(NoToolsReason::ModelIncomplete);
+        }
+        (ModelState::Absent | ModelState::Partial, ModelNetwork::Allowed) => {}
     }
     Decision::Run(Spawn {
         program: bundled::runtime_program(data_dir),

@@ -210,21 +210,30 @@ fn bundled_mode_isolates_each_workspace_and_clears_inherited_variables() {
     // The model is never bundled: absent from the cache, Basic Memory may fetch it from upstream.
     assert!(!one.env.contains_key(std::ffi::OsStr::new("HF_HUB_OFFLINE")));
     // A folder that merely exists, or a fetch that stopped half way, is not the model.
-    let repo = bundled::fastembed_cache(&machine.data).join(bundled::EMBEDDING_CACHE_FOLDER);
-    fs::create_dir_all(&repo).unwrap();
-    let half = repo.join("snapshots").join("abc");
-    fs::create_dir_all(&half).unwrap();
-    for name in &bundled::EMBEDDING_FILES[..4] {
-        fs::write(half.join(name), b"synthetic").unwrap();
-    }
-    fs::write(half.join(bundled::EMBEDDING_FILES[4]), b"").unwrap();
+    fs::create_dir_all(support::model_repo(&machine.data)).unwrap();
+    let empty = launch(&first.dir);
+    assert!(
+        !empty
+            .env
+            .contains_key(std::ffi::OsStr::new("HF_HUB_OFFLINE"))
+    );
+    // Four files and an empty fifth, with no ref naming the snapshot.
+    support::write_snapshot(&machine.data, "abc", &bundled::EMBEDDING_FILES[..4], false);
+    fs::write(
+        support::model_repo(&machine.data)
+            .join("snapshots")
+            .join("abc")
+            .join(bundled::EMBEDDING_FILES[4]),
+        b"",
+    )
+    .unwrap();
     let partial = launch(&first.dir);
     assert!(
         !partial
             .env
             .contains_key(std::ffi::OsStr::new("HF_HUB_OFFLINE"))
     );
-    // Every file there: no connection is made.
+    // Every file there, selected by the ref: no connection is made.
     support::install_model(&machine.data);
     let cached = launch(&first.dir);
     assert_eq!(cached.env[std::ffi::OsStr::new("HF_HUB_OFFLINE")], "1");
@@ -525,4 +534,65 @@ fn two_projects_in_one_owner_config_serve_separate_folders() {
     assert_eq!(talk(&two, "read idea\nsearch secret\n"), "notfound\nnone\n");
     assert!(done_shop.folder.join("idea.md").is_file());
     assert!(!done_blog.folder.join("idea.md").exists());
+}
+
+#[test]
+fn the_model_is_the_snapshot_the_ref_selects_not_any_complete_one() {
+    if !support::posix() {
+        return;
+    }
+    let machine = Machine::new(None);
+    install_runtime(&machine);
+    let workspace = create_workspace(&machine.data.join("memory").join("p1"), None).unwrap();
+    let launch = |network: &str| {
+        let env = with(
+            with(machine.env(), BUNDLED_DIR_VAR, &workspace.dir),
+            MODEL_NETWORK_VAR,
+            network,
+        );
+        decide(&env, &machine.home, &machine.data)
+    };
+    let offline = std::ffi::OsStr::new("HF_HUB_OFFLINE");
+    // An older complete snapshot, and a newer one whose fetch stopped; the ref was written first
+    // and names the newer one.
+    support::write_snapshot(&machine.data, "older", &bundled::EMBEDDING_FILES, false);
+    support::write_snapshot(&machine.data, "newer", &bundled::EMBEDDING_FILES[..2], true);
+    assert_eq!(
+        bundled::model_state(&machine.data),
+        bundled::ModelState::Partial
+    );
+    // Network allowed: the launcher stays online so FastEmbed can finish the fetch.
+    assert!(!run(launch("allowed")).env.contains_key(offline));
+    // Network off: reported, not served and not forced offline over a broken model.
+    assert_eq!(
+        launch("never"),
+        Decision::NoTools(NoToolsReason::ModelIncomplete)
+    );
+
+    // The ref names the complete one: offline in both cases.
+    fs::write(
+        support::model_repo(&machine.data).join("refs").join("main"),
+        "older",
+    )
+    .unwrap();
+    assert_eq!(
+        bundled::model_state(&machine.data),
+        bundled::ModelState::Complete
+    );
+    assert_eq!(run(launch("allowed")).env[offline], "1");
+    assert_eq!(run(launch("never")).env[offline], "1");
+
+    // A ref that names a snapshot that is not there, or is not a plain name, is not the model.
+    for bad in ["missing", "../older", ""] {
+        fs::write(
+            support::model_repo(&machine.data).join("refs").join("main"),
+            bad,
+        )
+        .unwrap();
+        assert_eq!(
+            bundled::model_state(&machine.data),
+            bundled::ModelState::Partial,
+            "{bad:?}"
+        );
+    }
 }

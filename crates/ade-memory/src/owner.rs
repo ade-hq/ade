@@ -15,7 +15,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    bmdb::existing_row_path,
+    bmdb::{Row, existing_row},
     config::{ConfigError, EnvMap, ProjectMode, read_summary},
     detect::{Detection, Installation, OwnerOption, choose, detect},
     process::{RunError, run_bounded},
@@ -108,6 +108,8 @@ pub enum PlanError {
     ConfigUnreadable,
     /// His `project_root` resolves the project's folder to a place that is not below it.
     OutsideProjectRoot,
+    /// His database is there and could not be read, so a row that decides the folder may exist.
+    DatabaseUnreadable,
     /// Another ADE project of his already serves that folder: two projects never share one.
     FolderTaken {
         project: String,
@@ -137,7 +139,12 @@ pub fn plan(detection: &Detection, slug: &str, folder: &Path) -> Result<ConsentP
         number += 1;
         name = format!("ade-{slug}-{number}");
     }
-    let existing_row = existing_row_path(&detection.config_dir, &name);
+    // A database that cannot be read is not "no row": the row decides the folder, so no plan.
+    let existing_row = match existing_row(&detection.config_dir, &name) {
+        Row::Missing => None,
+        Row::Found(path) => Some(path),
+        Row::Unknown => return Err(PlanError::DatabaseUnreadable),
+    };
     let (effective_folder, project_root_applied) = if let Some(row) = &existing_row {
         // `project add` finds the row, sees no config entry and adopts it with this path.
         (row.clone(), false)

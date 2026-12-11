@@ -244,17 +244,34 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     into
 }
 
-/// The embedding model complete in the runtime's cache under `data`: one snapshot with every file
-/// FastEmbed needs (the contents are synthetic).
-pub fn install_model(data: &Path) {
-    let snapshot = ade_memory::bundled::fastembed_cache(data)
-        .join(ade_memory::bundled::EMBEDDING_CACHE_FOLDER)
-        .join("snapshots")
-        .join("0123456789abcdef");
+/// The Hub cache folder of the model's repository in the runtime's cache under `data`.
+pub fn model_repo(data: &Path) -> PathBuf {
+    ade_memory::bundled::fastembed_cache(data).join(ade_memory::bundled::EMBEDDING_CACHE_FOLDER)
+}
+
+/// A snapshot `revision` of the model with `files` (synthetic contents), and the ref `main` naming
+/// it when `select` is set, as the Hub client lays its cache out.
+pub fn write_snapshot(data: &Path, revision: &str, files: &[&str], select: bool) {
+    let repo = model_repo(data);
+    let snapshot = repo.join("snapshots").join(revision);
     fs::create_dir_all(&snapshot).unwrap();
-    for name in ade_memory::bundled::EMBEDDING_FILES {
+    for name in files {
         fs::write(snapshot.join(name), b"synthetic").unwrap();
     }
+    if select {
+        fs::create_dir_all(repo.join("refs")).unwrap();
+        fs::write(repo.join("refs").join("main"), revision).unwrap();
+    }
+}
+
+/// The embedding model complete in the runtime's cache under `data`, selected by `refs/main`.
+pub fn install_model(data: &Path) {
+    write_snapshot(
+        data,
+        "0123456789abcdef",
+        &ade_memory::bundled::EMBEDDING_FILES,
+        true,
+    );
 }
 
 /// The SHA-256 of every file under `dir` (and a marker for each folder), keyed by its full path.
