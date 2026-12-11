@@ -304,7 +304,7 @@ impl Events {
 mod tests {
     use std::{
         io::{Cursor, Read},
-        net::{TcpListener, TcpStream},
+        net::TcpListener,
         sync::mpsc,
         thread,
     };
@@ -312,7 +312,7 @@ mod tests {
     use super::*;
 
     /// The request lines and the body of one HTTP request.
-    fn read_request(stream: &mut TcpStream) -> (Vec<String>, String) {
+    fn read_request(stream: &mut impl Read) -> (Vec<String>, String) {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
@@ -334,7 +334,7 @@ mod tests {
         (lines, String::from_utf8(body).unwrap())
     }
 
-    fn reply(stream: &mut TcpStream, status: &str, headers: &[&str], body: &str) {
+    fn reply(stream: &mut impl Write, status: &str, headers: &[&str], body: &str) {
         let mut text = format!(
             "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n",
             body.len()
@@ -359,33 +359,39 @@ mod tests {
         }
     }
 
-    /// A loopback server: `initialize` gets a JSON body and a session, the notification a 202, and
-    /// `tools/list` an event stream. It sends each request's header lines and body to the test
-    /// before it answers, so a client that has its answer finds the request already recorded.
+    /// Serve one request of the loopback server: `initialize` gets a JSON body and a session, the
+    /// notification a 202, and `tools/list` an event stream. The request's header lines and body
+    /// go to the test before the first byte of the answer, so a client that has its answer finds
+    /// the request already recorded.
+    fn serve_one<S: Read + Write>(stream: &mut S, sender: &mpsc::Sender<(Vec<String>, String)>) {
+        let (lines, body) = read_request(stream);
+        let message: Value = serde_json::from_str(&body).unwrap();
+        let _ = sender.send((lines, body));
+        match message["method"].as_str() {
+            Some("initialize") => reply(
+                stream,
+                "200 OK",
+                &["Content-Type: application/json", "Mcp-Session-Id: s-1"],
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+            ),
+            Some("tools/list") => reply(
+                stream,
+                "200 OK",
+                &["Content-Type: text/event-stream"],
+                "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\r\ndata: \"result\":{\"tools\":[{\"name\":\"echo\"}]}}\r\n\r\n",
+            ),
+            _ => reply(stream, "202 Accepted", &[], ""),
+        }
+    }
+
+    /// A loopback server that answers each connection with `serve_one`.
     fn server() -> (String, mpsc::Receiver<(Vec<String>, String)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let (sender, seen) = mpsc::channel();
         thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let (lines, body) = read_request(&mut stream);
-                let message: Value = serde_json::from_str(&body).unwrap();
-                let _ = sender.send((lines, body));
-                match message["method"].as_str() {
-                    Some("initialize") => reply(
-                        &mut stream,
-                        "200 OK",
-                        &["Content-Type: application/json", "Mcp-Session-Id: s-1"],
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
-                    ),
-                    Some("tools/list") => reply(
-                        &mut stream,
-                        "200 OK",
-                        &["Content-Type: text/event-stream"],
-                        "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\r\ndata: \"result\":{\"tools\":[{\"name\":\"echo\"}]}}\r\n\r\n",
-                    ),
-                    _ => reply(&mut stream, "202 Accepted", &[], ""),
-                }
+                serve_one(&mut stream, &sender);
             }
         });
         (url, seen)
@@ -516,20 +522,56 @@ mod tests {
         );
     }
 
+    /// A connection that is a request in memory and calls `at_first_write` before it takes the
+    /// first byte of the answer.
+    struct Probe<F: FnMut()> {
+        request: Cursor<Vec<u8>>,
+        at_first_write: Option<F>,
+    }
+    impl<F: FnMut()> Read for Probe<F> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.request.read(buffer)
+        }
+    }
+    impl<F: FnMut()> Write for Probe<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Some(mut check) = self.at_first_write.take() {
+                check();
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
-    fn the_test_server_has_recorded_every_request_before_the_relay_returns() {
+    fn the_test_server_records_a_request_before_it_writes_the_first_byte_of_the_answer() {
         // ADE-131: the helper used to record a request after it answered, so a test that read the
-        // record right after `run` returned could miss the last request. Answer, then read at once.
-        let (url, seen) = server();
-        let plan = RelayPlan {
-            url,
-            headers: Vec::new(),
+        // record once `run` returned could miss the last request. The check is at the first write
+        // of the answer, on one thread: with the record after the answer it fails on every run.
+        let (sender, seen) = mpsc::channel();
+        let body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut checked = false;
+        let mut stream = Probe {
+            request: Cursor::new(request.into_bytes()),
+            at_first_write: Some(|| {
+                let (lines, recorded) = seen
+                    .try_recv()
+                    .expect("the request was not recorded before the answer began");
+                assert_eq!(recorded, body);
+                assert_eq!(lines[0], "POST /mcp HTTP/1.1");
+                checked = true;
+            }),
         };
-        let out = Arc::new(Mutex::new(Vec::new()));
-        let input = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
-        run(&plan, Cursor::new(input), Capture(out.clone())).unwrap();
-        assert!(!out.lock().unwrap().is_empty(), "the relay got an answer");
-        assert_eq!(seen.try_iter().count(), 1);
+        serve_one(&mut stream, &sender);
+        drop(stream);
+        assert!(checked, "the answer was never written");
+        assert!(seen.try_recv().is_err(), "one request, one record");
     }
 
     #[test]
