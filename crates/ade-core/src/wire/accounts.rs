@@ -608,8 +608,8 @@ pub struct UpdateArgs {
 
 args!(GeneratorGetArgs { account_id: Uuid7 } optional { source: String });
 args!(GeneratorPreviewArgs { account_id: Uuid7, source: String } optional {});
-args!(GeneratorLayerArgs { account_id: Uuid7, action: GeneratorLayerAction } optional {
-    source: String, destination: String, content: String,
+args!(GeneratorLayerArgs { account_id: Uuid7, source: String, action: GeneratorLayerAction } optional {
+    destination: String, content: String,
 });
 
 wire_enum!(GeneratorLayerAction {
@@ -625,7 +625,7 @@ pub struct GeneratorHandover {
     pub targets: Vec<usize>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorOptions {
     pub evidence: Vec<String>,
     pub sources: Vec<String>,
@@ -633,43 +633,43 @@ pub struct GeneratorOptions {
     pub layer_on: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorLayerPlan {
     pub base: String,
     pub folder: String,
     pub destination: String,
     pub content: String,
-    pub blockers: Vec<&'static str>,
+    pub blockers: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorLayerResult {
-    pub state: &'static str,
+    pub state: String,
     pub paths: Vec<String>,
     pub items: Vec<GeneratorLayerItem>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorLayerItem {
     pub name: String,
     pub path: String,
-    pub state: &'static str,
+    pub state: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorPreview {
     pub review: Uuid7,
     pub targets: Vec<GeneratorTarget>,
     pub left_out: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct GeneratorTarget {
     pub id: usize,
     pub path: String,
     pub key: Option<Vec<String>>,
-    pub scope: &'static str,
-    pub kind: &'static str,
+    pub scope: String,
+    pub kind: String,
     pub size: Option<u64>,
     pub current_hash: Option<String>,
     pub generated_hash: Option<String>,

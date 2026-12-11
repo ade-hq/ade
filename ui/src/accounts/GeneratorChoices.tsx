@@ -132,8 +132,9 @@ export function GeneratorChoices(props: {
         class="quiet"
         aria-expanded={open() ? "true" : "false"}
         onClick={() => {
-          setOpen(!open());
-          if (open() && !options()) void load();
+          const opening = !open();
+          setOpen(opening);
+          if (opening && !options()) void load();
         }}
       >
         {text.title}

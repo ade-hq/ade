@@ -190,6 +190,76 @@
       }
     },
     {
+      "name": "invalid account generator get request",
+      "ref": "accounts.schema.json#/$defs/generator_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.get",
+        "args": {
+          "source": "/fixture/rules"
+        }
+      }
+    },
+    {
+      "name": "invalid account generator get response",
+      "ref": "accounts.schema.json#/$defs/generator_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "invalid account generator preview request",
+      "ref": "accounts.schema.json#/$defs/generator_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.preview",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "invalid account generator preview response",
+      "ref": "accounts.schema.json#/$defs/generator_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
+      "name": "invalid account generator layer request",
+      "ref": "accounts.schema.json#/$defs/generator_layer_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.layer",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "action": "check"
+        }
+      }
+    },
+    {
+      "name": "invalid account generator layer response",
+      "ref": "accounts.schema.json#/$defs/generator_layer_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {}
+      }
+    },
+    {
       "name": "invalid account update request",
       "ref": "accounts.schema.json#/$defs/update_request",
       "message": {

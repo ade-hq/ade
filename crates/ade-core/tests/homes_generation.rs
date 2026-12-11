@@ -1185,7 +1185,17 @@ fn generator_handover_only_activates_selected_targets_after_review() {
         Some((baseline.clone(), inputs.clone()))
     );
     assert_eq!(tree_digest(&root).unwrap(), before);
-    assert!(approve(&fs, &roots, ACCOUNT, &review, &[id], &[baseline.clone()]).is_err());
+    assert!(
+        approve(
+            &fs,
+            &roots,
+            ACCOUNT,
+            &review,
+            &[id],
+            std::slice::from_ref(&baseline)
+        )
+        .is_err()
+    );
 
     // The former generator has stopped writing second.md. Its next write touches mine.md only.
     let external_writes = [kept.clone()];

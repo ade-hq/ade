@@ -252,7 +252,7 @@ function coreBridge(setup: Setup) {
       },
     });
   const rulesync = "/fixture/rules";
-  const accountPath = "/fixture/.qwen/QWEN.md";
+  const accountPath = "/fixture/.qwen-personal/QWEN.md";
   const destination = `${rulesync}/rulesync.local.jsonc`;
   const content =
     '{"inputRoots":["/fixture/data/rulesync-layer","/fixture/rules/.rulesync"]}';
@@ -371,7 +371,7 @@ function coreBridge(setup: Setup) {
                     },
                     {
                       id: 1,
-                      path: "/fixture/.qwen/skills/shared",
+                      path: "/fixture/.qwen-personal/skills/shared",
                       key: null,
                       scope: "adopted_home",
                       kind: "dir",

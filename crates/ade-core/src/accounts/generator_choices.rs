@@ -30,7 +30,7 @@ use crate::{
         rulesync::Runtime,
         source::{RunnerGit, SourceRepo},
     },
-    ipc::{Fault, error, internal},
+    ipc::{Fault, error},
     store::{AccountRecord, Store},
     supervisor::Service,
     wire::{
@@ -188,7 +188,7 @@ impl Service {
                 .env
                 .as_ref()
                 .and_then(|env| env.get(OsStr::new("PATH")))
-                .unwrap_or_else(|| OsStr::new("")),
+                .unwrap_or(OsStr::new("")),
         }
     }
 
@@ -225,7 +225,11 @@ impl Service {
                         folder: path_text(&plan.line.working_folder),
                         destination: path_text(&plan.line.local_file),
                         content: plan.line.content,
-                        blockers: plan.blockers.iter().map(blocker).collect(),
+                        blockers: plan
+                            .blockers
+                            .iter()
+                            .map(|item| blocker(item).into())
+                            .collect(),
                     }
                 })
             })
@@ -253,8 +257,7 @@ impl Service {
         principal: &Principal,
         args: &GeneratorLayerArgs,
     ) -> Result<GeneratorLayerResult> {
-        let (row, context) =
-            self.generator_context(store, &args.account_id, args.source.as_deref())?;
+        let (row, context) = self.generator_context(store, &args.account_id, Some(&args.source))?;
         if args.action == GeneratorLayerAction::Add
             && row.account.projection != Projection::External
         {
@@ -272,11 +275,7 @@ impl Service {
             fs: &context.fs,
         };
         let record = state_store.read().map_err(projection_error)?;
-        let source = context.selected_source(
-            args.source
-                .as_deref()
-                .ok_or_else(|| invalid("/args/source", "rulesync_source_required"))?,
-        )?;
+        let source = context.selected_source(&args.source)?;
         let line_context = self.layer_context(&context, &source.dir);
         if args.action == GeneratorLayerAction::Check {
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
@@ -316,7 +315,7 @@ impl Service {
                 .map(|item| GeneratorLayerItem {
                     name: item.item.name,
                     path: path_text(&item.path),
-                    state: if item.folded { "next_run" } else { "remnant" },
+                    state: if item.folded { "next_run" } else { "remnant" }.into(),
                 })
                 .collect();
             return Ok(result);
@@ -388,7 +387,7 @@ impl Service {
             Ok(result)
         })?;
         drop(_source);
-        if matches!(result.state, "written" | "shown")
+        if matches!(result.state.as_str(), "written" | "shown")
             && let Ok(runtime) = crate::homes::provision::find_runtime(&self.platform)
             && let Ok(record) = state_store.read()
             && let Ok(items) = self.check_layer(&context, source, &record, &runtime)
@@ -513,8 +512,8 @@ impl Service {
                     id,
                     path: row.target.id.path.clone(),
                     key: row.target.id.key_path.clone(),
-                    scope: row.target.scope.name(),
-                    kind: row.target.kind.name(),
+                    scope: row.target.scope.name().into(),
+                    kind: row.target.kind.name().into(),
                     size: row.size,
                     current_hash: row.current_hash.clone(),
                     generated_hash: row.generated_hash.clone(),
@@ -652,7 +651,7 @@ fn path_text(path: &Path) -> String {
 
 fn layer_result(state: &'static str, paths: Vec<String>) -> GeneratorLayerResult {
     GeneratorLayerResult {
-        state,
+        state: state.into(),
         paths,
         items: Vec::new(),
     }
@@ -671,7 +670,8 @@ impl GeneratorLayerResult {
                     ItemState::Changed(_) => "changed",
                     ItemState::Missing => "missing",
                     ItemState::Unverified(_) => "unverified",
-                },
+                }
+                .into(),
             })
             .collect();
         self

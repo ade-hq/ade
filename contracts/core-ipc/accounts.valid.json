@@ -306,6 +306,130 @@
       }
     },
     {
+      "name": "account generator get request",
+      "ref": "accounts.schema.json#/$defs/generator_get_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.get",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "source": "/fixture/rules"
+        }
+      }
+    },
+    {
+      "name": "account generator get response",
+      "ref": "accounts.schema.json#/$defs/generator_get_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "evidence": ["/fixture/rules/rulesync.jsonc"],
+          "sources": ["/fixture/rules"],
+          "layer": {
+            "base": "/fixture/rules/rulesync.jsonc",
+            "folder": "/fixture/rules",
+            "destination": "/fixture/rules/rulesync.local.jsonc",
+            "content": "{\"inputRoots\":[\"/fixture/data/rulesync-layer\",\"/fixture/rules/.rulesync\"]}",
+            "blockers": []
+          },
+          "layer_on": false
+        }
+      }
+    },
+    {
+      "name": "account generator preview request",
+      "ref": "accounts.schema.json#/$defs/generator_preview_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.preview",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "source": "/fixture/rules"
+        }
+      }
+    },
+    {
+      "name": "account generator preview response",
+      "ref": "accounts.schema.json#/$defs/generator_preview_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "review": "019c0000-0000-7000-8000-000000000002",
+          "targets": [
+            {
+              "id": 0,
+              "path": "/fixture/.qwen/QWEN.md",
+              "key": null,
+              "scope": "adopted_home",
+              "kind": "file",
+              "size": 14,
+              "current_hash": null,
+              "generated_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "blocked": false
+            }
+          ],
+          "left_out": []
+        }
+      }
+    },
+    {
+      "name": "account generator layer request",
+      "ref": "accounts.schema.json#/$defs/generator_layer_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.generator.layer",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "source": "/fixture/rules",
+          "action": "add",
+          "destination": "/fixture/rules/rulesync.local.jsonc",
+          "content": "{\"inputRoots\":[\"/fixture/data/rulesync-layer\",\"/fixture/rules/.rulesync\"]}"
+        }
+      }
+    },
+    {
+      "name": "account generator layer response",
+      "ref": "accounts.schema.json#/$defs/generator_layer_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "state": "written",
+          "paths": ["/fixture/rules/rulesync.local.jsonc"],
+          "items": []
+        }
+      }
+    },
+    {
+      "name": "account update request with approved generator handover",
+      "ref": "accounts.schema.json#/$defs/update_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.update",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "projection": "ade",
+          "confirm_sole_writer": true,
+          "handover": {
+            "review": "019c0000-0000-7000-8000-000000000002",
+            "targets": [0]
+          }
+        }
+      }
+    },
+    {
       "name": "account update request",
       "ref": "accounts.schema.json#/$defs/update_request",
       "message": {

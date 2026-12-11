@@ -177,6 +177,15 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "accounts.schema.json#/$defs/generator_get_response" => {
+            round_trip::<Success<accounts::GeneratorOptions>>(example)
+        }
+        "accounts.schema.json#/$defs/generator_preview_response" => {
+            round_trip::<Success<accounts::GeneratorPreview>>(example)
+        }
+        "accounts.schema.json#/$defs/generator_layer_response" => {
+            round_trip::<Success<accounts::GeneratorLayerResult>>(example)
+        }
         "accounts.schema.json#/$defs/detect_response" => {
             round_trip::<Success<accounts::DetectResult>>(example)
         }
