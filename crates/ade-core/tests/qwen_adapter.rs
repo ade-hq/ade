@@ -704,6 +704,7 @@ fn a_stop_is_a_successful_turn_only_when_the_session_file_says_so() {
     run.play("quota_402", 2);
     run.put_session(SESSION_QUOTA);
     let mut stop = recorded("tool_approval").remove(8).1;
+    stop["session_id"] = json!(QUOTA_ID);
     stop["prompt_id"] = json!("00000000-0000-4000-8000-000000000003########0");
     assert!(run.send("Stop", &stop));
     assert!(run.state.take_effects().is_empty());
