@@ -48,6 +48,7 @@ import {
   failureText,
   failedStart,
   planChanges,
+  repositoryChanges,
   plannedSteps,
   problemActions,
   problemText,
@@ -538,11 +539,26 @@ function newer(
   return a.updated_at >= b.updated_at ? a : b;
 }
 
-/**
- * The operation each creation ran last, by creation id: the plan step mounts
- * again after a reconnect and asks the core about it (core-ipc 2.8).
- */
-const lastOps = new Map<string, string>();
+/** The plan a creation stopped with when its repository moved after «Да». */
+function changedPlan(
+  creation: Common_ProjectCreation | null,
+): Common_ProjectCreatePlan | null {
+  const error = creation?.state === "failed" ? creation.failure?.error : null;
+  return error?.code === "plan_changed" && isPlan(error.details.plan)
+    ? error.details.plan
+    : null;
+}
+
+/** The lines of what changed between two plans, read as one list. */
+function ChangeList(props: { lines: readonly string[] }) {
+  return (
+    <Show when={props.lines.length > 0}>
+      <ul class="wizard-changes" aria-label={text.changes.title}>
+        <For each={props.lines}>{(line) => <li>{line}</li>}</For>
+      </ul>
+    </Show>
+  );
+}
 
 /** The review an approval came from: a new creation, a continue or a choice. */
 function reviewOf(approval: Approval): Review {
@@ -794,13 +810,50 @@ export function CorePlanStep(props: {
 
   let finished = false;
   function finish(creation: Common_ProjectCreation | null) {
-    if (creation?.op_id) lastOps.set(creation.id, creation.op_id);
     if (finished || creation?.state !== "done" || !creation.project_id) return;
     finished = true;
     clearDraft();
     props.onDone(creation.project_id, tab(creation.agent_mode));
   }
   createEffect(current, (creation) => finish(creation));
+
+  // The core's record names the creation's latest operation, kept for a
+  // reload: a creation opened from Projects, or one another window went on
+  // with. One approved here stays until the record catches up with it.
+  createEffect(
+    () => {
+      const creation = current();
+      return creation?.op_id && creation.id === bound() ? creation.op_id : null;
+    },
+    (opId) => {
+      const id = bound();
+      const latest = draft().latest;
+      if (!opId || !id) return;
+      if (latest?.creation === id && (latest.opId === opId || latest.approval))
+        return;
+      changeDraft({ latest: { creation: id, opId, approval: null } });
+    },
+  );
+
+  /** The plan this creation's last «Да» here approved, kept after its answer. */
+  const approvedPlan = () => {
+    const latest = draft().latest;
+    return latest && latest.creation === bound()
+      ? (latest.approval?.plan ?? null)
+      : null;
+  };
+  /**
+   * What moved in the repository since that «Да» (projects.md 7.1): the core
+   * stopped the creation at its registration with the plan as it is now, and
+   * «Повторить» shows the plan to approve again against the approved one.
+   */
+  const moved = createMemo(() => {
+    const before = approvedPlan();
+    const after = reviewing() ? planned()?.plan : changedPlan(current());
+    if (!before || !after) return null;
+    const lines = repositoryChanges(before, after);
+    return lines.length > 0 ? lines : null;
+  });
 
   function focus(id: string) {
     onSettled(() => document.getElementById(id)?.focus());
@@ -895,9 +948,14 @@ export function CorePlanStep(props: {
             : { args: draftArgs(draft()), plan_hash },
       };
     setChanges(null);
-    // Kept before it is sent (projects.md 6): every resend is this record.
+    // Kept before it is sent (projects.md 6): every resend is this record,
+    // and after its answer it stays the creation's latest operation.
+    const creation = shown.kind === "new" ? opId : shown.creationId;
+    const latest = { creation, opId, approval };
     changeDraft(
-      shown.kind === "new" ? { approval, creation: opId } : { approval },
+      shown.kind === "new"
+        ? { approval, latest, creation }
+        : { approval, latest },
     );
     setReview({ kind: "new" });
     focus(ids.progress);
@@ -923,9 +981,10 @@ export function CorePlanStep(props: {
     const known = current();
     if (known && known.state !== "running" && known.state !== "cancelling")
       return;
+    const latest = draft().latest;
     try {
       const operation = await props.creation.outcome(
-        known?.op_id ?? lastOps.get(id) ?? id,
+        known?.op_id ?? (latest?.creation === id ? latest.opId : id),
       );
       if (
         operation.state === "succeeded" &&
@@ -1157,18 +1216,11 @@ export function CorePlanStep(props: {
         >
           {(shown) => (
             <>
-              <Show when={changes()}>
+              <Show when={changes() ?? moved()}>
                 {(lines) => (
                   <div class="role-note wizard-changed" role="alert">
                     <p>{text.changed}</p>
-                    <Show when={lines().length > 0}>
-                      <ul
-                        class="wizard-changes"
-                        aria-label={text.changes.title}
-                      >
-                        <For each={lines()}>{(line) => <li>{line}</li>}</For>
-                      </ul>
-                    </Show>
+                    <ChangeList lines={lines()} />
                   </div>
                 )}
               </Show>
@@ -1206,6 +1258,9 @@ export function CorePlanStep(props: {
                 {(failure) => (
                   <>
                     <p>{failureText(failure().error)}</p>
+                    <Show when={moved()}>
+                      {(lines) => <ChangeList lines={lines()} />}
+                    </Show>
                     <Show when={failure().next.includes("sign_in")}>
                       <p class="muted">{text.signIn}</p>
                     </Show>

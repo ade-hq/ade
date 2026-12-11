@@ -59,18 +59,40 @@ export function addedTitle(role: Pick<AddedRole, "area" | "name">): string {
     : strings.team.roleForm.areas[role.area];
 }
 
+/** Names Windows reserves in every folder, refused as keys on every OS. */
+const deviceNames = new Set([
+  "con",
+  "prn",
+  "aux",
+  "nul",
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`com${n}`, `lpt${n}`]),
+]);
+
+/**
+ * A key the core takes on every platform (platform `check_slug`): lowercase
+ * Latin letters, digits and `-`, 1 to 64 characters, no `-` at either end,
+ * and no Windows device name.
+ */
+export function validKey(key: string): boolean {
+  return (
+    /^[a-z0-9-]{1,64}$/.test(key) &&
+    !key.startsWith("-") &&
+    !key.endsWith("-") &&
+    !deviceNames.has(key)
+  );
+}
+
 /**
  * The keys of the added roles (projects.md 1): the area, or for «Другая» the
- * folder name of its title, or `role-<n>` when that is empty; a key already
- * taken in the list gets `-2`, `-3`.
+ * folder name of its title, or `role-<n>` when that is empty or no valid key
+ * (a title in another script, or `Aux`, a Windows device name); a key
+ * already taken in the list gets `-2`, `-3`.
  */
 export function addedKeys(added: readonly AddedRole[]): string[] {
   const taken = new Set<string>(["pm", "lead"]);
   return added.map((role, index) => {
-    const base =
-      role.area === "other"
-        ? folderFor(role.name) || `role-${index + 1}`
-        : role.area;
+    const named = role.area === "other" ? folderFor(role.name) : role.area;
+    const base = validKey(named) ? named : `role-${index + 1}`;
     let key = base;
     for (let suffix = 2; taken.has(key); suffix++) key = `${base}-${suffix}`;
     taken.add(key);
@@ -191,18 +213,7 @@ export function planChanges(
     text.changes.foundKind[before.found],
     text.changes.foundKind[after.found],
   );
-  if (before.kind === "folder" || after.kind === "folder") {
-    change(
-      text.changes.branch,
-      before.branch ?? text.changes.noBranch,
-      after.branch ?? text.changes.noBranch,
-    );
-    const head = (plan: Common_ProjectCreatePlan) =>
-      plan.repository?.head
-        ? shortCommit(plan.repository.head)
-        : text.changes.noCommit;
-    change(text.changes.head, head(before), head(after));
-  }
+  lines.push(...repositoryChanges(before, after));
   const who = (plan: Common_ProjectCreatePlan) =>
     plan.identity ? `${plan.identity.name} <${plan.identity.email}>` : "";
   change(text.changes.identity, who(before), who(after));
@@ -215,6 +226,32 @@ export function planChanges(
       accountName(accounts, role.account_id),
     );
   }
+  return lines;
+}
+
+/**
+ * What moved in an existing repository between two plans: its branch and
+ * HEAD (projects.md 7.1). A new repository's own first commit is no change.
+ */
+export function repositoryChanges(
+  before: Common_ProjectCreatePlan,
+  after: Common_ProjectCreatePlan,
+): string[] {
+  if (before.kind !== "folder" && after.kind !== "folder") return [];
+  const lines: string[] = [];
+  const change = (what: string, from: string, to: string) => {
+    if (from !== to) lines.push(text.changes.line(what, from, to));
+  };
+  change(
+    text.changes.branch,
+    before.branch ?? text.changes.noBranch,
+    after.branch ?? text.changes.noBranch,
+  );
+  const head = (plan: Common_ProjectCreatePlan) =>
+    plan.repository?.head
+      ? shortCommit(plan.repository.head)
+      : text.changes.noCommit;
+  change(text.changes.head, head(before), head(after));
   return lines;
 }
 

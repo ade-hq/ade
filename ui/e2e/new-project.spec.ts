@@ -9,9 +9,11 @@
 // and the re-approved plan, a missing client and «Повторить», a retry that
 // ends done, a lost connection and the browser's back during a creation, a
 // cancel while it runs and one from the Projects row, `plan_changed` with
-// the new plan and the repository it changed, `registered_before` with
-// «Открыть проект», an added standing role, the single agent, and
-// keyboard-only use.
+// the new plan and the repository it changed, before admission and at the
+// registration, a creation followed from Projects whose continue ends while
+// the page reloads (the core keeps its state across the reload),
+// `registered_before` with «Открыть проект», added standing roles with
+// their keys, the single agent, and keyboard-only use.
 import {
   expect,
   test,
@@ -101,6 +103,12 @@ interface Scenario {
    * appeared empty, or an existing repository whose branch and HEAD moved.
    */
   planChanged?: boolean;
+  /**
+   * An existing repository's branch and HEAD move after the first «Да» was
+   * admitted: its registration stops with `plan_changed` (run.rs
+   * `check_folder_evidence`) and the plan as it is now.
+   */
+  moveAtRegister?: boolean;
   /** The `run`-th run of the steps waits at `step` until the test releases it. */
   holdAt?: { step: "register" | "start"; run: number };
 }
@@ -171,9 +179,12 @@ function coreBridge(setup: Setup) {
   let failStart = scenario.failStart ?? null;
   let failRegister = Boolean(scenario.failRegister);
   let planChanged = Boolean(scenario.planChanged);
+  let moveAtRegister = Boolean(scenario.moveAtRegister);
   let headMoved = false;
   let runs = 0;
   let release: (() => void) | null = null;
+  /** `core_open` fails while set, as with a core that is not reachable. */
+  let offline = false;
   let tick = 0;
   let serial = 0;
   const stamp = () => new Date(Date.parse(at) + ++tick * 1000).toISOString();
@@ -181,11 +192,91 @@ function coreBridge(setup: Setup) {
     `01a254c3-1000-7${part}-8${part}-${String(++serial).padStart(12, "0")}`;
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  let ev = 1;
+
+  // A reload keeps the core: `ADE_SAVE` left its state for the next page.
+  const savedKey = "ade.standin";
+  interface Saved {
+    projects: Common_Project[];
+    creations: [string, Common_ProjectCreation][];
+    plans: [string, Common_ProjectCreatePlan][];
+    roles: Common_AdapterRole[];
+    terminals: Common_Terminal[];
+    outcomes: [string, { ok: boolean; body: object } | null][];
+    admitted: [string, { op: string; at: string }][];
+    requests: Request[];
+    flags: {
+      found: "none" | "empty_dir";
+      failStart: NonNullable<Scenario["failStart"]> | null;
+      failRegister: boolean;
+      planChanged: boolean;
+      moveAtRegister: boolean;
+      headMoved: boolean;
+      runs: number;
+      tick: number;
+      serial: number;
+      ev: number;
+    };
+  }
+  let saved: string | null = null;
+  try {
+    saved = sessionStorage.getItem(savedKey);
+    sessionStorage.removeItem(savedKey);
+  } catch {
+    // A document without storage (the first blank page) starts afresh.
+  }
+  if (saved) {
+    const state = JSON.parse(saved) as Saved;
+    projects.push(...state.projects);
+    for (const [key, value] of state.creations) creations.set(key, value);
+    for (const [key, value] of state.plans) plans.set(key, value);
+    roles.push(...state.roles);
+    terminals.push(...state.terminals);
+    for (const [key, value] of state.outcomes) outcomes.set(key, value);
+    for (const [key, value] of state.admitted) admitted.set(key, value);
+    requests.push(...state.requests);
+    ({
+      found,
+      failStart,
+      failRegister,
+      planChanged,
+      moveAtRegister,
+      headMoved,
+      runs,
+      tick,
+      serial,
+      ev,
+    } = state.flags);
+  }
+  function save() {
+    const state: Saved = {
+      projects,
+      creations: [...creations],
+      plans: [...plans],
+      roles,
+      terminals,
+      outcomes: [...outcomes],
+      admitted: [...admitted],
+      requests,
+      flags: {
+        found,
+        failStart,
+        failRegister,
+        planChanged,
+        moveAtRegister,
+        headMoved,
+        runs,
+        tick,
+        serial,
+        ev,
+      },
+    };
+    sessionStorage.setItem(savedKey, JSON.stringify(state));
+  }
 
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
-  let ev = 1;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   const send = (frame: object) => {
@@ -217,6 +308,31 @@ function coreBridge(setup: Setup) {
     }
     return value.toString(16).padStart(8, "0").repeat(8);
   };
+
+  /** An existing repository's plan with its branch and HEAD as they are now. */
+  function checkedOut(
+    plan: Common_ProjectCreatePlan,
+  ): Common_ProjectCreatePlan {
+    if (plan.kind !== "folder" || !plan.repository) return plan;
+    return {
+      ...plan,
+      branch: headMoved ? "feature" : "main",
+      repository: {
+        ...plan.repository,
+        head: headMoved
+          ? "1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d"
+          : "9a9b4723066d43c690ea876f07f52ab2325f32c0",
+      },
+    };
+  }
+
+  /** A key the core takes on every OS (platform `check_slug`). */
+  const devices = new Set(["con", "prn", "aux", "nul"]);
+  for (let n = 1; n <= 9; n++) devices.add(`com${n}`).add(`lpt${n}`);
+  const goodKey = (key: string) =>
+    /^[a-z0-9]+(-[a-z0-9]+)*$/.test(key) &&
+    key.length <= 64 &&
+    !devices.has(key);
 
   function planFor(
     args: Common_ProjectCreateDraftArgs,
@@ -273,6 +389,16 @@ function coreBridge(setup: Setup) {
         pointer: "/key",
         details: { reason: "trailing_hyphen" },
       });
+    for (const [position, role] of planRoles.entries())
+      if (!goodKey(role.key))
+        problems.push({
+          code: "invalid_argument",
+          pointer: `/roles/${position}/key`,
+          details: {
+            pointer: `/roles/${position}/key`,
+            reason: devices.has(role.key) ? "reserved_name" : "bad_char",
+          },
+        });
     const taken = projects.find((project) => project.key === args.key);
     if (taken && done.size === 0)
       problems.push({
@@ -292,13 +418,13 @@ function coreBridge(setup: Setup) {
           pointer: `/roles/${position}/account_id`,
           details: { client: role.client },
         });
-    return {
+    return checkedOut({
       root: { display: root, canonical: root },
       target: { display: target, canonical: target },
       root_missing: false,
       kind,
       found: kind === "new" ? found : "repository",
-      branch: kind === "folder" && headMoved ? "feature" : "main",
+      branch: "main",
       ...(kind === "new"
         ? { identity: { name: "ADE", email: "ade@example.invalid" } }
         : {
@@ -307,9 +433,7 @@ function coreBridge(setup: Setup) {
               top_level_file_id: "64769:1048577",
               common_dir: `${target}/.git`,
               common_dir_file_id: "64769:1048600",
-              head: headMoved
-                ? "1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d"
-                : "9a9b4723066d43c690ea876f07f52ab2325f32c0",
+              head: "9a9b4723066d43c690ea876f07f52ab2325f32c0",
             },
           }),
       key: args.key,
@@ -318,7 +442,7 @@ function coreBridge(setup: Setup) {
       roles: planRoles,
       writes,
       problems,
-    };
+    });
   }
 
   /** The continue's plan: the stored one, its done steps marked (projects.md 7.2). */
@@ -331,7 +455,7 @@ function coreBridge(setup: Setup) {
     );
     const chosen = choose as { key: string; account_id: string } | undefined;
     const plan: Common_ProjectCreatePlan = {
-      ...stored,
+      ...checkedOut(stored),
       found: "own_leftover",
       roles: stored.roles.map((role) =>
         chosen && role.key === chosen.key
@@ -557,6 +681,21 @@ function coreBridge(setup: Setup) {
       await pause(60);
       if (cancelling(creation)) return cancelled(creation);
       if (step.step === "register") {
+        if (moveAtRegister && plan.kind === "folder") {
+          moveAtRegister = false;
+          headMoved = true;
+          const fresh = checkedOut(plan);
+          return fail(
+            creation,
+            "register",
+            {
+              code: "plan_changed",
+              message: "The plan changed since you approved it",
+              details: { plan: fresh, plan_hash: hash(fresh) },
+            },
+            ["retry"],
+          );
+        }
         if (failRegister) {
           failRegister = false;
           return fail(
@@ -742,6 +881,17 @@ function coreBridge(setup: Setup) {
       release = null;
     },
     ADE_HELD: () => release !== null,
+    /** Keeps the core's state for the page a reload brings. */
+    ADE_SAVE: save,
+    ADE_OFFLINE: (on: boolean) => {
+      offline = on;
+    },
+    /** How an operation stands in the core, or null when it never came. */
+    ADE_OUTCOME: (opId: string) => {
+      if (!admitted.has(opId)) return null;
+      const outcome = outcomes.get(opId);
+      return outcome ? (outcome.ok ? "succeeded" : "failed") : "running";
+    },
     /** The connection ends as a dropped socket would; the window reconnects. */
     ADE_DROP: () => {
       const end = encoder.encode(
@@ -765,6 +915,7 @@ function coreBridge(setup: Setup) {
       async invoke(command: string, args: unknown) {
         switch (command) {
           case "core_open":
+            if (offline) throw new Error("the core is not reachable");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -1011,9 +1162,40 @@ async function drop(page: Page) {
   );
 }
 
+/** The core is out of reach while `on`: the window's reconnects fail. */
+async function offline(page: Page, on: boolean) {
+  await page.evaluate(
+    (value) =>
+      (window as unknown as { ADE_OFFLINE: (on: boolean) => void }).ADE_OFFLINE(
+        value,
+      ),
+    on,
+  );
+}
+
+/** How the stand-in core holds an operation: running, succeeded or failed. */
+function outcome(page: Page, opId: string): Promise<string | null> {
+  return page.evaluate(
+    (id) =>
+      (
+        window as unknown as { ADE_OUTCOME: (opId: string) => string | null }
+      ).ADE_OUTCOME(id),
+    opId,
+  );
+}
+
+/** A reload that keeps the stand-in core as it is, like the real one would. */
+async function reloadKeepingCore(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { ADE_SAVE: () => void }).ADE_SAVE(),
+  );
+  await page.reload();
+}
+
 interface KeptDraft {
   creation?: string | null;
   approval?: { op: string; opId: string; args: unknown } | null;
+  latest?: { creation: string; opId: string; approval: unknown } | null;
 }
 
 /** The wizard's draft as `sessionStorage` keeps it. */
@@ -1455,6 +1637,169 @@ test("a creation opened from the Projects row learns its end after a reconnect",
   const asked = await sent(page, "operation.get");
   expect(asked.map((request) => request.args)).toContainEqual({
     op_id: create?.op_id,
+  });
+});
+
+test("a creation opened from Projects during its second operation ends right after a reload", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    failRegister: true,
+    holdAt: { step: "register", run: 2 },
+  });
+  await start(page);
+  await answer(page, { title: "Склад" });
+  const box = wizard(page);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  const failure = box.locator(".wizard-failure");
+  await expect(failure).toContainText("Проект не добавлен в список");
+  await failure.getByRole("button", { name: "Повторить", exact: true }).click();
+  await box
+    .getByRole("button", { name: "Да, продолжить", exact: true })
+    .click();
+  await held(page);
+  const [first, resumed] = await sent(page, "project.create");
+  expect(resumed?.op_id).toBeTruthy();
+  expect(resumed?.op_id).not.toBe(first?.op_id);
+  // Leaving the wizard keeps the continue running; the creation's row opens
+  // it again, and the draft keeps the operation the core's record names.
+  await box
+    .getByRole("button", { name: "Отмена", exact: true })
+    .first()
+    .click();
+  const row = page
+    .getByRole("region", { name: "Новые проекты" })
+    .getByRole("button", { name: /Склад/ });
+  await expect(row).toContainText("Создаётся");
+  await row.click();
+  await expect(
+    box.getByRole("heading", { name: "Создаём проект" }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => (await kept(page)).latest)
+    .toEqual({
+      creation: first?.op_id,
+      opId: resumed?.op_id,
+      approval: null,
+    });
+  // The core goes out of reach, the continue ends there, and the page
+  // reloads before the window is back: the list leaves the done creation
+  // out, and the continue's stored outcome opens the project.
+  await offline(page, true);
+  await drop(page);
+  await release(page);
+  await expect
+    .poll(() => outcome(page, resumed?.op_id ?? ""))
+    .toBe("succeeded");
+  await reloadKeepingCore(page);
+  await teamCreated(page);
+  const asked = await sent(page, "operation.get");
+  expect(asked.map((request) => request.args)).toContainEqual({
+    op_id: resumed?.op_id,
+  });
+});
+
+test("a repository that moves after «Да» stops the creation, and «Повторить» shows what moved", async ({
+  page,
+}, info) => {
+  await openCore(page, 1440, { moveAtRegister: true });
+  await start(page);
+  await answer(page, {
+    title: "Склад кода",
+    folder: "sklad-koda",
+    existing: "/home/owner/project/sklad-koda",
+  });
+  const box = wizard(page);
+  await expect(
+    box.getByText("Репозиторий: ветка main, коммит 9a9b472"),
+  ).toBeVisible();
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  // Admitted, then stopped at the registration with the plan as it is now.
+  const failure = box.locator(".wizard-failure");
+  await expect(failure).toContainText("Проект не добавлен в список");
+  await expect(failure).toContainText(
+    "План изменился, нужно подтвердить его снова",
+  );
+  const moved = failure.getByRole("list", { name: "Что изменилось" });
+  await expect(moved).toContainText("Ветка: main → feature");
+  await expect(moved).toContainText("Коммит: 9a9b472 → 1c2d3e4");
+  await capture(page, info, "repository-moved");
+  await failure.getByRole("button", { name: "Повторить", exact: true }).click();
+  // The plan to approve again, against the one approved before.
+  const changed = box.locator(".wizard-changed");
+  await expect(changed).toContainText(
+    "План изменился. Проверьте новый план и подтвердите снова.",
+  );
+  const list = changed.getByRole("list", { name: "Что изменилось" });
+  await expect(list).toContainText("Ветка: main → feature");
+  await expect(list).toContainText("Коммит: 9a9b472 → 1c2d3e4");
+  await expect(
+    box.getByText("Репозиторий: ветка feature, коммит 1c2d3e4"),
+  ).toBeVisible();
+  await capture(page, info, "repository-moved-retry");
+  await box
+    .getByRole("button", { name: "Да, продолжить", exact: true })
+    .click();
+  await teamCreated(page);
+  const creates = await sent(page, "project.create");
+  expect(creates).toHaveLength(2);
+  expect(creates[1]?.args).toMatchObject({ continue: creates[0]?.op_id });
+});
+
+test("roles named in another script or by a device name get keys the core takes", async ({
+  page,
+}) => {
+  await openCore(page, 1440);
+  await start(page);
+  const box = wizard(page);
+  await box.getByLabel("Название", { exact: true }).fill("Ключи");
+  await next(page);
+  await next(page);
+  await expect(
+    box.getByRole("heading", { name: "Кто будет в команде?" }),
+  ).toBeVisible();
+  // `aux` is a Windows device name and «Σχέδιο» has no Latin letters: both
+  // are good titles, and neither makes a key (platform `check_slug`).
+  for (const title of ["Aux", "Σχέδιο"]) {
+    await box
+      .getByRole("button", { name: "Добавить роль", exact: true })
+      .click();
+    const form = box.getByRole("region", { name: "Добавить роль" });
+    await form.getByRole("combobox", { name: "Область" }).click();
+    await page.getByRole("option", { name: /^Другая/ }).click();
+    await form.getByLabel("Название роли", { exact: true }).fill(title);
+    await form
+      .getByRole("combobox", { name: "Почему роль постоянная" })
+      .click();
+    await page.getByRole("option", { name: /Согласования с вами/ }).click();
+    await form
+      .getByRole("button", { name: "Да, добавить роль", exact: true })
+      .click();
+    await expect(
+      box.getByRole("list", { name: "Команда" }).getByText(title, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
+  await next(page);
+  await expect(box.getByText(/^Роль «Aux»: /)).toBeVisible();
+  await expect(box.getByText(/^Роль «Σχέδιο»: /)).toBeVisible();
+  await expect(box.locator(".wizard-problems")).toHaveCount(0);
+  await box.getByRole("button", { name: "Да, создать", exact: true }).click();
+  await teamCreated(page);
+  await expect(
+    agentsPanel(page).getByRole("group", { name: "Σχέδιο", exact: true }),
+  ).toContainText("Ждёт запуска");
+  const [create] = await sent(page, "project.create");
+  expect(create?.args).toMatchObject({
+    args: {
+      roles: [
+        { key: "pm" },
+        { key: "lead" },
+        { key: "role-1", title: "Aux", standing: { area: "other" } },
+        { key: "role-2", title: "Σχέδιο", standing: { area: "other" } },
+      ],
+    },
   });
 });
 

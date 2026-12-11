@@ -55,6 +55,19 @@ export type Approval = {
     }
 );
 
+/**
+ * The followed creation's latest operation, kept after its answer and across
+ * a reload: the approval sent from this window, with its arguments and
+ * approved plan, or only the `op_id` that the core's record of the creation
+ * showed. Recovery asks the core about this operation (core-ipc 2.8), since
+ * a creation that ended while the window was away leaves `project.list`.
+ */
+export interface Latest {
+  creation: string;
+  opId: string;
+  approval: Approval | null;
+}
+
 export interface Draft {
   title: string;
   folder: string;
@@ -72,6 +85,7 @@ export interface Draft {
   creation: string | null;
   /** The «Да» whose answer has not arrived yet. */
   approval: Approval | null;
+  latest: Latest | null;
 }
 
 const pick = (): AgentPick => ({
@@ -92,6 +106,7 @@ export const emptyDraft: Draft = {
   added: [],
   creation: null,
   approval: null,
+  latest: null,
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -111,6 +126,20 @@ function approvalOf(value: unknown): Approval | null {
   return value as Approval;
 }
 
+function latestOf(value: unknown): Latest | null {
+  if (
+    !record(value) ||
+    typeof value.creation !== "string" ||
+    typeof value.opId !== "string"
+  )
+    return null;
+  return {
+    creation: value.creation,
+    opId: value.opId,
+    approval: approvalOf(value.approval),
+  };
+}
+
 function readDraft(): Draft {
   try {
     const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey) ?? "");
@@ -121,6 +150,7 @@ function readDraft(): Draft {
       ...(saved as Partial<Draft>),
       added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
       approval: approvalOf(saved.approval),
+      latest: latestOf(saved.latest),
       agents: {
         pm: { ...pick(), ...(agents.pm as Partial<AgentPick>) },
         lead: { ...pick(), ...(agents.lead as Partial<AgentPick>) },
