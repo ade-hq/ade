@@ -1,6 +1,7 @@
 -- Version 7 (core-ipc 15.4, projects.md 9): the creations of new local projects, a role's first prompt and
--- its standing fields. No rows are created and projects.agent_mode keeps its values: from this version
--- the column is the source of a project's mode.
+-- its standing fields. From this version projects.agent_mode is the source of a project's mode: until
+-- now the sandbox project was team by its origin, so its column is made to say so, and every other
+-- project keeps the value it has (single).
 CREATE TABLE project_creations (
   id TEXT PRIMARY KEY,                 -- the op_id of the first project.create; the key in the commit trailer
   op_id TEXT NOT NULL,                 -- the latest create, choose_account or cancel
@@ -27,3 +28,4 @@ CREATE UNIQUE INDEX project_creations_live_target ON project_creations(canonical
   WHERE state IN ('running','cancelling','failed') AND dismissed_at IS NULL;
 ALTER TABLE roles ADD COLUMN first_prompt TEXT;  -- cleared by the admission of the role's first start
 ALTER TABLE roles ADD COLUMN standing TEXT;      -- JSON {area, reason} or NULL
+UPDATE projects SET agent_mode = 'team' WHERE json_extract(origin, '$.kind') = 'sandbox';
