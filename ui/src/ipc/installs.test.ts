@@ -1,6 +1,6 @@
 // ADE-90 B4: the cached install of a client follows the core, within one core instance by
 // freshness and across instances by being dropped.
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CoreHarness } from "./fake/harness";
 import { fixtureWelcome } from "./fake/core";
 import { replacesInstall } from "./installs";
@@ -60,13 +60,20 @@ it("takes a later stage, more output, or a later install, and never the reverse"
 });
 
 it("drops cached installs when a new core instance starts the picture over", async () => {
-  const store = createCoreStore({ topics: ["accounts"] });
+  const store = createCoreStore({ topics: ["projects"] }, { accounts: true });
   const core = new CoreHarness();
-  const client = await core.connect();
+  const client = await core.connect({
+    ...fixtureWelcome,
+    features: ["accounts"],
+  });
   core.onRequest = (request) =>
     core.reply(
       request,
-      { sub: 1, cursor: { epoch, ev: 1 }, snapshot: { accounts: [] } },
+      {
+        sub: 1,
+        cursor: { epoch, ev: 1 },
+        snapshot: { projects: [], accounts: [] },
+      },
       1,
     );
   await store.connect(client);
@@ -80,7 +87,9 @@ it("drops cached installs when a new core instance starts the picture over", asy
     ev: 2,
     data: { install: install({ state: "running", output: "a\n" }) },
   });
-  expect(store.installs().get("qwen_code")?.state).toBe("running");
+  await vi.waitFor(() =>
+    expect(store.installs().get("qwen_code")?.state).toBe("running"),
+  );
   store.rememberInstall(
     install({ state: "failed", failure: "exit_nonzero", exit_code: 1 }),
   );
@@ -94,6 +103,7 @@ it("drops cached installs when a new core instance starts the picture over", asy
   const restarted = new CoreHarness();
   const next = await restarted.connect({
     ...fixtureWelcome,
+    features: ["accounts"],
     core: {
       ...fixtureWelcome.core,
       instance_id: "01a254bc-f780-7000-8000-000000000999",
@@ -105,7 +115,7 @@ it("drops cached installs when a new core instance starts the picture over", asy
       {
         sub: 1,
         cursor: { epoch: "01a254bc-f780-7000-8000-000000000999", ev: 1 },
-        snapshot: { accounts: [] },
+        snapshot: { projects: [], accounts: [] },
       },
       1,
     );
