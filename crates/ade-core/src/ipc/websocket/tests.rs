@@ -745,6 +745,13 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
     );
     assert_eq!(changed["consents"][0]["overage"], "unknown");
     assert_eq!(changed["consents"][0]["in_force"], false);
+    let renewed = read_ok(
+        &mut control,
+        "control.overage.set",
+        json!({"project_id":project_id,"account_id":account_id,"allowed":true}),
+    );
+    assert_eq!(renewed["consents"][0]["overage"], "possible");
+    assert_eq!(renewed["consents"][0]["in_force"], true);
     database
         .execute(
             "UPDATE accounts SET kind = 'api_key' WHERE id = ?1",

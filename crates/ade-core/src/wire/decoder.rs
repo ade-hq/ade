@@ -262,6 +262,11 @@ impl RequestDecoder {
                     op,
                     "agent.start"
                         | "agent.relaunch"
+                        | "agent.stop"
+                        | "role.remove"
+                        | "role.keep"
+                        | "role.reap"
+                        | "worktree.create"
                         | "worktree.remove"
                         | "terminal.send"
                         | "control.session.open"

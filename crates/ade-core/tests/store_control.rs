@@ -40,7 +40,7 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
     let status = store.status().unwrap();
     assert_eq!(status.schema_version, Some(9));
     let backup = Connection::open(status.last_backup.unwrap()).unwrap();
-    let version: u64 = backup
+    let version: i64 = backup
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, 8);
@@ -72,7 +72,7 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
         db.query_row(
             "SELECT from_version, to_version FROM backups",
             params![],
-            |row| { Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)) }
+            |row| { Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)) }
         )
         .unwrap(),
         (8, 9)
