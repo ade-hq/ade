@@ -434,6 +434,10 @@ pub(super) async fn execute(
             }
             let mut result = client.call("role.reap", input).await?;
             let reap_failure = reap_failure(&result);
+            if let Some(failure) = &reap_failure {
+                exit = failure.exit;
+                failure.print(args.json);
+            }
             if !args.json {
                 for reaped in items(&result, "reaped") {
                     println!(
@@ -454,15 +458,13 @@ pub(super) async fn execute(
                 match remove_unheld(client, &scope, &result, args.json).await {
                     Ok((removals, failed)) => {
                         result["worktree_removals"] = json!(removals);
-                        exit = failed;
+                        if reap_failure.is_none() {
+                            exit = failed;
+                        }
                     }
                     Err(error) if reap_failure.is_some() => error.print(args.json),
                     Err(error) => return Err(error),
                 }
-            }
-            if let Some(failure) = reap_failure {
-                exit = failure.exit;
-                failure.print(args.json);
             }
             result
         }
