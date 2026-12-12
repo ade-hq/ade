@@ -1,0 +1,577 @@
+// ADE-167, card CT-7: the window of control.md section 10 on a fake core.
+// The owner answers the approvals agents need in «Ждёт вас» and «Обзор»,
+// consents to a subscription's overage for a project with the second button
+// (consent first, then the approval: 5.4, 6.2), sees a launch nothing
+// confirmed, ends command line sessions, revokes consents, changes a role's
+// set and the project's mode; where role control is not offered none of it
+// shows and Settings says why in one sentence (3.3). Everything is reachable
+// by keyboard with a visible ring.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { shot } from "./support/core-build";
+import {
+  addControlCore,
+  consents,
+  controlRequests,
+  eachReason,
+  mainAccount,
+  nightAccount,
+  sessions,
+  singleId,
+  teamId,
+  tenPending,
+  withLongBrief,
+  workerRole,
+  workerTerminal,
+  type ControlSetup,
+} from "./support/control-core";
+
+const widths = [390, 1440] as const;
+
+async function open(
+  page: Page,
+  width: number,
+  url: string,
+  setup: Partial<ControlSetup> = {},
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    ...setup,
+  });
+  await page.goto(url);
+}
+
+/** Focus reached by the keyboard draws the app's 2 px ring. */
+async function expectRing(control: Locator) {
+  await expect(control).toBeFocused();
+  expect(
+    await control.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return (
+        element.matches(":focus-visible") &&
+        style.outlineStyle !== "none" &&
+        Number.parseFloat(style.outlineWidth) >= 2
+      );
+    }),
+    "a control the keyboard reached shows its ring",
+  ).toBe(true);
+}
+
+/** Puts keyboard focus on a control: script focus, then one step back and forth. */
+async function tabTo(page: Page, control: Locator) {
+  await control.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expectRing(control);
+}
+
+async function noSideScroll(page: Page, width: number) {
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+}
+
+/** The requests that change something, in the order the page sent them. */
+async function writes(page: Page) {
+  return (await controlRequests(page)).filter(
+    ({ op }) => !op.endsWith(".list"),
+  );
+}
+
+const waitingCard = (page: Page) =>
+  page.getByRole("region", { name: "Ждёт вас" });
+const approvalItem = (scope: Locator, id: string) =>
+  scope.locator(`[data-approval="${id}"]`);
+const approvalRow = (scope: Locator, id: string) =>
+  approvalItem(scope, id).locator(".approval-row");
+
+const why: Record<string, string> = {
+  overage_account: "Подписка может тратить сверх плана",
+  api_account: "Аккаунт с оплатой за использование",
+  standing_role: "Новая постоянная роль",
+  external_worktree: "Папка вне раскладки adehq",
+  ignored_files: "В папке есть игнорируемые файлы",
+  cli_write: "Запрос из командной строки без сеанса",
+  cli_session: "Доступ из командной строки на неделю",
+};
+
+for (const width of widths) {
+  test(`each approval reason reads in its row at ${width}px`, async ({
+    page,
+  }, info) => {
+    const reasons = eachReason();
+    await open(page, width, `/?project=${teamId}`, {
+      approvals: Object.values(reasons),
+    });
+    const card = waitingCard(page);
+    await expect(card.locator(".count").first()).toHaveText("7");
+    await card.getByRole("button", { name: "Показать все (7)" }).click();
+    await expect(card.locator(".approval-row")).toHaveCount(7);
+    for (const [reason, approval] of Object.entries(reasons)) {
+      const item = approvalItem(card, approval.id);
+      const row = approvalRow(card, approval.id);
+      await expect(row).toHaveAttribute("aria-expanded", "false");
+      await row.click();
+      await expect(row).toHaveAttribute("aria-expanded", "true");
+      await expect(item.locator(".approval-why")).toHaveText(why[reason]!);
+      await expect(
+        item.getByRole("button", { name: "Разрешить" }),
+      ).toBeVisible();
+      await expect(
+        item.getByRole("button", { name: "Отклонить" }),
+      ).toBeVisible();
+      // 5.4: a consent exists only for a subscription's overage.
+      await expect(
+        item.getByRole("button", { name: "Разрешать в этом проекте" }),
+      ).toHaveCount(reason === "overage_account" ? 1 : 0);
+      await shot(item, {
+        path: info.outputPath(`approval-${reason}-${String(width)}.png`),
+        animations: "disabled",
+      });
+    }
+    const overage = approvalItem(card, reasons.overage_account.id);
+    await expect(overage).toContainText("Claude, основной");
+    await expect(overage).toContainText("payments/f-412-card-form");
+    await expect(overage).toContainText("Задача F-412");
+    await expect(
+      overage.getByRole("button", { name: "Разрешать в этом проекте" }),
+    ).toHaveAccessibleDescription(/«Claude, основной» в этом проекте/);
+    await expect(approvalItem(card, reasons.api_account.id)).toContainText(
+      "по умолчанию клиента",
+    );
+    await expect(approvalItem(card, reasons.ignored_files.id)).toContainText(
+      "target/",
+    );
+    await expect(approvalItem(card, reasons.cli_session.id)).toContainText(
+      "night-lead",
+    );
+    await noSideScroll(page, width);
+  });
+
+  test(`approve one, deny another and allow in the project at ${width}px`, async ({
+    page,
+  }) => {
+    const reasons = eachReason();
+    const overage = reasons.overage_account;
+    const outside = reasons.external_worktree;
+    const typed = reasons.cli_write;
+    await open(page, width, `/?project=${teamId}`, {
+      approvals: [overage, outside, typed],
+    });
+    const card = waitingCard(page);
+    await expect(card.locator(".approval-row")).toHaveCount(3);
+
+    // By keyboard: open the second row and approve it.
+    await tabTo(page, approvalRow(card, outside.id));
+    await page.keyboard.press("Enter");
+    await expect(approvalRow(card, outside.id)).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await page.keyboard.press("Tab");
+    const approve = approvalItem(card, outside.id).getByRole("button", {
+      name: "Разрешить",
+    });
+    await expectRing(approve);
+    await page.keyboard.press("Enter");
+    await expect(approvalItem(card, outside.id)).toHaveCount(0);
+    // The row now in its place takes focus.
+    await expect(approvalRow(card, typed.id)).toBeFocused();
+
+    // Then deny the next one, still by keyboard.
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expectRing(
+      approvalItem(card, typed.id).getByRole("button", { name: "Отклонить" }),
+    );
+    await page.keyboard.press("Enter");
+    await expect(approvalItem(card, typed.id)).toHaveCount(0);
+    await expect(approvalRow(card, overage.id)).toBeFocused();
+
+    // The second button: the consent, then the approval.
+    await approvalRow(card, overage.id).click();
+    await approvalItem(card, overage.id)
+      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .click();
+    await expect(card.locator(".approval")).toHaveCount(0);
+    await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
+
+    expect(await writes(page)).toEqual([
+      {
+        op: "control.approval.decide",
+        args: { approval_id: outside.id, decision: "approve" },
+      },
+      {
+        op: "control.approval.decide",
+        args: { approval_id: typed.id, decision: "deny" },
+      },
+      {
+        op: "control.overage.set",
+        args: { project_id: teamId, account_id: mainAccount, allowed: true },
+      },
+      {
+        op: "control.approval.decide",
+        args: { approval_id: overage.id, decision: "approve" },
+      },
+    ]);
+  });
+}
+
+test("a consent that fails approves nothing", async ({ page }) => {
+  const { overage_account: overage } = eachReason();
+  await open(page, 1440, `/?project=${teamId}`, {
+    approvals: [overage],
+    refuseConsent: true,
+  });
+  const item = approvalItem(waitingCard(page), overage.id);
+  await approvalRow(waitingCard(page), overage.id).click();
+  await item.getByRole("button", { name: "Разрешать в этом проекте" }).click();
+  await expect(item.getByRole("alert")).toHaveText(
+    "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+  );
+  expect((await writes(page)).map(({ op }) => op)).toEqual([
+    "control.overage.set",
+  ]);
+});
+
+for (const width of widths) {
+  test(`a long brief folds to four lines at ${width}px`, async ({
+    page,
+  }, info) => {
+    const approval = withLongBrief();
+    await open(page, width, `/?project=${teamId}`, { approvals: [approval] });
+    const item = approvalItem(waitingCard(page), approval.id);
+    await approvalRow(waitingCard(page), approval.id).click();
+    const body = item.locator(".approval-text-body");
+    await expect(body).toHaveAttribute("data-clamped", "");
+    const folded = await body.evaluate((element) => element.clientHeight);
+    await shot(item, {
+      path: info.outputPath(`approval-long-brief-${String(width)}.png`),
+      animations: "disabled",
+    });
+    const toggle = item.getByRole("button", { name: "Показать весь текст" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(body).not.toHaveAttribute("data-clamped", "");
+    expect(
+      await body.evaluate((element) => element.clientHeight),
+    ).toBeGreaterThan(folded);
+    await expect(
+      item.getByText("Агент прислал больше: здесь первые 2 000 знаков."),
+    ).toBeVisible();
+    await expect(
+      item.getByRole("button", { name: "Свернуть текст" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await noSideScroll(page, width);
+    await shot(item, {
+      path: info.outputPath(`approval-long-brief-open-${String(width)}.png`),
+      animations: "disabled",
+    });
+  });
+
+  test(`ten pending approvals in «Обзор» at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, "/?section=overview", { approvals: tenPending() });
+    const group = page.getByRole("region", { name: /Платёжный шлюз/ });
+    await expect(group.getByRole("heading")).toContainText("10");
+    await expect(group.locator(".approval-row")).toHaveCount(5);
+    await shot(page, {
+      path: info.outputPath(`approvals-ten-${String(width)}.png`),
+      animations: "disabled",
+    });
+    await group.getByRole("button", { name: "Показать все (10)" }).click();
+    await expect(group.locator(".approval-row")).toHaveCount(10);
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`approvals-ten-all-${String(width)}.png`),
+      animations: "disabled",
+      fullPage: true,
+    });
+  });
+
+  test(`the roster shows the set, the starter and an unverified launch at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${teamId}&tab=agents`);
+    const worker = page
+      .locator(".roster-item")
+      .filter({ hasText: "Разработчик 2" });
+    const line = worker.locator(".roster-launch");
+    await expect(line).toHaveAttribute("data-launch", "unverified");
+    await expect(line.locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "worker",
+    );
+    await expect(line).toContainText("Исполнитель");
+    await expect(line).toContainText("Запустил «Лид»");
+    await expect(line).toContainText("Не убирать");
+    await expect(line).toContainText("Запуск не подтверждён");
+    // The lead never started: its row still names its set and starter.
+    await expect(
+      page.locator(".roster-item").filter({
+        has: page.locator('.role-control[data-set="lead"]'),
+      }),
+    ).toContainText("Запустили вы");
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`roster-unverified-${String(width)}.png`),
+      animations: "disabled",
+    });
+    const openTab = line.getByRole("button", {
+      name: "Открыть вкладку «Разработчик 2»",
+    });
+    await tabTo(page, openTab);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/tab=terminals/);
+  });
+
+  test(`the role header shows an unverified launch and changes the set at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(
+      page,
+      width,
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".role-tab-header");
+    const notice = header.locator('[data-launch="unverified"]');
+    await expect(notice).toContainText("Запуск не подтверждён");
+    await expect(notice).toContainText("За 30 секунд клиент не сообщил");
+    await expect(header.locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "worker",
+    );
+    await noSideScroll(page, width);
+    await shot(header, {
+      path: info.outputPath(`role-unverified-${String(width)}.png`),
+      animations: "disabled",
+    });
+
+    const more = header.getByRole("button", { name: "Ещё действия" });
+    await more.click();
+    await header.getByRole("button", { name: "Изменить набор" }).click();
+    const form = page.getByRole("form", { name: "Изменить набор" });
+    const field = form.getByRole("combobox", { name: "Набор операций роли" });
+    await expect(field).toBeFocused();
+    // Esc leaves the form and gives focus back to the menu button.
+    await page.keyboard.press("Escape");
+    await expect(form).toHaveCount(0);
+    await expect(more).toBeFocused();
+
+    await more.click();
+    await header.getByRole("button", { name: "Изменить набор" }).click();
+    await form.getByRole("combobox", { name: "Набор операций роли" }).click();
+    // A team project offers no `agent` set (6.2).
+    await expect(page.getByRole("option", { name: /^Один агент/ })).toHaveCount(
+      0,
+    );
+    await page.getByRole("option", { name: /^Ревьюер/ }).click();
+    await shot(form, {
+      path: info.outputPath(`role-set-form-${String(width)}.png`),
+      animations: "disabled",
+    });
+    await form.getByRole("button", { name: "Сохранить" }).click();
+    await expect(form).toHaveCount(0);
+    await expect(header.locator(".role-control")).toHaveAttribute(
+      "data-set",
+      "reviewer",
+    );
+    expect(await writes(page)).toEqual([
+      {
+        op: "role.set_control",
+        args: { role_id: workerRole, set: "reviewer" },
+      },
+    ]);
+
+    // × closes it too.
+    await more.click();
+    await header.getByRole("button", { name: "Изменить набор" }).click();
+    await form.getByRole("button", { name: "Закрыть" }).click();
+    await expect(form).toHaveCount(0);
+  });
+
+  test(`a single agent's «Ждёт вас» answers its approvals at ${width}px`, async ({
+    page,
+  }, info) => {
+    const { cli_write: typed } = eachReason();
+    const approval = { ...typed, project_id: singleId };
+    await open(page, width, `/?project=${singleId}`, {
+      approvals: [approval],
+    });
+    const card = page.getByRole("region", { name: "Ждёт вас" });
+    await expect(card.locator(".count").first()).toHaveText("1");
+    const header = page.locator(".role-tab-header");
+    await expect(header.locator('[data-launch="unverified"]')).toBeVisible();
+    await approvalRow(card, approval.id).click();
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`single-waiting-${String(width)}.png`),
+      animations: "disabled",
+    });
+    await approvalItem(card, approval.id)
+      .getByRole("button", { name: "Разрешить" })
+      .click();
+    await expect(approvalItem(card, approval.id)).toHaveCount(0);
+    expect(await writes(page)).toEqual([
+      {
+        op: "control.approval.decide",
+        args: { approval_id: approval.id, decision: "approve" },
+      },
+    ]);
+    await header
+      .getByRole("button", { name: "Открыть вкладку «Агент»" })
+      .click();
+    await expect(page).toHaveURL(/tab=terminals/);
+  });
+
+  test(`command line sessions, full and empty, at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, "/?section=settings&settings=cli", { sessions });
+    const list = page.locator(".control-list");
+    await expect(list.locator(".control-item")).toHaveCount(2);
+    await expect(list).toContainText("night-lead");
+    await expect(list).toContainText("Платёжный шлюз");
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`sessions-full-${String(width)}.png`),
+      animations: "disabled",
+    });
+    const end = page.getByRole("button", {
+      name: "Завершить сеанс «night-lead»",
+    });
+    await tabTo(page, end);
+    await page.keyboard.press("Enter");
+    await expect(list.locator(".control-item")).toHaveCount(1);
+    await expect(
+      page.getByRole("button", { name: "Завершить сеанс «site-pm»" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Открытых сеансов нет.")).toBeVisible();
+    expect(await writes(page)).toEqual([
+      { op: "control.session.end", args: { name: "night-lead" } },
+      { op: "control.session.end", args: { name: "site-pm" } },
+    ]);
+    await shot(page, {
+      path: info.outputPath(`sessions-empty-${String(width)}.png`),
+      animations: "disabled",
+    });
+  });
+
+  test(`overage consents and the project mode, full and empty, at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, `/?project=${teamId}&tab=settings`, { consents });
+    const group = page.getByRole("group", { name: /Траты сверх плана/ });
+    await expect(group.locator(".control-item")).toHaveCount(2);
+    await expect(group).toContainText("Claude, ночной");
+    await expect(group).toContainText("Не действует");
+    const mode = page.getByRole("combobox", { name: "Режим проекта" });
+    await expect(mode).toContainText("Команда");
+    await noSideScroll(page, width);
+    await shot(group, {
+      path: info.outputPath(`consents-full-${String(width)}.png`),
+      animations: "disabled",
+    });
+    const revoke = group.getByRole("button", {
+      name: "Отозвать согласие для «Claude, ночной»",
+    });
+    await tabTo(page, revoke);
+    await page.keyboard.press("Enter");
+    await expect(group.locator(".control-item")).toHaveCount(1);
+    await group
+      .getByRole("button", { name: "Отозвать согласие для «Claude, основной»" })
+      .click();
+    await expect(group).toContainText("Согласий нет.");
+    await shot(group, {
+      path: info.outputPath(`consents-empty-${String(width)}.png`),
+      animations: "disabled",
+    });
+
+    await mode.click();
+    await page.getByRole("option", { name: /^Один агент/ }).click();
+    expect(await writes(page)).toEqual([
+      {
+        op: "control.overage.set",
+        args: { project_id: teamId, account_id: nightAccount, allowed: false },
+      },
+      {
+        op: "control.overage.set",
+        args: { project_id: teamId, account_id: mainAccount, allowed: false },
+      },
+      {
+        op: "project.set_agent_mode",
+        args: { project_id: teamId, mode: "single" },
+      },
+    ]);
+  });
+
+  test(`without role control none of it shows at ${width}px`, async ({
+    page,
+  }, info) => {
+    await open(page, width, "/?section=settings&settings=cli", {
+      available: false,
+      approvals: Object.values(eachReason()),
+      sessions,
+      consents,
+    });
+    const cause = page.locator(".control-unavailable");
+    await expect(cause).toHaveAttribute("data-control-cause", "no_containment");
+    await expect(cause).toHaveText(
+      "Управление ролями выключено: без пользовательского systemd adehq не может отделить процессы вкладок ролей от ваших.",
+    );
+    await expect(page.locator(".control-list")).toHaveCount(0);
+    await noSideScroll(page, width);
+    await shot(page, {
+      path: info.outputPath(`settings-no-control-${String(width)}.png`),
+      animations: "disabled",
+    });
+
+    expect(await controlRequests(page)).toEqual([]);
+
+    await page.goto(`/?project=${teamId}`);
+    await expect(page.locator("#project-title")).toContainText(
+      "Платёжный шлюз",
+    );
+    await expect(page.locator(".approval-row")).toHaveCount(0);
+    expect(await controlRequests(page)).toEqual([]);
+
+    await page.goto(`/?project=${teamId}&tab=settings`);
+    await expect(page.locator("#project-title")).toContainText(
+      "Платёжный шлюз",
+    );
+    await expect(
+      page.getByRole("combobox", { name: "Режим проекта" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("group", { name: /Траты сверх плана/ }),
+    ).toHaveCount(0);
+    expect(await controlRequests(page)).toEqual([]);
+
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await expect(
+      page.locator(".roster-item").filter({ hasText: "Разработчик 2" }),
+    ).toBeVisible();
+    await expect(page.locator(".roster-launch")).toHaveCount(0);
+
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".role-tab-header");
+    await header.getByRole("button", { name: "Ещё действия" }).click();
+    await expect(
+      header.getByRole("group", { name: "Ещё действия" }),
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", { name: "Изменить набор" }),
+    ).toHaveCount(0);
+    await expect(header.locator(".role-control")).toHaveCount(0);
+    await expect(header.locator("[data-launch]")).toHaveCount(0);
+    expect(await controlRequests(page)).toEqual([]);
+  });
+}

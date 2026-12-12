@@ -64,7 +64,7 @@ export function ApprovalsOverview(props: { actions: ControlActions }) {
   const projectName = createProjectNames();
   const groups = createMemo(() => byProject(props.actions.approvals()));
   return (
-    <div class="approvals-page" aria-label={strings.overview.waiting.title}>
+    <div class="approvals-page">
       <Show
         when={groups().length > 0}
         fallback={

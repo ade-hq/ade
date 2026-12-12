@@ -1,0 +1,772 @@
+// ADE-167: a fake desktop core for the window of control.md section 10. It
+// answers the reads the window makes, keeps approvals, consents, sessions,
+// roles and projects in the page, publishes the events the real core does
+// after each change, and records every control request in
+// `window.ADE_CONTROL_REQUESTS`. Times are relative to when the fixture was
+// built, in UTC.
+import type { Page } from "@playwright/test";
+import type {
+  Common_Account,
+  Common_AdapterRole,
+  Common_ControlApproval,
+  Common_ControlConsent,
+  Common_ControlSession,
+  Common_Project,
+  Common_Terminal,
+} from "../../src/ipc/wire.generated";
+import { addCoreBridge, type FixtureBuild } from "./core-build";
+
+export const epoch = "01a254bc-f780-7000-8000-5eed00000000";
+export const teamId = "01a254bc-f780-7001-8001-5eed00000001";
+export const singleId = "01a254bc-f780-7001-8001-5eed00000002";
+export const workerTerminal = "01a254bc-f780-7002-8002-5eed00000003";
+export const agentTerminal = "01a254bc-f780-7002-8002-5eed00000004";
+export const workerRole = "01a254bc-f780-7003-8003-5eed00000005";
+export const agentRole = "01a254bc-f780-7003-8003-5eed00000006";
+export const leadRole = "01a254bc-f780-7003-8003-5eed00000007";
+export const mainAccount = "01a254bc-f780-7004-8004-5eed00000008";
+export const nightAccount = "01a254bc-f780-7004-8004-5eed00000009";
+export const keyAccount = "01a254bc-f780-7004-8004-5eed0000000a";
+
+const minute = 60_000;
+const started = Date.now();
+export const ago = (minutes: number) =>
+  new Date(started - minutes * minute).toISOString();
+export const ahead = (minutes: number) =>
+  new Date(started + minutes * minute).toISOString();
+
+function project(
+  id: string,
+  key: string,
+  name: string,
+  mode: "single" | "team",
+): Common_Project {
+  return {
+    id,
+    key,
+    name,
+    path: `/projects/${key}`,
+    canonical_path: `/projects/${key}`,
+    common_dir: `/projects/${key}/.git`,
+    default_branch: "main",
+    state: "ok",
+    agent_mode: mode,
+    summary: {
+      worktrees: {
+        total: 1,
+        sibling: 0,
+        external: 0,
+        missing: 0,
+        possible_survivors: 0,
+      },
+      terminals: { running: 1 },
+    },
+    added_at: ago(60 * 24),
+  };
+}
+
+export const teamProject = project(
+  teamId,
+  "payments",
+  "Платёжный шлюз",
+  "team",
+);
+export const singleProject = project(singleId, "site", "Сайт", "single");
+
+function account(
+  id: string,
+  label: string,
+  client: Common_Account["client"],
+  kind: Common_Account["kind"],
+  overage: Common_Account["overage"],
+): Common_Account {
+  return {
+    id,
+    client,
+    label,
+    kind,
+    overage,
+    home: {
+      path: `/accounts/${label}`,
+      canonical_path: `/accounts/${label}`,
+      location: "ade",
+      origin: "created",
+      state: "ok",
+    },
+    is_default: id === mainAccount,
+    sign_in: {
+      state: "signed_in",
+      source: "vendor_status",
+      method: "claude.ai",
+      checked_at: ago(30),
+      identity: null,
+      plan: null,
+      expires_at: null,
+    },
+    limits: null,
+    projection: "none",
+    created_at: ago(60 * 24 * 7),
+    updated_at: ago(60),
+  };
+}
+
+export const accounts: Common_Account[] = [
+  account(
+    mainAccount,
+    "Claude, основной",
+    "claude_code",
+    "subscription",
+    "unknown",
+  ),
+  account(
+    nightAccount,
+    "Claude, ночной",
+    "claude_code",
+    "subscription",
+    "possible",
+  ),
+  account(keyAccount, "Codex по ключу", "codex", "api_key", "none"),
+];
+
+function terminal(
+  id: string,
+  projectId: string,
+  roleId: string,
+  title: string,
+): Common_Terminal {
+  return {
+    id,
+    project_id: projectId,
+    worktree_id: null,
+    cwd: `/projects/${projectId === teamId ? "payments" : "site"}`,
+    shell: { program: "/usr/bin/claude", args: [] },
+    title,
+    title_user: title,
+    title_program: null,
+    size: { cols: 80, rows: 24 },
+    state: "running",
+    generation: 1,
+    process: null,
+    exit: null,
+    survivors: "none",
+    output_epoch: epoch,
+    seq_head: 0,
+    attached: 0,
+    position: 0,
+    created_at: ago(2),
+    accounts: [
+      { client: "claude_code", account_id: mainAccount, resolved_by: "role" },
+    ],
+    agent: {
+      role_id: roleId,
+      client: "claude_code",
+      session_mode: "new",
+      model: "claude-opus-5-5",
+      effort: "high",
+      state: "starting",
+      state_since: ago(2),
+      session: {
+        client: "claude_code",
+        id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb37a",
+        bound_by: "launch",
+        verification: "unverified",
+        resumable: false,
+      },
+      last_error: null,
+      idle_confirmed_at: null,
+      limit: null,
+      usage: null,
+      notes: [],
+    },
+  };
+}
+
+export const terminals: Common_Terminal[] = [
+  terminal(workerTerminal, teamId, workerRole, "Разработчик 2"),
+  terminal(agentTerminal, singleId, agentRole, "Агент"),
+];
+
+function role(
+  id: string,
+  projectId: string,
+  key: string,
+  title: string,
+  terminalId: string | null,
+  control: Common_AdapterRole["control"],
+): Common_AdapterRole {
+  return {
+    id,
+    project_id: projectId,
+    key,
+    title,
+    client: "claude_code",
+    model: "claude-opus-5-5",
+    effort: "high",
+    worktree_id: null,
+    terminal_id: terminalId,
+    session: null,
+    history: [],
+    state: terminalId ? "starting" : "ended",
+    created_at: ago(60),
+    updated_at: ago(2),
+    removed_at: null,
+    ...(control ? { control } : {}),
+  };
+}
+
+/** control.md 6.4: 30 s passed without the client's report. */
+export const unverified = {
+  generation: 1,
+  state: "unverified",
+  reason: "no_report",
+  spawned_at: ago(2),
+  at: ago(1.5),
+} as const;
+
+export const roles: Common_AdapterRole[] = [
+  role(leadRole, teamId, "lead", "Лид", null, {
+    set: "lead",
+    started_by: { kind: "owner" },
+    keep: null,
+    launch: null,
+  }),
+  role(workerRole, teamId, "dev-2", "Разработчик 2", workerTerminal, {
+    set: "worker",
+    started_by: { kind: "role", role_id: leadRole },
+    keep: { until: null },
+    launch: unverified,
+  }),
+  role(agentRole, singleId, "agent", "Агент", agentTerminal, {
+    set: "agent",
+    started_by: { kind: "owner" },
+    keep: null,
+    launch: unverified,
+  }),
+];
+
+const leadAsks = {
+  kind: "role",
+  role_id: leadRole,
+  key: "lead",
+  title: "Лид",
+} as const;
+
+export const brief = [
+  "Задача F-412: экран оплаты картой.",
+  "Первым делом выполни ade context и вставь ответ в отчёт.",
+  "Сделай форму карты по макету из задачи, проверь ввод срока и CVC.",
+  "Тесты и скриншоты на 390 и 1440 px приложи к отчёту.",
+  "Последняя строка отчёта: Ready: F-412 <commit>.",
+].join("\n");
+
+/** control.md 5.3: the card holds the first 2,000 characters. */
+export const longBrief = Array.from(
+  { length: 30 },
+  (_, index) =>
+    `${String(index + 1)}. Сверь ответ банка с журналом платежей, запиши расхождения и время ответа в отчёт.`,
+)
+  .join("\n")
+  .slice(0, 2_000);
+
+let serial = 0;
+function approval(
+  minutesAgo: number,
+  fields: Pick<
+    Common_ControlApproval,
+    "requester" | "op" | "reasons" | "subject"
+  > &
+    Partial<Pick<Common_ControlApproval, "project_id">>,
+): Common_ControlApproval {
+  serial += 1;
+  return {
+    id: `01a254bc-f780-7005-8005-${String(serial).padStart(12, "0")}`,
+    project_id: teamId,
+    state: "pending",
+    created_at: ago(minutesAgo),
+    expires_at: ahead(12 * 60 - minutesAgo),
+    decided_at: null,
+    ...fields,
+  };
+}
+
+/** One approval per reason of control.md 5.1, the newest first. */
+export function eachReason(): Record<
+  Common_ControlApproval["reasons"][number],
+  Common_ControlApproval
+> {
+  return {
+    overage_account: approval(1, {
+      requester: leadAsks,
+      op: "agent.start",
+      reasons: ["overage_account"],
+      subject: {
+        terms: {
+          set: "worker",
+          client: "claude_code",
+          account_id: mainAccount,
+          account_kind: "subscription",
+          overage: "unknown",
+          model: "claude-opus-5-5",
+          effort: "high",
+        },
+        role_key: "dev-3",
+        role_title: "Разработчик 3",
+        account_label: "Claude, основной",
+        worktree_path: "~/project/.worktrees/payments/f-412-card-form",
+        branch: "payments/f-412-card-form",
+        text: brief,
+      },
+    }),
+    api_account: approval(3, {
+      requester: leadAsks,
+      op: "agent.start",
+      reasons: ["api_account"],
+      subject: {
+        terms: {
+          set: "reviewer",
+          client: "codex",
+          account_id: keyAccount,
+          account_kind: "api_key",
+          overage: "none",
+          model: null,
+          effort: null,
+        },
+        role_key: "review",
+        role_title: "Ревьюер",
+        account_label: "Codex по ключу",
+        text: "Проверь ветку payments/f-412-card-form и напиши вердикт.",
+      },
+    }),
+    standing_role: approval(6, {
+      requester: { kind: "cli", session: "night-lead" },
+      op: "agent.start",
+      reasons: ["standing_role"],
+      subject: {
+        terms: {
+          set: "lead",
+          client: "claude_code",
+          account_id: nightAccount,
+          account_kind: "subscription",
+          overage: "none",
+          model: "claude-sonnet-5-5",
+          effort: "medium",
+        },
+        role_key: "lead-2",
+        role_title: "Второй лид",
+        account_label: "Claude, ночной",
+      },
+    }),
+    external_worktree: approval(9, {
+      requester: leadAsks,
+      op: "worktree.remove",
+      reasons: ["external_worktree"],
+      subject: {
+        terms: { worktree_id: "01a254bc-f780-7006-8006-5eed00000011" },
+        worktree_path: "~/old/payments-hotfix",
+        branch: "payments/hotfix-login",
+      },
+    }),
+    ignored_files: approval(14, {
+      requester: leadAsks,
+      op: "worktree.remove",
+      reasons: ["ignored_files"],
+      subject: {
+        terms: {
+          worktree_id: "01a254bc-f780-7006-8006-5eed00000012",
+          ignored_digest: "sha256:fixture",
+        },
+        worktree_path: "~/project/.worktrees/payments/f-409-email-login",
+        branch: "payments/f-409-email-login",
+        ignored: {
+          count: 1_284,
+          groups: [
+            { path: "target/", files: 1_270 },
+            { path: ".env", files: 1 },
+            { path: "measurements/", files: 13 },
+          ],
+          truncated: false,
+        },
+      },
+    }),
+    cli_write: approval(20, {
+      requester: { kind: "cli" },
+      op: "agent.stop",
+      reasons: ["cli_write"],
+      subject: {
+        terms: {},
+        role_key: "dev-2",
+        role_title: "Разработчик 2",
+      },
+    }),
+    cli_session: approval(31, {
+      requester: { kind: "cli" },
+      op: "control.session.open",
+      reasons: ["cli_session"],
+      subject: {
+        terms: { set: "lead", session_name: "night-lead" },
+        session_expires_at: ahead(7 * 24 * 60),
+        replaces: { created_at: ago(6 * 24 * 60), open_tasks: 2 },
+      },
+    }),
+  };
+}
+
+/** An approval whose brief runs past what the card shows. */
+export function withLongBrief(): Common_ControlApproval {
+  return approval(2, {
+    requester: leadAsks,
+    op: "agent.start",
+    reasons: ["overage_account", "standing_role"],
+    subject: {
+      terms: {
+        set: "lead",
+        client: "claude_code",
+        account_id: nightAccount,
+        account_kind: "subscription",
+        overage: "possible",
+        model: null,
+        effort: null,
+      },
+      role_key: "lead-payments-reconciliation",
+      role_title: "Лид сверки платежей",
+      account_label: "Claude, ночной",
+      text: longBrief,
+      text_truncated: true,
+    },
+  });
+}
+
+/** Ten approvals that wait at once: commands typed outside without a session. */
+export function tenPending(): Common_ControlApproval[] {
+  return Array.from({ length: 10 }, (_, index) => {
+    const number = String(index + 1);
+    return approval(index * 4 + 1, {
+      requester: { kind: "cli" },
+      op: index % 2 === 0 ? "terminal.send" : "agent.stop",
+      reasons: ["cli_write"],
+      subject: {
+        terms: {},
+        role_key: `dev-${number}`,
+        role_title: `Разработчик ${number}`,
+        ...(index % 2 === 0
+          ? { text: "Проверь CI на своей ветке и допиши отчёт." }
+          : {}),
+      },
+    });
+  });
+}
+
+export const sessions: Common_ControlSession[] = [
+  {
+    name: "night-lead",
+    project_id: teamId,
+    set: "lead",
+    created_at: ago(2 * 24 * 60),
+    expires_at: ahead(5 * 24 * 60),
+  },
+  {
+    name: "site-pm",
+    project_id: singleId,
+    set: "pm",
+    created_at: ago(60),
+    expires_at: ahead(7 * 24 * 60 - 60),
+  },
+];
+
+export const consents: Common_ControlConsent[] = [
+  {
+    account_id: nightAccount,
+    overage: "possible",
+    consented_at: ago(26 * 60),
+    in_force: true,
+  },
+  {
+    account_id: mainAccount,
+    overage: "unknown",
+    consented_at: ago(3 * 24 * 60),
+    in_force: false,
+  },
+];
+
+export type ControlSetup = {
+  /** control.md 3.3: false for a core without a cgroup per role tab. */
+  available: boolean;
+  approvals: Common_ControlApproval[];
+  sessions: Common_ControlSession[];
+  consents: Common_ControlConsent[];
+  /** `control.overage.set` fails, so nothing may be approved after it. */
+  refuseConsent?: boolean;
+};
+
+type BridgeSetup = FixtureBuild &
+  ControlSetup & {
+    epoch: string;
+    at: string;
+    projects: Common_Project[];
+    terminals: Common_Terminal[];
+    roles: Common_AdapterRole[];
+    accounts: Common_Account[];
+  };
+
+/** Runs in the page: everything it needs comes in `setup`. */
+function controlBridge(setup: BridgeSetup) {
+  const core = {
+    version: "0.1.0",
+    instance_id: setup.epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: setup.at,
+    build: setup.build,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    store: {
+      state: "ok",
+      schema_version: 4,
+      path: "/state/ade.sqlite3",
+      last_backup: null,
+      last_backup_missing: false,
+    },
+    environment: { source: "inherited", warning: null, read_at: setup.at },
+    git: { available: true, version: null },
+    projects_root: "/projects",
+  };
+  const control = setup.available
+    ? { available: true }
+    : { available: false, cause: "no_containment" };
+  const callbacks = new Map<number, (message: unknown) => void>();
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  const requests: { op: string; args: unknown }[] = [];
+  const approvals = setup.approvals.map((item) => ({ ...item }));
+  let sessions = [...setup.sessions];
+  let consents = [...setup.consents];
+  // control.md 3.3: without role control a role carries no control fields.
+  // (The frames are JSON, which leaves an undefined field out.)
+  const roles = setup.roles.map((item) => ({
+    ...item,
+    ...(setup.available ? {} : { control: undefined }),
+  }));
+  const projects = setup.projects.map((item) => ({ ...item }));
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const send = (frame: object) => {
+    const payload = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(payload.length + 1);
+    message.set(payload, 1);
+    channel?.({ index: index++, message });
+  };
+  const reply = (id: number, result: object) =>
+    send({ t: "res", id, ev, ok: true, result });
+  const refuse = (id: number, code: string, details: object = {}) =>
+    send({
+      t: "res",
+      id,
+      ev,
+      ok: false,
+      error: {
+        code,
+        message: `fixture: ${code}`,
+        retryable: false,
+        admitted: false,
+        details,
+      },
+    });
+  const publish = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  const features = setup.available
+    ? ["agents", "accounts", "control"]
+    : ["agents", "accounts"];
+
+  function answer(id: number, op: string, args: Record<string, unknown>) {
+    if (
+      op.startsWith("control.") ||
+      op.endsWith(".set_control") ||
+      op === "project.set_agent_mode"
+    )
+      requests.push({ op, args });
+    switch (op) {
+      case "core.status":
+        return reply(id, { ...status, limits, control });
+      case "events.subscribe":
+        return reply(id, {
+          sub: 1,
+          cursor: { epoch: setup.epoch, ev },
+          snapshot: {
+            core: status,
+            projects,
+            terminals: setup.terminals,
+            operations: [],
+            worktrees: [],
+            accounts: setup.accounts,
+          },
+        });
+      case "events.unsubscribe":
+        return reply(id, {});
+      case "terminal.list":
+        return reply(id, { terminals: setup.terminals });
+      case "worktree.list":
+        return reply(id, { worktrees: [] });
+      case "account.list":
+        return reply(id, { accounts: setup.accounts });
+      case "account.project.get":
+        return reply(id, {
+          settings: {
+            project_id: args.project_id,
+            auto_move: false,
+            allowed: [],
+          },
+        });
+      case "role.list":
+        return reply(id, {
+          roles: roles.filter(
+            (item) => !args.project_id || item.project_id === args.project_id,
+          ),
+        });
+      case "control.approval.list":
+        return reply(id, { approvals });
+      case "control.approval.decide": {
+        const found = approvals.find((item) => item.id === args.approval_id);
+        if (!found) return refuse(id, "not_found");
+        if (found.state !== "pending")
+          return refuse(id, "conflict", { state: found.state });
+        found.state = args.decision === "approve" ? "approved" : "denied";
+        found.decided_at = new Date().toISOString();
+        publish("control.approval.updated", { approval: found });
+        return reply(id, { approval: found });
+      }
+      case "control.overage.list":
+        return reply(id, { consents });
+      case "control.overage.set": {
+        if (setup.refuseConsent) return refuse(id, "internal");
+        const accountId = String(args.account_id);
+        consents = consents.filter((item) => item.account_id !== accountId);
+        if (args.allowed)
+          consents.push({
+            account_id: accountId,
+            overage: "unknown",
+            consented_at: new Date().toISOString(),
+            in_force: true,
+          });
+        return reply(id, { consents });
+      }
+      case "control.session.list":
+        return reply(id, { sessions });
+      case "control.session.end": {
+        const found = sessions.find((item) => item.name === args.name);
+        if (!found) return refuse(id, "not_found");
+        sessions = sessions.filter((item) => item !== found);
+        publish("control.session.updated", { session: found, ended: true });
+        return reply(id, { session: found });
+      }
+      case "role.set_control": {
+        const found = roles.find((item) => item.id === args.role_id);
+        if (!found?.control) return refuse(id, "not_found");
+        found.control = { ...found.control, set: args.set as never };
+        publish("role.updated", { role: found });
+        return reply(id, { role: found });
+      }
+      case "project.set_agent_mode": {
+        const found = projects.find((item) => item.id === args.project_id);
+        if (!found) return refuse(id, "not_found");
+        found.agent_mode = args.mode as never;
+        publish("project.updated", { project: found });
+        return reply(id, { project: found });
+      }
+      default:
+        return refuse(id, "unsupported", { what: op });
+    }
+  }
+
+  Object.assign(window, {
+    isTauri: true,
+    ADE_CONTROL_REQUESTS: requests,
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = callbacks.size + 1;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return setup.desktop;
+          case "list_repositories":
+            return [];
+          case "core_send": {
+            const body = args as Uint8Array;
+            const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
+              t: string;
+              id: number;
+              op: string;
+              args: Record<string, unknown>;
+            };
+            if (frame.t === "hello")
+              send({
+                t: "welcome",
+                protocol: 1,
+                core,
+                features,
+                limits,
+                principal: { kind: "owner", via: "peer" },
+                grants: [{ ops: ["*"], scope: { kind: "all" } }],
+              });
+            if (frame.t === "req") answer(frame.id, frame.op, frame.args);
+            return null;
+          }
+          default:
+            return null;
+        }
+      },
+    },
+  });
+}
+
+/** Installs the fake core before the page loads. */
+export async function addControlCore(page: Page, setup: ControlSetup) {
+  await addCoreBridge<BridgeSetup>(page, controlBridge, {
+    ...setup,
+    epoch,
+    at: ago(60),
+    projects: [teamProject, singleProject],
+    terminals,
+    roles,
+    accounts,
+  });
+}
+
+/** The control requests the page sent, in order. */
+export function controlRequests(
+  page: Page,
+): Promise<{ op: string; args: Record<string, unknown> }[]> {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          ADE_CONTROL_REQUESTS: { op: string; args: Record<string, unknown> }[];
+        }
+      ).ADE_CONTROL_REQUESTS,
+  );
+}

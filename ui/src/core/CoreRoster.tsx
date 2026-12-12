@@ -149,11 +149,13 @@ function RoleRow(props: {
  * active keep; a launch nothing confirmed says so, with «Открыть вкладку».
  */
 function RosterControl(props: {
-  terminal: Common_Terminal;
-  onScreen: (terminalId: string) => void;
+  roleId: string;
+  terminal?: Common_Terminal;
+  onScreen?: (terminalId: string) => void;
 }) {
-  const control = useRoleControl(() => props.terminal.agent?.role_id);
-  const launch = () => unverifiedLaunch(control(), props.terminal.generation);
+  const control = useRoleControl(() => props.roleId);
+  const launch = () =>
+    props.terminal && unverifiedLaunch(control(), props.terminal.generation);
   const words = strings.control.role;
   return (
     <Show when={control()}>
@@ -163,17 +165,21 @@ function RosterControl(props: {
           data-launch={launch() ? "unverified" : undefined}
         >
           <RoleControlLine control={current()} />
-          <Show when={launch()}>
-            <span class="agent-row-launch" role="status">
-              {words.unverified}
-            </span>
-            <button
-              type="button"
-              aria-label={words.openTabLabel(props.terminal.title)}
-              onClick={() => props.onScreen(props.terminal.id)}
-            >
-              {words.openTab}
-            </button>
+          <Show when={launch() ? props.terminal : undefined}>
+            {(terminal) => (
+              <>
+                <span class="agent-row-launch" role="status">
+                  {words.unverified}
+                </span>
+                <button
+                  type="button"
+                  aria-label={words.openTabLabel(terminal().title)}
+                  onClick={() => props.onScreen?.(terminal().id)}
+                >
+                  {words.openTab}
+                </button>
+              </>
+            )}
           </Show>
         </div>
       )}
@@ -354,6 +360,7 @@ export function CoreRoster(props: {
                     onOpen={props.onOpen}
                   />
                   <RosterControl
+                    roleId={item().agent?.role_id ?? ""}
                     terminal={item()}
                     onScreen={(terminalId) => {
                       props.controls.setRoleView("terminal");
@@ -367,13 +374,7 @@ export function CoreRoster(props: {
               {(item) => (
                 <li class="roster-item">
                   <WaitingRow controls={props.controls} role={item()} />
-                  <Show when={item().control}>
-                    {(current) => (
-                      <div class="roster-launch">
-                        <RoleControlLine control={current()} />
-                      </div>
-                    )}
-                  </Show>
+                  <RosterControl roleId={item().id} />
                 </li>
               )}
             </For>
