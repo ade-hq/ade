@@ -85,8 +85,14 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     }
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());
     assert_eq!(
-        rows(&after, "SELECT from_version, to_version FROM backups"),
-        vec![vec![Value::Integer(9), Value::Integer(10)]]
+        rows(
+            &after,
+            "SELECT from_version, to_version FROM backups ORDER BY from_version"
+        ),
+        vec![
+            vec![Value::Integer(9), Value::Integer(10)],
+            vec![Value::Integer(10), Value::Integer(11)],
+        ]
     );
 }
 
