@@ -244,7 +244,13 @@ fn undo(
             let request = child_request(&receipt.request, "role.remove", child, &args)?;
             service
                 .pty
-                .remove_role(service, store, &Receipt { request }, &role_id)
+                .remove_role(
+                    service,
+                    store,
+                    &Receipt { request },
+                    &crate::ipc::Caller::Owner,
+                    &role_id,
+                )
                 .map_err(plain)?;
             // The removal has committed and the journal has not heard of it.
             fault::point("after_role_remove");

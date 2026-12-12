@@ -672,10 +672,6 @@ impl Reader {
 
 /// The shared hand-in and merge check. A failed fresh read always yields
 /// Unavailable, even while the task's summary retains its last readable state.
-#[allow(
-    dead_code,
-    reason = "S3-T2 and S3-T9 call the fresh check from their operations"
-)]
 pub(crate) fn read_fresh(
     service: &Service,
     project_id: &str,

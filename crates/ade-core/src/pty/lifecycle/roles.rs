@@ -17,6 +17,7 @@ use crate::{
         common::{CoreState, Principal},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
         projects::ProjectOrigin,
+        tasks::TaskHolder,
     },
 };
 
@@ -586,7 +587,7 @@ impl Manager {
         receipt: &Receipt,
         args: &StopArgs,
     ) -> Result<JsonObject> {
-        self.end_role(service, store, receipt, &args.role_id, Some(args))
+        self.end_role(service, store, receipt, &args.role_id, Some(args), None)
     }
 
     pub(crate) fn remove_role(
@@ -594,9 +595,11 @@ impl Manager {
         service: &Service,
         store: &SharedStore,
         receipt: &Receipt,
+        caller: &crate::ipc::Caller,
         id: &str,
     ) -> Result<JsonObject> {
-        self.end_role(service, store, receipt, id, None)
+        let by = crate::tasks::caller_holder(caller);
+        self.end_role(service, store, receipt, id, None, by.as_ref())
     }
 
     fn end_role(
@@ -606,6 +609,7 @@ impl Manager {
         receipt: &Receipt,
         id: &str,
         stop: Option<&StopArgs>,
+        by: Option<&TaskHolder>,
     ) -> Result<JsonObject> {
         let project = role_project(store, id)?;
         let operations = self.project_role_operations(&project);
@@ -624,7 +628,7 @@ impl Manager {
             )?;
         }
         if stop.is_none()
-            && let Some(result) = remove_waiting_role(service, store, receipt, id)?
+            && let Some(result) = remove_waiting_role(service, store, receipt, id, by)?
         {
             return Ok(result);
         }
@@ -714,7 +718,7 @@ impl Manager {
                 &Completion::Succeeded(result.clone()),
                 &[
                     Change::PutTerminal(&row),
-                    Change::RemoveRole { role: id, at },
+                    Change::RemoveRole { role: id, by, at },
                 ],
             )?;
             service.hub.publish(
@@ -1673,6 +1677,7 @@ fn remove_waiting_role(
     store: &SharedStore,
     receipt: &Receipt,
     id: &str,
+    by: Option<&TaskHolder>,
 ) -> Result<Option<JsonObject>> {
     let mut store = store.lock().expect("store poisoned");
     if let Some(result) = receipt.check(&*store)? {
@@ -1705,7 +1710,7 @@ fn remove_waiting_role(
         &receipt,
         &progress,
         &Completion::Succeeded(result.clone()),
-        &[Change::RemoveWaitingRole { role: id, at }],
+        &[Change::RemoveWaitingRole { role: id, by, at }],
     )?;
     crate::tasks::publish(service, &store, since);
     service.hub.publish(

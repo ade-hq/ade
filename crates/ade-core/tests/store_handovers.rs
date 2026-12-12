@@ -465,10 +465,12 @@ fn handovers_of_removed_roles_go_after_ninety_days_unless_unfinished() {
             Change::PutHandover(&open),
             Change::RemoveRole {
                 role: "role-a",
+                by: None,
                 at: NOW,
             },
             Change::RemoveRole {
                 role: "role-c",
+                by: None,
                 at: NOW,
             },
         ])
@@ -496,6 +498,7 @@ fn a_role_removal_is_not_blocked_by_its_handover_rows_and_keeps_them() {
     store
         .apply(&[Change::RemoveRole {
             role: "role-a",
+            by: None,
             at: NOW + 1,
         }])
         .unwrap();
@@ -556,6 +559,7 @@ fn the_first_prompt_stays_after_a_start_and_goes_with_the_role() {
     store
         .apply(&[Change::RemoveRole {
             role: "role-a",
+            by: None,
             at: NOW + 2,
         }])
         .unwrap();

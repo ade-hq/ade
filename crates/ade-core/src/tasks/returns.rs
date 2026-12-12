@@ -3,7 +3,7 @@ use std::{ffi::OsString, path::Path};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, chain, denied, invalid, record};
+use super::{TaskFault, caller_holder, chain, ci_receipts, denied, invalid, record};
 use crate::{
     git::{GitOutput, run_git_read, task_worktree_status},
     ipc::{Caller, error, internal},
@@ -178,7 +178,7 @@ impl Checkout {
                     return Err(chain::conflict("not_pushed"));
                 }
             }
-            handin_ci(service, &self.policy, head)?;
+            handin_ci(service, &self.tree.project_id, head)?;
         }
         Ok(ReadyCheckout {
             branch,
@@ -187,9 +187,27 @@ impl Checkout {
     }
 }
 
-// S3-T4 supplies the exact-head hand-in receipt refresh and checks here.
-fn handin_ci(_service: &Service, _policy: &TaskPolicy, _head: &str) -> Result<(), TaskFault> {
-    Ok(())
+fn handin_ci(service: &Service, project_id: &str, head: &str) -> Result<(), TaskFault> {
+    let ci = ci_receipts::read_fresh(service, project_id, head, TaskWaitForChecks::Handin);
+    match ci.state {
+        TaskCiState::None | TaskCiState::Passed => Ok(()),
+        TaskCiState::Unavailable => Err(error(
+            ErrorCode::Unavailable,
+            "GitHub could not provide the hand-in checks",
+            true,
+            json!({"dependency":"github"}),
+        )),
+        state => Err(error(
+            ErrorCode::Conflict,
+            "The required hand-in checks have not passed",
+            false,
+            json!({
+                "reason":"handin_checks",
+                "state":state,
+                "refused":ci.final_receipt().and_then(|receipt| receipt.refused),
+            }),
+        )),
+    }
 }
 
 pub(crate) fn git_unavailable() -> TaskFault {

@@ -336,6 +336,7 @@ pub(in crate::store) fn remove_holders(
     connection: &Connection,
     project: Option<&str>,
     role: Option<&str>,
+    by: Option<&TaskHolder>,
     at: Millis,
 ) -> Result<(), StoreError> {
     use crate::wire::tasks::TaskAssignmentEndReason;
@@ -423,7 +424,7 @@ pub(in crate::store) fn remove_holders(
     }
     let mut seen = Vec::new();
     for (project, task, n, notice) in holder_notices.into_iter().chain(dispatcher_notices) {
-        if !seen.contains(&notice.to) {
+        if notice.to.as_ref() != by && !seen.contains(&notice.to) {
             put_notice(connection, &project, &task, at, n, &notice)?;
             seen.push(notice.to);
         }

@@ -278,7 +278,7 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::RemoveProjectRoles { project_id, at } => {
-                super::tasks::remove_holders(connection, Some(project_id), None, *at)?;
+                super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
                      WHERE project_id = ?1 AND removed_at IS NULL",
@@ -332,8 +332,8 @@ pub(super) fn apply_changes(
                     params![role, enum_text(binding.client)?, binding.account_id],
                 )?;
             }
-            Change::RemoveRole { role, at } => {
-                super::tasks::remove_holders(connection, None, Some(role), *at)?;
+            Change::RemoveRole { role, by, at } => {
+                super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
                     params![role, at],
@@ -348,8 +348,8 @@ pub(super) fn apply_changes(
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
             }
-            Change::RemoveWaitingRole { role, at } => {
-                super::tasks::remove_holders(connection, None, Some(role), *at)?;
+            Change::RemoveWaitingRole { role, by, at } => {
+                super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
                 super::creations::remove_waiting_role(connection, role, *at)?
             }
             Change::SetAgentMode { project, mode } => {

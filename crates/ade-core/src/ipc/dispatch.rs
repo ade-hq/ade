@@ -729,6 +729,26 @@ impl Service {
                 let store = store.lock().expect("store poisoned");
                 object(grants::context(&store, principal, call.features)?)
             }
+            Request::AgentStart(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                self.pty.start_role_as(
+                    self,
+                    &store,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    caller,
+                    &call.args,
+                )?
+            }
+            Request::RoleRemove(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                self.pty.remove_role(
+                    self,
+                    &store,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    caller,
+                    &call.args.role_id,
+                )?
+            }
             Request::ControlApprovalWait(_)
             | Request::ControlApprovalList(_)
             | Request::ControlApprovalDecide(_)
@@ -1084,13 +1104,6 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             super::control::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentStart(call) => service.pty.start_role_as(
-            service,
-            store,
-            receipt.ok_or_else(internal)?,
-            &Caller::Owner,
-            &call.args,
-        ),
         Request::AgentRelaunch(call) => {
             service
                 .pty
@@ -1106,12 +1119,6 @@ fn dispatch_module(
                 .pty
                 .confirm_handover(service, store, receipt.ok_or_else(internal)?, &call.args)
         }
-        Request::RoleRemove(call) => service.pty.remove_role(
-            service,
-            store,
-            receipt.ok_or_else(internal)?,
-            &call.args.role_id,
-        ),
         Request::TerminalCreate(request) => service.pty.create(
             service,
             store,

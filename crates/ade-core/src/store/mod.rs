@@ -361,6 +361,7 @@ pub enum Change<'a> {
     },
     RemoveRole {
         role: &'a str,
+        by: Option<&'a crate::wire::tasks::TaskHolder>,
         at: Millis,
     },
     /// A creation row with its journal (projects.md 9).
@@ -376,6 +377,7 @@ pub enum Change<'a> {
     /// in one transaction (projects.md 7.5).
     RemoveWaitingRole {
         role: &'a str,
+        by: Option<&'a crate::wire::tasks::TaskHolder>,
         at: Millis,
     },
     /// A project's mode, written with its registration (projects.md 5).

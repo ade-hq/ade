@@ -42,13 +42,38 @@ struct Core {
 
 impl Core {
     fn start() -> Self {
+        Self::start_with_ci(false)
+    }
+
+    fn start_with_ci(missing_checks: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let canonical = root.path().canonicalize().unwrap();
         let path = canonical.join("shop");
         let common = path.join(".git");
         std::fs::create_dir_all(&common).unwrap();
         let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
-        let env = platform.shells.base_environment(false).unwrap().env;
+        let mut env = platform.shells.base_environment(false).unwrap().env;
+        if missing_checks {
+            env.set("PATH", canonical.as_os_str());
+            machine.register_program(
+                canonical.join("gh"),
+                Arc::new(|ctx: ProcCtx, args| {
+                    let response = match args.first().map(String::as_str) {
+                        Some("auth") => "fixture-only\n",
+                        Some("api")
+                            if args.iter().any(|arg| {
+                                arg == "repos/example/shop/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/check-runs?filter=all&per_page=100"
+                            }) => "[{\"check_runs\":[]}]",
+                        _ => {
+                            ctx.exit(2);
+                            return;
+                        }
+                    };
+                    ctx.write_out(response.as_bytes()).unwrap();
+                    ctx.exit(0);
+                }),
+            );
+        }
         let git = canonical.join("git-fixture");
         let fixture = canonical.clone();
         machine.register_program(
@@ -1150,6 +1175,7 @@ fn journal_notices_are_unique_and_exclude_the_actor_and_owner() {
             notices(&id, since),
             [expected(&replacement, "withdrawn", &replacement_assignment)]
         );
+        close(&id, false);
 
         let (id, lead_assignment, work) = chain(true);
         let since = last_event();
@@ -1197,13 +1223,38 @@ fn journal_notices_are_unique_and_exclude_the_actor_and_owner() {
         )
         .unwrap();
         assert!(notices(id, since).is_empty());
+
+        let (id, lead_assignment, work) = chain(true);
+        let since = last_event();
+        let Caller::Role { role_id, .. } = &lead else {
+            unreachable!()
+        };
+        let pm_holder = super::caller_holder(&pm).unwrap();
+        core.service
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[Change::RemoveRole {
+                role: role_id,
+                by: Some(&pm_holder),
+                at: now(),
+            }])
+            .unwrap();
+        assert_eq!(
+            notices(&id, since),
+            [
+                expected(&worker, "withdrawn", &work.unwrap()),
+                expected(&lead, "withdrawn", &lead_assignment),
+            ],
+        );
     });
 }
 
 #[test]
 fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
     run(async {
-        let core = Core::start();
+        let core = Core::start_with_ci(true);
         let mut owner = core.owner(&FEATURES).await;
         owner.ready().await;
         let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
@@ -1289,7 +1340,22 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         assert_eq!(handin(tip).unwrap_err().details["reason"], "not_pushed");
         write("status", b"? .adehq/scratch\0");
         write("remote", format!("{tip}\trefs/heads/topic\n").as_bytes());
+        let handin_policy = |policy: Value| {
+            db.execute(
+                "UPDATE projects SET task_policy = json_set(task_policy, '$.handin.ci', json(?2))
+                 WHERE id = ?1",
+                params![project, policy.to_string()],
+            )
+            .unwrap();
+        };
+        handin_policy(json!({"mode":"required","required":[{"check":"quick"}]}));
+        let missing = handin(tip).unwrap_err();
+        assert_eq!(missing.code, ErrorCode::Conflict);
+        assert_eq!(missing.details["reason"], "handin_checks");
+        assert_eq!(missing.details["state"], "missing");
+        handin_policy(json!({"mode":"none"}));
         assert_eq!(handin(tip).unwrap()["task"]["head"], tip);
+        handin_policy(json!({"mode":"required","required":[{"check":"quick"}]}));
         let lead_ready = |head: Option<&str>| {
             let mut args =
                 json!({"task_id":id,"result":"ready","summary":"Done","report":"Lead report"});
