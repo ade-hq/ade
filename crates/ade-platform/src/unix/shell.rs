@@ -1,8 +1,4 @@
 //! Unix login shell lookup and environment probing (contract 5).
-#![cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "used by the macOS shell card")
-)]
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::{self, Read};
@@ -231,10 +227,10 @@ pub(crate) fn probe(
         })?;
     let stdout = drain(child.stdout);
     let stderr = drain(child.stderr);
-    // Leave time for L1 to kill and reap the containment unit, including a profile's children.
+    // Leave time for the supervisor to terminate and reap the unit, including a profile's children.
     let remaining = deadline.saturating_duration_since(Instant::now());
     let status = child.tree.wait(remaining.saturating_sub(crate::KILL_WAIT));
-    let stopped = child.tree.stop(Signal::Kill, Duration::ZERO);
+    let stopped = child.tree.stop(Signal::Terminate, Duration::ZERO);
     let bytes = [stdout, stderr]
         .into_iter()
         .flatten()

@@ -80,7 +80,9 @@ dependencies = [
 name = "ade-platform"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
  "libc",
+ "objc2",
  "objc2-foundation",
  "objc2-service-management",
  "oo7",

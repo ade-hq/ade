@@ -1535,6 +1535,8 @@ Versions, dates and licences read from crates.io on 2026-12-08. Cards may use th
 | windows-sys | 0.101.0 | 2026-11-30 | MIT OR Apache-2.0 | ConPTY, jobs, pipes, security, credentials, known folders, environment blocks, file ids, the session window |
 | oo7 | 0.7.3 | 2026-11-21 | MIT | Secret Service client; brings zbus 6.6.0 (MIT) |
 | security-framework | 3.7.0 | 2026-02-20 | MIT OR Apache-2.0 | Keychain through SecItem |
+| core-foundation | 0.10.1 | 2025-05-26 | MIT OR Apache-2.0 | User locale and typed dictionaries for SecItem |
+| objc2 | 0.6.5 | 2026-10-05 | MIT | Non-interactive LocalAuthentication context |
 | objc2-foundation | 0.3.2 | 2025-10-04 | MIT | LaunchAgent plist name passed to `SMAppService` |
 | objc2-service-management | 0.3.2 | 2025-10-04 | Zlib OR Apache-2.0 OR MIT | `SMAppService` |
 
