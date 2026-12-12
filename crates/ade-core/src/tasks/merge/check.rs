@@ -88,7 +88,7 @@ impl CheckItem {
 impl Input {
     pub(crate) fn check(&self, service: &Service) -> Result<Check, TaskFault> {
         // A report has no Git dependency.
-        if self.integration_head().is_none() {
+        let Some(head) = self.integration_head() else {
             let input = &self.members[0];
             let report = input.report.clone().ok_or_else(internal)?;
             let member = input.check(service, None, &self.policy, report)?;
@@ -99,7 +99,8 @@ impl Input {
                 CheckItem::skip(BaseContained),
                 CheckItem::skip(CiPassed),
             ));
-        }
+        };
+        let ci = self.fresh_ci(service, head);
         let repo = self.repository(service)?;
         let target = repo.target(&self.policy.target).ok().flatten();
         self.check_with_target(
@@ -109,13 +110,24 @@ impl Input {
                 target: target.as_deref(),
                 previous_target: None,
             },
+            ci,
         )
+    }
+
+    pub(super) fn fresh_ci(&self, service: &Service, head: &str) -> CheckItem {
+        ci_item(ci_receipts::read_fresh(
+            service,
+            &self.project.id,
+            head,
+            TaskWaitForChecks::Merge,
+        ))
     }
 
     pub(super) fn check_with_target(
         &self,
         service: &Service,
         git: GitCheck<'_>,
+        ci: CheckItem,
     ) -> Result<Check, TaskFault> {
         let repo = git.repo;
         let target = git.target.map(str::to_owned);
@@ -170,12 +182,6 @@ impl Input {
         };
         let base =
             CheckItem::reason(BaseContained, reason).commits(target.iter().cloned().collect());
-        let ci = ci_item(ci_receipts::read_fresh(
-            service,
-            &self.project.id,
-            head,
-            TaskWaitForChecks::Merge,
-        ));
         Ok(self.finished(
             members,
             Some(self.policy.target.branch.clone()),

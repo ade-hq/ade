@@ -1,0 +1,444 @@
+[
+  {
+    "card": "ADE-159",
+    "base": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+    "heads": [
+      "dff461c9fb8aef9202f10de56ff18d34b4b2925b"
+    ],
+    "rows": [
+      {
+        "query_head": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+        "check": {
+          "id": 150678531827,
+          "name": "gate",
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150678531827,
+          "run_id": 48988695960,
+          "run_attempt": 1,
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009209",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48988695960,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "head_branch": "main",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+        "check": {
+          "id": 150677534590,
+          "name": "gate",
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150677534590,
+          "run_id": 48986318282,
+          "run_attempt": 1,
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009203",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48986318282,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "dff461c9fb8aef9202f10de56ff18d34b4b2925b",
+          "head_branch": "full/DXVSI/dev-ade-159-ct4-approvals",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "card": "ADE-156",
+    "base": "147c4bf970f6fad1158aa8fb110db05343059b6b",
+    "heads": [
+      "1e3070fb5a86217034aa93c5503a94e822ce3ee4"
+    ],
+    "rows": [
+      {
+        "query_head": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+        "check": {
+          "id": 150648374832,
+          "name": "gate",
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150648374832,
+          "run_id": 48979355218,
+          "run_attempt": 1,
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000008925",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48979355218,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "head_branch": "main",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+        "check": {
+          "id": 150647543156,
+          "name": "gate",
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150647543156,
+          "run_id": 48977128768,
+          "run_attempt": 1,
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000008916",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48977128768,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+          "head_branch": "full/DXVSI/dev-ade-156-m1-macos-pty",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "card": "ADE-157 (rebased)",
+    "base": "1e3070fb5a86217034aa93c5503a94e822ce3ee4",
+    "heads": [
+      "09596ede8e886b7c084ab80e2cd6cdd9629a68d7"
+    ],
+    "rows": [
+      {
+        "query_head": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+        "check": {
+          "id": 150661229618,
+          "name": "gate",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150661229618,
+          "run_id": 48983343332,
+          "run_attempt": 1,
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009036",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48983343332,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "head_branch": "main",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+        "check": {
+          "id": 150660529144,
+          "name": "gate",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150660529144,
+          "run_id": 48979553406,
+          "run_attempt": 2,
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009030",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48979553406,
+          "run_attempt": 2,
+          "status": "completed",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "head_branch": "full/DXVSI/dev-ade-157-m2-macos-lifetime",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+        "check": {
+          "id": 150656469180,
+          "name": "gate",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "status": "completed",
+          "conclusion": "failure",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150656469180,
+          "run_id": 48979553406,
+          "run_attempt": 1,
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009005",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48979553406,
+          "run_attempt": 2,
+          "status": "completed",
+          "head_sha": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+          "head_branch": "full/DXVSI/dev-ade-157-m2-macos-lifetime",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "card": "ADE-158",
+    "base": "09596ede8e886b7c084ab80e2cd6cdd9629a68d7",
+    "heads": [
+      "7c7fb31651986a9acca62ebb5be066523d6acf42"
+    ],
+    "rows": [
+      {
+        "query_head": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+        "check": {
+          "id": 150670438550,
+          "name": "gate",
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150670438550,
+          "run_id": 48986252543,
+          "run_attempt": 1,
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009116",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48986252543,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "head_branch": "main",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+        "check": {
+          "id": 150670143356,
+          "name": "gate",
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150670143356,
+          "run_id": 48983542837,
+          "run_attempt": 1,
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000009110",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48983542837,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "7c7fb31651986a9acca62ebb5be066523d6acf42",
+          "head_branch": "full/DXVSI/dev-ade-162-small-followups",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "card": "ADE-131 + ADE-132 (stack)",
+    "base": "27eb86295fd43d3a0ca52a7619166d8b207b4e83",
+    "heads": [
+      "e85cf8bbe8049b51070c917d1c4a096a40c15fd6",
+      "8b2233a5614413e3868eab35ffc0384219b5f6a8"
+    ],
+    "rows": [
+      {
+        "query_head": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+        "check": {
+          "id": 150383164478,
+          "name": "gate",
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150383164478,
+          "run_id": 48898408336,
+          "run_attempt": 1,
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000007446",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48898408336,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "head_branch": "main",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      },
+      {
+        "query_head": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+        "check": {
+          "id": 150382379923,
+          "name": "gate",
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "status": "completed",
+          "conclusion": "success",
+          "app": {
+            "slug": "github-actions"
+          }
+        },
+        "job": {
+          "id": 150382379923,
+          "run_id": 48896412556,
+          "run_attempt": 1,
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "runner_name": "GitHub Actions 1000007443",
+          "runner_group_name": "GitHub Actions"
+        },
+        "run": {
+          "id": 48896412556,
+          "run_attempt": 1,
+          "status": "completed",
+          "head_sha": "8b2233a5614413e3868eab35ffc0384219b5f6a8",
+          "head_branch": "full/DXVSI/dev-ade-132-inplace-bytes",
+          "event": "push",
+          "path": ".github/workflows/gate.yml",
+          "head_repository": {
+            "full_name": "ade-hq/ade"
+          }
+        }
+      }
+    ]
+  }
+]

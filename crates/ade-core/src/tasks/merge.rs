@@ -234,6 +234,8 @@ impl Input {
     ) -> Result<Recorded, TaskFault> {
         use TaskMergeReceiptMethod::{Ff, Merge, Other, Squash};
         let repo = self.repository(service)?;
+        let head = self.integration_head().ok_or_else(internal)?;
+        let ci = approval.is_none().then(|| self.fresh_ci(service, head));
         if repo
             .resolve(&args.commit)
             .map_err(|_| git_unavailable())?
@@ -255,7 +257,6 @@ impl Input {
             return Err(chain::conflict("not_on_target"));
         }
 
-        let head = self.integration_head().ok_or_else(internal)?;
         let parents = repo.parents(&args.commit).map_err(|_| git_unavailable())?;
         let parent = parents.first().map(String::as_str);
         let approved_base = approval
@@ -303,6 +304,7 @@ impl Input {
                         target: Some(target_tip.as_str()),
                         previous_target: if method == Ff { None } else { parent },
                     },
+                    ci.ok_or_else(internal)?,
                 )?;
                 let mut receipt = new_receipt(check.wire);
                 receipt.target_before = before;
@@ -421,17 +423,19 @@ impl Input {
                 withdraw: None,
                 typed: None,
             };
-            let mut mutation = close::close(
+            let mut mutation = close::close_with_receipt(
                 store,
                 caller,
                 &mut task,
                 &args,
                 Some(close::MergeEvidence {
                     gate: gate.clone(),
-                    integration_head: receipt.integration_head.clone(),
-                    accepted,
                     commits: member.commits.clone(),
                     size: Some(size),
+                }),
+                Some(close::ReceiptClose {
+                    integration_head: receipt.integration_head.as_deref(),
+                    accepted,
                 }),
                 at,
             )?;
