@@ -104,7 +104,9 @@ impl Command {
                 let findings: Vec<ReviewSubmitArgsFindingsItem> = serde_json::from_str(&findings)
                     .map_err(|error| {
                     Failure::usage(format!(
-                        "Findings must be a JSON array of findings: {error}"
+                        "Findings must be a JSON array of findings (line {}, column {})",
+                        error.line(),
+                        error.column(),
                     ))
                 })?;
                 input["findings"] = json!(findings);

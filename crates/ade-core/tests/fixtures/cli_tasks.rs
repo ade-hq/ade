@@ -694,27 +694,41 @@ fn report_review_and_commit_merge_commands() {
     );
     let check = tab_json(&root, "pm", &["merge", "check", "ALPHA-2"], 0);
     assert_eq!(check["check"]["ready"], true);
-    let approval = tab(
-        &root,
-        "pm",
-        &["merge", "approve", "ALPHA-2", "--head", head],
-        0,
-    );
+    let approve_id = Uuid::now_v7().to_string();
+    let approve = [
+        "merge",
+        "approve",
+        "ALPHA-2",
+        "--head",
+        head,
+        "--op-id",
+        &approve_id,
+    ];
+    let approval = tab(&root, "pm", &approve, 0);
     assert!(
         approval["stdout"]
             .as_str()
             .unwrap()
             .contains(&format!("ALPHA-2 {head}"))
     );
+    let approved = tab_json(&root, "pm", &approve, 0);
+    assert_eq!(approved["receipt"]["state"], "approved");
     git(&repo, &["merge", "--ff-only", head]);
-    let recorded = tab_json(
-        &root,
-        "pm",
-        &["merge", "record", "ALPHA-2", "--commit", head],
-        0,
-    );
+    let record_id = Uuid::now_v7().to_string();
+    let record = [
+        "merge", "record", "ALPHA-2", "--commit", head, "--op-id", &record_id,
+    ];
+    let recorded = tab_json(&root, "pm", &record, 0);
     assert_eq!(recorded["receipt"]["commit"], head);
     assert_eq!(recorded["receipt"]["state"], "merged");
+    assert_eq!(recorded["receipt"]["id"], approved["receipt"]["id"]);
+    let repeated = tab(&root, "pm", &record, 0);
+    assert!(
+        repeated["stdout"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("ALPHA-2 {head}"))
+    );
 }
 
 #[test]

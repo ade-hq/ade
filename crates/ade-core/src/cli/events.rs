@@ -157,6 +157,7 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
             continue;
         }
         let mut context = String::new();
+        let mut returned_subject = None;
         if let Some(id) = message["task_id"].as_str()
             && let Ok(result) = client
                 .call("task.get", json!({"task":{"task_id":id}}))
@@ -172,15 +173,18 @@ async fn print_events(client: &mut Client<'_>, result: &Value) {
                     field(assignment, "purpose"),
                     assignment["attempt"]
                 ));
-                if let Some(head) = assignment["end"]["head"].as_str() {
-                    context.push_str(&format!(" {head}"));
-                }
+                let end = &assignment["end"];
+                returned_subject = end["head"]
+                    .as_str()
+                    .or_else(|| end["report"]["report_id"].as_str())
+                    .map(str::to_owned);
             }
         }
         let outcome = [
             notice["result"].as_str(),
             notice["subject"]["head"].as_str(),
             notice["subject"]["report_id"].as_str(),
+            returned_subject.as_deref(),
             notice["receipt_id"].as_str(),
         ]
         .into_iter()

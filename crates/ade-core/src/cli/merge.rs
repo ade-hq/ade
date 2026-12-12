@@ -98,7 +98,12 @@ impl Command {
             Action::Record(commit) => {
                 let mut input = json!({"project_id":project,"commit":commit});
                 let approval = tasks.iter().map(|task| &task["merge"]).find(|receipt| {
-                    receipt["state"] == "approved"
+                    // The same CLI invocation may be retried after record committed.
+                    (receipt["state"] == "approved"
+                        || (args.op_id.is_some()
+                            && receipt["state"] == "merged"
+                            && receipt["commit"] == commit.as_str()
+                            && receipt["approved_by"].is_object()))
                         && items(receipt, "members")
                             .map(|member| &member["task_id"])
                             .eq(ids.iter().copied())

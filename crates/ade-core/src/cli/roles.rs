@@ -559,7 +559,7 @@ async fn launch_result(
     if brief && tab["launch"]["state"] == "spawned" {
         let watched = json!({"watch":[{"terminal_id":id,"generation":generation}],
             "until":["launch_settled","ended"],"wait_ms":30_000});
-        if let Ok(reply) = client.wait_call(watched, 30_000).await
+        if let Ok(reply) = client.wait_call("terminal.wait", watched, 30_000).await
             && let Some(current) = reply["tabs"].get(0)
         {
             tab = current.clone();
