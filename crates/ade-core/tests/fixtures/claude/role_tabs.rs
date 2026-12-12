@@ -75,7 +75,7 @@ impl Shells for FixtureShells {
 struct Fixture {
     core: Core,
     connection: Box<dyn IpcStream>,
-    machine: FakeHandle,
+    machine: Arc<FakeHandle>,
     project: String,
     state: PathBuf,
     account_home: PathBuf,
@@ -120,7 +120,7 @@ impl Fixture {
         stop_record: Option<Value>,
         configure: impl FnOnce(&mut FakeConfig),
         before_resolve: Option<Arc<ResolveHook>>,
-        start: impl FnOnce(Platform, &FakeHandle, &Path) -> Core,
+        start: impl FnOnce(Platform, &Arc<FakeHandle>, &Path) -> Core,
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().canonicalize().unwrap();
@@ -128,6 +128,7 @@ impl Fixture {
         config.containment = containment;
         configure(&mut config);
         let (platform, machine) = platform(config).unwrap();
+        let machine = Arc::new(machine);
         let state = platform.paths.dirs().state.clone();
         let account_home = platform.paths.home().join(".claude");
         fs::create_dir_all(account_home.join("projects/fixture")).unwrap();
@@ -345,7 +346,11 @@ impl Fixture {
     }
 }
 
-fn connect(platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<dyn IpcStream>) {
+fn connect(
+    platform: Platform,
+    machine: &Arc<FakeHandle>,
+    bin: &Path,
+) -> (Core, Box<dyn IpcStream>) {
     connect_with_core(platform, machine, bin, None, |platform, machine, _| {
         Core::start(platform, machine.another_instance())
     })
@@ -353,10 +358,10 @@ fn connect(platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<d
 
 fn connect_with_core(
     mut platform: Platform,
-    machine: &FakeHandle,
+    machine: &Arc<FakeHandle>,
     bin: &Path,
     before_resolve: Option<Arc<ResolveHook>>,
-    start: impl FnOnce(Platform, &FakeHandle, &Path) -> Core,
+    start: impl FnOnce(Platform, &Arc<FakeHandle>, &Path) -> Core,
 ) -> (Core, Box<dyn IpcStream>) {
     platform.shells = Arc::new(FixtureShells {
         delegate: platform.shells,

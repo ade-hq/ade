@@ -14,7 +14,7 @@ const SESSION_ID: &str = "00000000-0000-7000-8000-000000000137";
 
 #[cfg(feature = "test-loopback")]
 struct CodexProcesses {
-    machine: FakeHandle,
+    machine: Arc<FakeHandle>,
     program: PathBuf,
     interactive: Arc<Mutex<Vec<u32>>>,
 }
