@@ -748,13 +748,14 @@ impl ProcCtx {
         args: Vec<String>,
         setsid: bool,
     ) -> Result<u32, Gone> {
+        let key = super::program::key(&program);
         let (child, run) = {
             let mut state = self.world.lock();
             let Some(parent) = state.procs.get(&self.pid).filter(|p| p.alive) else {
                 return Err(Gone);
             };
             let (unit, session, pgrp) = (parent.unit, parent.session, parent.pgrp);
-            let run = state.programs.get(&program).cloned();
+            let run = state.programs.get(&key).cloned();
             let child = if setsid {
                 state.new_proc(unit, Some(self.pid), None, None)
             } else {

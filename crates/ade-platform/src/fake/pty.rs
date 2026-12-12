@@ -67,12 +67,11 @@ pub(crate) fn resolve(
             detail: spec.cwd.display().to_string(),
         });
     }
-    let program = program::lookup(&inst.world.lock(), &spec.program).ok_or_else(|| {
-        PlatformError::NotFound {
+    let program =
+        program::lookup(&inst.world, &spec.program).ok_or_else(|| PlatformError::NotFound {
             what: "program",
             detail: spec.program.display().to_string(),
-        }
-    })?;
+        })?;
     let args = spec
         .args
         .iter()
