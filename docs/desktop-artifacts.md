@@ -2,7 +2,7 @@
 
 GitHub Actions builds the [Linux RPM](https://github.com/ade-hq/ade/actions/workflows/rpm.yml) on pushes to `main`. Open a successful run and download `ade-rpm` under **Artifacts**.
 
-The [macOS workflow](https://github.com/ade-hq/ade/actions/workflows/macos-app.yml) runs on pushes to `main` and on manual dispatch. Open a successful run and download the archive for your Mac under **Artifacts**. Downloads are available for 14 days.
+The [macOS workflow](https://github.com/ade-hq/ade/actions/workflows/macos-app.yml) runs on pushes to `main` and on manual dispatch. Open a successful run and download the archive for your Mac under **Artifacts**. Downloads are available for seven days.
 
 | Mac | Archive |
 | --- | --- |

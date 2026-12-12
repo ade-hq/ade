@@ -2,7 +2,7 @@ name: macos-app
 
 on:
   push:
-    branches: [main, DXVSI/dev-ade-155-macos-app-artifact]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -55,4 +55,4 @@ jobs:
           path: artifacts/desktop/ADE-macos-${{ matrix.arch }}.zip
           archive: false
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
