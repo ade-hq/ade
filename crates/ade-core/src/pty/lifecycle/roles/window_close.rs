@@ -141,7 +141,7 @@ impl Manager {
             .map_err(store_failure)?
         {
             entry.session = adapter.binding.session;
-            entry.limit = adapter.binding.limit.or_else(|| entry.limit.take());
+            entry.limit = adapter.binding.limit.or(entry.limit.take());
         }
         Ok(outcome)
     }
