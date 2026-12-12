@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
@@ -13,9 +14,10 @@ use serde_json::json;
 use super::{Result, Service, get, needs_confirm};
 use crate::{
     homes::{
-        Client, ProjectionError,
+        Client, ProjectionError, StdFs,
         activate::NoSeam,
         catalogue::SourceCatalogue,
+        codex_hooks,
         projector::{Choice, ProjectionState, StateName},
         running::ProcTable,
         service::{self, AccountHome, Action, Context, Outcome, Provisioned, RulesyncFinder},
@@ -325,8 +327,7 @@ impl Service {
         }
     }
 
-    /// A projected Codex home whose active manifest has no trust keys yet: its hooks wait for the
-    /// owner's trust (homes.md 3.2), so the role shows `hooks_pending`.
+    /// A projected Codex home without approval in Codex's own config shows `hooks_pending`.
     pub(crate) fn codex_trust_pending(&self, account_id: &str) -> bool {
         let record = self.store_handle().and_then(|store| {
             store
@@ -344,22 +345,24 @@ impl Service {
         {
             return false;
         }
-        self.codex_hook_approval(account_id) == Some(false)
+        !self.codex_hook_approved(&record)
     }
 
-    /// Whether the active projection records the owner's approval of ADE's Codex hooks.
-    pub(crate) fn codex_hook_approval(&self, account_id: &str) -> Option<bool> {
-        let manifests = crate::homes::manifest::ManifestStore::new(
-            self.platform.paths.dirs().data.join("projection"),
-            Arc::clone(&self.platform.paths),
-        );
-        let active = manifests.active(account_id).ok().flatten()?;
-        Some(
-            active
-                .entries
-                .iter()
-                .any(|entry| entry.scope == crate::homes::Scope::CodexTrustKeys),
-        )
+    /// Whether Codex has saved approval for ADE's SessionStart hook in this home.
+    pub(crate) fn codex_hook_approved(&self, record: &AccountRecord) -> bool {
+        let paths = &self.platform.paths;
+        record
+            .account
+            .home
+            .canonical_path
+            .as_deref()
+            .is_some_and(|home| {
+                codex_hooks::session_start_approved(
+                    &StdFs::new(paths.clone()),
+                    Path::new(home),
+                    &paths.dirs().data,
+                ) == Some(true)
+            })
     }
 
     fn journal_left(&self, account_id: &str) -> bool {

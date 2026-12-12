@@ -40,6 +40,8 @@ const skipped = strings.terminal.role.moveSkipped;
 
 /** The refusal of the owner's target says why that account was refused. */
 export const moveErrorText: ErrorTexts = (code, details) => {
+  if (code === "move_not_supported" && details.reason === "codex_trust_pending")
+    return strings.terminal.role.moveCodexTrustPending;
   if (code !== "no_move_target") return undefined;
   const one = details.skipped;
   const reason =

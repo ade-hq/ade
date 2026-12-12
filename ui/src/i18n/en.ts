@@ -377,6 +377,8 @@ export const en = {
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",
       moveNoTarget: "No other account without charges beyond the limit.",
+      moveCodexTrustPending:
+        "Open Codex on the target account and approve ADE hooks with /hooks, then retry.",
       moveSkipped: {
         home: "This account's folder is not available.",
         signed_out: "This account is signed out.",

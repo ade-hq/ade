@@ -209,6 +209,36 @@ pub fn expected(canonical_home: &Path, data: &Path) -> Vec<HookRecord> {
         .collect()
 }
 
+/// The approval Codex saves for ADE's SessionStart hook after `/hooks`.
+pub(crate) fn session_start_approved(
+    fs: &dyn HomeFs,
+    canonical_home: &Path,
+    data: &Path,
+) -> Option<bool> {
+    let config = Guard::new(fs, canonical_home)
+        .admit(&canonical_home.join("config.toml"))
+        .ok()?;
+    if fs.metadata(&config).ok()?.kind != EntryKind::File {
+        return None;
+    }
+    let bytes = fs.read(&config, FILE_LIMIT).ok()?;
+    let table: toml::Table = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let hook = expected(canonical_home, data)
+        .into_iter()
+        .find(|hook| hook.event_name == "sessionStart")?;
+    let state = table
+        .get("hooks")
+        .and_then(|hooks| hooks.get("state"))
+        .and_then(|state| state.get(&hook.key));
+    Some(state.is_some_and(|entry| {
+        entry
+            .get("trusted_hash")
+            .and_then(toml::Value::as_str)
+            .is_some()
+            && entry.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+    }))
+}
+
 /// Whether a listed record is the expected one in every field Codex lists, its hash and trust
 /// status aside, and its trust status one ADE may act on.
 pub fn matches(listed: &HookRecord, expected: &HookRecord) -> bool {

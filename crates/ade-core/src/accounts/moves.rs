@@ -146,7 +146,7 @@ impl Service {
             if let Some(source) = &source {
                 self.check_codex_move_home(source)?;
             }
-            if self.codex_hook_approval(id) != Some(true) {
+            if !self.codex_hook_approved(&row) {
                 return Err(error(
                     ErrorCode::MoveNotSupported,
                     "Open Codex on the target account and approve ADE hooks with /hooks, then retry.",
