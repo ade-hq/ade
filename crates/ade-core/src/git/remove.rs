@@ -154,7 +154,7 @@ pub(crate) fn remove_worktree_with_approval(
             if args.ignored_digest.is_some() {
                 reasons.push(ControlApprovalReason::IgnoredFiles);
             }
-            let ignored = if !reasons.is_empty() || request.scope.requester.is_some() {
+            let ignored = if !reasons.is_empty() && request.scope.requester.is_some() {
                 let audited = status(
                     context.runner,
                     path,
@@ -340,7 +340,7 @@ fn check_ignored(
         .iter()
         .filter(|path| path.as_slice() != b".adehq" && !path.starts_with(b".adehq/"));
     let count = ignored.clone().count();
-    if count == 0 && confirmed.is_none() {
+    if count == 0 {
         return Ok(None);
     }
     let mut hasher = Sha256::new();

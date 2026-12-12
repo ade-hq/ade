@@ -133,20 +133,15 @@ pub(crate) struct Checked {
 
 impl Checked {
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
+        let Some(id) = &self.id else {
+            return Ok(());
+        };
         let changed = self.terms.changed(current);
         if changed.is_empty() {
             return Ok(());
         }
-        if let Some(id) = &self.id {
-            service.approvals.set_state(service, id, State::Expired);
-            return Err(invalid(id, Invalid::TermsChanged, Some(changed)));
-        }
-        Err(error(
-            ErrorCode::Conflict,
-            "Terms changed after admission",
-            false,
-            json!({"changed": changed}),
-        ))
+        service.approvals.set_state(service, id, State::Expired);
+        Err(invalid(id, Invalid::TermsChanged, Some(changed)))
     }
 }
 
@@ -229,6 +224,9 @@ impl Approvals {
                 terms,
             });
         }
+        if terms.reasons.is_empty() {
+            return Ok(Checked { id: None, terms });
+        }
         if let Some(entry) = entries
             .values()
             .find(|entry| &entry.key == key && entry.card.state == State::Denied)
@@ -239,9 +237,6 @@ impl Approvals {
             &entry.key == key && matches!(entry.card.state, State::Pending | State::Approved)
         }) {
             return Err(required(&entry.card));
-        }
-        if terms.reasons.is_empty() {
-            return Ok(Checked { id: None, terms });
         }
         let requester = match &key.caller {
             ControlReceiptRequester::Role { role_id } => {

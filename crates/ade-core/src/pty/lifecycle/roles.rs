@@ -668,10 +668,12 @@ impl Manager {
                 return Ok(result);
             }
             service.approvals.consume(service, &checked);
-            approval.checked = Some(checked);
+            if approval_id.is_some() {
+                approval.checked = Some(checked);
+                launch.approval = Some(approval);
+            }
             publish_receipt(service, &store, &receipt)?;
         }
-        launch.approval = Some(approval);
         let result = (|| {
             let _fence = self.wait_and_fence(
                 service,

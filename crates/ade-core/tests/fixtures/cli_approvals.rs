@@ -341,3 +341,42 @@ fn worktree_confirmation_needs_one_matching_approval_and_no_receipt_when_refused
     let used = send(&mut outside, "worktree.remove", &args, Some(id));
     assert_eq!(used["error"]["details"]["reason"], "used");
 }
+
+#[test]
+fn owner_can_remove_a_worktree_after_its_confirmed_ignored_files_disappear() {
+    if !delegated(
+        "approvals::owner_can_remove_a_worktree_after_its_confirmed_ignored_files_disappear",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = root.core(Path::new(CORE));
+    let mut owner = core.owner();
+    let (repo, project) = project(&root, &mut owner, "alpha");
+    let tree = root.temp.path().join("external");
+    git(
+        &repo,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    );
+    fs::write(repo.join(".git/info/exclude"), "scratch\n").unwrap();
+    let ignored_file = tree.join("scratch");
+    fs::write(&ignored_file, "fixture").unwrap();
+    let list = owner.call("worktree.list", json!({"project_id":project}), None);
+    let row = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worktree| worktree["location"] == "external")
+        .unwrap();
+    let mut args = json!({"worktree_id":row["id"],"confirm_external":true});
+    let ignored = send(&mut owner, "worktree.remove", &args, None);
+    assert_eq!(ignored["error"]["code"], "worktree_has_ignored");
+    assert_eq!(ignored["error"]["admitted"], true);
+    assert_eq!(ignored["error"]["details"]["count"], 1);
+    args["ignored_digest"] = ignored["error"]["details"]["digest"].clone();
+    fs::remove_file(ignored_file).unwrap();
+
+    let removed = send(&mut owner, "worktree.remove", &args, None);
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!tree.exists());
+}

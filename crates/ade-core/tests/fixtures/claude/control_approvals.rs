@@ -169,6 +169,42 @@ fn launch_gate_and_consent_precede_the_owner_card() {
 }
 
 #[test]
+fn a_pending_card_does_not_block_start_when_its_only_reason_goes_away() {
+    for consent in [true, false] {
+        let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        let account = fixture.account();
+        let mut owner = connect_control(&fixture, json!({"scheme":"peer"}));
+        let mut outside = connect_control(&fixture, json!({"scheme":"cli-approval"}));
+        let mut session = open_session(&fixture, &mut *owner, &mut *outside);
+        let mut args = fixture.start_args();
+        args["control"] = json!({"set":"agent"});
+
+        let pending = failed(
+            send(&fixture, &mut *session, "agent.start", &args, None),
+            "approval_required",
+            false,
+        );
+        assert_eq!(pending["reasons"], json!(["overage_account"]));
+        if consent {
+            ok(fixture.core.request(
+                &mut *owner,
+                40,
+                "control.overage.set",
+                json!({"project_id":fixture.project,"account_id":account,"allowed":true}),
+            ));
+        } else {
+            ok(fixture.read(
+                "account.update",
+                json!({"account_id":account,"overage":"none"}),
+            ));
+        }
+
+        let started = ok(send(&fixture, &mut *session, "agent.start", &args, None));
+        assert_eq!(started["terminal"]["generation"], 1);
+    }
+}
+
+#[test]
 fn every_account_resolution_input_is_bound_to_the_launch_approval() {
     for changed in ["saved", "project", "default", "overage"] {
         let mut fixture = Fixture::new(FakeContainment::Cgroup);
