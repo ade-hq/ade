@@ -11,7 +11,12 @@ import {
   ShieldIcon,
 } from "../shell/icons";
 import { pendingApprovals } from "../core/approvals";
-import { ApprovalRows, useControlActions } from "../core/Approvals";
+import {
+  ApprovalRows,
+  KeptConsents,
+  keptConsents,
+  useControlActions,
+} from "../core/Approvals";
 import { strings } from "../strings";
 import type { TeamSession } from "../team/session";
 import type { WaitingItem, WaitingKind } from "./overview-source";
@@ -96,9 +101,15 @@ export function WaitingCard(props: {
         }
       >
         <Show
-          when={items().length + approvals().length > 0}
+          when={
+            items().length +
+              approvals().length +
+              keptConsents(props.projectId).length >
+            0
+          }
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
+          <KeptConsents projectId={props.projectId} />
           <Show when={control()}>
             {(actions) => (
               <Show when={approvals().length > 0}>

@@ -124,17 +124,24 @@ export function SettingsTab(props: {
           />
         )}
       </Show>
-      <div class="tab-actions">
-        {props.remove ?? (
-          <button
-            type="button"
-            class="ov-button quiet"
-            onClick={() => notice.say(strings.shell.later.remove)}
-          >
-            {text.remove}
-          </button>
-        )}
-      </div>
+      {/* ADE-167: its own group, so it does not read as part of the one above. */}
+      <fieldset class="settings-group">
+        <legend>{text.removeTitle}</legend>
+        <Show when={!props.project.sandbox}>
+          <p class="muted control-hint">{text.removeHint}</p>
+        </Show>
+        <div class="tab-actions">
+          {props.remove ?? (
+            <button
+              type="button"
+              class="ov-button quiet"
+              onClick={() => notice.say(strings.shell.later.remove)}
+            >
+              {text.remove}
+            </button>
+          )}
+        </div>
+      </fieldset>
     </TabPanel>
   );
 }

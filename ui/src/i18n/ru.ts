@@ -1795,7 +1795,10 @@ export const ru = {
       resetLayoutHint:
         "Порядок, размер и видимость блоков обзора станут как по умолчанию.",
       layoutReset: "Расположение блоков обзора сброшено.",
-      remove: "Убрать из списка",
+      remove: "Убрать проект из adehq",
+      removeTitle: "Проект в adehq",
+      removeHint:
+        "Проект пропадёт из списка adehq. Папка, ветки и worktree на диске останутся.",
     },
   },
   usage: {
@@ -3034,12 +3037,23 @@ export const ru = {
         cli_write: "запрос из командной строки без сеанса",
         cli_session: "доступ из командной строки на неделю",
       } satisfies Record<Common_ControlApprovalReason, string>,
+      /** The reasons as the closed row names them, beside who asks. */
+      tags: {
+        api_account: "оплата за использование",
+        overage_account: "сверх плана",
+        standing_role: "постоянная роль",
+        external_worktree: "папка вне adehq",
+        ignored_files: "игнорируемые файлы",
+        cli_write: "без сеанса",
+        cli_session: "сеанс на неделю",
+      } satisfies Record<Common_ControlApprovalReason, string>,
       why: (reasons: readonly string[]) => {
         const said = reasons.join(", ");
         return said.charAt(0).toLocaleUpperCase(locale) + said.slice(1);
       },
       facts: {
         project: "Проект",
+        why: "Почему спрашивает",
         requester: "Кто просит",
         set: "Набор операций",
         client: "Клиент",
@@ -3081,6 +3095,16 @@ export const ru = {
       gone: "Запрос уже решён или истёк.",
       consentFailed:
         "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+      consentKept: (account: string) =>
+        `Согласие на траты сверх плана для «${account}» сохранено, а сам запрос не разрешён. Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+      consentKeptIn: (account: string, project: string) =>
+        `${project}: согласие на траты сверх плана для «${account}» сохранено, а сам запрос не разрешён. Следующие запуски с этим аккаунтом в проекте не спросят. Отозвать согласие можно в настройках проекта, «Траты сверх плана».`,
+      keptSaid: (account: string) =>
+        `Согласие для «${account}» сохранено, а запрос не разрешён.`,
+      keptDismiss: "Понятно",
+      termsChanged: (account: string, overage: string) =>
+        `Условия изменились после запроса: у «${account}» теперь «${overage}». Согласие из этой карточки не даётся, и запуск по ней не пройдёт: агенту нужен новый запрос.`,
+      now: (value: string) => `сейчас: ${value}`,
       unknownAccount: "аккаунт не найден",
       allProjects: "Все проекты",
     },
@@ -3127,7 +3151,7 @@ export const ru = {
         "Согласий нет. Запуск на подписке, которая может тратить сверх плана, сначала спросит вас.",
       since: (at: string) => `Согласие с ${moment(at)}`,
       notInForce:
-        "Не действует: вы соглашались, пока траты не были проверены, а теперь известно, что аккаунт может тратить сверх плана.",
+        "Не действует: оказалось, что подписка может тратить сверх плана.",
       removedAccount: "Аккаунт удалён",
       revoke: "Отозвать",
       revokeLabel: (account: string) => `Отозвать согласие для «${account}»`,

@@ -4,10 +4,13 @@
 import { describe, expect, test } from "vitest";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import type { ControlAccount } from "../data/projects-source";
 import {
+  approvalTags,
   approvalWhat,
   approvalWho,
   approvalWhy,
+  changedAccount,
   minutesSince,
   overageConsent,
   pendingApprovals,
@@ -161,6 +164,36 @@ describe("the row's words", () => {
       `${first}, ${text.reasons.external_worktree}`.toLocaleLowerCase(),
     );
     expect(why.charAt(0)).toBe(first.charAt(0).toLocaleUpperCase());
+  });
+
+  test("name every reason short in the closed row", () => {
+    expect(
+      approvalTags(approval({ reasons: ["cli_write", "external_worktree"] })),
+    ).toEqual([text.tags.cli_write, text.tags.external_worktree]);
+  });
+});
+
+// 5.4: «Разрешать в этом проекте» consents to the terms the card shows; an
+// account whose spending past the plan or billing changed since gets none.
+describe("terms the window heard change", () => {
+  const known = (patch: Partial<ControlAccount> = {}): ControlAccount => ({
+    label: "Claude",
+    client: "claude_code",
+    kind: "subscription",
+    overage: "unknown",
+    ...patch,
+  });
+
+  test("hold while the account reads as the card does", () => {
+    expect(changedAccount(approval(), known())).toBeNull();
+    expect(changedAccount(approval(), undefined)).toBeNull();
+  });
+
+  test("change with the spending past the plan or the billing", () => {
+    const possible = known({ overage: "possible" });
+    expect(changedAccount(approval(), possible)).toBe(possible);
+    const prepaid = known({ kind: "prepaid" });
+    expect(changedAccount(approval(), prepaid)).toBe(prepaid);
   });
 });
 

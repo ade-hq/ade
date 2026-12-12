@@ -32,7 +32,12 @@ import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, PlayIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { pendingApprovals } from "./approvals";
-import { ApprovalRows, useControlActions } from "./Approvals";
+import {
+  ApprovalRows,
+  KeptConsents,
+  keptConsents,
+  useControlActions,
+} from "./Approvals";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { RoleTabHeader } from "./RoleTabHeader";
@@ -87,7 +92,11 @@ export function SingleAgent(props: {
       ? pendingApprovals(actions.approvals(), props.controls.projectId())
       : [];
   });
-  const anyWaiting = () => waiting() !== null || approvals().length > 0;
+  const anyWaiting = () =>
+    waiting() !== null ||
+    approvals().length > 0 ||
+    keptConsents(props.controls.projectId()).length > 0;
+  let top: HTMLDivElement | undefined;
   return (
     <section class="single-agent" aria-labelledby={heading}>
       <h3 id={heading} class="visually-hidden">
@@ -98,6 +107,7 @@ export function SingleAgent(props: {
       <div
         class="single-agent-top"
         data-waiting={anyWaiting() ? "" : undefined}
+        ref={(element) => (top = element)}
       >
         <div class="single-agent-card">
           <Show when={client()}>
@@ -135,7 +145,10 @@ export function SingleAgent(props: {
             {(error) => <ErrorMessage error={error()} />}
           </Show>
           <Show when={!anyWaiting()}>
-            <p class="single-agent-waiting-none">{text.waitingNone}</p>
+            {/* Where focus goes once the last approval leaves «Ждёт вас». */}
+            <p class="single-agent-waiting-none" tabindex="-1">
+              {text.waitingNone}
+            </p>
           </Show>
         </div>
         <Show when={anyWaiting()}>
@@ -145,6 +158,10 @@ export function SingleAgent(props: {
             onOpen={toDialog}
             approvals={approvals()}
             actions={control()}
+            projectId={props.controls.projectId()}
+            afterLast={() => () =>
+              top?.querySelector<HTMLElement>(".single-agent-waiting-none")
+            }
           />
         </Show>
       </div>
@@ -241,6 +258,8 @@ function AgentWaiting(props: {
   onOpen: () => void;
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions | null;
+  projectId: string;
+  afterLast: () => () => HTMLElement | null | undefined;
 }) {
   const minutes = () => {
     const since = props.terminal?.agent?.state_since;
@@ -273,9 +292,14 @@ function AgentWaiting(props: {
           </ul>
         )}
       </Show>
+      <KeptConsents projectId={props.projectId} />
       <Show when={props.approvals.length > 0 && props.actions}>
         {(actions) => (
-          <ApprovalRows approvals={props.approvals} actions={actions()} />
+          <ApprovalRows
+            approvals={props.approvals}
+            actions={actions()}
+            afterLast={props.afterLast}
+          />
         )}
       </Show>
     </Card>

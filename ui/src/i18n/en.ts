@@ -1797,7 +1797,10 @@ export const en = {
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
       layoutReset: "Overview layout reset.",
-      remove: "Remove from list",
+      remove: "Remove the project from adehq",
+      removeTitle: "The project in adehq",
+      removeHint:
+        "The project leaves the adehq list. Its folder, branches and worktrees stay on disk.",
     },
   },
   usage: {
@@ -3040,12 +3043,23 @@ export const en = {
         cli_write: "command line request without a session",
         cli_session: "command line access for a week",
       } satisfies Record<Common_ControlApprovalReason, string>,
+      /** The reasons as the closed row names them, beside who asks. */
+      tags: {
+        api_account: "paid per use",
+        overage_account: "past the plan",
+        standing_role: "standing role",
+        external_worktree: "folder outside adehq",
+        ignored_files: "ignored files",
+        cli_write: "no session",
+        cli_session: "week-long session",
+      } satisfies Record<Common_ControlApprovalReason, string>,
       why: (reasons: readonly string[]) => {
         const said = reasons.join(", ");
         return said.charAt(0).toLocaleUpperCase(locale) + said.slice(1);
       },
       facts: {
         project: "Project",
+        why: "Why it asks",
         requester: "Asked by",
         set: "Operation set",
         client: "Client",
@@ -3087,6 +3101,16 @@ export const en = {
       gone: "The request was already decided or has expired.",
       consentFailed:
         "The consent was not saved and the request was not approved. Try again.",
+      consentKept: (account: string) =>
+        `The consent to spending past the plan for “${account}” is saved, but the request itself was not approved. Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+      consentKeptIn: (account: string, project: string) =>
+        `${project}: the consent to spending past the plan for “${account}” is saved, but the request itself was not approved. Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+      keptSaid: (account: string) =>
+        `The consent for “${account}” is saved, but the request was not approved.`,
+      keptDismiss: "Got it",
+      termsChanged: (account: string, overage: string) =>
+        `The terms changed after the request: “${account}” now reads “${overage}”. This card gives no consent, and a start on it will not pass: the agent needs a new request.`,
+      now: (value: string) => `now: ${value}`,
       unknownAccount: "account not found",
       allProjects: "All projects",
     },
@@ -3133,7 +3157,7 @@ export const en = {
         "No consents. A start on a subscription that can spend past its plan asks you first.",
       since: (at: string) => `Consent since ${moment(at)}`,
       notInForce:
-        "Not in force: you consented while spending was unchecked, and the account is now known to spend past its plan.",
+        "Not in force: the subscription turned out to spend past its plan.",
       removedAccount: "Account removed",
       revoke: "Take back",
       revokeLabel: (account: string) =>

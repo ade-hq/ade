@@ -199,7 +199,7 @@ export function ProjectConsents(props: {
           {text.consents.title}
         </span>
       </legend>
-      <p class="muted settings-hint">{text.consents.hint}</p>
+      <p class="muted control-hint">{text.consents.hint}</p>
       <Show when={failed()}>
         <p class="muted" role="status">
           {text.consents.failed}{" "}
@@ -216,7 +216,7 @@ export function ProjectConsents(props: {
         {(found) => (
           <Show
             when={found().length > 0}
-            fallback={<p class="settings-hint">{text.consents.empty}</p>}
+            fallback={<p class="control-hint">{text.consents.empty}</p>}
           >
             <ul
               class="control-list"

@@ -2,7 +2,9 @@
 // pending approval with who asks, what for and why. The opened row names the
 // terms the owner approves, and holds «Разрешить» and «Отклонить»; a card
 // about a subscription that can spend past its plan adds «Разрешать в этом
-// проекте», which gives the consent of 5.4 and then approves.
+// проекте», which gives the consent of 5.4 and then approves. A consent that
+// was saved while its approval then failed stays said above the rows until
+// the owner closes it.
 import {
   For,
   Show,
@@ -26,9 +28,11 @@ import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import {
+  approvalTags,
   approvalWhat,
   approvalWho,
   approvalWhy,
+  changedAccount,
   minutesSince,
   overageConsent,
 } from "./approvals";
@@ -52,6 +56,81 @@ export function useControlActions(): () => ControlActions | null {
   };
 }
 
+/** A consent saved while the approval after it failed (control.md 5.4). */
+interface KeptConsent {
+  id: string;
+  projectId: string;
+  account: string;
+}
+
+// Outlives the row and its card: a lost connection or an expiry can take the
+// approval away, while the consent stays in force.
+const [kept, setKept] = createSignal<readonly KeptConsent[]>([]);
+let keptSerial = 0;
+
+function keepConsent(projectId: string, account: string) {
+  keptSerial += 1;
+  const note = { id: String(keptSerial), projectId, account };
+  setKept((notes) => [
+    ...notes.filter(
+      (item) => item.projectId !== projectId || item.account !== account,
+    ),
+    note,
+  ]);
+}
+
+/** The notes of one project, or of all of them. */
+export function keptConsents(projectId?: string): readonly KeptConsent[] {
+  return kept().filter(
+    (note) => projectId === undefined || note.projectId === projectId,
+  );
+}
+
+/**
+ * «Согласие сохранено, а запрос не разрешён» with where to take it back; one
+ * note per account, closed with «Понятно». With `projectName`, each note
+ * names its project.
+ */
+export function KeptConsents(props: {
+  projectId?: string;
+  projectName?: (projectId: string) => string;
+}) {
+  const close = (note: KeptConsent, element: HTMLElement) => {
+    const heading = element
+      .closest("section")
+      ?.querySelector<HTMLElement>("h1, h2, h3");
+    setKept((notes) => notes.filter((item) => item.id !== note.id));
+    onSettled(() => {
+      if (!heading?.isConnected) return;
+      if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+      heading.focus();
+    });
+  };
+  return (
+    <For each={keptConsents(props.projectId)} keyed={(note) => note.id}>
+      {(note) => (
+        <div class="approval-kept" data-kept={note().projectId}>
+          <p role="status">
+            {props.projectName
+              ? text.consentKeptIn(
+                  note().account,
+                  props.projectName(note().projectId),
+                )
+              : text.consentKept(note().account)}
+          </p>
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={(event) => close(note(), event.currentTarget)}
+          >
+            {text.keptDismiss}
+          </button>
+        </div>
+      )}
+    </For>
+  );
+}
+
 function Fact(props: { label: string; children: JSX.Element }) {
   return (
     <div>
@@ -73,6 +152,13 @@ function ApprovalFacts(props: {
     const id = terms().account_id;
     return subject().account_label ?? (id && props.actions.account(id)?.label);
   };
+  const now = () => {
+    const id = terms().account_id;
+    return changedAccount(
+      props.approval,
+      id ? props.actions.account(id) : undefined,
+    );
+  };
   const ignored = () => {
     const found = subject().ignored;
     if (!found) return null;
@@ -86,6 +172,7 @@ function ApprovalFacts(props: {
   };
   return (
     <dl class="approval-facts">
+      <Fact label={facts.why}>{approvalWhy(props.approval)}</Fact>
       <Fact label={facts.requester}>{approvalWho(props.approval)}</Fact>
       <Show when={terms().set}>
         {(set) => <Fact label={facts.set}>{strings.control.sets[set()]}</Fact>}
@@ -106,13 +193,31 @@ function ApprovalFacts(props: {
       </Show>
       <Show when={terms().account_kind}>
         {(kind) => (
-          <Fact label={facts.kind}>{strings.accounts.kind[kind()]}</Fact>
+          <Fact label={facts.kind}>
+            {strings.accounts.kind[kind()]}
+            <Show when={now()?.kind !== kind() && now()}>
+              {(current) => (
+                <span class="approval-now">
+                  {" · "}
+                  {text.now(strings.accounts.kind[current().kind])}
+                </span>
+              )}
+            </Show>
+          </Fact>
         )}
       </Show>
       <Show when={terms().overage}>
         {(overage) => (
           <Fact label={facts.overage}>
             {strings.accounts.overage[overage()]}
+            <Show when={now()?.overage !== overage() && now()}>
+              {(current) => (
+                <span class="approval-now">
+                  {" · "}
+                  {text.now(strings.accounts.overage[current().overage])}
+                </span>
+              )}
+            </Show>
           </Fact>
         )}
       </Show>
@@ -230,7 +335,17 @@ function ApprovalRow(props: {
     null,
   );
   const what = () => approvalWhat(props.approval);
-  const consent = () => overageConsent(props.approval);
+  // control.md 5.2: the window has heard that the account's billing or its
+  // spending past the plan changed since the request.
+  const changed = () => {
+    const id = props.approval.subject.terms.account_id;
+    return changedAccount(
+      props.approval,
+      id ? props.actions.account(id) : undefined,
+    );
+  };
+  // 5.4: the consent is given only for the terms this card shows.
+  const consent = () => (changed() ? null : overageConsent(props.approval));
   const accountLabel = () => {
     const id = props.approval.subject.terms.account_id;
     return (
@@ -263,11 +378,13 @@ function ApprovalRow(props: {
     });
 
   // control.md 5.4 and 6.2: the consent first, then the approval. A consent
-  // that fails approves nothing.
+  // that fails approves nothing. One that is saved stays said, with where to
+  // take it back, when the approval after it fails.
   async function allowInProject(given: {
     projectId: string;
     accountId: string;
   }) {
+    if (changed()) return;
     setBusy(true);
     setError(null);
     try {
@@ -277,10 +394,19 @@ function ApprovalRow(props: {
       setBusy(false);
       return;
     }
-    await settle(async () => {
+    const account = accountLabel();
+    try {
       await props.actions.decide(props.approval.id, "approve");
-      return text.allowed(what(), accountLabel());
-    });
+    } catch (cause) {
+      keepConsent(given.projectId, account);
+      notice.say(text.keptSaid(account));
+      setError({ cause });
+      setBusy(false);
+      return;
+    }
+    notice.say(text.allowed(what(), account));
+    props.onDecided();
+    setBusy(false);
   }
 
   return (
@@ -298,11 +424,15 @@ function ApprovalRow(props: {
       >
         <ShieldIcon />
         <span class="approval-summary">
-          <span class="approval-line">
+          <span class="approval-head">
             <span class="approval-who">{approvalWho(props.approval)}</span>
-            <span class="approval-what">{what()}</span>
+            <span class="approval-tags">
+              <For each={approvalTags(props.approval)}>
+                {(tag) => <span class="approval-tag">{tag}</span>}
+              </For>
+            </span>
           </span>
-          <span class="approval-why">{approvalWhy(props.approval)}</span>
+          <span class="approval-what">{what()}</span>
         </span>
         <span class="ov-row-meta">
           {text.asked(minutesSince(props.approval.created_at))}
@@ -324,6 +454,16 @@ function ApprovalRow(props: {
         <p class="muted approval-expires">
           {text.expires(props.approval.expires_at)}
         </p>
+        <Show when={changed()}>
+          {(current) => (
+            <p class="approval-changed">
+              {text.termsChanged(
+                accountLabel(),
+                strings.accounts.overage[current().overage],
+              )}
+            </p>
+          )}
+        </Show>
         <div class="approval-actions">
           <button
             type="button"
@@ -333,6 +473,16 @@ function ApprovalRow(props: {
           >
             {text.approve}
           </button>
+          <button
+            type="button"
+            class="quiet"
+            disabled={busy()}
+            onClick={() => void decide("deny")}
+          >
+            {text.deny}
+          </button>
+          {/* After the two answers, so on a narrow card it wraps alone and
+              its hint follows it. */}
           <Show when={consent()}>
             {(given) => (
               <button
@@ -345,14 +495,6 @@ function ApprovalRow(props: {
               </button>
             )}
           </Show>
-          <button
-            type="button"
-            class="quiet"
-            disabled={busy()}
-            onClick={() => void decide("deny")}
-          >
-            {text.deny}
-          </button>
         </div>
         <Show when={consent()}>
           <p id={hintId} class="muted approval-hint">
@@ -382,13 +524,16 @@ function ApprovalRow(props: {
 
 /**
  * The pending approvals as rows; three show at first. After a decision the
- * row leaves the list, and focus goes to the row now in its place, or to the
- * heading of the block the list is in once none is left.
+ * row leaves the list, and focus goes to the row now in its place, else to
+ * the heading of the block the list is in. Where that block leaves with its
+ * last row, `afterLast` names the place: it is asked while the block is
+ * still on the page and answers once it has gone.
  */
 export function ApprovalRows(props: {
   approvals: readonly Common_ControlApproval[];
   actions: ControlActions;
   initial?: number;
+  afterLast?: (block: Element | null) => () => HTMLElement | null | undefined;
 }) {
   let list: HTMLUListElement | undefined;
   let heading: HTMLElement | null | undefined;
@@ -397,7 +542,8 @@ export function ApprovalRows(props: {
   onSettled(() => {
     heading = list?.closest("section")?.querySelector<HTMLElement>("h2, h3");
   });
-  const focusFrom = (index: number) =>
+  const focusFrom = (index: number) => {
+    const elsewhere = props.afterLast?.(list?.closest("section") ?? null);
     onSettled(() => {
       const rows = list?.isConnected
         ? list.querySelectorAll<HTMLButtonElement>(".approval-row")
@@ -407,10 +553,12 @@ export function ApprovalRows(props: {
         next.focus();
         return;
       }
-      if (!heading) return;
-      heading.tabIndex = -1;
-      heading.focus();
+      const target = heading?.isConnected ? heading : elsewhere?.();
+      if (!target) return;
+      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus();
     });
+  };
   return (
     <ListPreview count={count()} initial={props.initial ?? 3}>
       {(limit, id) => (

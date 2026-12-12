@@ -33,33 +33,36 @@
   min-inline-size: 0;
 }
 
-.approval-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* Who asks and, short, why; the opened row says why in full. */
+.approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-1);
+  min-inline-size: 0;
 }
 
 .approval-who {
   font-weight: 600;
-}
-
-.approval-who::after {
-  content: " · ";
-  color: var(--text-muted);
-  font-weight: 400;
-}
-
-/* Why the core asks is what the owner decides on: it wraps, never cut. */
-.approval-why {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 
-/* An open row shows its whole line too. */
-.approval[data-open] .approval-line {
-  overflow: visible;
-  white-space: normal;
+.approval-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.approval-tag {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* What the agent asks for is the point of the row: it wraps, never cut. */
+.approval-what {
   overflow-wrap: anywhere;
 }
 
@@ -163,6 +166,33 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.approval-now,
+.approval-changed {
+  color: var(--warn);
+}
+
+.approval-changed {
+  font-size: var(--text-sm);
+}
+
+/* A consent saved while its approval failed: said until the owner closes it. */
+.approval-kept {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  border-radius: 0.5rem;
+  font-size: var(--text-sm);
+}
+
+.approval-kept p {
+  flex: 1 1 16rem;
+  margin: 0;
 }
 
 /* The section «Обзор»: every project's approvals */
@@ -280,11 +310,14 @@
   font-size: var(--text-sm);
 }
 
-/* Settings: command line sessions; project settings: consents and mode */
+/* Settings: command line sessions; project settings: consents and mode.
+   Each item is a settings row: its name, a line under it, the button. */
 
 .control-list {
   display: grid;
-  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .control-item {
@@ -292,26 +325,44 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  gap: var(--space-2) var(--space-4);
+  min-block-size: 3.5rem;
+  padding-block: var(--space-2);
+}
+
+.control-item + .control-item {
+  border-block-start: 1px solid var(--border);
 }
 
 .control-item-text {
   display: grid;
+  flex: 1 1 14rem;
+  gap: 0.125rem;
   min-inline-size: 0;
-  font-size: var(--text-sm);
 }
 
 .control-item-name {
-  font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.control-item-text .muted,
+.control-item-warn,
+.control-hint {
+  font-size: var(--text-sm);
 }
 
 .control-item-warn {
   color: var(--warn);
-  font-size: var(--text-xs);
+}
+
+/* The lead of «Доступ из командной строки» keeps clear of the list. */
+.control-sessions > .control-unavailable {
+  padding-block-end: var(--space-3);
+}
+
+.control-sessions > .control-list,
+.control-sessions > .ov-empty {
+  padding-block-start: var(--space-2);
 }
 
 .control-unavailable {

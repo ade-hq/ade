@@ -1,5 +1,6 @@
 // What «Ждёт вас» reads from an approval (control.md 5.3): which ones still
 // wait, in what order, and which card offers the second button of 5.4.
+import type { ControlAccount } from "../data/projects-source";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
 
@@ -64,4 +65,25 @@ export function approvalWhat(approval: Common_ControlApproval): string {
 
 export function approvalWhy(approval: Common_ControlApproval): string {
   return text.why(approval.reasons.map((reason) => text.reasons[reason]));
+}
+
+/** The reasons in the closed row: short, since the opened row says them whole. */
+export function approvalTags(approval: Common_ControlApproval): string[] {
+  return approval.reasons.map((reason) => text.tags[reason]);
+}
+
+/**
+ * The account as the window knows it now, where its billing or its spending
+ * past the plan is no longer what the card shows (control.md 5.2 and 5.4);
+ * null while the terms still hold or the account is not known.
+ */
+export function changedAccount(
+  approval: Common_ControlApproval,
+  account: ControlAccount | undefined,
+): ControlAccount | null {
+  const { terms } = approval.subject;
+  if (!account) return null;
+  const kind = terms.account_kind ?? account.kind;
+  const overage = terms.overage ?? account.overage;
+  return kind !== account.kind || overage !== account.overage ? account : null;
 }
