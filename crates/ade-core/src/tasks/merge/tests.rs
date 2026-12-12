@@ -739,7 +739,6 @@ fn merge_requires_explicit_recording_of_a_conflict_resolution_and_supports_reope
     });
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn merge_guard_agrees_on_five_historical_heads() {
     use std::{io::Write, process::Stdio};
