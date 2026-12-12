@@ -11,7 +11,7 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
-import { useControlActions } from "./Approvals";
+import { useControlActions } from "./ApprovalRows";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 

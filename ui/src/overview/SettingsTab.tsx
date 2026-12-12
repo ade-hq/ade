@@ -4,7 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { Show, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
-import { useControlActions } from "../core/Approvals";
+import { useControlActions } from "../core/ApprovalRows";
 import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";

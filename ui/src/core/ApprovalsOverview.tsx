@@ -8,7 +8,7 @@ import type { ControlActions } from "../data/projects-source";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { pendingApprovals } from "./approvals";
-import { ApprovalRows, KeptConsents } from "./Approvals";
+import { ApprovalRows, KeptConsents } from "./ApprovalRows";
 import { createProjectNames } from "./CliSessions";
 import "./control.css";
 

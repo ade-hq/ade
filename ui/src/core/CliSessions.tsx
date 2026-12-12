@@ -20,7 +20,7 @@ import {
 import type { Common_ControlSession } from "../ipc/wire.generated";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
-import { useControl, useControlActions } from "./Approvals";
+import { useControl, useControlActions } from "./ApprovalRows";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 

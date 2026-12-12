@@ -16,7 +16,7 @@ import {
   KeptConsents,
   keptConsents,
   useControlActions,
-} from "../core/Approvals";
+} from "../core/ApprovalRows";
 import { strings } from "../strings";
 import type { TeamSession } from "../team/session";
 import type { WaitingItem, WaitingKind } from "./overview-source";

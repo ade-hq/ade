@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { pendingApprovals } from "../core/approvals";
-import { keptConsents, useControlActions } from "../core/Approvals";
+import { keptConsents, useControlActions } from "../core/ApprovalRows";
 import type { Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";

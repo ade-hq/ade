@@ -37,7 +37,7 @@ import {
   KeptConsents,
   keptConsents,
   useControlActions,
-} from "./Approvals";
+} from "./ApprovalRows";
 import { ErrorMessage, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { RoleTabHeader } from "./RoleTabHeader";

@@ -3,7 +3,7 @@
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ApprovalsOverview } from "../core/ApprovalsOverview";
-import { useControlActions } from "../core/Approvals";
+import { useControlActions } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
