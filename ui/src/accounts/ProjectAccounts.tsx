@@ -72,6 +72,8 @@ export function ProjectAccounts(props: {
   projectId: string;
 }) {
   const heading = createUniqueId();
+  const moveId = createUniqueId();
+  const moveNoteId = createUniqueId();
   const action = createAction(props.core);
   // The last reading is shown at once, for reading only (`verified`), and
   // only while the accounts are as they were when it was read.
@@ -252,11 +254,23 @@ export function ProjectAccounts(props: {
     <section class="project-accounts settings-group" aria-labelledby={heading}>
       <h4 id={heading}>{text.title}</h4>
       <p class="muted">{text.order}</p>
-      <label class="check">
-        <input type="checkbox" role="switch" disabled />
-        {text.autoMove}
-      </label>
-      <p class="muted">{text.autoMoveNote}</p>
+      {/* ADE-167: settings rows, as «Траты сверх плана» below: the name, its
+          note under it, the control on the right. */}
+      <div class="project-accounts-row">
+        <span class="project-accounts-text">
+          <label for={moveId}>{text.autoMove}</label>
+          <span id={moveNoteId} class="muted">
+            {text.autoMoveNote}
+          </span>
+        </span>
+        <input
+          id={moveId}
+          type="checkbox"
+          role="switch"
+          disabled
+          aria-describedby={moveNoteId}
+        />
+      </div>
       <Show when={loadError()}>
         {(error) => (
           <>
@@ -284,17 +298,19 @@ export function ProjectAccounts(props: {
             when={draft()}
             fallback={
               <>
-                <dl class="account-facts">
-                  <div>
-                    <dt>{text.share}</dt>
-                    <dd>
-                      {settings().limit_share_percent == null
-                        ? text.allLimits
-                        : `${settings().limit_share_percent}%`}
-                    </dd>
-                  </div>
-                </dl>
-                <p class="muted">{text.accountingNote}</p>
+                <div class="project-accounts-row project-accounts-share">
+                  <dl class="account-facts">
+                    <div>
+                      <dt>{text.share}</dt>
+                      <dd>
+                        {settings().limit_share_percent == null
+                          ? text.allLimits
+                          : `${settings().limit_share_percent}%`}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p class="muted">{text.accountingNote}</p>
+                </div>
                 <Show when={shares().length > 0}>
                   <dl class="account-facts" aria-label={text.shares}>
                     <For each={shares()}>

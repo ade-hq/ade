@@ -768,3 +768,50 @@
 .accounts-generator-target > span > span {
   display: block;
 }
+
+/* ADE-167: «Аккаунты проекта» in grouped settings rows with the text sizes
+   of «Траты сверх плана»: the intro and the notes small, a row's name in
+   body size, its value or switch on the right. */
+.project-accounts > p.muted,
+.project-accounts-row .muted {
+  font-size: var(--text-sm);
+}
+
+.project-accounts-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.125rem var(--space-4);
+  padding-block: var(--space-2);
+}
+
+.project-accounts-text {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+.project-accounts-row input[role="switch"] {
+  flex-shrink: 0;
+}
+
+.project-accounts-share > .account-facts {
+  flex: 1 1 100%;
+  font-size: inherit;
+}
+
+.project-accounts-share > .account-facts > div {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-4);
+}
+
+.project-accounts-share dt {
+  color: var(--text);
+}
+
+.project-accounts-share > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
