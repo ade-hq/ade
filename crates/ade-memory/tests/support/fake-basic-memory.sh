@@ -49,8 +49,12 @@ if [ "$1" = project ] && [ "$2" = add ]; then
   mkdir -p "$cfg"
   if [ -n "$FAKE_BM_PROJECT_ROOT" ]; then
     # The effective destination: `<project_root>/<name>` with links resolved, below the resolved root.
-    root=$(readlink -f "$FAKE_BM_PROJECT_ROOT")
-    target=$(readlink -f "$FAKE_BM_PROJECT_ROOT/$name")
+    root=$(readlink -f "$FAKE_BM_PROJECT_ROOT") || exit 1
+    target="$root/$name"
+    # BSD readlink -f requires the final component to exist.
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      target=$(readlink -f "$target") || exit 1
+    fi
     case "$target" in
       "$root"/*) folder="$target" ;;
       *) echo "outside project_root" >&2; exit 1 ;;
