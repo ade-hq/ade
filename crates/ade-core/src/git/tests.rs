@@ -1850,7 +1850,7 @@ fn review_coverage_compares_whole_trees_after_moving_a_change() {
     git(&["switch", "-c", "topic"]);
     let head = commit("reviewed.txt", "reviewed change\n");
     let reviewed = subject(&base, &head);
-    let check = |expected, from, to| {
+    let check = |expected: Coverage, from: &TaskSubject, to: &TaskSubject| {
         assert_eq!(
             coverage(Some((&fixture.runner, repo)), from, to).unwrap(),
             expected
@@ -1912,7 +1912,8 @@ fn review_coverage_compares_whole_trees_after_moving_a_change() {
     );
     let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
     refresh_git(&runner, repo, Some(program), Environment::new()).unwrap();
-    let older = |offered| coverage(Some((&runner, repo)), &reviewed, offered).unwrap();
+    let older =
+        |offered: &TaskSubject| coverage(Some((&runner, repo)), &reviewed, offered).unwrap();
     assert_eq!(older(&reviewed), Coverage::Same);
     assert_eq!(older(&subject(&new_base, &rebased)), Coverage::Stale);
 }
