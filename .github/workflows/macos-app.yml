@@ -1,0 +1,58 @@
+name: macos-app
+
+on:
+  push:
+    branches: [main, DXVSI/dev-ade-155-macos-app-artifact]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-macos-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-app:
+    name: macOS app (${{ matrix.arch }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and inspect ADE.app
+        env:
+          ADE_BUILD_COMMIT: ${{ github.sha }}
+          ADE_BUILD_RELEASE: ${{ github.run_number }}
+          MACOS_TARGET: ${{ matrix.target }}
+        run: bash scripts/bundle-macos.sh "$MACOS_TARGET"
+
+      - name: Upload ADE.app archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: artifacts/desktop/ADE-macos-${{ matrix.arch }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
