@@ -231,6 +231,15 @@ fn inspect(path: &Path) -> Result<Option<(i64, u64, bool)>, StoreError> {
 }
 
 fn connect(path: &Path, mode: OpenFlags) -> Result<Connection, StoreError> {
+    #[cfg(target_os = "macos")]
+    let path = &{
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(StoreError::InvalidData("invalid SQLite file path"));
+        };
+        // SQLite's no-follow flag also rejects macOS directory aliases such as /var.
+        // Resolve the directory and leave the filename for SQLite to check.
+        parent.canonicalize()?.join(name)
+    };
     let connection = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     // A second writer is an error in ADE. Do not occupy the core's store
     // mutex while SQLite retries a write lock for its default five seconds.
@@ -612,6 +621,40 @@ mod tests {
     };
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opens_store_through_a_linked_ancestor() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let alias = root.path().join("alias");
+        fs::create_dir(&target).unwrap();
+        ade_platform::fixture_fs::link_directory(&target, &alias).unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(alias.join("instance"))).unwrap();
+        let paths = platform.paths.as_ref();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+
+        let store = Store::open(paths, &guard).unwrap();
+        let id = store.installation_id();
+        drop(store);
+        assert_eq!(Store::open(paths, &guard).unwrap().installation_id(), id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sqlite_refuses_a_linked_database_file() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target.sqlite3");
+        let link = root.path().join(DATABASE);
+        fs::write(&target, []).unwrap();
+        link_file(&target, &link).unwrap();
+
+        assert!(matches!(
+            connect(&link, OpenFlags::SQLITE_OPEN_READ_WRITE),
+            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if error.extended_code == rusqlite::ffi::SQLITE_CANTOPEN_SYMLINK
+        ));
+    }
 
     #[test]
     fn creates_and_repairs_private_state_files_under_umask_022() {
