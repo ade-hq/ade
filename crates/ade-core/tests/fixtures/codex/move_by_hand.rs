@@ -76,7 +76,14 @@ impl MoveFixture {
         let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, configure);
         let program = fixture.bin.join("codex");
         fs::create_dir_all(&fixture.bin).unwrap();
-        fs::write(&program, "").unwrap();
+        // The default build uses a script marker so the launch probe skips the
+        // native process lookup for the fake PID.
+        let launcher = if cfg!(feature = "test-loopback") {
+            ""
+        } else {
+            "#!/bin/sh\n"
+        };
+        fs::write(&program, launcher).unwrap();
         let (send, launches) = mpsc::channel();
         let source_home = Arc::new(Mutex::new(None::<PathBuf>));
         let target_method = Arc::new(Mutex::new(Some("chatgpt")));
@@ -147,10 +154,14 @@ impl MoveFixture {
 
     // Seed the durable SessionStart binding only for the source, which has already run a turn.
     fn verified(&mut self) {
-        // The first monitor update saves the pending binding with the spawned state.
-        // Let that commit land before seeding the binding through another connection.
+        // The monitor and launch probe can both save the pending binding. Wait for
+        // their commits before seeding the binding through another connection.
         poll("Codex startup state to be recorded", || {
-            (self.fixture.listed()[0]["agent"]["state"] == "unknown").then_some(())
+            let agent = &self.fixture.listed()[0]["agent"];
+            let hooks_pending = agent["notes"]
+                .as_array()
+                .is_some_and(|notes| notes.iter().any(|note| note == "hooks_pending"));
+            (agent["state"] == "unknown" && hooks_pending).then_some(())
         });
         let at = (Utc::now() - chrono::TimeDelta::seconds(5))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -175,11 +186,14 @@ impl MoveFixture {
             .unwrap(),
             1
         );
-        tx.execute(
-            "UPDATE roles SET session = ?2 WHERE id = ?1",
-            params![self.started["role"]["id"].as_str(), session.to_string()],
-        )
-        .unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE roles SET session = ?2 WHERE id = ?1",
+                params![self.started["role"]["id"].as_str(), session.to_string()],
+            )
+            .unwrap(),
+            1
+        );
         tx.commit().unwrap();
         poll("verified Codex session binding", || {
             let session = &self.fixture.listed()[0]["agent"]["session"];
