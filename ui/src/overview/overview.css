@@ -219,6 +219,10 @@
   color: inherit;
 }
 
+.ov-badge[data-status="warn"] {
+  color: var(--warn);
+}
+
 /* ПМ */
 
 .ov-pm-body {
@@ -1606,4 +1610,78 @@
   .ov-picker-button:hover {
     border-color: var(--border);
   }
+}
+
+/* ADE-167: the project's «Настройки» as the app's Settings page draws them:
+   a card per group (.settings-section), its heading above the row names,
+   rows with the name on the left and the control on the right, and a
+   hairline between rows only. Scoped here, since the Settings page and this
+   file both style .settings-group and .settings-row. */
+.tab-panel.project-settings {
+  gap: var(--space-4);
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.project-settings > .settings-section {
+  margin: 0;
+  scroll-margin-block-start: var(--space-4);
+}
+
+.project-settings > .settings-section > :is(h3, h4, legend) {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+/* A grid ignores the float, so the legend is the card's first line. */
+.project-settings > fieldset.settings-section > legend {
+  float: left;
+  inline-size: 100%;
+  padding: 0;
+}
+
+.project-settings .settings-group {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.project-settings .settings-group > * + * {
+  border-block-start: 0;
+}
+
+.project-settings
+  :is(.settings-row, .settings-switch)
+  + :is(.settings-row, .settings-switch) {
+  border-block-start: 1px solid var(--border);
+}
+
+.project-settings .settings-row {
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  min-block-size: 3.5rem;
+  padding-block: var(--space-2);
+}
+
+.project-settings .settings-row-text {
+  gap: 0.125rem;
+}
+
+.project-settings .settings-row > .ov-button {
+  flex-shrink: 0;
+}
+
+.project-settings .control-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* The confirmation takes the row's width once it opens. */
+.project-settings-remove > .core-removal:has(.core-confirm) {
+  flex: 1 1 100%;
 }

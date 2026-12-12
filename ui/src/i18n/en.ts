@@ -1793,6 +1793,7 @@ export const en = {
       showDeploy: "Show Deploy on the overview",
       showDeployHint:
         "Deploy appears once the project has a deployment configured.",
+      layout: "Block layout",
       resetLayout: "Reset layout",
       resetLayoutHint:
         "Restore the default order, size, and visibility of overview blocks.",
@@ -1801,6 +1802,8 @@ export const en = {
       removeTitle: "The project in adehq",
       removeHint:
         "The project leaves the adehq list. Its folder, branches and worktrees stay on disk.",
+      removeSandboxHint:
+        "Its roles stop, and the sandbox folder is deleted with its working copies.",
     },
   },
   usage: {
@@ -2312,6 +2315,8 @@ export const en = {
       autoMove: "Automatically move sessions",
       autoMoveNote: "Available when spend caps can be enforced.",
       share: "Project share",
+      shareChanged: (share: string) => `Project share: ${share}.`,
+      preferred: "Preferred accounts",
       sharePercent: "Project share (%)",
       shareHint: "Leave empty to use all limits.",
       accountingNote:
@@ -3168,6 +3173,7 @@ export const en = {
       empty:
         "No consents. A start on a subscription that can spend past its plan asks you first.",
       since: (at: string) => `Consent since ${moment(at)}`,
+      notInForceBadge: "Not in force",
       notInForce:
         "Not in force: the subscription turned out to spend past its plan.",
       removedAccount: "Account removed",

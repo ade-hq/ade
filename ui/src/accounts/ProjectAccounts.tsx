@@ -7,6 +7,7 @@ import {
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
+import { useNotice } from "../shell/notice";
 import { ErrorMessage, createAction } from "../core/parts";
 import { createKept } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -30,6 +31,8 @@ const keptProject = createKept<{
 
 const accountsText = strings.accounts;
 const text = accountsText.project;
+/** The share's choices besides the current one: all limits, then whole percents. */
+const sharePresets = ["", "75", "50", "25"];
 
 /** An account's name after its client's mark (ADE-23e). */
 function AccountName(props: {
@@ -72,8 +75,11 @@ export function ProjectAccounts(props: {
   projectId: string;
 }) {
   const heading = createUniqueId();
-  const moveId = createUniqueId();
+  const moveLabelId = createUniqueId();
   const moveNoteId = createUniqueId();
+  const shareId = createUniqueId();
+  const shareNoteId = createUniqueId();
+  const notice = useNotice();
   const action = createAction(props.core);
   // The last reading is shown at once, for reading only (`verified`), and
   // only while the accounts are as they were when it was read.
@@ -250,27 +256,176 @@ export function ProjectAccounts(props: {
       : accountsText.start.unknownAccount;
   };
 
+  // ADE-167: the share is a select of its own that saves at once, with the
+  // saved accounts unchanged; any other whole number comes from «Изменить».
+  const shareValue = (settings: Common_AccountProjectSettings) =>
+    settings.limit_share_percent == null
+      ? ""
+      : String(settings.limit_share_percent);
+  const shareLabel = (value: string) =>
+    value === "" ? text.allLimits : `${value}%`;
+  const shareOptions = (settings: Common_AccountProjectSettings) => {
+    const current = shareValue(settings);
+    const values = sharePresets.includes(current)
+      ? sharePresets
+      : [
+          "",
+          ...[...sharePresets.slice(1), current].sort(
+            (a, b) => Number(b) - Number(a),
+          ),
+        ];
+    return values.map((value) => ({ value, label: shareLabel(value) }));
+  };
+  const setShare = (settings: Common_AccountProjectSettings, value: string) =>
+    action.run(async () => {
+      const next = await props.actions.setProject({
+        project_id: props.projectId,
+        auto_move: false,
+        limit_share_percent: value === "" ? null : Number(value),
+        allowed: settings.allowed,
+      });
+      setSaved(next);
+      notice.say(text.shareChanged(shareLabel(shareValue(next))));
+    });
+
   return (
-    <section class="project-accounts settings-group" aria-labelledby={heading}>
+    <section
+      class="project-accounts settings-section"
+      aria-labelledby={heading}
+    >
       <h4 id={heading}>{text.title}</h4>
-      <p class="muted">{text.order}</p>
-      {/* ADE-167: settings rows, as «Траты сверх плана» below: the name, its
-          note under it, the control on the right. */}
-      <div class="project-accounts-row">
-        <span class="project-accounts-text">
-          <label for={moveId}>{text.autoMove}</label>
-          <span id={moveNoteId} class="muted">
-            {text.autoMoveNote}
+      <div class="settings-group">
+        <Show when={!draft() && saved()}>
+          {(settings) => (
+            <>
+              <div class="settings-row project-accounts-preferred">
+                <span class="settings-row-text">
+                  <Show
+                    when={settings().allowed.length > 0}
+                    fallback={<span>{text.empty}</span>}
+                  >
+                    <span>{text.preferred}</span>
+                    <ol class="project-account-list">
+                      <For each={settings().allowed}>
+                        {(entry) => (
+                          <li>
+                            <span>
+                              <AccountName
+                                account={registered(entry.account_id)}
+                                name={accountName(entry.account_id)}
+                              />
+                            </span>
+                            <Show
+                              when={
+                                registered(entry.account_id)?.kind ===
+                                "subscription"
+                              }
+                            >
+                              <span class="muted">
+                                {accountsText.ceiling.title} ·{" "}
+                                {registered(entry.account_id)
+                                  ?.limit_ceiling_percent == null
+                                  ? accountsText.ceiling.none
+                                  : `${registered(entry.account_id)?.limit_ceiling_percent}%`}
+                              </span>
+                            </Show>
+                            <Show when={entry.spend_cap}>
+                              {(cap) => (
+                                <span class="muted">
+                                  {text.capSummary(
+                                    cap().amount_minor,
+                                    cap().currency,
+                                    text.periods[cap().period],
+                                  )}
+                                </span>
+                              )}
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ol>
+                  </Show>
+                  <span class="muted">{text.order}</span>
+                </span>
+                <button
+                  class="ov-button quiet"
+                  type="button"
+                  disabled={
+                    Boolean(loadError()) || !verified() || action.running()
+                  }
+                  onClick={() => edit(settings())}
+                >
+                  {accountsText.edit}
+                </button>
+              </div>
+              <div class="settings-row project-accounts-share">
+                <span class="settings-row-text">
+                  <span id={shareId}>{text.share}</span>
+                  <span id={shareNoteId} class="muted">
+                    {text.accountingNote}
+                  </span>
+                </span>
+                <Dropdown
+                  label={text.share}
+                  labelledBy={shareId}
+                  describedBy={shareNoteId}
+                  value={shareValue(settings())}
+                  disabled={
+                    Boolean(loadError()) || !verified() || action.running()
+                  }
+                  options={shareOptions(settings())}
+                  onChange={(value) => void setShare(settings(), value)}
+                />
+                <Show when={shares().length > 0}>
+                  <div class="project-accounts-shares">
+                    <dl class="account-facts" aria-label={text.shares}>
+                      <For each={shares()}>
+                        {(share) => (
+                          <div>
+                            <dt>
+                              <AccountName
+                                account={registered(share.account_id)}
+                                name={accountName(share.account_id)}
+                              />
+                            </dt>
+                            <dd>
+                              {shareText(settings().limit_share_percent, share)}
+                            </dd>
+                          </div>
+                        )}
+                      </For>
+                    </dl>
+                    <p class="muted">{text.sharesNote}</p>
+                  </div>
+                </Show>
+              </div>
+            </>
+          )}
+        </Show>
+        <div class="settings-row">
+          <span class="settings-row-text">
+            <span id={moveLabelId}>{text.autoMove}</span>
+            <span id={moveNoteId} class="muted">
+              {text.autoMoveNote}
+            </span>
           </span>
-        </span>
-        <input
-          id={moveId}
-          type="checkbox"
-          role="switch"
-          disabled
-          aria-describedby={moveNoteId}
-        />
+          <input
+            type="checkbox"
+            role="switch"
+            disabled
+            aria-labelledby={moveLabelId}
+            aria-describedby={moveNoteId}
+          />
+        </div>
       </div>
+      <Show when={!verified() && !loadError() && saved() && !draft()}>
+        <p class="muted" role="status">
+          {text.updating}
+        </p>
+      </Show>
+      <Show when={!draft() && action.error()}>
+        {(error) => <ErrorMessage error={error()} texts={accountErrorText} />}
+      </Show>
       <Show when={loadError()}>
         {(error) => (
           <>
@@ -285,335 +440,224 @@ export function ProjectAccounts(props: {
           </>
         )}
       </Show>
-      <Show
-        when={saved()}
-        fallback={
-          <Show when={!loadError()}>
-            <p role="status">{text.loading}</p>
-          </Show>
-        }
-      >
-        {(settings) => (
-          <Show
-            when={draft()}
-            fallback={
-              <>
-                <div class="project-accounts-row project-accounts-share">
-                  <dl class="account-facts">
-                    <div>
-                      <dt>{text.share}</dt>
-                      <dd>
-                        {settings().limit_share_percent == null
-                          ? text.allLimits
-                          : `${settings().limit_share_percent}%`}
-                      </dd>
-                    </div>
-                  </dl>
-                  <p class="muted">{text.accountingNote}</p>
-                </div>
-                <Show when={shares().length > 0}>
-                  <dl class="account-facts" aria-label={text.shares}>
-                    <For each={shares()}>
-                      {(share) => (
-                        <div>
-                          <dt>
-                            <AccountName
-                              account={registered(share.account_id)}
-                              name={accountName(share.account_id)}
-                            />
-                          </dt>
-                          <dd>
-                            {shareText(settings().limit_share_percent, share)}
-                          </dd>
-                        </div>
-                      )}
-                    </For>
-                  </dl>
-                  <p class="muted">{text.sharesNote}</p>
-                </Show>
-                <Show
-                  when={settings().allowed.length > 0}
-                  fallback={<p>{text.empty}</p>}
-                >
-                  <ol class="project-account-list">
-                    <For each={settings().allowed}>
-                      {(entry) => (
-                        <li>
-                          <strong>
-                            <AccountName
-                              account={registered(entry.account_id)}
-                              name={accountName(entry.account_id)}
-                            />
-                          </strong>
-                          <Show
-                            when={
-                              registered(entry.account_id)?.kind ===
-                              "subscription"
-                            }
-                          >
-                            <span class="muted">
-                              {accountsText.ceiling.title} ·{" "}
-                              {registered(entry.account_id)
-                                ?.limit_ceiling_percent == null
-                                ? accountsText.ceiling.none
-                                : `${registered(entry.account_id)?.limit_ceiling_percent}%`}
-                            </span>
-                          </Show>
-                          <Show when={entry.spend_cap}>
-                            {(cap) => (
-                              <span class="muted">
-                                {text.capSummary(
-                                  cap().amount_minor,
-                                  cap().currency,
-                                  text.periods[cap().period],
-                                )}
-                              </span>
-                            )}
-                          </Show>
-                        </li>
-                      )}
-                    </For>
-                  </ol>
-                </Show>
-                <button
-                  class="ov-button quiet"
-                  type="button"
-                  disabled={Boolean(loadError()) || !verified()}
-                  onClick={() => edit(settings())}
-                >
-                  {accountsText.edit}
-                </button>
-                <Show when={!verified() && !loadError()}>
-                  <p class="muted" role="status">
-                    {text.updating}
-                  </p>
-                </Show>
-              </>
-            }
-          >
-            <form class="core-form" onSubmit={(event) => void save(event)}>
-              <fieldset
-                disabled={action.running()}
-                class="project-account-fields"
-              >
-                <label>
-                  {text.sharePercent}
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={draft()?.share ?? ""}
-                    placeholder={text.allLimits}
-                    onInput={(event) => {
-                      const share = event.currentTarget.value;
-                      setDraft((current) => current && { ...current, share });
-                    }}
-                  />
-                </label>
-                <p class="muted">
-                  {text.shareHint} {text.accountingNote}
-                </p>
-                <ol class="project-account-list">
-                  <For each={draft()?.entries.map((entry) => entry.account_id)}>
-                    {(id, index) => {
-                      const periodId = createUniqueId();
-                      const cap = () =>
-                        draft()?.entries.find(
-                          (entry) => entry.account_id === id,
-                        )?.cap;
-                      return (
-                        <li>
-                          <strong>
-                            <AccountName
-                              account={registered(id)}
-                              name={accountName(id)}
-                            />
-                          </strong>
-                          <div class="account-actions">
-                            <button
-                              type="button"
-                              class="quiet"
-                              disabled={index() === 0}
-                              aria-label={text.upAccount(accountName(id))}
-                              onClick={() => move(index(), -1)}
-                            >
-                              {text.up}
-                            </button>
-                            <button
-                              type="button"
-                              class="quiet"
-                              disabled={
-                                index() === (draft()?.entries.length ?? 0) - 1
-                              }
-                              aria-label={text.downAccount(accountName(id))}
-                              onClick={() => move(index(), 1)}
-                            >
-                              {text.down}
-                            </button>
-                            <button
-                              type="button"
-                              class="quiet"
-                              aria-label={text.removeAccount(accountName(id))}
-                              onClick={() =>
-                                changeEntries((items) =>
-                                  items.filter(
-                                    (item) => item.account_id !== id,
-                                  ),
-                                )
-                              }
-                            >
-                              {text.remove}
-                            </button>
-                          </div>
-                          <label class="check">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(cap())}
-                              onChange={(event) => {
-                                const enabled = event.currentTarget.checked;
-                                changeCap(id, () =>
-                                  enabled
-                                    ? {
-                                        amount: "",
-                                        currency: "",
-                                        period: "month",
-                                      }
-                                    : null,
-                                );
-                              }}
-                            />
-                            {text.cap}
-                          </label>
-                          <Show when={cap()}>
-                            {(value) => (
-                              <div class="project-account-cap">
-                                <label>
-                                  {text.amount}
-                                  <input
-                                    type="number"
-                                    min="1"
-                                    step="1"
-                                    max="9007199254740991"
-                                    required
-                                    value={value().amount}
-                                    onInput={(event) =>
-                                      changeCap(
-                                        id,
-                                        (cap) =>
-                                          cap && {
-                                            ...cap,
-                                            amount: event.currentTarget.value,
-                                          },
-                                      )
-                                    }
-                                  />
-                                </label>
-                                <label>
-                                  {text.currency}
-                                  <input
-                                    type="text"
-                                    maxlength="3"
-                                    pattern="[A-Z]{3}"
-                                    required
-                                    value={value().currency}
-                                    onInput={(event) => {
-                                      const currency =
-                                        event.currentTarget.value.toUpperCase();
-                                      event.currentTarget.value = currency;
-                                      changeCap(
-                                        id,
-                                        (cap) => cap && { ...cap, currency },
-                                      );
-                                    }}
-                                  />
-                                </label>
-                                {/* ADE-73: the app's dropdown; a label
+      <Show when={!saved() && !loadError()}>
+        <p role="status">{text.loading}</p>
+      </Show>
+      <Show when={draft()}>
+        <form class="core-form" onSubmit={(event) => void save(event)}>
+          <fieldset disabled={action.running()} class="project-account-fields">
+            <label>
+              {text.sharePercent}
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                value={draft()?.share ?? ""}
+                placeholder={text.allLimits}
+                onInput={(event) => {
+                  const share = event.currentTarget.value;
+                  setDraft((current) => current && { ...current, share });
+                }}
+              />
+            </label>
+            <p class="muted">
+              {text.shareHint} {text.accountingNote}
+            </p>
+            <ol class="project-account-list">
+              <For each={draft()?.entries.map((entry) => entry.account_id)}>
+                {(id, index) => {
+                  const periodId = createUniqueId();
+                  const cap = () =>
+                    draft()?.entries.find((entry) => entry.account_id === id)
+                      ?.cap;
+                  return (
+                    <li>
+                      <strong>
+                        <AccountName
+                          account={registered(id)}
+                          name={accountName(id)}
+                        />
+                      </strong>
+                      <div class="account-actions">
+                        <button
+                          type="button"
+                          class="quiet"
+                          disabled={index() === 0}
+                          aria-label={text.upAccount(accountName(id))}
+                          onClick={() => move(index(), -1)}
+                        >
+                          {text.up}
+                        </button>
+                        <button
+                          type="button"
+                          class="quiet"
+                          disabled={
+                            index() === (draft()?.entries.length ?? 0) - 1
+                          }
+                          aria-label={text.downAccount(accountName(id))}
+                          onClick={() => move(index(), 1)}
+                        >
+                          {text.down}
+                        </button>
+                        <button
+                          type="button"
+                          class="quiet"
+                          aria-label={text.removeAccount(accountName(id))}
+                          onClick={() =>
+                            changeEntries((items) =>
+                              items.filter((item) => item.account_id !== id),
+                            )
+                          }
+                        >
+                          {text.remove}
+                        </button>
+                      </div>
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(cap())}
+                          onChange={(event) => {
+                            const enabled = event.currentTarget.checked;
+                            changeCap(id, () =>
+                              enabled
+                                ? {
+                                    amount: "",
+                                    currency: "",
+                                    period: "month",
+                                  }
+                                : null,
+                            );
+                          }}
+                        />
+                        {text.cap}
+                      </label>
+                      <Show when={cap()}>
+                        {(value) => (
+                          <div class="project-account-cap">
+                            <label>
+                              {text.amount}
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                max="9007199254740991"
+                                required
+                                value={value().amount}
+                                onInput={(event) =>
+                                  changeCap(
+                                    id,
+                                    (cap) =>
+                                      cap && {
+                                        ...cap,
+                                        amount: event.currentTarget.value,
+                                      },
+                                  )
+                                }
+                              />
+                            </label>
+                            <label>
+                              {text.currency}
+                              <input
+                                type="text"
+                                maxlength="3"
+                                pattern="[A-Z]{3}"
+                                required
+                                value={value().currency}
+                                onInput={(event) => {
+                                  const currency =
+                                    event.currentTarget.value.toUpperCase();
+                                  event.currentTarget.value = currency;
+                                  changeCap(
+                                    id,
+                                    (cap) => cap && { ...cap, currency },
+                                  );
+                                }}
+                              />
+                            </label>
+                            {/* ADE-73: the app's dropdown; a label
                                     around it would reopen it on a choice. */}
-                                <div class="project-account-field">
-                                  <span id={periodId}>{text.period}</span>
-                                  <Dropdown
-                                    label={text.period}
-                                    labelledBy={periodId}
-                                    value={value().period}
-                                    options={periods.map((period) => ({
-                                      value: period,
-                                      label: text.periods[period],
-                                    }))}
-                                    onChange={(period) =>
-                                      changeCap(
-                                        id,
-                                        (cap) => cap && { ...cap, period },
-                                      )
-                                    }
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </Show>
-                        </li>
-                      );
-                    }}
-                  </For>
-                </ol>
-                <Show
-                  when={
-                    available().length > 0 &&
-                    (draft()?.entries.length ?? 0) < 64
-                  }
-                >
-                  <div class="project-account-cap">
-                    <div class="project-account-field">
-                      <span id={addId}>{text.add}</span>
-                      <Dropdown
-                        label={text.add}
-                        labelledBy={addId}
-                        value={candidate()}
-                        options={[
-                          { value: "", label: text.choose },
-                          ...available().map((account) => ({
-                            value: account.id,
-                            label: accountName(account.id),
-                          })),
-                        ]}
-                        onChange={setCandidate}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      class="quiet"
-                      disabled={!candidate()}
-                      onClick={add}
-                    >
-                      {text.add}
-                    </button>
-                  </div>
-                </Show>
-                <p class="muted">{text.capNote}</p>
-                <Show when={stale()}>
-                  <p role="status">{text.changed}</p>
-                </Show>
-                <Show when={action.error()}>
-                  {(error) => (
-                    <ErrorMessage error={error()} texts={accountErrorText} />
-                  )}
-                </Show>
-                <div class="account-actions">
-                  <button class="primary" type="submit" disabled={!ready()}>
-                    {text.save}
-                  </button>
-                  <button
-                    class="quiet"
-                    type="button"
-                    onClick={() => setDraft(undefined)}
-                  >
-                    {accountsText.cancel}
-                  </button>
+                            <div class="project-account-field">
+                              <span id={periodId}>{text.period}</span>
+                              <Dropdown
+                                label={text.period}
+                                labelledBy={periodId}
+                                value={value().period}
+                                options={periods.map((period) => ({
+                                  value: period,
+                                  label: text.periods[period],
+                                }))}
+                                onChange={(period) =>
+                                  changeCap(
+                                    id,
+                                    (cap) => cap && { ...cap, period },
+                                  )
+                                }
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </Show>
+                    </li>
+                  );
+                }}
+              </For>
+            </ol>
+            <Show
+              when={
+                available().length > 0 && (draft()?.entries.length ?? 0) < 64
+              }
+            >
+              <div class="project-account-cap">
+                <div class="project-account-field">
+                  <span id={addId}>{text.add}</span>
+                  <Dropdown
+                    label={text.add}
+                    labelledBy={addId}
+                    value={candidate()}
+                    options={[
+                      { value: "", label: text.choose },
+                      ...available().map((account) => ({
+                        value: account.id,
+                        label: accountName(account.id),
+                      })),
+                    ]}
+                    onChange={setCandidate}
+                  />
                 </div>
-              </fieldset>
-            </form>
-          </Show>
-        )}
+                <button
+                  type="button"
+                  class="quiet"
+                  disabled={!candidate()}
+                  onClick={add}
+                >
+                  {text.add}
+                </button>
+              </div>
+            </Show>
+            <p class="muted">{text.capNote}</p>
+            <Show when={stale()}>
+              <p role="status">{text.changed}</p>
+            </Show>
+            <Show when={action.error()}>
+              {(error) => (
+                <ErrorMessage error={error()} texts={accountErrorText} />
+              )}
+            </Show>
+            <div class="account-actions">
+              <button class="primary" type="submit" disabled={!ready()}>
+                {text.save}
+              </button>
+              <button
+                class="quiet"
+                type="button"
+                onClick={() => setDraft(undefined)}
+              >
+                {accountsText.cancel}
+              </button>
+            </div>
+          </fieldset>
+        </form>
       </Show>
     </section>
   );

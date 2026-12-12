@@ -172,7 +172,7 @@ export function ProjectCatalogue(props: {
 
   return (
     <fieldset
-      class="settings-group catalogue-project"
+      class="settings-section catalogue-project"
       data-project-catalogue={props.projectKey}
     >
       <legend>{text.title}</legend>

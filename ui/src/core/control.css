@@ -346,13 +346,8 @@
 }
 
 .control-item-text .muted,
-.control-item-warn,
 .control-hint {
   font-size: var(--text-sm);
-}
-
-.control-item-warn {
-  color: var(--warn);
 }
 
 /* The lead of «Доступ из командной строки» keeps clear of the list. */

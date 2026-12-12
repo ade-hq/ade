@@ -49,27 +49,33 @@ export function ProjectMode(props: {
     }
   };
   return (
-    <div class="settings-group control-project-mode">
-      <div class="settings-row">
-        <span class="settings-row-text">
-          <span id={labelId}>{text.mode.title}</span>
-          <span id={hintId} class="muted">
-            {mode() === "team" ? text.mode.teamHint : text.mode.singleHint}
+    <section
+      class="settings-section control-project-mode"
+      aria-labelledby={labelId}
+    >
+      <h4 id={labelId}>{text.mode.title}</h4>
+      <div class="settings-group">
+        <div class="settings-row">
+          <span class="settings-row-text">
+            <span id={hintId}>
+              {mode() === "team" ? text.mode.teamHint : text.mode.singleHint}
+            </span>
           </span>
-        </span>
-        <Dropdown
-          label={text.mode.title}
-          labelledBy={labelId}
-          describedBy={hintId}
-          value={mode()}
-          disabled={busy()}
-          options={(["single", "team"] as const).map((value) => ({
-            value,
-            label: text.mode[value],
-            hint: value === "team" ? text.mode.teamHint : text.mode.singleHint,
-          }))}
-          onChange={(value) => void change(value)}
-        />
+          <Dropdown
+            label={text.mode.title}
+            labelledBy={labelId}
+            describedBy={hintId}
+            value={mode()}
+            disabled={busy()}
+            options={(["single", "team"] as const).map((value) => ({
+              value,
+              label: text.mode[value],
+              hint:
+                value === "team" ? text.mode.teamHint : text.mode.singleHint,
+            }))}
+            onChange={(value) => void change(value)}
+          />
+        </div>
       </div>
       <Show when={error()}>
         {(failure) => (
@@ -84,7 +90,7 @@ export function ProjectMode(props: {
           />
         )}
       </Show>
-    </div>
+    </section>
   );
 }
 
@@ -97,13 +103,31 @@ function ConsentItem(props: {
   const account = () => props.actions.account(props.consent.account_id);
   const label = () => account()?.label ?? text.consents.removedAccount;
   return (
-    <li class="control-item" data-consent={props.consent.account_id}>
-      <span class="control-item-text">
-        <span class="control-item-name" translate="no">
-          <Show when={account()} fallback={label()}>
-            {(known) => (
-              <ClientName client={known().client}>{known().label}</ClientName>
-            )}
+    <li
+      class="control-item settings-row"
+      data-consent={props.consent.account_id}
+    >
+      <span class="control-item-text settings-row-text">
+        <span class="control-item-head">
+          <span class="control-item-name" translate="no">
+            <Show when={account()} fallback={label()}>
+              {(known) => (
+                <ClientName client={known().client}>{known().label}</ClientName>
+              )}
+            </Show>
+          </span>
+          {/* ADE-167: a badge, not a third line; its reason is the title a
+              pointer shows and the text a screen reader reads instead. */}
+          <Show when={!props.consent.in_force}>
+            <span
+              class="ov-badge"
+              data-status="warn"
+              title={text.consents.notInForce}
+              aria-hidden="true"
+            >
+              {text.consents.notInForceBadge}
+            </span>
+            <span class="visually-hidden">{text.consents.notInForce}</span>
           </Show>
         </span>
         <span class="muted">
@@ -111,9 +135,6 @@ function ConsentItem(props: {
           {" · "}
           {text.consents.since(props.consent.consented_at)}
         </span>
-        <Show when={!props.consent.in_force}>
-          <span class="control-item-warn">{text.consents.notInForce}</span>
-        </Show>
       </span>
       <button
         type="button"
@@ -193,7 +214,10 @@ export function ProjectConsents(props: {
   };
 
   return (
-    <fieldset class="settings-group control-consents" aria-labelledby={heading}>
+    <fieldset
+      class="settings-section control-consents"
+      aria-labelledby={heading}
+    >
       <legend id={heading}>
         <span ref={(element) => (title = element)} tabindex="-1">
           {text.consents.title}
@@ -216,10 +240,14 @@ export function ProjectConsents(props: {
         {(found) => (
           <Show
             when={found().length > 0}
-            fallback={<p class="control-hint">{text.consents.empty}</p>}
+            fallback={
+              <div class="settings-group">
+                <p class="settings-row">{text.consents.empty}</p>
+              </div>
+            }
           >
             <ul
-              class="control-list"
+              class="control-list settings-group"
               aria-labelledby={heading}
               ref={(element) => (list = element)}
             >

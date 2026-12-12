@@ -10,7 +10,7 @@ import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { projectLayout, resetLayout, setBlockHidden } from "./layout";
-import { TabPanel } from "./TabPanel";
+import "./overview.css";
 
 const text = strings.overview.settings;
 
@@ -24,74 +24,91 @@ export function SettingsTab(props: {
   const notice = useNotice();
   // control.md section 10: on a core that offers role control.
   const control = useControlActions();
-  const deployId = createUniqueId();
+  const titleId = createUniqueId();
+  const overviewId = createUniqueId();
+  const deployLabelId = createUniqueId();
   const hintId = createUniqueId();
   const resetId = createUniqueId();
+  const removeId = createUniqueId();
+  // ADE-167: a card per group, as on the app's Settings page; rows put the
+  // name on the left and the control on the right.
   return (
-    <TabPanel title={text.title}>
-      <dl class="facts">
-        <div>
-          <dt>{text.name}</dt>
-          <dd>{props.project.name}</dd>
+    <section class="tab-panel project-settings" aria-labelledby={titleId}>
+      <div class="settings-section">
+        <h3 id={titleId}>{text.title}</h3>
+        <dl class="facts">
+          <div>
+            <dt>{text.name}</dt>
+            <dd>{props.project.name}</dd>
+          </div>
+          <div>
+            <dt>{text.key}</dt>
+            <dd class="path" translate="no">
+              {props.project.key}
+            </dd>
+          </div>
+          <div>
+            <dt>{text.path}</dt>
+            <dd class="path" translate="no">
+              {props.project.path}
+            </dd>
+          </div>
+          <div>
+            <dt>{text.branch}</dt>
+            <dd translate="no">
+              {props.project.default_branch ?? strings.page.defaultBranch(null)}
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <section class="settings-section" aria-labelledby={overviewId}>
+        <h4 id={overviewId}>{text.overview}</h4>
+        <div class="settings-group">
+          <label class="settings-switch">
+            <span class="settings-switch-text">
+              <span id={deployLabelId}>{text.showDeploy}</span>
+              <span id={hintId} class="muted">
+                {text.showDeployHint}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-labelledby={deployLabelId}
+              aria-describedby={hintId}
+              checked={
+                !projectLayout(props.project.id).hidden.includes("deploy")
+              }
+              onChange={(event) =>
+                setBlockHidden(
+                  props.project.id,
+                  "deploy",
+                  !event.currentTarget.checked,
+                )
+              }
+            />
+          </label>
+          <div class="settings-row">
+            <span class="settings-row-text">
+              <span>{text.layout}</span>
+              <span id={resetId} class="muted">
+                {text.resetLayoutHint}
+              </span>
+            </span>
+            <button
+              type="button"
+              class="ov-button quiet"
+              aria-describedby={resetId}
+              onClick={() => {
+                resetLayout(props.project.id);
+                notice.say(text.layoutReset);
+              }}
+            >
+              {text.resetLayout}
+            </button>
+          </div>
         </div>
-        <div>
-          <dt>{text.key}</dt>
-          <dd class="path" translate="no">
-            {props.project.key}
-          </dd>
-        </div>
-        <div>
-          <dt>{text.path}</dt>
-          <dd class="path" translate="no">
-            {props.project.path}
-          </dd>
-        </div>
-        <div>
-          <dt>{text.branch}</dt>
-          <dd translate="no">
-            {props.project.default_branch ?? strings.page.defaultBranch(null)}
-          </dd>
-        </div>
-      </dl>
-      <fieldset class="settings-group">
-        <legend>{text.overview}</legend>
-        <label class="check" for={deployId}>
-          <input
-            id={deployId}
-            type="checkbox"
-            role="switch"
-            aria-describedby={hintId}
-            checked={!projectLayout(props.project.id).hidden.includes("deploy")}
-            onChange={(event) =>
-              setBlockHidden(
-                props.project.id,
-                "deploy",
-                !event.currentTarget.checked,
-              )
-            }
-          />
-          {text.showDeploy}
-        </label>
-        <p id={hintId} class="muted settings-hint">
-          {text.showDeployHint}
-        </p>
-        <div class="settings-row">
-          <button
-            type="button"
-            class="ov-button quiet"
-            aria-describedby={resetId}
-            onClick={() => {
-              resetLayout(props.project.id);
-              notice.say(text.layoutReset);
-            }}
-          >
-            {text.resetLayout}
-          </button>
-          <p id={resetId} class="muted settings-hint">
-            {text.resetLayoutHint}
-          </p>
-        </div>
-      </fieldset>
+      </section>
       <Show when={!props.project.sandbox && props.core && control()}>
         {(actions) => (
           <ProjectMode project={props.project} actions={actions()} />
@@ -124,24 +141,29 @@ export function SettingsTab(props: {
           />
         )}
       </Show>
-      {/* ADE-167: its own group, so it does not read as part of the one above. */}
-      <fieldset class="settings-group">
-        <legend>{text.removeTitle}</legend>
-        <Show when={!props.project.sandbox}>
-          <p class="muted control-hint">{text.removeHint}</p>
-        </Show>
-        <div class="tab-actions">
-          {props.remove ?? (
-            <button
-              type="button"
-              class="ov-button quiet"
-              onClick={() => notice.say(strings.shell.later.remove)}
-            >
-              {text.remove}
-            </button>
-          )}
+      <section class="settings-section" aria-labelledby={removeId}>
+        <h4 id={removeId}>{text.removeTitle}</h4>
+        <div class="settings-group">
+          <div class="settings-row project-settings-remove">
+            <span class="settings-row-text">
+              <span>
+                {props.project.sandbox
+                  ? text.removeSandboxHint
+                  : text.removeHint}
+              </span>
+            </span>
+            {props.remove ?? (
+              <button
+                type="button"
+                class="ov-button quiet"
+                onClick={() => notice.say(strings.shell.later.remove)}
+              >
+                {text.remove}
+              </button>
+            )}
+          </div>
         </div>
-      </fieldset>
-    </TabPanel>
+      </section>
+    </section>
   );
 }
