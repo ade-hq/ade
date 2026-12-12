@@ -145,26 +145,6 @@ fn members(tasks: &[Value]) -> Result<Vec<Value>, Failure> {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_matches_exact_tasks_in_any_order() {
-        let first = json!("first");
-        let second = json!("second");
-        let third = json!("third");
-        let receipt = json!({"members":[{"task_id":first},{"task_id":second}]});
-
-        assert!(same_tasks(&receipt, &[&first, &second]));
-        assert!(same_tasks(&receipt, &[&second, &first]));
-        assert!(!same_tasks(&receipt, &[&first, &first]));
-        assert!(!same_tasks(&receipt, &[&first, &third]));
-        assert!(!same_tasks(&receipt, &[&first]));
-        assert!(!same_tasks(&receipt, &[&first, &second, &third]));
-    }
-}
-
 fn print(result: &Value, json_output: bool) {
     if json_output {
         println!("{result}");
@@ -192,5 +172,25 @@ fn print(result: &Value, json_output: bool) {
             .find(|task| task["id"] == id)
             .map_or(id, |task| field(task, "key"));
         println!("{key} {}", field(&member["subject"], "head"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_matches_exact_tasks_in_any_order() {
+        let first = json!("first");
+        let second = json!("second");
+        let third = json!("third");
+        let receipt = json!({"members":[{"task_id":first},{"task_id":second}]});
+
+        assert!(same_tasks(&receipt, &[&first, &second]));
+        assert!(same_tasks(&receipt, &[&second, &first]));
+        assert!(!same_tasks(&receipt, &[&first, &first]));
+        assert!(!same_tasks(&receipt, &[&first, &third]));
+        assert!(!same_tasks(&receipt, &[&first]));
+        assert!(!same_tasks(&receipt, &[&first, &second, &third]));
     }
 }
