@@ -1,6 +1,8 @@
-// The team on screen and what the concept's controls do to it. Nothing runs:
-// each action changes the demo copy, adds the line a real agent's terminal
-// would show, and leaves a notice for the agent's view.
+// The team on screen and what the concept's controls do to it. On demo data
+// nothing runs: each action changes the demo copy, adds the line a real
+// agent's terminal would show, and leaves a notice for the agent's view. A
+// team from the core (S3-T6) sends the owner's task actions to the core
+// through its link, and the core's changes come back into the same store.
 import { createStore, onCleanup, snapshot } from "solid-js";
 import { strings } from "../strings";
 import type { RoleChoice } from "./roles";
@@ -9,10 +11,15 @@ import type {
   Agent,
   AgentState,
   ClientId,
+  CloseRecord,
   Party,
   RemovedRole,
   Task,
+  TaskMessage,
+  TaskOutcome,
   Team,
+  TeamChange,
+  TeamLink,
   TerminalLine,
 } from "./team-source";
 
@@ -87,6 +94,24 @@ export interface TeamSession {
   /** Off pause on `account`, then starting and working again. */
   resumeRole(agentId: string, account: string | null): void;
   removeRole(agentId: string): void;
+  /** The team comes from the core (`Team.live`). */
+  live: boolean;
+  /** Read a task's whole record when it opens; the demo has it already. */
+  openTask(taskId: string): void;
+  /** A report's text, to read on tap; null when it is not kept. */
+  report(reportId: string): Promise<string | null>;
+  /** The owner's answer to a question an agent put to them. */
+  answer(questionId: string, text: string): Promise<void>;
+  /** A note from the owner to the task's holder. */
+  write(taskId: string, text: string): Promise<void>;
+  closeTask(
+    taskId: string,
+    outcome: TaskOutcome,
+    note: string,
+    supersededBy: string | null,
+  ): Promise<void>;
+  reopenTask(taskId: string, why: string, regression: boolean): Promise<void>;
+  recallTask(taskId: string, why: string): Promise<void>;
 }
 
 type SessionState = Team & { removed: RemovedRole[]; rosterNotice: string };
@@ -101,12 +126,22 @@ function sameName(a: string, b: string): boolean {
  * it is created under; `project-team.ts` gives each project's session a root
  * of its own, so it lasts while the source returns the same team.
  */
-export function createTeamSession(initial: Team): TeamSession {
+export function createTeamSession(
+  initial: Team,
+  link: TeamLink | null = null,
+): TeamSession {
   const [team, setTeam] = createStore<SessionState>({
     ...initial,
     removed: [],
     rosterNotice: "",
   });
+  // The core's changes, for as long as the session lives.
+  if (link) {
+    const stop = link.watch((change) =>
+      setTeam((draft) => apply(draft, change)),
+    );
+    onCleanup(stop);
+  }
   const [notices, setNotices] = createStore<Record<string, string>>({});
   /** What a stopped or restarting agent goes back to. */
   const resumeTo = new Map<string, AgentState>();
@@ -253,14 +288,180 @@ export function createTeamSession(initial: Team): TeamSession {
     return id;
   };
 
+  const changeTask = (taskId: string, change: (task: Task) => void) =>
+    setTeam((draft) => {
+      const task = draft.tasks.find((item) => item.id === taskId);
+      if (task) change(task);
+    });
+
   return {
     team,
     seen: new Map(),
     agent: findAny,
     task: (id) => (id ? team.tasks.find((task) => task.id === id) : undefined),
     partyName: (id) =>
-      id === "owner" ? text.owner : (findAny(id)?.name ?? text.unknownAgent),
+      id === "owner"
+        ? text.owner
+        : (findAny(id)?.name ??
+          (id ? team.names?.[id] : undefined) ??
+          text.unknownAgent),
     notice: (agentId) => notices[agentId] ?? null,
+    live: Boolean(initial.live),
+
+    openTask(taskId) {
+      link?.open(taskId);
+    },
+
+    report(reportId) {
+      return link ? link.report(reportId) : Promise.resolve(demoReport);
+    },
+
+    async answer(questionId, message) {
+      const body = message.trim();
+      const question = team.questions?.find((item) => item.id === questionId);
+      if (!body || !question) return;
+      if (link) {
+        await link.answer(question, body);
+        setTeam((draft) => {
+          draft.questions = (draft.questions ?? []).filter(
+            (item) => item.id !== questionId,
+          );
+        });
+        return;
+      }
+      setTeam((draft) => {
+        draft.questions = (draft.questions ?? []).filter(
+          (item) => item.id !== questionId,
+        );
+        const task = draft.tasks.find((item) => item.id === question.taskId);
+        if (!task) return;
+        const asked = task.messages.find((item) => item.id === questionId);
+        if (asked) {
+          asked.answered = true;
+          if (asked.delivery) asked.delivery.state = "acked";
+        }
+        task.messages.push({
+          id: `${questionId}-answer`,
+          at: text.now(),
+          from: "owner",
+          to: question.from,
+          kind: "answer",
+          text: body,
+          delivery: { state: "delivered", reach: "nudge" },
+        });
+        const open = (draft.questions ?? []).some(
+          (item) => item.taskId === task.id,
+        );
+        if (task.status === "owner" && !open) task.status = "waiting";
+        task.updatedMinutes = 0;
+      });
+    },
+
+    async write(taskId, message) {
+      const body = message.trim();
+      const task = team.tasks.find((item) => item.id === taskId);
+      if (!body || !task?.holder) return;
+      if (link) {
+        await link.write(taskId, body);
+        return;
+      }
+      const holder = find(task.holder);
+      const reach: NonNullable<TaskMessage["delivery"]>["reach"] =
+        holder && blockedStates.includes(holder.state)
+          ? "stopped"
+          : holder?.client === "claude"
+            ? "nudge"
+            : "on_read";
+      changeTask(taskId, (draft) => {
+        draft.messages.push({
+          id: `owner-${String(draft.messages.length + 1)}`,
+          at: text.now(),
+          from: "owner",
+          to: task.holder ?? "",
+          kind: "note",
+          text: body,
+          delivery: { state: "queued", reach },
+        });
+      });
+    },
+
+    async closeTask(taskId, outcome, note, supersededBy) {
+      if (link) {
+        await link.close(taskId, outcome, note, supersededBy);
+        return;
+      }
+      changeTask(taskId, (draft) => {
+        draft.handoffs.push({
+          at: text.now(),
+          from: "owner",
+          to: null,
+          step: draft.step,
+          kind: "close",
+          note: note.trim() || text.task.outcome[outcome],
+        });
+        draft.status = outcome === "merged" ? "merged" : "closed";
+        draft.outcome = outcome;
+        draft.holder = null;
+        draft.close = demoClose(outcome, note, supersededBy);
+        draft.updatedMinutes = 0;
+      });
+    },
+
+    async reopenTask(taskId, why, regression) {
+      if (link) {
+        await link.reopen(taskId, why, regression);
+        return;
+      }
+      changeTask(taskId, (draft) => {
+        const lead = [...draft.handoffs]
+          .reverse()
+          .find((handoff) => handoff.step === "lead" && handoff.to);
+        draft.holder = lead?.to ?? null;
+        draft.step = lead ? "lead" : "pm";
+        draft.status = "waiting";
+        draft.close = null;
+        draft.outcome = null;
+        draft.handoffs.push({
+          at: text.now(),
+          from: "owner",
+          to: draft.holder,
+          step: draft.step,
+          kind: "reopen",
+          note: why.trim(),
+        });
+        draft.updatedMinutes = 0;
+        if (regression && draft.rounds) draft.rounds.used = 0;
+      });
+    },
+
+    async recallTask(taskId, why) {
+      if (link) {
+        await link.recall(taskId, why);
+        return;
+      }
+      changeTask(taskId, (draft) => {
+        const given = [...draft.handoffs]
+          .reverse()
+          .find(
+            (handoff) =>
+              handoff.to === draft.holder && handoff.kind === "assign",
+          );
+        const back = given?.from ?? null;
+        draft.handoffs.push({
+          at: text.now(),
+          from: draft.holder ?? "owner",
+          to: back,
+          step: given ? previousStep(given.step) : draft.step,
+          kind: "recall",
+          note: why.trim(),
+        });
+        draft.holder = back;
+        draft.step = given ? previousStep(given.step) : draft.step;
+        draft.status = "waiting";
+        draft.holderEnded = null;
+        draft.updatedMinutes = 0;
+      });
+    },
 
     toggleRun(agentId) {
       const agent = find(agentId);
@@ -503,4 +704,103 @@ export function createTeamSession(initial: Team): TeamSession {
       announce(text.done.roleRemoved(agent.name));
     },
   };
+}
+
+/** The report a demo review links to. */
+const demoReport =
+  "Отчёт ревью хранится в журнале задачи. На демо-данных его текста нет.";
+
+/** The step a recalled task goes back to: the one that handed it on. */
+function previousStep(step: Task["step"]): Task["step"] {
+  switch (step) {
+    case "worker":
+    case "review":
+      return "lead";
+    case "merge":
+      return "lead";
+    default:
+      return "pm";
+  }
+}
+
+/** A demo close: the concept has no receipts, so nearly all is missing. */
+function demoClose(
+  outcome: TaskOutcome,
+  note: string,
+  supersededBy: string | null,
+): CloseRecord {
+  return {
+    outcome,
+    at: text.now(),
+    by: "owner",
+    supersededBy,
+    note: note.trim() || null,
+    gate: null,
+    firstGate: null,
+    reviews: null,
+    verdict: null,
+    accepted: null,
+    serious: null,
+    findings: null,
+    rollback: null,
+    commits: null,
+    size: null,
+    typed: [],
+    missing: [
+      "gate",
+      "first_gate",
+      "reviews",
+      "verdict",
+      "accepted",
+      "serious",
+      "findings",
+      "rollback",
+      "commits",
+      "size",
+    ],
+  };
+}
+
+/** What a board row says of a task, without the parts of its record. */
+function rowFields(task: Task): Partial<Task> {
+  return {
+    title: task.title,
+    step: task.step,
+    status: task.status,
+    holder: task.holder,
+    branch: task.branch,
+    updatedMinutes: task.updatedMinutes,
+    rounds: task.rounds,
+    stackedOn: task.stackedOn,
+    outcome: task.outcome,
+    offers: task.offers,
+    ci: task.ci,
+    // Known only from a journal row or a read; a row without it keeps it.
+    ...(task.holderEnded === undefined
+      ? {}
+      : { holderEnded: task.holderEnded }),
+  };
+}
+
+/** A change from the core, applied to the team in the store. */
+function apply(draft: SessionState, change: TeamChange) {
+  switch (change.kind) {
+    case "task": {
+      const index = draft.tasks.findIndex((task) => task.id === change.task.id);
+      const known = draft.tasks[index];
+      if (!known) draft.tasks.unshift(change.task);
+      // A row's change keeps the parts read for an open task until they are
+      // read again.
+      else if (change.task.partial && !known.partial)
+        Object.assign(known, rowFields(change.task));
+      else draft.tasks[index] = change.task;
+      return;
+    }
+    case "questions":
+      draft.questions = change.questions;
+      return;
+    case "names":
+      draft.names = change.names;
+      return;
+  }
 }

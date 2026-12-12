@@ -148,6 +148,8 @@ export class CoreClient {
         "window_close",
         // control.md 3.3: the core offers it only where role control holds.
         "control",
+        // tasks.md 7.1: the task journal, role mail and receipts.
+        "tasks",
       ],
       ...(auth ? { auth } : {}),
     };

@@ -26,6 +26,8 @@ import { CoreClient } from "./ipc/client";
 import { LanUnreachable, PairingPage } from "./lan/PairingPage";
 import { OverviewSourceContext } from "./overview/overview-source";
 import { applyTheme } from "./shell/themes";
+import { createCoreTeamSource } from "./team/core-team-source";
+import { TeamSourceContext } from "./team/team-source";
 import { UsageSourceContext } from "./usage/usage-source";
 import "./styles.css";
 
@@ -87,7 +89,9 @@ function showApp() {
                   : undefined,
               )}
             >
-              <App demo={choice} showDemoSwitch />
+              <TeamSourceContext value={createCoreTeamSource(coreSource)}>
+                <App demo={choice} showDemoSwitch />
+              </TeamSourceContext>
             </UsageSourceContext>
           </OverviewSourceContext>
         </ProjectsSourceContext>

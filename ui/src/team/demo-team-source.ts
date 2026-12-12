@@ -9,7 +9,13 @@ import {
 import { demoStandingCosts } from "../data/demo-role-costs";
 import { readDemoDataset } from "../data/demo-source";
 import { demoTeams } from "../data/demo-team-fixtures";
-import type { Account, RoleOptions, Team, TeamSource } from "./team-source";
+import type {
+  Account,
+  MergePolicy,
+  RoleOptions,
+  Team,
+  TeamSource,
+} from "./team-source";
 
 /**
  * The owner's accounts in a dataset: every account its teams run on, once.
@@ -53,7 +59,22 @@ export function createDemoTeamSource(): TeamSource {
   // One copy per project: the page asks again whenever it mounts, and the
   // same copy keeps the same session (`project-team.ts`).
   const copies = new Map<string, Team>();
+  // The demo's merge policy per project, as the core's defaults would be.
+  const policies = new Map<string, MergePolicy>();
+  const policyOf = (projectId: string): MergePolicy =>
+    policies.get(projectId) ?? {
+      independence: "vendor",
+      maxRounds: 2,
+      ci: { mode: "required", checks: ["gate"] },
+      target: "main",
+    };
   return {
+    getPolicy: (projectId) =>
+      Promise.resolve(structuredClone(policyOf(projectId))),
+    setPolicy: (projectId, policy) => {
+      policies.set(projectId, structuredClone(policy));
+      return Promise.resolve(structuredClone(policy));
+    },
     getTeam: (projectId) => {
       let copy = copies.get(projectId);
       if (!copy) {

@@ -1,14 +1,15 @@
 // A task's detail: where it is on its path and who handed it to whom, the
-// review, the checks and the merge, and what the agents wrote each other.
-import { For, Show, createUniqueId } from "solid-js";
-import type { JSX } from "@solidjs/web";
+// request, the messages, the review, the checks and the merge, and the close
+// record once closed. On a phone every part folds to one line and the first
+// part that needs attention is open (tasks.md 9.2).
+import { For, Show, createUniqueId, untrack } from "solid-js";
 import { strings } from "../strings";
 import {
   Badge,
-  type Tone,
   PathSteps,
   RichText,
   TeamBack,
+  type Tone,
   checkTone,
   holderProblem,
   mergeTone,
@@ -16,14 +17,29 @@ import {
   verdictTone,
 } from "./parts";
 import type { TeamSession } from "./session";
+import {
+  AttemptList,
+  CloseBody,
+  MergeBody,
+  MessagesBody,
+  RequestBody,
+  ReviewLogBody,
+  TaskActions,
+  TaskPart,
+  asksOwner,
+  createPhone,
+  failingItems,
+  lastVerdict,
+  openBlocking,
+  outcomeLabel,
+} from "./TaskParts";
 import type {
   Checks,
   Handoff,
-  Merge,
   Party,
   Review,
+  ReviewLog,
   Task,
-  TaskMessage,
 } from "./team-source";
 
 const text = strings.team;
@@ -60,34 +76,29 @@ function AgentLink(props: {
   );
 }
 
-function Card(props: {
-  title: string;
-  badge?: { tone: Tone; label: string };
-  class: string;
-  children: JSX.Element;
-}) {
-  const titleId = createUniqueId();
-  return (
-    <section class={["team-card", props.class]} aria-labelledby={titleId}>
-      <div class="team-card-head">
-        <h4 id={titleId}>{props.title}</h4>
-        <Show when={props.badge}>
-          {(badge) => <Badge tone={badge().tone}>{badge().label}</Badge>}
-        </Show>
-      </div>
-      {props.children}
-    </section>
-  );
-}
+const handoffTone: Record<Handoff["kind"], Tone> = {
+  assign: "muted",
+  return: "warn",
+  replace: "accent",
+  merge: "ok",
+  recall: "warn",
+  close: "muted",
+  reopen: "accent",
+};
 
 function HandoffItem(props: { session: TeamSession; handoff: Handoff }) {
-  /** "ПМ → Лид"; a replacement keeps the role: "Воркер 1: новая сессия". */
+  /**
+   * "ПМ → Лид"; a new session keeps the role: "Воркер 1: новая сессия";
+   * another agent that takes over says so: "Воркер 2 продолжил за Воркер 1".
+   */
   const who = () => {
     const { from, to, kind } = props.handoff;
-    if (kind === "replace" && to === from)
-      return detail.newSession(props.session.partyName(from));
-    const target = to ? props.session.partyName(to) : detail.mergedInto;
-    return `${props.session.partyName(from)} → ${target}`;
+    const name = (party: Party | null) => props.session.partyName(party);
+    if (kind === "replace" && to === from) return detail.newSession(name(from));
+    if (kind === "replace" && to) return detail.tookOver(name(to), name(from));
+    if (kind === "close") return name(from);
+    const target = to ? name(to) : detail.mergedInto;
+    return `${name(from)} → ${target}`;
   };
   return (
     <li class="handoff" data-kind={props.handoff.kind}>
@@ -97,181 +108,370 @@ function HandoffItem(props: { session: TeamSession; handoff: Handoff }) {
       <span class="handoff-body">
         <span class="handoff-who">{who()}</span>
         <Show when={props.handoff.kind !== "assign"}>
-          <Badge
-            tone={
-              props.handoff.kind === "return"
-                ? "warn"
-                : props.handoff.kind === "merge"
-                  ? "ok"
-                  : "accent"
-            }
-          >
+          <Badge tone={handoffTone[props.handoff.kind]}>
             {detail.handoff[props.handoff.kind]}
           </Badge>
         </Show>
-        <span class="handoff-note">{props.handoff.note}</span>
+        <Show when={props.handoff.cause}>
+          {(cause) => (
+            <span class="handoff-cause">{detail.cause[cause()]}</span>
+          )}
+        </Show>
+        <Show when={props.handoff.note}>
+          <span class="handoff-note">
+            <RichText text={props.handoff.note} />
+          </span>
+        </Show>
       </span>
     </li>
   );
 }
 
-function MessageItem(props: { session: TeamSession; message: TaskMessage }) {
-  return (
-    <li class="message">
-      <p class="message-head">
-        <span class="message-from">
-          {props.session.partyName(props.message.from)}
-        </span>
-        <span class="muted">
-          {" → "}
-          {props.session.partyName(props.message.to)}
-        </span>
-        <time class="message-time">{props.message.at}</time>
-      </p>
-      <p class="message-text">
-        <RichText text={props.message.text} />
-      </p>
-    </li>
-  );
+/** The legacy single review of a demo task as a log of one round. */
+function legacyLog(task: Task): ReviewLog | null {
+  const review = task.review;
+  if (!review) return null;
+  return {
+    entries: [],
+    findings: review.findings.map((finding) => ({
+      id: finding.id,
+      text: finding.text,
+      where: finding.where,
+      severities: [finding.severity],
+      action: null,
+    })),
+    maxRounds: 0,
+  };
 }
 
-function ReviewCard(props: {
+function LegacyReview(props: {
   session: TeamSession;
-  review: Review | null;
+  review: Review;
   onOpenAgent: (agentId: string, opener: string) => void;
 }) {
   return (
-    <Card
-      class="task-review"
-      title={detail.review}
-      badge={
-        props.review
-          ? {
-              tone: verdictTone[props.review.verdict],
-              label: detail.verdict[props.review.verdict],
-            }
-          : undefined
-      }
-    >
+    <>
+      <p class="team-card-meta">
+        <AgentLink
+          session={props.session}
+          id={props.review.reviewer}
+          place="reviewer"
+          onOpen={props.onOpenAgent}
+        />
+        <span class="muted">{text.tasks.round(props.review.round)}</span>
+      </p>
       <Show
-        when={props.review}
-        fallback={<p class="muted">{detail.reviewNone}</p>}
+        when={props.review.findings.length > 0}
+        fallback={<p class="muted">{detail.noFindings}</p>}
       >
-        {(review) => (
-          <>
-            <p class="team-card-meta">
-              <AgentLink
-                session={props.session}
-                id={review().reviewer}
-                place="reviewer"
-                onOpen={props.onOpenAgent}
-              />
-              <span class="muted">{text.tasks.round(review().round)}</span>
-            </p>
-            <Show
-              when={review().findings.length > 0}
-              fallback={<p class="muted">{detail.noFindings}</p>}
-            >
-              <ul class="findings" aria-label={detail.findings}>
-                <For each={review().findings}>
-                  {(finding) => (
-                    <li class="finding" data-severity={finding.severity}>
-                      <span class="finding-head">
-                        <span class="finding-id" translate="no">
-                          {finding.id}
-                        </span>
-                        <Badge
-                          tone={
-                            finding.severity === "blocking" ? "danger" : "muted"
-                          }
-                        >
-                          {detail.severity[finding.severity]}
-                        </Badge>
-                      </span>
-                      <span class="finding-text">{finding.text}</span>
-                      <Show when={finding.where}>
-                        {(where) => (
-                          <code class="finding-where" translate="no">
-                            {where()}
-                          </code>
-                        )}
-                      </Show>
-                    </li>
+        <ul class="findings" aria-label={detail.findings}>
+          <For each={props.review.findings}>
+            {(finding) => (
+              <li class="finding" data-severity={finding.severity}>
+                <span class="finding-head">
+                  <span class="finding-id" translate="no">
+                    {finding.id}
+                  </span>
+                  <Badge
+                    tone={finding.severity === "blocking" ? "danger" : "muted"}
+                  >
+                    {detail.severity[finding.severity]}
+                  </Badge>
+                </span>
+                <span class="finding-text">{finding.text}</span>
+                <Show when={finding.where}>
+                  {(where) => (
+                    <code class="finding-where" translate="no">
+                      {where()}
+                    </code>
                   )}
-                </For>
-              </ul>
-            </Show>
-          </>
-        )}
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
-    </Card>
+    </>
   );
 }
 
-function ChecksCard(props: { checks: Checks | null }) {
+function ChecksBody(props: { task: Task; checks: Checks | null }) {
   return (
-    <Card
-      class="task-checks"
-      title={detail.checks}
-      badge={
-        props.checks
-          ? {
-              tone: checkTone[props.checks.status],
-              label: detail.checkStatus[props.checks.status],
-            }
-          : undefined
+    <Show
+      when={props.checks}
+      fallback={
+        <p class="muted">
+          {props.task.ci ? detail.ciState[props.task.ci] : detail.checksNone}
+        </p>
       }
     >
-      <Show
-        when={props.checks}
-        fallback={<p class="muted">{detail.checksNone}</p>}
-      >
-        {(checks) => (
-          <>
-            <p class="team-card-meta muted" translate="no">
-              {detail.checksRun(checks().run, checks().head)}
-            </p>
-            <ul class="checks" aria-label={detail.checks}>
-              <For each={checks().items}>
-                {(item) => (
-                  <li class="check" data-status={item.status}>
-                    <span class="check-name" translate="no">
-                      {item.name}
-                    </span>
-                    <Badge tone={checkTone[item.status]}>
-                      {detail.checkItem[item.status]}
-                    </Badge>
-                    <span class="check-detail">{item.detail}</span>
-                  </li>
+      {(checks) => (
+        <>
+          <p class="team-card-meta muted" translate="no">
+            {detail.checksRun(checks().run, checks().head)}
+          </p>
+          <ul class="checks" aria-label={detail.checks}>
+            <For each={checks().items}>
+              {(item) => (
+                <li class="check" data-status={item.status}>
+                  <span class="check-name" translate="no">
+                    {item.name}
+                  </span>
+                  <Badge tone={checkTone[item.status]}>
+                    {detail.checkItem[item.status]}
+                  </Badge>
+                  <span class="check-detail">{item.detail}</span>
+                  <Show when={item.attempts}>
+                    {(attempts) => <AttemptList attempts={attempts()} />}
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </>
+      )}
+    </Show>
+  );
+}
+
+/** The folded line of each part on a phone. */
+function partLines(session: TeamSession, task: Task) {
+  const log = task.reviewLog ?? legacyLog(task);
+  const verdict = lastVerdict(task.reviewLog);
+  const rounds = task.reviewLog
+    ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
+    : (task.review?.round ?? 0);
+  const failing = failingItems(task.merge);
+  const lastMessage = task.messages.at(-1);
+  return {
+    path: task.holder
+      ? detail.pathLine(session.partyName(task.holder), text.steps[task.step])
+      : text.steps[task.step],
+    request: task.request?.words[0]?.text ?? task.request?.body ?? "",
+    messages: asksOwner(task)
+      ? detail.askedYou
+      : lastMessage
+        ? detail.messagesLine(
+            task.messages.length,
+            session.partyName(lastMessage.from),
+          )
+        : detail.messagesEmpty,
+    review:
+      rounds === 0
+        ? detail.reviewNone
+        : detail.reviewLine(
+            rounds,
+            verdict
+              ? detail.verdictOf[verdict]
+              : task.review
+                ? detail.verdict[task.review.verdict]
+                : "",
+            openBlocking(log ?? undefined),
+          ),
+    checks: task.checks
+      ? detail.checkStatus[task.checks.status]
+      : task.ci
+        ? detail.ciShort[task.ci]
+        : detail.checksNone,
+    merge:
+      failing > 0
+        ? detail.failing(failing)
+        : detail.mergeStatus[task.merge.status],
+  };
+}
+
+type PartName =
+  "close" | "path" | "request" | "messages" | "review" | "checks" | "merge";
+
+/** The first part that needs the owner's look, open on a phone. */
+function firstAttention(session: TeamSession, task: Task): PartName {
+  if (task.close) return "close";
+  if (task.holderEnded || holderProblem(session, task)) return "path";
+  if (asksOwner(task)) return "messages";
+  const log = task.reviewLog ?? legacyLog(task) ?? undefined;
+  if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
+    return "review";
+  if (task.checks?.status === "failed" || task.ci === "failed") return "checks";
+  if (task.step === "merge" && failingItems(task.merge) > 0) return "merge";
+  return "path";
+}
+
+function TaskParts(props: {
+  session: TeamSession;
+  task: Task;
+  onOpenAgent: (agentId: string, opener: string) => void;
+}) {
+  const phone = createPhone();
+  // Taken once: a part the owner opened or closed stays so.
+  const first = untrack(() => firstAttention(props.session, props.task));
+  const lines = () => partLines(props.session, props.task);
+  const log = () => props.task.reviewLog;
+  const verdict = () => lastVerdict(log());
+  return (
+    <div class="task-detail-grid" data-phone={phone() ? "" : undefined}>
+      <div class="task-main">
+        <Show when={props.task.close}>
+          {(close) => (
+            <TaskPart
+              phone={phone()}
+              class="task-close"
+              title={detail.closeTitle}
+              summary={outcomeLabel(close().outcome, close().supersededBy)}
+              badge={{
+                tone: close().outcome === "merged" ? "ok" : "muted",
+                label: outcomeLabel(close().outcome, close().supersededBy),
+              }}
+              open={first === "close"}
+            >
+              <CloseBody session={props.session} close={close()} />
+            </TaskPart>
+          )}
+        </Show>
+
+        <TaskPart
+          phone={phone()}
+          class="task-path"
+          title={detail.path}
+          summary={lines().path}
+          open={first === "path"}
+        >
+          <PathSteps
+            session={props.session}
+            task={props.task}
+            label={detail.path}
+          />
+          <Show when={props.task.holderEnded}>
+            {(at) => (
+              <p class="task-ended" role="status">
+                <Badge tone="warn">{text.workerEnded}</Badge>
+                <span class="muted">{at()}</span>
+              </p>
+            )}
+          </Show>
+          <h5 class="team-subhead">{detail.history}</h5>
+          <Show
+            when={props.task.handoffs.length > 0}
+            fallback={<p class="muted">{detail.historyNone}</p>}
+          >
+            <ol class="handoffs" aria-label={detail.history}>
+              <For each={props.task.handoffs}>
+                {(handoff) => (
+                  <HandoffItem session={props.session} handoff={handoff} />
                 )}
               </For>
-            </ul>
-          </>
-        )}
-      </Show>
-    </Card>
-  );
-}
+            </ol>
+          </Show>
+        </TaskPart>
 
-function MergeCard(props: { merge: Merge }) {
-  return (
-    <Card
-      class="task-merge"
-      title={detail.merge}
-      badge={{
-        tone: mergeTone[props.merge.status],
-        label: detail.mergeStatus[props.merge.status],
-      }}
-    >
-      <p>{props.merge.note ?? detail.mergeNote[props.merge.status]}</p>
-      <Show when={props.merge.commit}>
-        {(commit) => (
-          <p class="team-card-meta muted" translate="no">
-            {detail.mergeCommit(commit())}
-          </p>
-        )}
-      </Show>
-    </Card>
+        <Show when={props.task.request}>
+          <TaskPart
+            phone={phone()}
+            class="task-request"
+            title={detail.request}
+            summary={lines().request}
+            open={first === "request"}
+          >
+            <RequestBody task={props.task} />
+          </TaskPart>
+        </Show>
+
+        <TaskPart
+          phone={phone()}
+          class="task-messages"
+          title={detail.messages}
+          summary={lines().messages}
+          badge={
+            asksOwner(props.task)
+              ? { tone: "warn", label: detail.askedYou }
+              : null
+          }
+          open={first === "messages"}
+        >
+          <MessagesBody session={props.session} task={props.task} />
+        </TaskPart>
+      </div>
+
+      <div class="task-status">
+        <TaskPart
+          phone={phone()}
+          class="task-review"
+          title={detail.review}
+          summary={lines().review}
+          badge={
+            verdict()
+              ? {
+                  tone: verdict() === "approve" ? "ok" : "danger",
+                  label: detail.verdictOf[verdict() ?? "approve"],
+                }
+              : props.task.review
+                ? {
+                    tone: verdictTone[props.task.review.verdict],
+                    label: detail.verdict[props.task.review.verdict],
+                  }
+                : null
+          }
+          open={first === "review"}
+        >
+          <Show
+            when={log()}
+            fallback={
+              <Show
+                when={props.task.review}
+                fallback={<p class="muted">{detail.reviewNone}</p>}
+              >
+                {(review) => (
+                  <LegacyReview
+                    session={props.session}
+                    review={review()}
+                    onOpenAgent={props.onOpenAgent}
+                  />
+                )}
+              </Show>
+            }
+          >
+            {(shown) => (
+              <ReviewLogBody
+                session={props.session}
+                task={props.task}
+                log={shown()}
+              />
+            )}
+          </Show>
+        </TaskPart>
+
+        <TaskPart
+          phone={phone()}
+          class="task-checks"
+          title={detail.checks}
+          summary={lines().checks}
+          badge={
+            props.task.checks
+              ? {
+                  tone: checkTone[props.task.checks.status],
+                  label: detail.checkStatus[props.task.checks.status],
+                }
+              : null
+          }
+          open={first === "checks"}
+        >
+          <ChecksBody task={props.task} checks={props.task.checks} />
+        </TaskPart>
+
+        <TaskPart
+          phone={phone()}
+          class="task-merge"
+          title={detail.merge}
+          summary={lines().merge}
+          badge={{
+            tone: mergeTone[props.task.merge.status],
+            label: detail.mergeStatus[props.task.merge.status],
+          }}
+          open={first === "merge"}
+        >
+          <MergeBody session={props.session} merge={props.task.merge} />
+        </TaskPart>
+      </div>
+    </div>
   );
 }
 
@@ -284,6 +484,12 @@ function TaskBody(props: {
 }) {
   const titleId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
+  // A task from the core reads its whole record when it opens.
+  props.session.openTask(props.task.id);
+  const closedLabel = () =>
+    props.task.outcome
+      ? outcomeLabel(props.task.outcome, props.task.close?.supersededBy ?? null)
+      : text.taskStatus[props.task.status];
   return (
     <div class="team-view task-detail" aria-labelledby={titleId} role="group">
       <TeamBack label={props.backLabel} onBack={props.onBack} />
@@ -296,7 +502,9 @@ function TaskBody(props: {
         </h3>
         <div class="team-badges">
           <Badge tone={taskTone[props.task.status]}>
-            {text.taskStatus[props.task.status]}
+            {props.task.status === "closed"
+              ? closedLabel()
+              : text.taskStatus[props.task.status]}
           </Badge>
           <Show when={problem()}>
             {(label) => <Badge tone="danger">{label()}</Badge>}
@@ -328,55 +536,38 @@ function TaskBody(props: {
               </div>
             )}
           </Show>
+          <Show when={props.task.stackedOn}>
+            {(below) => (
+              <div>
+                <dt>{detail.stackedOn}</dt>
+                <dd class="mono" translate="no">
+                  {below()}
+                </dd>
+              </div>
+            )}
+          </Show>
           <div>
             <dt>{detail.updated}</dt>
             <dd>{text.ago(props.task.updatedMinutes)}</dd>
           </div>
         </dl>
+        <TaskActions session={props.session} task={props.task} />
       </header>
 
-      <div class="task-detail-grid">
-        <Card class="task-path" title={detail.path}>
-          <PathSteps
-            session={props.session}
-            task={props.task}
-            label={detail.path}
-          />
-          <h5 class="team-subhead">{detail.history}</h5>
-          <ol class="handoffs" aria-label={detail.history}>
-            <For each={props.task.handoffs}>
-              {(handoff) => (
-                <HandoffItem session={props.session} handoff={handoff} />
-              )}
-            </For>
-          </ol>
-        </Card>
-
-        <div class="task-status">
-          <ReviewCard
-            session={props.session}
-            review={props.task.review}
-            onOpenAgent={props.onOpenAgent}
-          />
-          <ChecksCard checks={props.task.checks} />
-          <MergeCard merge={props.task.merge} />
-        </div>
-
-        <Card class="task-messages" title={detail.messages}>
-          <Show
-            when={props.task.messages.length > 0}
-            fallback={<p class="muted">{detail.messagesEmpty}</p>}
-          >
-            <ol class="thread" aria-label={detail.messages}>
-              <For each={props.task.messages}>
-                {(message) => (
-                  <MessageItem session={props.session} message={message} />
-                )}
-              </For>
-            </ol>
-          </Show>
-        </Card>
-      </div>
+      <Show
+        when={!props.task.partial}
+        fallback={
+          <p class="muted" role="status">
+            {detail.loading}
+          </p>
+        }
+      >
+        <TaskParts
+          session={props.session}
+          task={props.task}
+          onOpenAgent={props.onOpenAgent}
+        />
+      </Show>
     </div>
   );
 }

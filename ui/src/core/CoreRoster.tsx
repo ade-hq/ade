@@ -310,10 +310,44 @@ function createWaitingRoles(controls: ProjectTerminalActions) {
   return { waiting, failed };
 }
 
+/** A role's task from the journal (tasks.md 9.2), for its line in «Агенты». */
+export interface RoleTask {
+  key: string;
+  title: string;
+  /** The role ended its turn without returning it: local time. */
+  ended: string | null;
+  /** Other open tasks it holds, as a lead or PM does. */
+  more: number;
+}
+
+/** Under a role's row: its task, and when it stopped without returning it. */
+function RoleTaskLine(props: { task: RoleTask }) {
+  return (
+    <p class="roster-task" data-ended={props.task.ended ? "" : undefined}>
+      <span class="roster-task-key" translate="no">
+        {props.task.key}
+      </span>{" "}
+      <span class="roster-task-title">{props.task.title}</span>
+      <Show when={props.task.more > 0}>
+        <span class="muted"> {text.roster.moreTasks(props.task.more)}</span>
+      </Show>
+      <Show when={props.task.ended}>
+        {(at) => (
+          <span class="roster-task-ended" role="status">
+            {text.workerEnded} · {at()}
+          </span>
+        )}
+      </Show>
+    </p>
+  );
+}
+
 export function CoreRoster(props: {
   controls: ProjectTerminalActions;
   /** Brings the role's terminal into view. */
   onOpen: (terminalId: string) => void;
+  /** The task a role holds, from the task journal; none without it. */
+  taskOf?: (roleId: string) => RoleTask | null;
 }) {
   const titleId = createUniqueId();
   const columns = text.roster.columns;
@@ -367,6 +401,11 @@ export function CoreRoster(props: {
                       props.onOpen(terminalId);
                     }}
                   />
+                  <Show
+                    when={props.taskOf?.(item().agent?.role_id ?? "") ?? null}
+                  >
+                    {(task) => <RoleTaskLine task={task()} />}
+                  </Show>
                 </li>
               )}
             </For>

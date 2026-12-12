@@ -468,6 +468,36 @@
   white-space: nowrap;
 }
 
+/* A question to the owner opens in place with its answer field (tasks.md 9.2). */
+
+.ov-question-body {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.ov-question-body[hidden] {
+  display: none;
+}
+
+.ov-question-where {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ov-question-text {
+  max-block-size: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ov-question-body > .ov-button {
+  justify-self: start;
+}
+
 /* CI */
 
 .ov-stages,
@@ -1679,6 +1709,27 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
+}
+
+/* «Слияние»: a name with its field and its button. */
+.project-settings .settings-intro {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.project-settings .settings-field-control {
+  display: flex;
+  flex: 1 1 16rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.project-settings .settings-field-control > input {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+  min-block-size: var(--touch-target);
 }
 
 /* The confirmation takes the row's width once it opens. */

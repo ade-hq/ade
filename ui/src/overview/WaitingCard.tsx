@@ -1,7 +1,9 @@
-// «Ждёт вас»: the approvals agents need (control.md section 10), then the
-// team's tasks waiting for the owner's decision, each newest first. The card
-// previews three of each. The arrow opens «Задачи».
-import { For, Show, createMemo } from "solid-js";
+// «Ждёт вас»: the approvals agents need (control.md section 10), the
+// questions agents put to the owner (tasks.md 9.2), then the team's tasks
+// waiting for the owner's decision, each newest first. The card previews
+// three of each. A question opens in place with its answer field; the arrow
+// opens «Задачи».
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   ArrowRight,
@@ -19,6 +21,8 @@ import {
 } from "../core/ApprovalRows";
 import { strings } from "../strings";
 import type { TeamSession } from "../team/session";
+import { AnswerForm } from "../team/TaskParts";
+import type { OwnerQuestion } from "../team/team-source";
 import type { WaitingItem, WaitingKind } from "./overview-source";
 import { Card, ListPreview, NoData, PlaceLink } from "./parts";
 import { waitingItems } from "./team-view";
@@ -59,14 +63,87 @@ function WaitingRow(props: {
   );
 }
 
+/**
+ * A question to the owner: who asks, in which project and task. A tap opens
+ * it in place with the whole text and the answer field.
+ */
+function QuestionRow(props: {
+  session: TeamSession;
+  question: OwnerQuestion;
+  project: string;
+  onOpen: (taskId: string) => void;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const panelId = createUniqueId();
+  const asker = () => props.session.partyName(props.question.from);
+  const where = () =>
+    [props.project, props.question.taskId, asker()]
+      .filter((part): part is string => Boolean(part))
+      .join(" · ");
+  return (
+    <li class="ov-question" data-question={props.question.id}>
+      <button
+        type="button"
+        class="ov-row ov-waiting-row"
+        aria-expanded={open() ? "true" : "false"}
+        aria-controls={panelId}
+        title={text.question(asker(), props.question.text)}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <QuestionIcon />
+        <span class="ov-row-main">
+          {text.question(asker(), props.question.text)}
+        </span>
+        <span class="ov-row-meta">
+          {strings.overview.ago(props.question.minutes)}
+        </span>
+      </button>
+      <div id={panelId} class="ov-question-body" hidden={!open()}>
+        <Show when={open()}>
+          <p class="ov-question-where">{where()}</p>
+          <p class="ov-question-text">{props.question.text}</p>
+          <AnswerForm
+            session={props.session}
+            questionId={props.question.id}
+            asker={asker()}
+            focus
+          />
+          <Show when={props.question.taskId}>
+            {(taskId) => (
+              <button
+                type="button"
+                class="ov-button quiet"
+                data-opens={taskId()}
+                onClick={() => props.onOpen(taskId())}
+              >
+                {text.openTask(taskId())}
+              </button>
+            )}
+          </Show>
+        </Show>
+      </div>
+    </li>
+  );
+}
+
 export function WaitingCard(props: {
   projectId: string;
+  /** Shown on a question's row (tasks.md 9.2). */
+  projectName?: string;
   session: TeamSession | null;
   allHref: string;
   onAll: () => void;
   onOpen: (taskId: string) => void;
 }) {
-  const items = () => (props.session ? waitingItems(props.session.team) : []);
+  const questions = () => props.session?.team.questions ?? [];
+  // A task with an open question shows as that question.
+  const items = () =>
+    props.session
+      ? waitingItems(props.session.team).filter(
+          (item) =>
+            !questions().some((question) => question.taskId === item.id),
+        )
+      : [];
   const control = useControlActions();
   const approvals = createMemo(() => {
     const actions = control();
@@ -84,7 +161,11 @@ export function WaitingCard(props: {
     <Card
       area="waiting"
       title={text.title}
-      count={shown() ? items().length + approvals().length : undefined}
+      count={
+        shown()
+          ? items().length + approvals().length + questions().length
+          : undefined
+      }
       head={
         <Show when={props.session}>
           <PlaceLink
@@ -108,6 +189,7 @@ export function WaitingCard(props: {
           when={
             items().length +
               approvals().length +
+              questions().length +
               keptConsents(props.projectId).length >
             0
           }
@@ -125,6 +207,26 @@ export function WaitingCard(props: {
                   initial={approvals().length > 3 ? 2 : 3}
                 />
               </Show>
+            )}
+          </Show>
+          <Show when={questions().length > 0 ? props.session : null}>
+            {(session) => (
+              <ListPreview count={questions().length} initial={waitingShown}>
+                {(limit, id) => (
+                  <ul class="ov-rows" id={id} aria-label={text.questions}>
+                    <For each={questions().slice(0, limit())}>
+                      {(question) => (
+                        <QuestionRow
+                          session={session()}
+                          question={question}
+                          project={props.projectName ?? ""}
+                          onOpen={props.onOpen}
+                        />
+                      )}
+                    </For>
+                  </ul>
+                )}
+              </ListPreview>
             )}
           </Show>
           <Show when={items().length > 0}>

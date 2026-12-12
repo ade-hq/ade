@@ -10,6 +10,7 @@ import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { projectLayout, resetLayout, setBlockHidden } from "./layout";
+import { MergePolicySettings } from "./MergePolicy";
 import "./overview.css";
 
 const text = strings.overview.settings;
@@ -114,6 +115,8 @@ export function SettingsTab(props: {
           <ProjectMode project={props.project} actions={actions()} />
         )}
       </Show>
+      {/* S3-T6: the merge policy, on the core and on demo data alike. */}
+      <MergePolicySettings projectId={props.project.id} open={props.open} />
       {/* S11-f: on demo data until the catalogue's wire lands. */}
       <Show when={!props.core}>
         <ProjectCatalogue

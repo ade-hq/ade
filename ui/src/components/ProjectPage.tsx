@@ -24,7 +24,7 @@ import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { strings } from "../strings";
-import { createProjectTeam } from "../team/project-team";
+import { createProjectTeam, roleTask } from "../team/project-team";
 import { ProjectTabBar, createProjectTabs } from "../team/ProjectTabs";
 import { TeamPanels, type TeamTarget } from "../team/TeamWork";
 import { ChevronLeft } from "./icons";
@@ -153,6 +153,7 @@ export function ProjectPage(props: {
                     terminals.setChosen(terminalId);
                     tabs.select("terminals");
                   }}
+                  taskOf={(roleId) => roleTask(team.settled(), roleId)}
                 />
               ) : undefined
             }

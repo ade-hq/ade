@@ -158,7 +158,8 @@ function Blocks(props: {
       >
         {(session) => (
           <PmCard
-            session={session}
+            // A team from the core has its roles in «Агенты», not a PM here.
+            session={session?.team.live ? null : session}
             teamHref={props.links.tabHref("agents")}
             onTeam={() => props.links.onTab("agents")}
             onDialog={(loaded) => props.links.onDialog(loaded.team)}
@@ -171,6 +172,7 @@ function Blocks(props: {
         {(session) => (
           <WaitingCard
             projectId={props.project.id}
+            projectName={props.project.name}
             session={session}
             allHref={props.links.tabHref("tasks")}
             onAll={() => props.links.onTab("tasks")}

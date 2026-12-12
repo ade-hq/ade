@@ -17,6 +17,12 @@ import type {
   TerminalLine,
 } from "../team/team-source";
 import type { DemoDataset } from "./demo-fixtures";
+import {
+  granitNames,
+  granitQuestions,
+  granitTasks,
+  syncTeam,
+} from "./demo-task-fixtures";
 
 const root = "/home/user/project";
 
@@ -876,7 +882,11 @@ const granit: Team = {
         },
       ],
     }),
+    // S3-T6: a task for each new part of the task view.
+    ...granitTasks,
   ],
+  questions: granitQuestions,
+  names: granitNames,
   models,
   accounts: [
     { name: "claude-2", client: "claude", fiveHour: 8, week: 12 },
@@ -1592,6 +1602,8 @@ export const demoTeams: Partial<
   worst: {
     "payments-gateway": payments,
     "integratsiya-platezhnogo-shlyuza-fermerskikh-khozyaystv": longProject,
+    // S3-T6: 300 tasks and the longest values of the task view.
+    "shuju-tongbu-fuwu": syncTeam,
   },
   one: { sinitsa },
 };

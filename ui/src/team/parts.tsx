@@ -6,6 +6,7 @@ import { initial } from "../format";
 import { strings } from "../strings";
 import { blockedStates, type TeamSession } from "./session";
 import {
+  isClosed,
   taskSteps,
   type Agent,
   type AgentState,
@@ -28,6 +29,7 @@ export const taskTone: Record<TaskStatus, Tone> = {
   returned: "warn",
   failed: "danger",
   merged: "ok",
+  closed: "muted",
 };
 
 export const agentTone: Record<AgentState, Tone> = {
@@ -73,7 +75,9 @@ export function Badge(props: { tone: Tone; children: string }) {
 
 /** Why the task's agent cannot move it now, if it cannot. */
 export function holderProblem(session: TeamSession, task: Task): string | null {
-  if (task.status === "merged") return null;
+  if (isClosed(task)) return null;
+  // tasks.md 2.4: the holder ended its turn and did not return the task.
+  if (task.holderEnded) return text.workerEnded;
   const state = session.agent(task.holder)?.state;
   if (!state || !blockedStates.includes(state)) return null;
   return text.holderProblem[state as keyof typeof text.holderProblem] ?? null;
@@ -148,6 +152,11 @@ export function stepState(
   step: TaskStep,
 ): StepState {
   if (task.status === "merged") return "done";
+  // A task closed without a merge stopped at its step.
+  if (task.status === "closed") {
+    const index = taskSteps.indexOf(step);
+    return index <= taskSteps.indexOf(task.step) ? "done" : "next";
+  }
   const index = taskSteps.indexOf(step);
   const current = taskSteps.indexOf(task.step);
   return index < current ? "done" : index === current ? "current" : "next";

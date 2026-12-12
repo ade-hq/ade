@@ -1,5 +1,5 @@
 // The task board: how many tasks are on each step of the path, then every open
-// task with its path and the step it is on, what needs attention first; merged
+// task with its path and the step it is on, what needs attention first; closed
 // tasks collapse under one row.
 import { For, Show, createMemo, createUniqueId } from "solid-js";
 import { ChevronDown } from "../components/icons";
@@ -12,7 +12,8 @@ import {
   taskTone,
 } from "./parts";
 import type { TeamSession } from "./session";
-import { taskSteps, type Task } from "./team-source";
+import { outcomeLabel } from "./TaskParts";
+import { isClosed, taskSteps, type Task } from "./team-source";
 
 const text = strings.team;
 
@@ -27,15 +28,22 @@ function TaskRow(props: {
   const titleId = createUniqueId();
   const detailsId = createUniqueId();
   const problem = () => holderProblem(props.session, props.task);
+  const round = () =>
+    isClosed(props.task)
+      ? 0
+      : (props.task.rounds?.used ?? props.task.review?.round ?? 0);
   const meta = () => {
     const parts: string[] = [];
     if (props.task.holder)
       parts.push(text.tasks.holder(props.session.partyName(props.task.holder)));
-    if (props.task.review && props.task.status !== "merged")
-      parts.push(text.tasks.round(props.task.review.round));
+    if (round() > 0) parts.push(text.tasks.round(round()));
     parts.push(text.ago(props.task.updatedMinutes));
     return parts.join(" · ");
   };
+  const status = () =>
+    props.task.status === "closed" && props.task.outcome
+      ? outcomeLabel(props.task.outcome, props.task.close?.supersededBy ?? null)
+      : text.taskStatus[props.task.status];
   return (
     <button
       type="button"
@@ -55,9 +63,7 @@ function TaskRow(props: {
         </span>
         <span id={detailsId} class="task-row-details">
           <span class="team-badges">
-            <Badge tone={taskTone[props.task.status]}>
-              {text.taskStatus[props.task.status]}
-            </Badge>
+            <Badge tone={taskTone[props.task.status]}>{status()}</Badge>
             <Show when={problem()}>
               {(label) => <Badge tone="danger">{label()}</Badge>}
             </Show>
@@ -95,7 +101,10 @@ function TaskList(props: {
   );
 }
 
-/** Merged tasks: collapsed to a count, like the shell's worktree row. */
+/**
+ * Closed tasks: collapsed to a count, like the shell's worktree row. «Влиты»
+ * while every one was merged, «Закрыты» once one ended otherwise.
+ */
 function MergedTasks(props: {
   session: TeamSession;
   tasks: readonly Task[];
@@ -105,6 +114,10 @@ function MergedTasks(props: {
 }) {
   const expanded = () => props.expanded;
   const panelId = createUniqueId();
+  const label = () =>
+    props.tasks.every((task) => task.status === "merged")
+      ? text.tasks.merged
+      : text.tasks.closed;
   return (
     <section class="row-group merged-tasks">
       <h4 class="row-heading">
@@ -115,7 +128,7 @@ function MergedTasks(props: {
           aria-controls={panelId}
           onClick={() => props.onToggle()}
         >
-          <span class="row-title">{text.tasks.merged}</span>{" "}
+          <span class="row-title">{label()}</span>{" "}
           <span class="count">{strings.number(props.tasks.length)}</span>
           <span class="chevron">
             <ChevronDown />
@@ -127,7 +140,7 @@ function MergedTasks(props: {
           <TaskList
             session={props.session}
             tasks={props.tasks}
-            label={text.tasks.merged}
+            label={label()}
             onOpen={props.onOpen}
           />
         </Show>
@@ -163,7 +176,7 @@ export function TaskBoard(props: {
             : 4;
   const open = createMemo(() =>
     tasks()
-      .filter((task) => task.status !== "merged")
+      .filter((task) => !isClosed(task))
       .sort(
         (a, b) =>
           rank(a) - rank(b) ||
@@ -173,9 +186,7 @@ export function TaskBoard(props: {
   const shown = createMemo(() =>
     props.allOpen ? open() : open().slice(0, shownOpen),
   );
-  const merged = createMemo(() =>
-    tasks().filter((task) => task.status === "merged"),
-  );
+  const merged = createMemo(() => tasks().filter((task) => isClosed(task)));
   const onStep = (step: Task["step"]) =>
     open().filter((task) => task.step === step).length;
 

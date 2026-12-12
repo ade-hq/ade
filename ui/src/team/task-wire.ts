@@ -1,0 +1,659 @@
+// The task journal on the wire (tasks.md 7.6) as the team views draw it
+// (S3-T6). The board reads summaries; a task opened on screen adds its whole
+// record, its mail, its journal and the merge check. Nothing here asks the
+// core: `core-team-source.ts` reads and calls these with what it got.
+import type {
+  Common_TaskActor,
+  Common_TaskCiReceipt,
+  Common_TaskClose,
+  Common_TaskDetail,
+  Common_TaskEvent,
+  Common_TaskHolder,
+  Common_TaskMail,
+  Common_TaskMergeCheck,
+  Common_TaskMergeCheckItem,
+  Common_TaskMergeReceipt,
+  Common_TaskPolicy,
+  Common_TaskPurpose,
+  Common_TaskSubject,
+  Common_TaskSummary,
+} from "../ipc/wire.generated";
+import { strings } from "../strings";
+import type {
+  CheckAttempt,
+  CheckItem,
+  CheckStatus,
+  Checks,
+  CloseRecord,
+  Coverage,
+  FindingRecord,
+  FixCheck,
+  Handoff,
+  Merge,
+  MergeItem,
+  MergePolicy,
+  OwnerQuestion,
+  Party,
+  ReviewLog,
+  ReviewRound,
+  Task,
+  TaskMessage,
+  TaskStatus,
+  TaskStep,
+} from "./team-source";
+
+/** The core's id of each task on screen, by its key, and back. */
+export interface TaskKeys {
+  key(id: string | null): string | null;
+}
+
+/** Who a holder, an actor or a mail address is, as a party on screen. */
+export function partyOf(
+  who: Common_TaskHolder | Common_TaskActor | { kind: "owner" },
+): Party {
+  switch (who.kind) {
+    case "role":
+      return who.role_id;
+    case "cli":
+      return `cli:${who.session}`;
+    case "owner":
+      return "owner";
+    case "core":
+      return "core";
+  }
+}
+
+export function shortCommit(commit: string): string {
+  return commit.slice(0, 7);
+}
+
+function minutesSince(iso: string, now: number): number {
+  const at = Date.parse(iso);
+  return Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / 60_000)) : 0;
+}
+
+const at = (iso: string) => strings.team.at(iso);
+
+const purposeStep: Record<Common_TaskPurpose, TaskStep> = {
+  plan: "pm",
+  lead: "lead",
+  work: "worker",
+  review: "review",
+};
+
+function statusOf(summary: Common_TaskSummary): TaskStatus {
+  if (summary.status !== "closed") return summary.status;
+  return summary.outcome === "merged" ? "merged" : "closed";
+}
+
+/** A board row: the summary, with the record's parts still to read. */
+export function summaryTask(
+  summary: Common_TaskSummary,
+  keys: TaskKeys,
+  now: number = Date.now(),
+): Task {
+  const status = statusOf(summary);
+  return {
+    id: summary.key,
+    title: summary.title,
+    step: summary.step,
+    status,
+    holder: summary.holder ? partyOf(summary.holder.holder) : null,
+    branch: summary.branch,
+    updatedMinutes: minutesSince(summary.updated_at, now),
+    handoffs: [],
+    messages: [],
+    review: null,
+    checks: null,
+    merge: {
+      status: status === "merged" ? "merged" : "not_ready",
+      note: null,
+      commit: null,
+    },
+    rounds: summary.review
+      ? { used: summary.review.rounds_used, max: summary.review.max_rounds }
+      : null,
+    stackedOn: keys.key(summary.stacked_on),
+    partial: true,
+    outcome: summary.outcome,
+    offers: summary.head ? "commit" : summary.report_id ? "report" : null,
+    ci: summary.ci,
+  };
+}
+
+/** One line per dispatch, return, recall and new session (tasks.md 9.2). */
+export function handoffsOf(
+  detail: Common_TaskDetail,
+  events: readonly Common_TaskEvent[],
+): Handoff[] {
+  const byId = new Map(detail.assignments.map((item) => [item.id, item]));
+  const lines: Handoff[] = [];
+  for (const event of [...events].sort((a, b) => a.n - b.n)) {
+    const assignment = event.data.assignment_id
+      ? byId.get(event.data.assignment_id)
+      : undefined;
+    const time = at(event.at);
+    switch (event.kind) {
+      case "dispatched":
+        if (!assignment) break;
+        lines.push({
+          at: time,
+          from: partyOf(assignment.by),
+          to: partyOf(assignment.holder),
+          step: purposeStep[assignment.purpose],
+          kind: assignment.continues ? "replace" : "assign",
+          note: assignment.note ?? "",
+          ...(assignment.continues
+            ? { cause: assignment.continues.cause }
+            : {}),
+        });
+        break;
+      case "returned":
+        if (!assignment) break;
+        lines.push({
+          at: time,
+          from: partyOf(assignment.holder),
+          to: partyOf(assignment.by),
+          step: purposeStep[assignment.purpose],
+          kind: "return",
+          note: assignment.end?.summary ?? event.data.note ?? "",
+        });
+        break;
+      case "withdrawn":
+        if (!assignment) break;
+        lines.push({
+          at: time,
+          from: partyOf(assignment.holder),
+          to: partyOf(event.by),
+          step: purposeStep[assignment.purpose],
+          kind: "recall",
+          note: event.data.note ?? "",
+        });
+        break;
+      case "session_changed": {
+        if (!assignment) break;
+        const holder = partyOf(assignment.holder);
+        lines.push({
+          at: time,
+          from: holder,
+          to: holder,
+          step: purposeStep[assignment.purpose],
+          kind: "replace",
+          note: event.data.note ?? "",
+          ...(event.data.cause ? { cause: event.data.cause } : {}),
+        });
+        break;
+      }
+      case "reassigned":
+        if (!event.data.from || !event.data.to) break;
+        lines.push({
+          at: time,
+          from: partyOf(event.data.from),
+          to: partyOf(event.data.to),
+          step: detail.step,
+          kind: "assign",
+          note: event.data.note ?? "",
+        });
+        break;
+      case "merged":
+        lines.push({
+          at: time,
+          from: partyOf(event.by),
+          to: null,
+          step: "merge",
+          kind: "merge",
+          note: event.data.head ? shortCommit(event.data.head) : "",
+        });
+        break;
+      case "closed":
+        if (detail.close?.outcome === "merged") break;
+        lines.push({
+          at: time,
+          from: partyOf(event.by),
+          to: null,
+          step: detail.step,
+          kind: "close",
+          note: event.data.note ?? "",
+        });
+        break;
+      case "reopened":
+      case "regression":
+        lines.push({
+          at: time,
+          from: partyOf(event.by),
+          to: detail.holder ? partyOf(detail.holder.holder) : null,
+          step: detail.step,
+          kind: "reopen",
+          note: event.data.note ?? "",
+        });
+        break;
+      default:
+        break;
+    }
+  }
+  // A journal that could not be read still has its assignments.
+  if (lines.length > 0 || events.length > 0) return lines;
+  return [...detail.assignments]
+    .sort((a, b) => a.started_at.localeCompare(b.started_at))
+    .map((assignment) => ({
+      at: at(assignment.started_at),
+      from: partyOf(assignment.by),
+      to: partyOf(assignment.holder),
+      step: purposeStep[assignment.purpose],
+      kind: assignment.continues ? "replace" : "assign",
+      note: assignment.note ?? "",
+      ...(assignment.continues ? { cause: assignment.continues.cause } : {}),
+    }));
+}
+
+/** A message with its delivery state; a question knows whether it has its answer. */
+export function messageOf(
+  mail: Common_TaskMail,
+  replies: ReadonlySet<string>,
+): TaskMessage {
+  return {
+    id: mail.id,
+    at: at(mail.sent_at),
+    from: partyOf(mail.from),
+    to: partyOf(mail.to),
+    text: mail.text,
+    kind: mail.kind,
+    delivery: {
+      state: mail.delivery.state,
+      reach: mail.delivery.reach,
+      failed: mail.delivery.failed,
+    },
+    answered: mail.kind === "question" ? replies.has(mail.id) : undefined,
+  };
+}
+
+/** The thread of a task, oldest first, from `mail.list` (newest first). */
+export function threadOf(mail: readonly Common_TaskMail[]): TaskMessage[] {
+  const replies = new Set(
+    mail.flatMap((item) => (item.reply_to ? [item.reply_to] : [])),
+  );
+  return [...mail]
+    .sort((a, b) => a.sent_at.localeCompare(b.sent_at))
+    .map((item) => messageOf(item, replies));
+}
+
+/** A question to the owner without an answer, for «Ждёт вас». */
+export function questionOf(
+  mail: Common_TaskMail,
+  keys: TaskKeys,
+  now: number = Date.now(),
+): OwnerQuestion {
+  return {
+    id: mail.id,
+    taskId: keys.key(mail.task_id),
+    from: partyOf(mail.from),
+    text: mail.text,
+    at: at(mail.sent_at),
+    minutes: minutesSince(mail.sent_at, now),
+  };
+}
+
+function subjectHead(subject: Common_TaskSubject): string | null {
+  return subject.kind === "commit" ? shortCommit(subject.head) : null;
+}
+
+function sameSubject(a: Common_TaskSubject, b: Common_TaskSubject | null) {
+  if (!b || a.kind !== b.kind) return false;
+  if (a.kind === "commit" && b.kind === "commit")
+    return a.head === b.head && a.base === b.base;
+  if (a.kind === "report" && b.kind === "report") return a.sha256 === b.sha256;
+  return false;
+}
+
+/** What the task offers now, as the merge check saw it. */
+function offered(
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+): Common_TaskSubject | null {
+  return (
+    check?.members.find((member) => member.task_id === detail.id)?.subject ??
+    null
+  );
+}
+
+/**
+ * Whether a receipt covers what the task offers: the merge check names the
+ * ones that do and how; without it the head alone decides.
+ */
+function coverageOf(
+  receiptId: string,
+  subject: Common_TaskSubject,
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+): Coverage {
+  const member = check?.members.find((item) => item.task_id === detail.id);
+  const covered = member?.covered_by.find(
+    (item) => item.receipt_id === receiptId,
+  );
+  if (covered?.how === "carried")
+    return { kind: "carried", commit: subjectHead(subject) ?? "" };
+  if (covered || sameSubject(subject, offered(detail, check)))
+    return { kind: "same" };
+  if (!member && subject.kind === "commit" && subject.head === detail.head)
+    return { kind: "same" };
+  if (
+    !member &&
+    subject.kind === "report" &&
+    detail.report_id === subject.report_id
+  )
+    return { kind: "same" };
+  return { kind: "stale", commit: subjectHead(subject) };
+}
+
+export function reviewLogOf(
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+): ReviewLog {
+  const reviews: ReviewRound[] = detail.reviews.map((receipt) => ({
+    kind: "review",
+    id: receipt.id,
+    round: receipt.round,
+    reviewer: partyOf(receipt.by),
+    makers: receipt.vendors,
+    verdict: receipt.verdict,
+    at: at(receipt.at),
+    reportId: receipt.report.kept ? receipt.report.report_id : null,
+    coverage: coverageOf(receipt.id, receipt.subject, detail, check),
+    sameMaker: receipt.same_maker_id
+      ? (detail.same_maker.find((item) => item.id === receipt.same_maker_id)
+          ?.why ?? "")
+      : null,
+    findingIds: receipt.finding_ids,
+    unnamed: receipt.files ? receipt.files.unnamed : null,
+  }));
+  const checks: FixCheck[] = detail.verifications.map((item) => ({
+    kind: "verification",
+    id: item.id,
+    by: partyOf(item.by),
+    cause: item.cause,
+    at: at(item.at),
+    reportId: item.report.kept ? item.report.report_id : null,
+    coverage: coverageOf(item.id, item.subject, detail, check),
+    outside: item.outside,
+    whyBounded: item.why_bounded,
+  }));
+  const order = new Map<string, string>([
+    ...detail.reviews.map((item) => [item.id, item.at] as const),
+    ...detail.verifications.map((item) => [item.id, item.at] as const),
+  ]);
+  const findings: FindingRecord[] = detail.findings.map((finding) => {
+    const last = finding.reported.at(-1);
+    return {
+      id: finding.id,
+      text: last?.text ?? "",
+      where: last?.where ?? null,
+      severities: finding.reported.map((entry) => entry.severity),
+      action: finding.action
+        ? { action: finding.action.action, ref: finding.action.ref }
+        : null,
+    };
+  });
+  return {
+    entries: [...reviews, ...checks].sort((a, b) =>
+      (order.get(a.id) ?? "").localeCompare(order.get(b.id) ?? ""),
+    ),
+    findings,
+    maxRounds: detail.max_review_rounds,
+  };
+}
+
+function attemptStatus(receipt: Common_TaskCiReceipt): CheckStatus {
+  switch (receipt.status) {
+    case "completed":
+      return receipt.accepted ? "passed" : "failed";
+    case "running":
+      return "running";
+    default:
+      return "queued";
+  }
+}
+
+function runName(receipt: Common_TaskCiReceipt): string {
+  return receipt.run ? `#${String(receipt.run.id)}` : "";
+}
+
+/** The required checks of the head, each with every attempt (tasks.md 5.3). */
+export function checksOf(detail: Common_TaskDetail): Checks | null {
+  const head = detail.head;
+  if (!head) return null;
+  const ofHead = detail.checks.filter((receipt) => receipt.head === head);
+  if (ofHead.length === 0) return null;
+  const names = [...new Set(ofHead.map((receipt) => receipt.check))];
+  const items: CheckItem[] = names.map((name) => {
+    const attempts = ofHead
+      .filter((receipt) => receipt.check === name)
+      .sort(
+        (a, b) => b.check_id - a.check_id || b.read_at.localeCompare(a.read_at),
+      );
+    const deciding = attempts[0];
+    const list: CheckAttempt[] = attempts.map((receipt) => ({
+      run: runName(receipt),
+      attempt: receipt.run?.attempt ?? 1,
+      url: receipt.run?.url ?? null,
+      status: attemptStatus(receipt),
+      refused: receipt.refused,
+      superseded: receipt.superseded_by !== null,
+    }));
+    return {
+      name,
+      status: deciding ? attemptStatus(deciding) : "queued",
+      detail: deciding?.run
+        ? `${deciding.run.workflow} · ${deciding.run.event}`
+        : "",
+      attempts: list,
+    };
+  });
+  const deciding = [...ofHead].sort((a, b) => b.check_id - a.check_id)[0];
+  const status: CheckStatus = items.some((item) => item.status === "failed")
+    ? "failed"
+    : items.some((item) => item.status === "running")
+      ? "running"
+      : items.some((item) => item.status === "queued")
+        ? "queued"
+        : "passed";
+  return {
+    run: deciding ? runName(deciding) : "",
+    head: shortCommit(head),
+    status,
+    items,
+  };
+}
+
+const itemOrder: Record<MergeItem["state"], number> = {
+  fail: 0,
+  pending: 1,
+  pass: 2,
+  not_required: 3,
+};
+
+function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
+  return { name: item.name, state: item.state, reason: item.reason };
+}
+
+/** Failing items first, then pending, then the rest in the contract's order. */
+export function failingFirst(items: readonly MergeItem[]): MergeItem[] {
+  return [...items].sort((a, b) => itemOrder[a.state] - itemOrder[b.state]);
+}
+
+function membersOf(
+  source: Common_TaskMergeCheck | Common_TaskMergeReceipt,
+  keys: TaskKeys,
+) {
+  return source.members.map((member) => ({
+    task: keys.key(member.task_id) ?? shortCommit(member.task_id),
+    items: failingFirst(member.items.map(itemOf)),
+  }));
+}
+
+/** «Слияние»: the receipt once merged, else the check read when it opened. */
+export function mergeOf(
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+  keys: TaskKeys,
+): Merge {
+  const receipt = detail.merge;
+  if (receipt && receipt.state === "merged")
+    return {
+      status: "merged",
+      note: null,
+      commit: receipt.commit ? shortCommit(receipt.commit) : null,
+      items: failingFirst(receipt.items.map(itemOf)),
+      members: membersOf(receipt, keys),
+      approval: receipt.approved_by
+        ? {
+            by: partyOf(receipt.approved_by),
+            at: receipt.approved_at ? at(receipt.approved_at) : "",
+          }
+        : null,
+      method: receipt.method,
+      commits: (
+        detail.close?.commits ??
+        receipt.members.flatMap((member) => member.commits)
+      ).map(shortCommit),
+    };
+  const approved = receipt && receipt.state === "approved" ? receipt : null;
+  if (!check)
+    return {
+      status: "not_ready",
+      note: null,
+      commit: null,
+      approval: approved?.approved_by
+        ? {
+            by: partyOf(approved.approved_by),
+            at: approved.approved_at ? at(approved.approved_at) : "",
+          }
+        : null,
+    };
+  return {
+    status: check.ready ? "ready" : "not_ready",
+    note: null,
+    commit: null,
+    items: failingFirst(check.items.map(itemOf)),
+    members: membersOf(check, keys),
+    approval: approved?.approved_by
+      ? {
+          by: partyOf(approved.approved_by),
+          at: approved.approved_at ? at(approved.approved_at) : "",
+        }
+      : null,
+  };
+}
+
+export function closeOf(
+  close: Common_TaskClose | null,
+  keys: TaskKeys,
+): CloseRecord | null {
+  if (!close) return null;
+  return {
+    outcome: close.outcome,
+    at: at(close.at),
+    by: partyOf(close.by),
+    supersededBy: close.superseded_by
+      ? (keys.key(close.superseded_by) ?? shortCommit(close.superseded_by))
+      : null,
+    note: close.note,
+    gate: close.gate?.result ?? null,
+    firstGate: close.first_gate,
+    reviews: close.reviews,
+    verdict: close.verdict,
+    accepted: close.accepted?.by ?? null,
+    serious: close.serious,
+    findings: close.findings,
+    rollback: close.rollback,
+    commits: close.commits ? close.commits.map(shortCommit) : null,
+    size: close.size,
+    // A typed count of dropped findings marks the findings line.
+    typed: close.typed.map((field) =>
+      field === "dropped" ? ("findings" as const) : field,
+    ),
+    missing: close.missing,
+  };
+}
+
+/** The whole record of a task opened on screen. */
+export function detailTask(
+  detail: Common_TaskDetail,
+  parts: {
+    events: readonly Common_TaskEvent[];
+    mail: readonly Common_TaskMail[];
+    check: Common_TaskMergeCheck | null;
+  },
+  keys: TaskKeys,
+  now: number = Date.now(),
+): Task {
+  const base = summaryTask(detail, keys, now);
+  const open = detail.holder
+    ? detail.assignments.find(
+        (item) => item.id === detail.holder?.assignment_id,
+      )
+    : undefined;
+  return {
+    ...base,
+    handoffs: handoffsOf(detail, parts.events),
+    messages: threadOf(parts.mail),
+    reviewLog: reviewLogOf(detail, parts.check),
+    checks: checksOf(detail),
+    merge: mergeOf(detail, parts.check, keys),
+    request: {
+      words: detail.words.map((word) => ({
+        text: word.text,
+        at: word.said_at ? at(word.said_at) : null,
+        source: word.source ?? null,
+      })),
+      body: detail.body,
+    },
+    close: closeOf(detail.close, keys),
+    holderEnded: open?.worker_ended ? at(open.worker_ended.at) : null,
+    partial: false,
+  };
+}
+
+/** The plain choices of «Слияние» in project Settings (tasks.md 5.6). */
+export function policyOf(policy: Common_TaskPolicy): MergePolicy {
+  return {
+    independence: policy.independence,
+    maxRounds: policy.max_review_rounds,
+    ci:
+      policy.ci.mode === "required"
+        ? {
+            mode: "required",
+            checks: policy.ci.required.map((item) => item.check),
+          }
+        : { mode: policy.ci.mode },
+    target: policy.target.branch,
+  };
+}
+
+/**
+ * The stored policy with the owner's choices: what the choices do not name
+ * (the prefix, the hand-in, a requirement's workflow and runner) stays.
+ */
+export function withChoices(
+  stored: Common_TaskPolicy,
+  choices: MergePolicy,
+): Common_TaskPolicy {
+  const kept =
+    stored.ci.mode === "required"
+      ? new Map(stored.ci.required.map((item) => [item.check, item]))
+      : new Map<string, never>();
+  return {
+    ...stored,
+    independence: choices.independence,
+    max_review_rounds: choices.maxRounds,
+    ci:
+      choices.ci.mode === "required"
+        ? {
+            mode: "required",
+            required: choices.ci.checks.map(
+              (check) => kept.get(check) ?? { check },
+            ),
+          }
+        : { mode: choices.ci.mode },
+    target: { ...stored.target, branch: choices.target },
+  };
+}

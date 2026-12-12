@@ -640,11 +640,428 @@
   gap: var(--space-4);
 }
 
+.task-main,
 .task-status {
   display: grid;
   align-content: start;
   gap: var(--space-4);
   min-inline-size: 0;
+}
+
+/* A part of the task on a phone: one line that opens in place (tasks.md 9.2). */
+
+.task-detail-grid[data-phone] .task-main,
+.task-detail-grid[data-phone] .task-status,
+.task-detail-grid[data-phone] {
+  gap: var(--space-2);
+}
+
+.task-part-head {
+  font-size: var(--text-base);
+}
+
+.task-part-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name chevron"
+    "summary chevron";
+  align-items: center;
+  gap: 0 var(--space-2);
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.task-part-name {
+  grid-area: name;
+  font-weight: 650;
+}
+
+.task-part-summary {
+  grid-area: summary;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-part-toggle .chevron {
+  grid-area: chevron;
+  display: inline-flex;
+  transition: transform 150ms ease;
+}
+
+.task-part-toggle[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+.task-part[data-folded] {
+  padding-block: var(--space-2);
+}
+
+.task-part-body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.task-part-body[hidden] {
+  display: none;
+}
+
+.task-ended {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* The request: the words as said, then the brief. */
+
+.request-words {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.request-word {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.request-quote {
+  margin: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.request-said {
+  font-size: var(--text-xs);
+}
+
+.request-brief {
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.request-brief[data-clipped] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+  line-clamp: 8;
+}
+
+.team-more {
+  justify-self: start;
+  min-block-size: 2.75rem;
+}
+
+/* Messages: their kind and how far they got. */
+
+.message-kind {
+  justify-self: start;
+}
+
+.message-delivery {
+  font-size: var(--text-sm);
+}
+
+.message[data-kind="question"] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--warn);
+}
+
+.answer-form,
+.task-messages .composer {
+  margin-block-start: var(--space-2);
+}
+
+.composer textarea {
+  min-inline-size: 0;
+}
+
+/* Review rounds and the lead's checks of a fix. */
+
+.review-entries {
+  display: grid;
+}
+
+.review-entry {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-sm);
+  min-inline-size: 0;
+}
+
+.review-entry:first-child {
+  padding-block-start: 0;
+  border-block-start: 0;
+}
+
+.review-entry[data-kind="verification"] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--accent);
+}
+
+.review-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.review-entry-name {
+  font-weight: 650;
+}
+
+.review-entry-head .message-time {
+  margin-inline-start: auto;
+}
+
+.review-exception {
+  color: var(--warn-text, var(--text));
+  overflow-wrap: anywhere;
+}
+
+.review-entry-findings,
+.review-entry-files,
+.handoff-cause {
+  overflow-wrap: anywhere;
+}
+
+.review-report-toggle {
+  justify-self: start;
+  min-block-size: 2.75rem;
+}
+
+.review-report-text {
+  max-block-size: 24rem;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--canvas);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.finding-severities {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.finding-head {
+  flex-wrap: wrap;
+}
+
+.finding-where {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.finding-action {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.finding-action[data-open] {
+  color: var(--danger-text, var(--danger));
+  font-weight: 600;
+}
+
+/* Every attempt of a required check. */
+
+.check-attempts {
+  display: grid;
+  flex-basis: 100%;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-3);
+}
+
+.check-attempt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.check-attempt a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+}
+
+.check-attempt[data-superseded] {
+  color: var(--text-muted);
+}
+
+.check-why {
+  color: var(--text-muted);
+}
+
+/* The nine merge items, failing first. */
+
+.merge-items {
+  display: grid;
+}
+
+.merge-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-2);
+  border-block-start: 1px solid var(--border);
+  font-size: var(--text-sm);
+  min-inline-size: 0;
+}
+
+.merge-item:first-child {
+  border-block-start: 0;
+}
+
+.merge-item-name {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.merge-item-reason {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.merge-item[data-state="fail"] .merge-item-reason {
+  color: var(--danger-text, var(--danger));
+}
+
+.merge-members {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.merge-member {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--border);
+}
+
+.merge-member-name {
+  font-family: var(--font-terminal);
+  font-weight: 700;
+}
+
+.merge-commits {
+  overflow-wrap: anywhere;
+}
+
+/* The close record. */
+
+.close-note {
+  overflow-wrap: anywhere;
+}
+
+.close-facts {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.close-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.close-facts dt {
+  color: var(--text-muted);
+}
+
+.close-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.close-facts dd[data-missing] {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* What the owner does with a task. */
+
+.task-actions {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.task-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.task-actions-row button {
+  min-block-size: 2.75rem;
+}
+
+.task-action-form textarea,
+.task-action-form input:not([type]) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+/* A role's task in the core's «Агенты». */
+
+.roster-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-1);
+  padding-inline: var(--space-4);
+  padding-block-end: var(--space-2);
+  font-size: var(--text-sm);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.roster-task-key {
+  font-family: var(--font-terminal);
+  font-weight: 700;
+}
+
+.roster-task-ended {
+  flex-basis: 100%;
+  color: var(--warn-text, var(--text));
 }
 
 .task-path .stepper {
@@ -1282,27 +1699,11 @@
 }
 
 @container (min-width: 56rem) {
+  /* The close record, the path, the request and the messages on the left;
+     review, checks and merge beside them. */
   .task-detail-grid {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    grid-template-areas:
-      "path status"
-      "messages status";
-    /* The status column is the tallest: its extra height goes below the
-       messages, not between the path and the messages. */
-    grid-template-rows: auto 1fr;
     align-items: start;
-  }
-
-  .task-path {
-    grid-area: path;
-  }
-
-  .task-status {
-    grid-area: status;
-  }
-
-  .task-messages {
-    grid-area: messages;
   }
 }
 

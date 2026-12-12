@@ -170,6 +170,23 @@ async function openTask(page: Page, name: string, title: string) {
   return view(page, title);
 }
 
+/**
+ * A task's part by its title. On a phone each part folds to one line
+ * (tasks.md 9.2, ADE-171); `openPart` opens it before a step reads it.
+ */
+function partToggle(task: Locator, name: string) {
+  return task
+    .getByRole("region", { name, exact: true })
+    .locator(".task-part-toggle");
+}
+
+async function openPart(task: Locator, name: string) {
+  const toggle = partToggle(task, name);
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 async function openAgent(page: Page, name: string) {
   await showTab(page, "Агенты");
   await roster(page).getByRole("button", { name, exact: true }).click();
@@ -715,6 +732,25 @@ for (const { width, height } of [
         "F-415 Поиск по адресу",
         "Поиск по адресу",
       );
+      if (phone) {
+        // ADE-171, tasks.md 9.2: on a phone every part is one line, and the
+        // first that needs attention, the returned review, is open untapped.
+        await expect(partToggle(task, "Ревью")).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+        for (const name of [
+          "Путь задачи",
+          "Переписка агентов",
+          "Проверки",
+          "Слияние",
+        ])
+          await expect(partToggle(task, name), name).toHaveAttribute(
+            "aria-expanded",
+            "false",
+          );
+        await openPart(task, "Путь задачи");
+      }
 
       // Where it is on PM → lead → worker → review → merge.
       const path = task.getByRole("list", { name: "Путь задачи" });
@@ -751,6 +787,7 @@ for (const { width, height } of [
         .soft(review, "where a finding points")
         .toContainText("src/address/useAddressSearch.ts:27", quick);
       const checks = task.getByRole("region", { name: "Проверки" });
+      if (phone) await openPart(task, "Проверки");
       await expect
         .soft(checks, "checks result")
         .toContainText("не прошли", quick);
@@ -768,6 +805,7 @@ for (const { width, height } of [
         .toContainText("не готово", quick);
 
       // The agents' messages on this task, both ways.
+      if (phone) await openPart(task, "Переписка агентов");
       const thread = task.getByRole("list", { name: "Переписка агентов" });
       const messages = thread.getByRole("listitem");
       await expect(messages).toHaveCount(4);
@@ -951,6 +989,7 @@ for (const { width, height } of [
           "worst case: checks result",
         )
         .toContainText("не прошли", quick);
+      if (phone) await openPart(task, "Переписка агентов");
       await expect(
         task.getByRole("list", { name: "Переписка агентов" }),
       ).toContainText("https://acquirer.example.com/api/v3/payments/3ds2");

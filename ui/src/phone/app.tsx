@@ -10,6 +10,8 @@ import { CoreClient } from "../ipc/client";
 import { irohCarrier, type RemoteCore } from "../ipc/iroh";
 import type { Wire } from "../ipc/wire.generated";
 import { OverviewSourceContext } from "../overview/overview-source";
+import { createCoreTeamSource } from "../team/core-team-source";
+import { TeamSourceContext } from "../team/team-source";
 import { UsageSourceContext } from "../usage/usage-source";
 import { buildPath, PhoneBuildError } from "./loader";
 import { remoteSession } from "./pairing";
@@ -79,7 +81,9 @@ export function mountPhoneApp(
       <ProjectsSourceContext value={source}>
         <OverviewSourceContext value={createCoreOverviewSource(source)}>
           <UsageSourceContext value={createCoreUsageSource(source)}>
-            <App demo="core" />
+            <TeamSourceContext value={createCoreTeamSource(source)}>
+              <App demo="core" />
+            </TeamSourceContext>
           </UsageSourceContext>
         </OverviewSourceContext>
       </ProjectsSourceContext>
