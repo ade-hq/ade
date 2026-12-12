@@ -19,6 +19,13 @@ import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { ChatIcon, ChevronRight, MoreIcon, UsersIcon } from "../shell/icons";
 import { placeUnder } from "../shell/MoreMenu";
+import {
+  LaunchNotice,
+  RoleControlLine,
+  RoleSetForm,
+  unverifiedLaunch,
+  useRoleControl,
+} from "./RoleControl";
 import { strings } from "../strings";
 import { keepsFollowing, moveStepText } from "./moves";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -67,8 +74,14 @@ export function RoleTabHeader(props: {
   single?: true;
   /** Single-agent mode: «Диалог» brings the agent's terminal into view. */
   onDialog?: () => void;
+  /** control.md 6.4: «Открыть вкладку» brings the tab's own screen into view. */
+  onScreen?: () => void;
 }) {
   const heading = createUniqueId();
+  // control.md section 10: the set, the starter, a keep and the launch.
+  const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const launch = () => unverifiedLaunch(control(), props.terminal.generation);
+  const [setForm, setSetForm] = createSignal(false);
   const [panel, setPanel] = createSignal<"restart" | "move">();
   const settings = () => panel() === "restart";
   const moving = () => panel() === "move";
@@ -540,12 +553,24 @@ export function RoleTabHeader(props: {
               )}
             </Show>
           </dl>
+          <Show when={control()}>
+            {(current) => <RoleControlLine control={current()} />}
+          </Show>
           {/* ADE-75: why a ceiling or a project share holds the role. */}
           <Show when={gateReason()}>
             {(reason) => (
               <p class="role-tab-gate" role="status">
                 {reason()}
               </p>
+            )}
+          </Show>
+          <Show when={launch()}>
+            {(current) => (
+              <LaunchNotice
+                launch={current()}
+                title={props.terminal.title}
+                onOpen={props.onScreen}
+              />
             )}
           </Show>
         </div>
@@ -637,6 +662,13 @@ export function RoleTabHeader(props: {
                 openingReason={strings.terminal.single.secondRole}
               />
             </Show>
+            <Show when={!props.sandbox && control()}>
+              <RoleAction
+                label={strings.control.role.changeSet}
+                run={closeThen(() => setSetForm(!setForm()))}
+                expanded={setForm()}
+              />
+            </Show>
             <Show when={!props.sandbox}>
               <RoleAction
                 label={text.remove}
@@ -649,6 +681,20 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
+      <Show when={setForm() && control()}>
+        {(current) => (
+          <RoleSetForm
+            roleId={props.terminal.agent!.role_id}
+            projectId={props.controls.projectId()}
+            title={props.terminal.title}
+            current={current().set}
+            onClose={() => {
+              setSetForm(false);
+              onSettled(() => menuButton?.focus());
+            }}
+          />
+        )}
+      </Show>
       <Show when={panel()}>
         <form
           class="core-form role-tab-settings"

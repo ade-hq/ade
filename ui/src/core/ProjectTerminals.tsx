@@ -341,6 +341,15 @@ export function ProjectTerminals(props: {
   const dialogueShown = () =>
     wide() || props.controls.roleView() === "dialogue";
   let dialogueRegion: HTMLDivElement | undefined;
+  let screenRegion: HTMLDivElement | undefined;
+  /** control.md 6.4: «Открыть вкладку», the tab's own screen in view. */
+  const showScreen = () => {
+    props.controls.setRoleView("terminal");
+    onSettled(() => {
+      screenRegion?.scrollIntoView({ block: "nearest" });
+      screenRegion?.querySelector<HTMLElement>("textarea")?.focus();
+    });
+  };
   /** «Диалог» in the role tab's header: the dialogue in view, and the keyboard in it. */
   const showDialogue = () => {
     props.controls.setRoleView("dialogue");
@@ -580,6 +589,7 @@ export function ProjectTerminals(props: {
                 controls={props.controls}
                 sandbox={props.sandbox}
                 onDialog={props.sandbox ? undefined : showDialogue}
+                onScreen={showScreen}
               />
             );
           }}
@@ -615,7 +625,10 @@ export function ProjectTerminals(props: {
           data-role={isRole() ? "" : undefined}
           data-ended={isRole() && sessionEnded() ? "" : undefined}
         >
-          <div class="role-view-terminal">
+          <div
+            class="role-view-terminal"
+            ref={(element) => (screenRegion = element)}
+          >
             <Show
               when={props.open && terminalShown() ? client() : undefined}
               keyed

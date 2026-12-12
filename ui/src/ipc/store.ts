@@ -2,7 +2,13 @@ import { createSignal } from "solid-js";
 import { CoreClient, CoreError } from "./client";
 import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
-import type { Common_ProjectCreation, Wire } from "./wire.generated";
+import type {
+  Common_AdapterRole,
+  Common_ControlApproval,
+  Common_ControlSession,
+  Common_ProjectCreation,
+  Wire,
+} from "./wire.generated";
 
 type Snapshot = NonNullable<Result<"events.subscribe">["snapshot"]>;
 type Cursor = Wire["cursor"];
@@ -39,10 +45,29 @@ export function offersAccounts(client: CoreClient): boolean {
   return client.welcome.features.includes(ACCOUNTS_FEATURE);
 }
 
+/** The feature of role control (control.md 3.3): only where the core offers it. */
+export const CONTROL_FEATURE = "control";
+
+export function offersControl(client: CoreClient): boolean {
+  return client.welcome.features.includes(CONTROL_FEATURE);
+}
+
+/** How far an approval has come (control.md 5.2): a later state never goes back. */
+const approvalStep = {
+  pending: 0,
+  approved: 1,
+  denied: 1,
+  used: 2,
+  expired: 2,
+} as const;
+
 export function createCoreStore(
   scope: Pick<Args<"events.subscribe">, "topics" | "project_id">,
-  /** Add the `accounts` topic on a connection whose core negotiated it. */
-  options: { accounts?: boolean } = {},
+  /**
+   * Add the `accounts` topic on a connection whose core negotiated it, and
+   * the `control` and `roles` topics on one that negotiated `control`.
+   */
+  options: { accounts?: boolean; control?: boolean } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -69,6 +94,17 @@ export function createCoreStore(
   >([]);
   // Whether the live subscription carries the accounts topic.
   const [accountsLive, setAccountsLive] = createSignal(false);
+  // control.md 5.3, 3.4, 4.1: the topic has no snapshot, so the lists come
+  // from reads after each subscription and the events keep them.
+  const [approvals, setApprovals] = createSignal<
+    readonly Common_ControlApproval[]
+  >([]);
+  const [sessions, setSessions] = createSignal<
+    readonly Common_ControlSession[]
+  >([]);
+  const [roles, setRoles] = createSignal<readonly Common_AdapterRole[]>([]);
+  // Whether the live subscription carries the control and roles topics.
+  const [controlLive, setControlLive] = createSignal(false);
   const [clientVersions, setClientVersions] = createSignal<
     ReadonlyMap<string, EventData<"account.client_version.updated">>
   >(new Map());
@@ -126,6 +162,9 @@ export function createCoreStore(
     setAccounts(snapshot.accounts ?? []);
     // A fresh picture: the core lists its creations again after it.
     setCreations([]);
+    setApprovals([]);
+    setSessions([]);
+    setRoles([]);
     setProjectAccountChanges(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -225,7 +264,45 @@ export function createCoreStore(
           new Map(changes).set(event.data.settings.project_id, event.ev),
         );
         break;
+      case "control.approval.updated":
+        setApprovals((items) => mergeApproval(items, event.data.approval));
+        break;
+      case "control.session.updated": {
+        const { session, ended } = event.data;
+        setSessions((items) =>
+          ended
+            ? items.filter(({ name }) => name !== session.name)
+            : upsert(items, session, ({ name }) => name),
+        );
+        break;
+      }
+      case "role.added":
+      case "role.updated": {
+        const { role } = event.data;
+        setRoles((items) =>
+          role.removed_at === null
+            ? upsert(items, role, id)
+            : items.filter((item) => item.id !== role.id),
+        );
+        break;
+      }
+      case "role.removed":
+        setRoles((items) =>
+          items.filter(({ id }) => id !== event.data.role_id),
+        );
+        break;
     }
+  }
+
+  /** The record of an approval that has come further wins (control.md 5.2). */
+  function mergeApproval(
+    items: readonly Common_ControlApproval[],
+    approval: Common_ControlApproval,
+  ): readonly Common_ControlApproval[] {
+    const known = items.find((item) => item.id === approval.id);
+    if (known && approvalStep[known.state] > approvalStep[approval.state])
+      return items;
+    return upsert(items, approval, id);
   }
 
   function unsubscribe(client: CoreClient, sub: number) {
@@ -242,6 +319,7 @@ export function createCoreStore(
     }
     setStatus("offline");
     setAccountsLive(false);
+    setControlLive(false);
   }
 
   async function subscribe(
@@ -251,8 +329,13 @@ export function createCoreStore(
     const { client } = subscription;
     setStatus("syncing");
     const withAccounts = Boolean(options.accounts) && offersAccounts(client);
+    const withControl = Boolean(options.control) && offersControl(client);
     const filter = {
-      topics: withAccounts ? [...topics, "accounts" as const] : topics,
+      topics: [
+        ...topics,
+        ...(withAccounts ? (["accounts"] as const) : []),
+        ...(withControl ? (["control", "roles"] as const) : []),
+      ],
       ...(projectId === undefined ? {} : { project_id: projectId }),
     };
     try {
@@ -284,6 +367,7 @@ export function createCoreStore(
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
           setAccountsLive(withAccounts);
+          setControlLive(withControl);
           setStatus("live");
           if (synced) {
             setDialogueResync((count) => count + 1);
@@ -375,6 +459,24 @@ export function createCoreStore(
       });
     },
     accountsLive,
+    approvals,
+    sessions,
+    roles,
+    controlLive,
+    /** What `control.approval.list` names, merged with what events brought. */
+    listedApprovals(listed: readonly Common_ControlApproval[]) {
+      setApprovals((known) =>
+        listed.reduce((items, item) => mergeApproval(items, item), known),
+      );
+    },
+    /** What `control.session.list` names: the core's sessions now. */
+    listedSessions(listed: readonly Common_ControlSession[]) {
+      setSessions(listed);
+    },
+    /** What `role.list` names: the core's roles now, the removed ones left out. */
+    listedRoles(listed: readonly Common_AdapterRole[]) {
+      setRoles(listed.filter((role) => role.removed_at === null));
+    },
     clientVersions,
     installs,
     installsEpoch,

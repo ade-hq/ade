@@ -66,6 +66,13 @@ export function SingleAgent(props: {
     props.controls.setRoleView("dialogue");
     props.onTerminals();
   };
+  /** control.md 6.4: «Открыть вкладку», the agent's screen on «Терминалы». */
+  const toScreen = () => {
+    const current = roleTab();
+    if (current) props.controls.setChosen(current.id);
+    props.controls.setRoleView("terminal");
+    props.onTerminals();
+  };
   const waiting = () => waitingFor(roleTab());
   return (
     <section class="single-agent" aria-labelledby={heading}>
@@ -97,6 +104,7 @@ export function SingleAgent(props: {
                     controls={props.controls}
                     single
                     onDialog={toDialog}
+                    onScreen={toScreen}
                   />
                 )}
               </Show>

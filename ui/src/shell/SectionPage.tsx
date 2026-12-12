@@ -2,6 +2,8 @@
 // empty state for the sections that have no data yet.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ApprovalsOverview } from "../core/ApprovalsOverview";
+import { useControlActions } from "../core/Approvals";
 import { strings } from "../strings";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
@@ -16,6 +18,9 @@ export function SectionPage(props: {
   developerShown?: boolean;
 }) {
   const title = () => text.sections[props.entry.titleKey];
+  // control.md section 10: «Обзор» lists what waits in every project.
+  const control = useControlActions();
+  const waiting = () => (props.entry.id === "overview" ? control() : null);
   const usage = () => {
     const { id } = props.entry;
     return id === "limits" || id === "resources" ? id : null;
@@ -23,7 +28,9 @@ export function SectionPage(props: {
   /** What a section without data yet will show. */
   const later = () => {
     const { id } = props.entry;
-    return id === "agents" || id === "overview" ? text.sectionText[id] : null;
+    return id === "agents" || (id === "overview" && !waiting())
+      ? text.sectionText[id]
+      : null;
   };
   return (
     <section
@@ -45,6 +52,9 @@ export function SectionPage(props: {
               developer={props.developer}
               developerShown={props.developerShown}
             />
+          </Show>
+          <Show when={waiting()}>
+            {(actions) => <ApprovalsOverview actions={actions()} />}
           </Show>
           <Show when={later()}>
             {(said) => (

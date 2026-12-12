@@ -163,6 +163,7 @@ function Blocks(props: {
       <TeamBlock team={props.team} area="waiting" title={text.waiting.title}>
         {(session) => (
           <WaitingCard
+            projectId={props.project.id}
             session={session}
             allHref={props.links.tabHref("tasks")}
             onAll={() => props.links.onTab("tasks")}

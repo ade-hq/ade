@@ -13,7 +13,11 @@ import type {
   TaskStatus,
   TaskStep,
 } from "../team/team-source";
-import type { Common_AccountLimitSource } from "../ipc/wire.generated";
+import type {
+  Common_AccountLimitSource,
+  Common_ControlApprovalReason,
+  Common_ControlSet,
+} from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
@@ -2991,5 +2995,174 @@ export const en = {
       "This phone page and your copy of adehq use different versions. Update adehq on your computer.",
     insecure: "Open the secure adehq page to pair this device.",
     storage: "Allow this page to store data, then pair again.",
+  },
+  // control.md section 10: approvals, consents, sessions and role sets.
+  control: {
+    sets: {
+      pm: "PM",
+      lead: "Lead",
+      duty: "Duty",
+      worker: "Worker",
+      reviewer: "Reviewer",
+      agent: "Single agent",
+    } satisfies Record<Common_ControlSet, string>,
+    setHints: {
+      pm: "Runs the project: starts, stops and removes any role",
+      lead: "Starts the workers and reviewers of its own team",
+      duty: "Brings roles back after a limit or a crash, starts nobody",
+      worker: "Reads its own tab and does its own task",
+      reviewer: "Reads its own tab and reviews other work",
+      agent: "The project's only agent, without a team",
+    } satisfies Record<Common_ControlSet, string>,
+    waiting: {
+      label: "Approval requests",
+      cli: "Command line",
+      session: (name: string) => `Session “${name}”`,
+      agent: "an agent",
+      what: {
+        "agent.start": (role: string) => `Start “${role}”`,
+        "agent.relaunch": (role: string) => `Restart “${role}”`,
+        "agent.stop": (role: string) => `Stop “${role}”`,
+        "role.remove": (role: string) => `Remove the role “${role}”`,
+        "role.keep": (role: string) => `Keep the role “${role}”`,
+        "role.reap": () => "Remove agents that finished their work",
+        "terminal.send": (role: string) => `Type into the tab “${role}”`,
+        "worktree.create": () => "Create a worktree",
+        "worktree.remove": () => "Delete a worktree",
+        "control.session.open": () => "Open a command line session",
+      } as Record<string, (role: string) => string>,
+      reasons: {
+        api_account: "account paid per use",
+        overage_account: "subscription can spend past its plan",
+        standing_role: "new standing role",
+        external_worktree: "folder outside the adehq layout",
+        ignored_files: "the folder holds ignored files",
+        cli_write: "command line request without a session",
+        cli_session: "command line access for a week",
+      } satisfies Record<Common_ControlApprovalReason, string>,
+      why: (reasons: readonly string[]) => {
+        const said = reasons.join(", ");
+        return said.charAt(0).toLocaleUpperCase(locale) + said.slice(1);
+      },
+      facts: {
+        project: "Project",
+        requester: "Asked by",
+        set: "Operation set",
+        client: "Client",
+        account: "Account",
+        kind: "Billing",
+        overage: "Past the plan",
+        model: "Model",
+        effort: "Effort",
+        folder: "Folder",
+        branch: "Branch",
+        ignored: "Ignored files",
+        session: "Session",
+        sessionEnds: "Session until",
+        replaces: "Replaces",
+      },
+      byClient: "the client's default",
+      noProject: "No project",
+      ignored: (count: number, groups: string) =>
+        `${counted(count, { one: "file", few: "files", many: "files", other: "files" })}: ${groups}`,
+      ignoredMore: "and more",
+      replaces: (at: string, tasks: number) =>
+        `the session of the same name, opened ${at}; open tasks: ${numbers.format(tasks)}`,
+      text: "Brief",
+      textMore: "Show the whole text",
+      textLess: "Collapse the text",
+      truncated: "The agent sent more: these are the first 2,000 characters.",
+      asked: (minutes: number) => ago(minutes),
+      expires: (at: string) => `Waits for an answer until ${moment(at)}`,
+      open: "Details",
+      approve: "Approve",
+      deny: "Deny",
+      allowInProject: "Allow in this project",
+      allowHint: (account: string) =>
+        `Approves this request and consents to spending past the plan for “${account}” in this project, so later starts with this account do not ask. You can take the consent back in the project's settings.`,
+      approved: (what: string) => `Approved: ${what}.`,
+      denied: (what: string) => `Denied: ${what}.`,
+      allowed: (what: string, account: string) =>
+        `Approved: ${what}. Spending past the plan for “${account}” is allowed in the project.`,
+      gone: "The request was already decided or has expired.",
+      consentFailed:
+        "The consent was not saved and the request was not approved. Try again.",
+      unknownAccount: "account not found",
+      allProjects: "All projects",
+    },
+    role: {
+      set: "Set",
+      startedBy: {
+        owner: "Started by you",
+        cli: "Started from the command line",
+        role: (title: string) => `Started by “${title}”`,
+        removed: "Started by a removed role",
+      },
+      keep: (until: string | null) =>
+        until ? `Kept until ${moment(until)}` : "Kept",
+      unverified: "Launch not confirmed",
+      unverifiedText: {
+        no_report:
+          "In 30 seconds the client did not report that it got the brief. The tab may be waiting at the folder trust dialog.",
+        no_source:
+          "This client reports work only after its first turn, so the launch is not confirmed yet.",
+      },
+      openTab: "Open the tab",
+      openTabLabel: (title: string) => `Open the tab “${title}”`,
+      changeSet: "Change the set",
+      setLabel: "The role's operation set",
+      save: "Save",
+      cancel: "Cancel",
+      close: "Close",
+      setChanged: (title: string, set: string) => `“${title}”: set “${set}”.`,
+    },
+    mode: {
+      title: "Project mode",
+      single: "Single agent",
+      team: "Team",
+      singleHint: "One role, agent, works without a team.",
+      teamHint: "A PM, a lead, workers and reviewers can start.",
+      changed: (mode: string) => `Project mode: ${mode}.`,
+      severalRoles:
+        "Stop and remove the extra roles first: a single-agent project keeps one live role.",
+    },
+    consents: {
+      title: "Spending past the plan",
+      hint: "Subscriptions this project's agents start with without asking, although the subscription can spend past its plan.",
+      empty:
+        "No consents. A start on a subscription that can spend past its plan asks you first.",
+      since: (at: string) => `Consent since ${moment(at)}`,
+      notInForce:
+        "Not in force: you consented while spending was unchecked, and the account is now known to spend past its plan.",
+      removedAccount: "Account removed",
+      revoke: "Take back",
+      revokeLabel: (account: string) =>
+        `Take back the consent for “${account}”`,
+      revoked: (account: string) =>
+        `The consent for “${account}” was taken back.`,
+      failed: "Could not read the consents.",
+      retry: "Retry",
+    },
+    sessions: {
+      title: "Command line access",
+      sectionText: "ade sessions outside role tabs",
+      lead: "An ade command outside a role tab reads without asking, and every change waits for your approval. A session you approve once lasts a week with the operation set of its role.",
+      empty: "No open sessions.",
+      emptyText:
+        "A session shows here once you approve an ade session open request.",
+      project: "Project",
+      set: "Set",
+      ends: (at: string) => `until ${moment(at)}`,
+      end: "End",
+      endLabel: (name: string) => `End the session “${name}”`,
+      ended: (name: string) => `The session “${name}” has ended.`,
+      unavailable: {
+        no_containment:
+          "Role control is off: without a systemd user manager, adehq cannot tell the processes of role tabs from yours.",
+        platform:
+          "Role control is off: on this system adehq cannot yet tell the processes of role tabs from yours.",
+        unknown: "Role control is off on this adehq core.",
+      },
+    },
   },
 };

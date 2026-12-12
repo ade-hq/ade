@@ -1,6 +1,7 @@
-// «Ждёт вас»: the team's tasks waiting for the owner's decision, newest first.
-// The card previews three tasks. The arrow opens «Задачи».
-import { For, Show } from "solid-js";
+// «Ждёт вас»: the approvals agents need (control.md section 10), then the
+// team's tasks waiting for the owner's decision, each newest first. The card
+// previews three of each. The arrow opens «Задачи».
+import { For, Show, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   ArrowRight,
@@ -9,6 +10,8 @@ import {
   ReviewIcon,
   ShieldIcon,
 } from "../shell/icons";
+import { pendingApprovals } from "../core/approvals";
+import { ApprovalRows, useControlActions } from "../core/Approvals";
 import { strings } from "../strings";
 import type { TeamSession } from "../team/session";
 import type { WaitingItem, WaitingKind } from "./overview-source";
@@ -52,17 +55,27 @@ function WaitingRow(props: {
 }
 
 export function WaitingCard(props: {
+  projectId: string;
   session: TeamSession | null;
   allHref: string;
   onAll: () => void;
   onOpen: (taskId: string) => void;
 }) {
   const items = () => (props.session ? waitingItems(props.session.team) : []);
+  const control = useControlActions();
+  const approvals = createMemo(() => {
+    const actions = control();
+    return actions
+      ? pendingApprovals(actions.approvals(), props.projectId)
+      : [];
+  });
+  // A project without a team still has the approvals of role control.
+  const shown = () => Boolean(props.session) || Boolean(control());
   return (
     <Card
       area="waiting"
       title={text.title}
-      count={props.session ? items().length : undefined}
+      count={shown() ? items().length + approvals().length : undefined}
       head={
         <Show when={props.session}>
           <PlaceLink
@@ -77,24 +90,33 @@ export function WaitingCard(props: {
       }
     >
       <Show
-        when={props.session}
+        when={shown()}
         fallback={
           <NoData title={strings.page.teamWork.empty} text={text.noTeam} />
         }
       >
         <Show
-          when={items().length > 0}
+          when={items().length + approvals().length > 0}
           fallback={<NoData title={text.empty} text={text.emptyText} />}
         >
-          <ListPreview count={items().length} initial={waitingShown}>
-            {(limit, id) => (
-              <ul class="ov-rows" id={id}>
-                <For each={items().slice(0, limit())}>
-                  {(item) => <WaitingRow item={item} onOpen={props.onOpen} />}
-                </For>
-              </ul>
+          <Show when={control()}>
+            {(actions) => (
+              <Show when={approvals().length > 0}>
+                <ApprovalRows approvals={approvals()} actions={actions()} />
+              </Show>
             )}
-          </ListPreview>
+          </Show>
+          <Show when={items().length > 0}>
+            <ListPreview count={items().length} initial={waitingShown}>
+              {(limit, id) => (
+                <ul class="ov-rows" id={id}>
+                  <For each={items().slice(0, limit())}>
+                    {(item) => <WaitingRow item={item} onOpen={props.onOpen} />}
+                  </For>
+                </ul>
+              )}
+            </ListPreview>
+          </Show>
         </Show>
       </Show>
     </Card>

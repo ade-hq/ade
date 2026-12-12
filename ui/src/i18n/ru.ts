@@ -13,7 +13,11 @@ import type {
   TaskStatus,
   TaskStep,
 } from "../team/team-source";
-import type { Common_AccountLimitSource } from "../ipc/wire.generated";
+import type {
+  Common_AccountLimitSource,
+  Common_ControlApprovalReason,
+  Common_ControlSet,
+} from "../ipc/wire.generated";
 import type { CiStatus, WaitingKind } from "../overview/overview-source";
 import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
@@ -2985,5 +2989,172 @@ export const ru = {
     insecure:
       "Откройте защищённую страницу adehq, чтобы подключить устройство.",
     storage: "Разрешите странице хранить данные и подключите устройство снова.",
+  },
+  // control.md section 10: approvals, consents, sessions and role sets.
+  control: {
+    sets: {
+      pm: "ПМ",
+      lead: "Лид",
+      duty: "Дежурный",
+      worker: "Исполнитель",
+      reviewer: "Ревьюер",
+      agent: "Один агент",
+    } satisfies Record<Common_ControlSet, string>,
+    setHints: {
+      pm: "Ведёт проект: запускает, останавливает и убирает любые роли",
+      lead: "Запускает исполнителей и ревьюеров своей команды",
+      duty: "Возвращает роли после лимита или сбоя, ничего не запускает",
+      worker: "Читает свою вкладку и делает свою задачу",
+      reviewer: "Читает свою вкладку и проверяет чужую работу",
+      agent: "Единственный агент проекта без команды",
+    } satisfies Record<Common_ControlSet, string>,
+    waiting: {
+      label: "Запросы на разрешение",
+      cli: "Командная строка",
+      session: (name: string) => `Сеанс «${name}»`,
+      agent: "агента",
+      what: {
+        "agent.start": (role: string) => `Запустить «${role}»`,
+        "agent.relaunch": (role: string) => `Перезапустить «${role}»`,
+        "agent.stop": (role: string) => `Остановить «${role}»`,
+        "role.remove": (role: string) => `Убрать роль «${role}»`,
+        "role.keep": (role: string) => `Оставить роль «${role}»`,
+        "role.reap": () => "Убрать агентов, закончивших работу",
+        "terminal.send": (role: string) => `Написать во вкладку «${role}»`,
+        "worktree.create": () => "Создать worktree",
+        "worktree.remove": () => "Удалить worktree",
+        "control.session.open": () => "Открыть сеанс командной строки",
+      } as Record<string, (role: string) => string>,
+      reasons: {
+        api_account: "аккаунт с оплатой за использование",
+        overage_account: "подписка может тратить сверх плана",
+        standing_role: "новая постоянная роль",
+        external_worktree: "папка вне раскладки adehq",
+        ignored_files: "в папке есть игнорируемые файлы",
+        cli_write: "запрос из командной строки без сеанса",
+        cli_session: "доступ из командной строки на неделю",
+      } satisfies Record<Common_ControlApprovalReason, string>,
+      why: (reasons: readonly string[]) => {
+        const said = reasons.join(", ");
+        return said.charAt(0).toLocaleUpperCase(locale) + said.slice(1);
+      },
+      facts: {
+        project: "Проект",
+        requester: "Кто просит",
+        set: "Набор операций",
+        client: "Клиент",
+        account: "Аккаунт",
+        kind: "Оплата",
+        overage: "Сверх плана",
+        model: "Модель",
+        effort: "Усилие",
+        folder: "Папка",
+        branch: "Ветка",
+        ignored: "Игнорируемые файлы",
+        session: "Сеанс",
+        sessionEnds: "Сеанс до",
+        replaces: "Заменяет",
+      },
+      byClient: "по умолчанию клиента",
+      noProject: "Без проекта",
+      ignored: (count: number, groups: string) =>
+        `${counted(count, { one: "файл", few: "файла", many: "файлов", other: "файла" })}: ${groups}`,
+      ignoredMore: "и другие",
+      replaces: (at: string, tasks: number) =>
+        `сеанс с тем же именем, открыт ${at}; открытых задач: ${numbers.format(tasks)}`,
+      text: "Текст задания",
+      textMore: "Показать весь текст",
+      textLess: "Свернуть текст",
+      truncated: "Агент прислал больше: здесь первые 2 000 знаков.",
+      asked: (minutes: number) => ago(minutes),
+      expires: (at: string) => `Ждёт ответа до ${moment(at)}`,
+      open: "Подробнее",
+      approve: "Разрешить",
+      deny: "Отклонить",
+      allowInProject: "Разрешать в этом проекте",
+      allowHint: (account: string) =>
+        `Разрешит этот запрос и согласится на траты сверх плана для «${account}» в этом проекте: следующие запуски с этим аккаунтом не спросят. Согласие можно отозвать в настройках проекта.`,
+      approved: (what: string) => `Разрешено: ${what}.`,
+      denied: (what: string) => `Отклонено: ${what}.`,
+      allowed: (what: string, account: string) =>
+        `Разрешено: ${what}. Траты сверх плана для «${account}» в проекте разрешены.`,
+      gone: "Запрос уже решён или истёк.",
+      consentFailed:
+        "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+      unknownAccount: "аккаунт не найден",
+      allProjects: "Все проекты",
+    },
+    role: {
+      set: "Набор",
+      startedBy: {
+        owner: "Запустили вы",
+        cli: "Запущен из командной строки",
+        role: (title: string) => `Запустил «${title}»`,
+        removed: "Запустила удалённая роль",
+      },
+      keep: (until: string | null) =>
+        until ? `Не убирать до ${moment(until)}` : "Не убирать",
+      unverified: "Запуск не подтверждён",
+      unverifiedText: {
+        no_report:
+          "За 30 секунд клиент не сообщил, что получил задание. Возможно, вкладка ждёт ответа в диалоге доверия к папке.",
+        no_source:
+          "Этот клиент сообщает о работе только после первого хода, поэтому запуск пока не подтверждён.",
+      },
+      openTab: "Открыть вкладку",
+      openTabLabel: (title: string) => `Открыть вкладку «${title}»`,
+      changeSet: "Изменить набор",
+      setLabel: "Набор операций роли",
+      save: "Сохранить",
+      cancel: "Отмена",
+      close: "Закрыть",
+      setChanged: (title: string, set: string) => `«${title}»: набор «${set}».`,
+    },
+    mode: {
+      title: "Режим проекта",
+      single: "Один агент",
+      team: "Команда",
+      singleHint: "Работает одна роль agent, без команды.",
+      teamHint: "Можно запускать ПМ, лида, исполнителей и ревьюеров.",
+      changed: (mode: string) => `Режим проекта: ${mode}.`,
+      severalRoles:
+        "Сначала остановите и уберите лишние роли: в режиме «Один агент» живёт одна роль.",
+    },
+    consents: {
+      title: "Траты сверх плана",
+      hint: "Подписки, с которыми агенты этого проекта запускаются без вопроса, хотя подписка может тратить сверх плана.",
+      empty:
+        "Согласий нет. Запуск на подписке, которая может тратить сверх плана, сначала спросит вас.",
+      since: (at: string) => `Согласие с ${moment(at)}`,
+      notInForce:
+        "Не действует: вы соглашались, пока траты не были проверены, а теперь известно, что аккаунт может тратить сверх плана.",
+      removedAccount: "Аккаунт удалён",
+      revoke: "Отозвать",
+      revokeLabel: (account: string) => `Отозвать согласие для «${account}»`,
+      revoked: (account: string) => `Согласие для «${account}» отозвано.`,
+      failed: "Не удалось прочитать согласия.",
+      retry: "Повторить",
+    },
+    sessions: {
+      title: "Доступ из командной строки",
+      sectionText: "Сеансы ade вне вкладок ролей",
+      lead: "Команда ade вне вкладки роли читает без спроса, а каждое изменение ждёт вашего разрешения. Сеанс, который вы разрешили один раз, действует неделю с набором операций своей роли.",
+      empty: "Открытых сеансов нет.",
+      emptyText:
+        "Сеанс появится здесь, когда вы разрешите запрос ade session open.",
+      project: "Проект",
+      set: "Набор",
+      ends: (at: string) => `до ${moment(at)}`,
+      end: "Завершить",
+      endLabel: (name: string) => `Завершить сеанс «${name}»`,
+      ended: (name: string) => `Сеанс «${name}» завершён.`,
+      unavailable: {
+        no_containment:
+          "Управление ролями выключено: без пользовательского systemd adehq не может отделить процессы вкладок ролей от ваших.",
+        platform:
+          "Управление ролями выключено: на этой системе adehq пока не умеет отделять процессы вкладок ролей от ваших.",
+        unknown: "Управление ролями выключено на этом ядре adehq.",
+      },
+    },
   },
 };

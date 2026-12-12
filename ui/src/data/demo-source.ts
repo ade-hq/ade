@@ -4,6 +4,7 @@ import type {
   OverviewSource,
   ProjectOverview,
 } from "../overview/overview-source";
+import { createDemoControl } from "./demo-control";
 import {
   demoData,
   demoDatasets,
@@ -36,6 +37,7 @@ export function demoDatasetUrl(dataset: DemoDataset, href: string): string {
 export function createDemoSource(dataset: DemoDataset): ProjectsSource {
   const data = demoData(dataset);
   return {
+    control: createDemoControl(dataset),
     listProjects: () => Promise.resolve(data.projects),
     listWorktrees: (projectId) => {
       const worktrees = data.worktrees.get(projectId);

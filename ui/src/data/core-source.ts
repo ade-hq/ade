@@ -4,9 +4,10 @@
 import { createSignal, untrack } from "solid-js";
 import { showLocalIcons } from "../clients/marks";
 import { CoreClient, CoreError, prepareOperation } from "../ipc/client";
-import { createCoreStore } from "../ipc/store";
+import { createCoreStore, offersControl } from "../ipc/store";
 import type { Args, Mutation, Result } from "../ipc/wire";
 import type {
+  Common_ControlAvailability,
   Common_Project,
   Common_Worktree,
   Projects_ci_status,
@@ -15,6 +16,8 @@ import type {
 import {
   buildRemedy,
   type AccountActions,
+  type ControlActions,
+  type ControlState,
   type CoreActions,
   type CreationActions,
   type CoreConnection,
@@ -165,7 +168,7 @@ export class CoreNotReady extends Error {
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
-    { accounts: true },
+    { accounts: true, control: true },
   );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
@@ -177,6 +180,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
   const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
   const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  // control.md 3.3: what `core.status` says of role control; null for a core
+  // before CT-1, which names nothing.
+  const [controlOffer, setControlOffer] =
+    createSignal<Common_ControlAvailability | null>(null);
   // Set while a restart waits for its replacement; the run loop settles it on the next live connection.
   let replacement:
     { own: string; settle: (failure: Error | null) => void } | undefined;
@@ -207,6 +214,26 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     } catch {
       if (client === connected) showLocalIcons([]);
     }
+  }
+  /**
+   * control.md 9: the topic has no snapshot, so the approvals, the sessions
+   * and the roles are read once per subscription; events keep them.
+   */
+  async function readControl(connected: CoreClient): Promise<void> {
+    if (!offersControl(connected)) return;
+    const reads = [
+      connected.request("control.approval.list", {}).then(({ approvals }) => {
+        if (client === connected) store.listedApprovals(approvals);
+      }),
+      connected.request("control.session.list", {}).then(({ sessions }) => {
+        if (client === connected) store.listedSessions(sessions);
+      }),
+      connected.request("role.list", {}).then(({ roles }) => {
+        if (client === connected) store.listedRoles(roles);
+      }),
+    ];
+    // A failed read leaves what events bring from now on.
+    await Promise.allSettled(reads);
   }
   /** The creations the core keeps (projects.md 2.6), once per connection. */
   async function readCreations(connected: CoreClient): Promise<void> {
@@ -253,6 +280,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         setCoreBuild(build);
         const status = await ready(connected);
         setRoot(status.projects_root);
+        setControlOffer(status.control ?? null);
         // The snapshot can defer the UI's signal updates while views reload.
         const subscription = await store.connect(connected);
         if (!subscription.ok)
@@ -265,6 +293,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         void readDesktop();
         void readClientIcons(connected);
         void readCreations(connected);
+        void readControl(connected);
         const waiting = replacement;
         if (waiting)
           waiting.settle(
@@ -423,6 +452,84 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return (await live().request("operation.get", { op_id: opId })).operation;
     },
   };
+
+  const control: ControlActions = {
+    approvals: store.approvals,
+    async decide(approvalId, decision) {
+      const { approval } = await live().request("control.approval.decide", {
+        approval_id: approvalId,
+        decision,
+      });
+      store.listedApprovals([approval]);
+      return approval;
+    },
+    async consents(projectId) {
+      const { consents } = await live().request("control.overage.list", {
+        project_id: projectId,
+      });
+      return consents;
+    },
+    async setConsent(projectId, accountId, allowed) {
+      const { consents } = await live().request("control.overage.set", {
+        project_id: projectId,
+        account_id: accountId,
+        allowed,
+      });
+      return consents;
+    },
+    sessions: store.sessions,
+    async endSession(name) {
+      await live().request("control.session.end", { name });
+    },
+    role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
+    roleTitle: (roleId) =>
+      store.roles().find((role) => role.id === roleId)?.title,
+    async setRoleSet(roleId, set) {
+      const { role } = await live().request("role.set_control", {
+        role_id: roleId,
+        set,
+      });
+      store.listedRoles([
+        ...store.roles().filter((item) => item.id !== role.id),
+        role,
+      ]);
+    },
+    agentMode: (projectId) =>
+      store.projects().find((project) => project.id === projectId)?.agent_mode,
+    async setAgentMode(projectId, mode) {
+      await live().request("project.set_agent_mode", {
+        project_id: projectId,
+        mode,
+      });
+    },
+    account(accountId) {
+      const account = store.accounts().find((item) => item.id === accountId);
+      return (
+        account && {
+          label: account.label,
+          client: account.client,
+          kind: account.kind,
+          overage: account.overage,
+        }
+      );
+    },
+  };
+
+  /** control.md 3.3: offered only on a live connection that negotiated it. */
+  function controlState(): ControlState | null {
+    const offer = controlOffer();
+    if (connection().state !== "live" || !offer) return null;
+    if (
+      offer.available &&
+      client &&
+      offersControl(client) &&
+      store.controlLive()
+    )
+      return { offered: true, actions: control };
+    return offer.available
+      ? null
+      : { offered: false, cause: offer.cause ?? null };
+  }
 
   const core: CoreActions = {
     connection,
@@ -625,6 +732,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
 
   return {
     core,
+    control: controlState,
     currentClient: core.terminalClient,
     projectCi: async (projectId) =>
       live().request("project.ci", { project_id: projectId }),

@@ -10,8 +10,17 @@ import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountInstall,
+  Common_AccountKind,
+  Common_AccountOverage,
+  Common_AdapterAgentMode,
   Common_AdapterRole,
   Common_AdapterState,
+  Common_ControlApproval,
+  Common_ControlConsent,
+  Common_ControlRole,
+  Common_ControlSession,
+  Common_ControlSet,
+  Common_ControlUnavailableCause,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
   Common_Terminal,
@@ -120,7 +129,55 @@ export interface ProjectsSource {
   listWorktrees(projectId: string): Promise<readonly Worktree[]>;
   /** The core-backed source's connection and actions; the demo has none. */
   readonly core?: CoreActions;
+  /**
+   * Role control (control.md section 10): approvals, consents, sessions and
+   * the roles' sets. Null while it is not known whether the core offers it;
+   * a source without it never shows any of them.
+   */
+  control?(): ControlState | null;
 }
+
+/** An account as a consent or an approval names it (control.md 5.3, 5.4). */
+export interface ControlAccount {
+  label: string;
+  client: Common_AccountClient;
+  kind: Common_AccountKind;
+  overage: Common_AccountOverage;
+}
+
+/** What the owner does with role control (control.md 6.2), live where it can be. */
+export interface ControlActions {
+  /** The approvals the core keeps, each in its last known state. */
+  approvals(): readonly Common_ControlApproval[];
+  decide(
+    approvalId: string,
+    decision: "approve" | "deny",
+  ): Promise<Common_ControlApproval>;
+  consents(projectId: string): Promise<readonly Common_ControlConsent[]>;
+  setConsent(
+    projectId: string,
+    accountId: string,
+    allowed: boolean,
+  ): Promise<readonly Common_ControlConsent[]>;
+  /** The open sessions of callers outside (3.4). */
+  sessions(): readonly Common_ControlSession[];
+  endSession(name: string): Promise<void>;
+  /** A role's set, starter, keep and launch; undefined while not known. */
+  role(roleId: string): Common_ControlRole | undefined;
+  /** The key of a role a starter names; undefined for one not known. */
+  roleTitle(roleId: string): string | undefined;
+  setRoleSet(roleId: string, set: Common_ControlSet): Promise<void>;
+  setAgentMode(projectId: string, mode: Common_AdapterAgentMode): Promise<void>;
+  /** The project's mode as the core last published it; undefined if unknown. */
+  agentMode(projectId: string): Common_AdapterAgentMode | undefined;
+  /** The account a consent names, from the registry; undefined once removed. */
+  account(accountId: string): ControlAccount | undefined;
+}
+
+/** Whether the core offers role control, and why not (control.md 3.3). */
+export type ControlState =
+  | { offered: true; actions: ControlActions }
+  | { offered: false; cause: Common_ControlUnavailableCause | null };
 
 /** A Git repository directly under the projects folder, for the first-run hint. */
 export interface Repository {

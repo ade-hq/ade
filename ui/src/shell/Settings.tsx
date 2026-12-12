@@ -14,6 +14,7 @@ import type { JSX } from "@solidjs/web";
 import { AccountsSettings } from "../accounts/AccountsSettings";
 import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
+import { CliSessions } from "../core/CliSessions";
 import { NotificationSettings } from "../core/NotificationSettings";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
 import { ProjectsSourceContext } from "../data/projects-source";
@@ -31,6 +32,7 @@ import {
   BellIcon,
   LayersIcon,
   ShieldIcon,
+  TerminalIcon,
   UsersIcon,
 } from "./icons";
 import { opensInPlace } from "./Sections";
@@ -43,6 +45,7 @@ const sectionIds = [
   "catalogue",
   "notifications",
   "access",
+  "cli",
   "folder",
   "developer",
 ] as const;
@@ -54,11 +57,25 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
   catalogue: LayersIcon,
   notifications: BellIcon,
   access: ShieldIcon,
+  cli: TerminalIcon,
   folder: FolderIcon,
   developer: CodeIcon,
 };
 
 const param = "settings";
+
+/** A section's name and hint; «Доступ из командной строки» names its own. */
+function sectionTitle(section: SettingsSection): string {
+  return section === "cli"
+    ? strings.control.sessions.title
+    : text.settings.sections[section];
+}
+
+function sectionHint(section: SettingsSection): string {
+  return section === "cli"
+    ? strings.control.sessions.sectionText
+    : text.settings.sectionText[section];
+}
 
 function readPicked(): SettingsSection | null {
   const value = new URLSearchParams(location.search).get(param);
@@ -97,7 +114,7 @@ function createPicked(): [
 function NeedsCore(props: { section: SettingsSection }) {
   return (
     <>
-      <h3>{text.settings.sections[props.section]}</h3>
+      <h3>{sectionTitle(props.section)}</h3>
       <p class="settings-needs-core muted">{text.settings.needsCore}</p>
     </>
   );
@@ -174,7 +191,8 @@ export function SettingsPage(props: {
   /** Demo data is on screen: the developer section stays, the way back. */
   developerShown?: boolean;
 }) {
-  const core = useContext(ProjectsSourceContext).core;
+  const source = useContext(ProjectsSourceContext);
+  const core = source.core;
   const [picked, pick] = createPicked();
   const developer = () =>
     props.developer !== undefined &&
@@ -184,7 +202,10 @@ export function SettingsPage(props: {
   const sections = () =>
     sectionIds.filter(
       (id) =>
-        (id !== "developer" || developer()) && (id !== "catalogue" || !core),
+        (id !== "developer" || developer()) &&
+        (id !== "catalogue" || !core) &&
+        // control.md section 10: a source without role control has no sessions.
+        (id !== "cli" || source.control !== undefined),
     );
   const shown = (): SettingsSection => {
     const current = picked();
@@ -228,6 +249,8 @@ export function SettingsPage(props: {
         ) : (
           <NeedsCore section={section} />
         );
+      case "cli":
+        return <CliSessions />;
       case "folder":
         return core ? (
           <ProjectsRootSettings />
@@ -272,10 +295,10 @@ export function SettingsPage(props: {
                     <Icon />
                     <span class="settings-link-text">
                       <span class="settings-link-title">
-                        {text.settings.sections[section]}
+                        {sectionTitle(section)}
                       </span>
                       <span class="settings-link-hint">
-                        {text.settings.sectionText[section]}
+                        {sectionHint(section)}
                       </span>
                     </span>
                     <ChevronRight />

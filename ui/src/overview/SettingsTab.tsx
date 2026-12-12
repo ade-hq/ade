@@ -4,6 +4,8 @@ import type { JSX } from "@solidjs/web";
 import { Show, createUniqueId } from "solid-js";
 import { ProjectAccounts } from "../accounts/ProjectAccounts";
 import { ProjectCatalogue } from "../catalogue/ProjectCatalogue";
+import { useControlActions } from "../core/Approvals";
+import { ProjectConsents, ProjectMode } from "../core/ProjectControl";
 import type { CoreActions, Project } from "../data/projects-source";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
@@ -20,6 +22,8 @@ export function SettingsTab(props: {
   remove?: JSX.Element;
 }) {
   const notice = useNotice();
+  // control.md section 10: on a core that offers role control.
+  const control = useControlActions();
   const deployId = createUniqueId();
   const hintId = createUniqueId();
   const resetId = createUniqueId();
@@ -88,6 +92,11 @@ export function SettingsTab(props: {
           </p>
         </div>
       </fieldset>
+      <Show when={!props.project.sandbox && props.core && control()}>
+        {(actions) => (
+          <ProjectMode project={props.project} actions={actions()} />
+        )}
+      </Show>
       {/* S11-f: on demo data until the catalogue's wire lands. */}
       <Show when={!props.core}>
         <ProjectCatalogue
@@ -103,6 +112,15 @@ export function SettingsTab(props: {
             core={props.core!}
             actions={actions()}
             projectId={props.project.id}
+          />
+        )}
+      </Show>
+      <Show when={!props.project.sandbox && control()}>
+        {(actions) => (
+          <ProjectConsents
+            projectId={props.project.id}
+            actions={actions()}
+            open={props.open}
           />
         )}
       </Show>

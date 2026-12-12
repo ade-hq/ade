@@ -1,0 +1,245 @@
+// A project's role control in its «Настройки» (control.md section 10): one
+// agent or a team (`project.set_agent_mode`), and the consents to spending
+// past a plan (5.4), each with «Отозвать».
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
+import { ClientName } from "../clients/ClientMark";
+import type { ControlActions, Project } from "../data/projects-source";
+import type {
+  Common_AdapterAgentMode,
+  Common_ControlConsent,
+} from "../ipc/wire.generated";
+import { Dropdown } from "../shell/Dropdown";
+import { useNotice } from "../shell/notice";
+import { strings } from "../strings";
+import { ErrorMessage } from "./parts";
+import "./control.css";
+
+const text = strings.control;
+
+/** «Режим проекта»: «Один агент» or «Команда». */
+export function ProjectMode(props: {
+  project: Project;
+  actions: ControlActions;
+}) {
+  const notice = useNotice();
+  const labelId = createUniqueId();
+  const hintId = createUniqueId();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  const mode = (): Common_AdapterAgentMode =>
+    props.project.agent_mode ?? "single";
+  const change = async (next: Common_AdapterAgentMode) => {
+    if (next === mode()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.actions.setAgentMode(props.project.id, next);
+      notice.say(text.mode.changed(text.mode[next]));
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="settings-group control-project-mode">
+      <div class="settings-row">
+        <span class="settings-row-text">
+          <span id={labelId}>{text.mode.title}</span>
+          <span id={hintId} class="muted">
+            {mode() === "team" ? text.mode.teamHint : text.mode.singleHint}
+          </span>
+        </span>
+        <Dropdown
+          label={text.mode.title}
+          labelledBy={labelId}
+          describedBy={hintId}
+          value={mode()}
+          disabled={busy()}
+          options={(["single", "team"] as const).map((value) => ({
+            value,
+            label: text.mode[value],
+            hint: value === "team" ? text.mode.teamHint : text.mode.singleHint,
+          }))}
+          onChange={(value) => void change(value)}
+        />
+      </div>
+      <Show when={error()}>
+        {(failure) => (
+          <ErrorMessage
+            error={failure().cause}
+            // control.md 6.2: `single` with more than one live role.
+            texts={(code, details) =>
+              code === "conflict" && details.state === "several_roles"
+                ? text.mode.severalRoles
+                : undefined
+            }
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function ConsentItem(props: {
+  consent: Common_ControlConsent;
+  actions: ControlActions;
+  busy: boolean;
+  onRevoke: (consent: Common_ControlConsent, label: string) => void;
+}) {
+  const account = () => props.actions.account(props.consent.account_id);
+  const label = () => account()?.label ?? text.consents.removedAccount;
+  return (
+    <li class="control-item" data-consent={props.consent.account_id}>
+      <span class="control-item-text">
+        <span class="control-item-name" translate="no">
+          <Show when={account()} fallback={label()}>
+            {(known) => (
+              <ClientName client={known().client}>{known().label}</ClientName>
+            )}
+          </Show>
+        </span>
+        <span class="muted">
+          {strings.accounts.overage[props.consent.overage]}
+          {" · "}
+          {text.consents.since(props.consent.consented_at)}
+        </span>
+        <Show when={!props.consent.in_force}>
+          <span class="control-item-warn">{text.consents.notInForce}</span>
+        </Show>
+      </span>
+      <button
+        type="button"
+        disabled={props.busy}
+        aria-label={text.consents.revokeLabel(label())}
+        onClick={() => props.onRevoke(props.consent, label())}
+      >
+        {text.consents.revoke}
+      </button>
+    </li>
+  );
+}
+
+/** «Траты сверх плана»: the project's consents, read each time the tab opens. */
+export function ProjectConsents(props: {
+  projectId: string;
+  actions: ControlActions;
+  open: boolean;
+}) {
+  const notice = useNotice();
+  const heading = createUniqueId();
+  const [consents, setConsents] = createSignal<
+    readonly Common_ControlConsent[] | null
+  >(null);
+  const [failed, setFailed] = createSignal(false);
+  const [retry, setRetry] = createSignal(0);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<{ cause: unknown } | null>(null);
+  let title: HTMLSpanElement | undefined;
+  let list: HTMLUListElement | undefined;
+
+  createEffect(
+    () => [props.open, props.projectId, props.actions, retry()] as const,
+    ([open, projectId, actions]) => {
+      if (!open) return;
+      let current = true;
+      setFailed(false);
+      actions.consents(projectId).then(
+        (found) => {
+          if (current) setConsents(found);
+        },
+        () => {
+          if (current) setFailed(true);
+        },
+      );
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  const revoke = async (consent: Common_ControlConsent, label: string) => {
+    const index = consents()?.indexOf(consent) ?? 0;
+    setBusy(true);
+    setError(null);
+    try {
+      setConsents(
+        await props.actions.setConsent(
+          props.projectId,
+          consent.account_id,
+          false,
+        ),
+      );
+      notice.say(text.consents.revoked(label));
+      onSettled(() => {
+        const buttons = list?.isConnected
+          ? list.querySelectorAll<HTMLButtonElement>("button")
+          : undefined;
+        const next = buttons?.[Math.min(index, buttons.length - 1)];
+        (next ?? title)?.focus();
+      });
+    } catch (cause) {
+      setError({ cause });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <fieldset class="settings-group control-consents" aria-labelledby={heading}>
+      <legend id={heading}>
+        <span ref={(element) => (title = element)} tabindex="-1">
+          {text.consents.title}
+        </span>
+      </legend>
+      <p class="muted settings-hint">{text.consents.hint}</p>
+      <Show when={failed()}>
+        <p class="muted" role="status">
+          {text.consents.failed}{" "}
+          <button
+            type="button"
+            class="ov-button quiet"
+            onClick={() => setRetry((value) => value + 1)}
+          >
+            {text.consents.retry}
+          </button>
+        </p>
+      </Show>
+      <Show when={consents()}>
+        {(found) => (
+          <Show
+            when={found().length > 0}
+            fallback={<p class="settings-hint">{text.consents.empty}</p>}
+          >
+            <ul
+              class="control-list"
+              aria-labelledby={heading}
+              ref={(element) => (list = element)}
+            >
+              <For each={found()} keyed={(item) => item.account_id}>
+                {(consent) => (
+                  <ConsentItem
+                    consent={consent()}
+                    actions={props.actions}
+                    busy={busy()}
+                    onRevoke={(item, label) => void revoke(item, label)}
+                  />
+                )}
+              </For>
+            </ul>
+          </Show>
+        )}
+      </Show>
+      <Show when={error()}>
+        {(failure) => <ErrorMessage error={failure().cause} />}
+      </Show>
+    </fieldset>
+  );
+}
