@@ -145,8 +145,10 @@ export function SettingsTab(props: {
         <h4 id={removeId}>{text.removeTitle}</h4>
         <div class="settings-group">
           <div class="settings-row project-settings-remove">
+            {/* The button names the action; this is its hint, small as the
+                other rows' hints. */}
             <span class="settings-row-text">
-              <span>
+              <span class="muted">
                 {props.project.sandbox
                   ? text.removeSandboxHint
                   : text.removeHint}

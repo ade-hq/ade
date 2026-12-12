@@ -3174,6 +3174,7 @@ export const en = {
         "No consents. A start on a subscription that can spend past its plan asks you first.",
       since: (at: string) => `Consent since ${moment(at)}`,
       notInForceBadge: "Not in force",
+      notInForceWhy: "The subscription turned out to spend past its plan.",
       notInForce:
         "Not in force: the subscription turned out to spend past its plan.",
       removedAccount: "Account removed",

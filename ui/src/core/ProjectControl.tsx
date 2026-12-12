@@ -122,7 +122,7 @@ function ConsentItem(props: {
             <span
               class="ov-badge"
               data-status="warn"
-              title={text.consents.notInForce}
+              title={text.consents.notInForceWhy}
               aria-hidden="true"
             >
               {text.consents.notInForceBadge}
