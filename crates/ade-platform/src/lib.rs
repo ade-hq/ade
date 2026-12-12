@@ -23,6 +23,7 @@ pub mod fake;
 pub mod fixture_fs;
 mod host;
 pub mod portable;
+pub mod project_folders;
 pub mod trace;
 pub mod types;
 

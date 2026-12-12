@@ -105,7 +105,9 @@ export const en = {
       noneWizard: (root: string) =>
         `No Git repositories found in ${root}. Create a project or enter a folder with New project.`,
       allAdded: "All repositories found have already been added.",
-      readFailed: "Could not read the projects folder.",
+      readFailed: (root: string) =>
+        `Could not read the projects folder ${root}.`,
+      openSettings: "Open Settings",
       add: "Add",
       addLabel: (name: string) => `Add ${name} to adehq`,
       adding: "Adding",

@@ -1,49 +1,9 @@
-//! The first-run hint's read-only scan: Git repositories directly under the projects folder
-//! (`<root>/<name>`, never `<root>/.worktrees`). It reads directory entries and nothing else.
+//! The desktop command for the first-run repository scan.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
+use ade_platform::project_folders::{Repository, scan};
 use serde::Serialize;
-
-/// The hint lists at most this many folders.
-const LIMIT: usize = 200;
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Repository {
-    pub name: String,
-    pub path: String,
-}
-
-/// Folders under `root` whose `.git` is a directory: main worktrees. A `.git` file marks a linked
-/// worktree or a submodule, which the owner does not register. Hidden folders and names that are
-/// not UTF-8 are skipped.
-pub fn scan(root: &Path) -> io::Result<Vec<Repository>> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        let is_repository = fs::metadata(&path).is_ok_and(|meta| meta.is_dir())
-            && fs::symlink_metadata(path.join(".git")).is_ok_and(|meta| meta.is_dir());
-        if !is_repository {
-            continue;
-        }
-        let Some(path) = path.to_str().map(str::to_owned) else {
-            continue;
-        };
-        found.push(Repository { name, path });
-    }
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found.truncate(LIMIT);
-    Ok(found)
-}
 
 #[derive(Debug, Serialize)]
 pub struct ScanError {
@@ -75,6 +35,7 @@ pub async fn list_repositories(root: String) -> Result<Vec<Repository>, ScanErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =

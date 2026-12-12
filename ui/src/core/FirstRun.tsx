@@ -11,7 +11,9 @@ import {
   createSignal,
   createUniqueId,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { CoreActions, Project, Repository } from "../data/projects-source";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { ErrorMessage, Progress, createAction, useCore } from "./parts";
 
@@ -63,6 +65,7 @@ function Candidates(props: {
   projects: readonly Project[];
   /** Every repository found is in the list now: the hint has done its job. */
   onDone?: () => void;
+  children?: JSX.Element;
 }) {
   const found = createMemo(() => props.core.listRepositories());
   const left = createMemo(() =>
@@ -75,26 +78,29 @@ function Candidates(props: {
     },
   );
   return (
-    <Show
-      when={left().length > 0}
-      fallback={
-        <p class="muted">
-          {found().length > 0
-            ? text.allAdded
-            : props.core.creation()
-              ? text.noneWizard(props.root)
-              : text.none(props.root)}
-        </p>
-      }
-    >
-      <ul class="candidates">
-        <For each={left()}>
-          {(repository) => (
-            <Candidate core={props.core} repository={repository} />
-          )}
-        </For>
-      </ul>
-    </Show>
+    <>
+      {props.children}
+      <Show
+        when={left().length > 0}
+        fallback={
+          <p class="muted">
+            {found().length > 0
+              ? text.allAdded
+              : props.core.creation()
+                ? text.noneWizard(props.root)
+                : text.none(props.root)}
+          </p>
+        }
+      >
+        <ul class="candidates">
+          <For each={left()}>
+            {(repository) => (
+              <Candidate core={props.core} repository={repository} />
+            )}
+          </For>
+        </ul>
+      </Show>
+    </>
   );
 }
 
@@ -103,14 +109,23 @@ export function RepositoryDiscovery(props: {
   root: string;
   projects: readonly Project[];
   onDone?: () => void;
+  offerSettings?: boolean;
+  children?: JSX.Element;
 }) {
   return (
     <Errored
-      fallback={(error) => (
-        <>
-          <p class="muted">{text.readFailed}</p>
-          <ErrorMessage error={error()} />
-        </>
+      fallback={() => (
+        <div class="core-error repository-scan-error">
+          <p role="alert">{text.readFailed(props.root)}</p>
+          <Show when={props.offerSettings}>
+            <button
+              type="button"
+              onClick={(event) => followInApp(event, settingsHref("folder"))}
+            >
+              {text.openSettings}
+            </button>
+          </Show>
+        </div>
       )}
     >
       <Loading
@@ -171,18 +186,20 @@ function CoreFirstRun(props: {
                   </button>
                 </Show>
               </div>
-              <p class="muted">{text.text(root())}</p>
-              <Show when={explainRoot}>
-                <p class="muted" data-projects-root-hint="">
-                  {text.settings}
-                </p>
-              </Show>
               <RepositoryDiscovery
                 core={props.core}
                 root={root()}
                 projects={props.projects}
                 onDone={() => setHidden(true)}
-              />
+                offerSettings
+              >
+                <p class="muted">{text.text(root())}</p>
+                <Show when={explainRoot}>
+                  <p class="muted" data-projects-root-hint="">
+                    {text.settings}
+                  </p>
+                </Show>
+              </RepositoryDiscovery>
             </section>
           );
         }}

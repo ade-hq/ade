@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{CanonicalPath, PlatformError};
+use ade_platform::{CanonicalPath, PlatformError, project_folders};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -23,6 +23,22 @@ type RootError = Error<ErrorCode>;
 const OP: &str = "core.set_projects_root";
 
 impl Service {
+    pub(super) fn prepare_default_projects_root(&self) {
+        let paths = &self.platform.paths;
+        let default = paths.projects_root_default();
+        if !paths
+            .canonicalize(&default)
+            .is_ok_and(|root| root == self.projects_root())
+        {
+            return;
+        }
+
+        // The Projects screen can still open Settings if the default cannot be created.
+        if project_folders::create_default(&default).is_err() {
+            self.trace("projects_root.create_failed");
+        }
+    }
+
     pub(crate) fn set_projects_root(&self, path: &str) -> Result<SetProjectsRootResult, RootError> {
         let _change = self.projects_root_change.lock().map_err(|_| internal())?;
         let path = normalize_projects_root(path, self.platform.paths.home());

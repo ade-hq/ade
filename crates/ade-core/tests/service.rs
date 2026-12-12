@@ -18,7 +18,8 @@ use ade_core::{
 };
 use ade_platform::{
     InstancePhase, Stage, TraceEvent, TraceSink,
-    fake::{FakeConfig, platform},
+    fake::{FakeConfig, platform, unix_mode},
+    project_folders::scan,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -110,6 +111,66 @@ fn welcome_and_status_report_the_build_id() {
     assert_eq!(ready["result"]["core"]["build"], build, "{ready}");
     let record = core.client.lifetime.running().unwrap().unwrap();
     assert_eq!(record.core_version, build);
+    assert_eq!(core.stop(&mut *control)["code"], "shutting_down");
+}
+
+#[test]
+fn a_fresh_core_creates_the_default_projects_folder_before_discovery() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
+    std::fs::create_dir(platform.paths.home()).unwrap();
+    let default = platform
+        .paths
+        .canonicalize(&platform.paths.projects_root_default())
+        .unwrap();
+    assert!(!default.as_path().exists());
+
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut control = core.connect();
+    core.greet(&mut *control);
+    let status = core.request(&mut *control, 1, "core.status", json!({}));
+    let projects_root = status["result"]["projects_root"].as_str().unwrap();
+    assert_eq!(projects_root, default.as_str());
+    assert!(
+        scan(std::path::Path::new(projects_root))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(default.as_path().is_dir());
+    if let Some(mode) = unix_mode(default.as_path()) {
+        assert_eq!(mode & 0o077, 0);
+    }
+    assert_eq!(core.stop(&mut *control)["code"], "shutting_down");
+}
+
+#[test]
+fn a_saved_missing_projects_folder_stays_missing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
+    std::fs::create_dir(platform.paths.home()).unwrap();
+    let default = platform.paths.projects_root_default();
+    let chosen = platform
+        .paths
+        .canonicalize(&platform.paths.home().join("chosen"))
+        .unwrap();
+    let config_dir = &platform.paths.dirs().config;
+    platform.paths.ensure_private_dir(config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("projects_root = {}\n", json!(chosen)),
+    )
+    .unwrap();
+
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut control = core.connect();
+    core.greet(&mut *control);
+    let status = core.wait_initialized(&mut *control);
+    assert_eq!(status["result"]["projects_root"], json!(chosen));
+    assert_eq!(
+        scan(chosen.as_path()).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(!default.exists());
     assert_eq!(core.stop(&mut *control)["code"], "shutting_down");
 }
 

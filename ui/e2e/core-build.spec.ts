@@ -18,10 +18,17 @@ interface FakeDesktop {
   /** What `terminal.list` reports; the snapshot reports none. */
   running: number;
   folders: { initial: string; next: string };
+  unreadableProjects?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
-function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
+function fakeDesktop({
+  own,
+  old,
+  running,
+  folders,
+  unreadableProjects,
+}: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
   const limits = {
@@ -101,10 +108,18 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
-    list_repositories: (args) =>
-      (args as { root: string }).root === folders.next
+    list_repositories: (args) => {
+      const { root: scanned } = args as { root: string };
+      if (unreadableProjects && scanned === folders.initial) {
+        return Promise.reject({
+          code: "scan_failed",
+          detail: "Permission denied (os error 13)",
+        });
+      }
+      return scanned === folders.next
         ? [{ name: "gamma", path: `${folders.next}/gamma` }]
-        : [],
+        : [];
+    },
     desktop_build: () => ({ own, development: false, sibling: own }),
     core_close: () => null,
     core_restart: () => {
@@ -230,6 +245,67 @@ for (const { width, height } of [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
 ]) {
+  test(`a fresh projects folder shows an empty scan at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders,
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto("./");
+
+    const discovery = page.getByRole("region", {
+      name: "Репозитории в папке проектов",
+    });
+    await expect(
+      discovery.getByText(`В ${folders.initial} нет Git-репозиториев.`, {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(discovery.getByRole("alert")).toHaveCount(0);
+    await capture(page, info, `ade-170-empty-${width}`);
+  });
+
+  test(`an unreadable chosen projects folder shows one error at ${width}px`, async ({
+    page,
+  }, info) => {
+    const chosen = { ...folders, initial: "/home/owner/old projects" };
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old: own,
+      running: 0,
+      folders: chosen,
+      unreadableProjects: true,
+    });
+    await page.setViewportSize({ width, height });
+    await page.goto("./");
+
+    const discovery = page.getByRole("region", {
+      name: "Репозитории в папке проектов",
+    });
+    const message = `Не удалось прочитать папку проектов ${chosen.initial}.`;
+    await expect(discovery.getByRole("alert")).toHaveText(message);
+    await expect(discovery.locator("p")).toHaveText([message]);
+    const settings = discovery.getByRole("button", {
+      name: "Открыть настройки",
+    });
+    await expect(settings).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await capture(page, info, `ade-170-unreadable-${width}`);
+
+    await settings.click();
+    const folder = page.getByRole("region", { name: "Папка проектов" });
+    await expect(folder.getByRole("alert")).toHaveText(message);
+    await expect(
+      folder.getByRole("button", { name: "Изменить папку" }),
+    ).toBeVisible();
+  });
+
   test(`a core from another build is offered a restart that asks first at ${width}px`, async ({
     page,
   }, info) => {

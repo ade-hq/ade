@@ -106,7 +106,9 @@ export const ru = {
       noneWizard: (root: string) =>
         `В ${root} нет Git-репозиториев. Создайте проект или укажите папку через «Новый проект».`,
       allAdded: "Все найденные репозитории уже добавлены.",
-      readFailed: "Не удалось прочитать папку проектов.",
+      readFailed: (root: string) =>
+        `Не удалось прочитать папку проектов ${root}.`,
+      openSettings: "Открыть настройки",
       add: "Добавить",
       addLabel: (name: string) => `Добавить ${name} в adehq`,
       adding: "Добавляем",
