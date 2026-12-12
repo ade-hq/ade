@@ -1,46 +1,767 @@
-//! macOS process trees and survivors (contract 1.5). Owned by card M1; this is P0's stub (contract section 10).
+//! macOS session containment, process reaping and crash recovery (contract 1.5).
+use std::collections::HashSet;
+use std::io;
+use std::os::fd::RawFd;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use std::sync::Arc;
-
+use super::kqueue::{self, ExitWatch};
+use super::libproc::{self, ProcInfo, gone, positive_pid};
+use crate::api::process::{KILL_WAIT, MEMBERS_BOUND, SUPERVISOR_BOUND};
+use crate::unix::process::{self as unix, Mailbox, cvt, poll, poll_fd};
 use crate::{
-    BootId, ExactSurvivor, KillOutcome, LaunchSpec, NativeContext, PipedChild, PipedStdio,
-    PlatformError, ProcessIdentity, ProcessSupervisor, RecordedTree, Survivors, UserId,
+    BootId, CLOSE_EXTRA, Containment, ExactSurvivor, ExitStatus, KillOutcome, LaunchSpec, Members,
+    NativeContext, PipedChild, PipedStdio, PlatformError, ProcessIdentity, ProcessSupervisor,
+    ProcessTree, RecordedTree, Signal, Stage, StopReport, Survivors, Trace, UnitState, UserId,
 };
 
-pub(crate) fn supervisor(
-    _ctx: &Arc<NativeContext>,
-) -> Result<Arc<dyn ProcessSupervisor>, PlatformError> {
-    Ok(Arc::new(Stub))
+const SAMPLE: Duration = Duration::from_millis(15);
+
+#[derive(Default)]
+struct Registry(Mutex<Vec<Weak<Tree>>>);
+
+#[derive(Clone)]
+pub(super) struct Host {
+    boot: BootId,
+    registry: Arc<Registry>,
+    pub(super) trace: Arc<Trace>,
 }
 
-struct Stub;
+impl Host {
+    pub(super) fn new(ctx: &NativeContext) -> Self {
+        Self {
+            boot: libproc::boot_id(),
+            registry: ctx.shared(),
+            trace: ctx.trace.clone(),
+        }
+    }
 
-const WHAT: &str = "macOS process trees (card M1)";
+    pub(super) fn spawn(
+        &self,
+        spec: &LaunchSpec,
+        mut command: Command,
+        tty: Option<u64>,
+    ) -> Result<(Arc<Tree>, Pipes), PlatformError> {
+        let watch =
+            ExitWatch::new().map_err(|error| PlatformError::io("create process kqueue", error))?;
+        unix::session(&mut command, tty.is_some(), || Ok(()))?;
+        let mut child = command.spawn().map_err(unix::spawn_error)?;
+        let pid = child.id();
+        let info = ProcInfo::read(pid);
+        let registration = watch.register(&child);
+        let (info, watch) = match (info, registration) {
+            (Ok(info), Ok(())) => (info, Some(watch)),
+            (Ok(info), Err(error)) if gone(&error) => (info, None),
+            (Err(error), _) | (_, Err(error)) => {
+                // The unreaped pid still belongs to our child, which created its own group.
+                let _ = kill_group(pid, libc::SIGKILL);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(PlatformError::io("identify or watch child", error));
+            }
+        };
+        let pipes = Pipes {
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+        };
+        let tree = Arc::new(Tree {
+            boot: self.boot.clone(),
+            trace: self.trace.clone(),
+            tag: spec.tag.clone(),
+            identity: info.identity(&self.boot),
+            started: info.started,
+            containment: Containment::Session { sid: pid, tty },
+            tty,
+            watch,
+            child: Mutex::new(child),
+            status: Mutex::new(None),
+            exited: Condvar::new(),
+        });
+        {
+            let mut registry = self.registry.0.lock().unwrap();
+            registry.retain(|tree| tree.strong_count() != 0);
+            registry.push(Arc::downgrade(&tree));
+        }
+        tree.emit(Stage::ProcessCreated);
+        tree.emit(Stage::Contained);
+        // Registration can race a fast exit. Check once before relying on kqueue.
+        tree.reap(Some(Instant::now()));
+        Ok((tree, pipes))
+    }
+}
 
-impl ProcessSupervisor for Stub {
+pub(super) struct Pipes {
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+}
+
+pub(super) struct Tree {
+    boot: BootId,
+    trace: Arc<Trace>,
+    tag: String,
+    identity: ProcessIdentity,
+    started: u128,
+    containment: Containment,
+    tty: Option<u64>,
+    watch: Option<ExitWatch>,
+    child: Mutex<Child>,
+    status: Mutex<Option<ExitStatus>>,
+    exited: Condvar,
+}
+
+impl Tree {
+    pub(super) fn emit(&self, stage: Stage) {
+        self.trace.emit(&self.tag, Some(self.identity.pid), stage);
+    }
+
+    fn members_from(&self, stats: &[ProcInfo], deadline: Instant) -> (Vec<ProcInfo>, bool) {
+        let root = self.identity.pid;
+        if stats
+            .iter()
+            .any(|info| info.pid == root && info.started != self.started)
+        {
+            return (vec![], true);
+        }
+        let eligible = |info: &&ProcInfo| info.alive && info.started >= self.started;
+        let mut members = Vec::new();
+        let mut pids = HashSet::new();
+        let mut groups = HashSet::new();
+        for info in stats.iter().filter(eligible) {
+            if Instant::now() >= deadline {
+                return (members, false);
+            }
+            // A live session can retain job-control groups after the leader exits and
+            // the controlling terminal goes away. getsid confirms those group candidates.
+            if info.pid == root || info.in_session(root) {
+                members.push(*info);
+                pids.insert(info.pid);
+                if info.group != 0 {
+                    groups.insert(info.group);
+                }
+            }
+        }
+        loop {
+            let previous = members.len();
+            for info in stats.iter().filter(eligible) {
+                if Instant::now() >= deadline {
+                    return (members, false);
+                }
+                if (pids.contains(&info.parent) || groups.contains(&info.group))
+                    && pids.insert(info.pid)
+                {
+                    members.push(*info);
+                    if info.group != 0 {
+                        groups.insert(info.group);
+                    }
+                }
+            }
+            if members.len() == previous {
+                return (members, true);
+            }
+        }
+    }
+
+    fn snapshot(&self, deadline: Instant) -> (Vec<ProcInfo>, bool) {
+        // Reserve part of the budget for matching a partial kernel snapshot.
+        let stats = libproc::snapshot(
+            Instant::now() + deadline.saturating_duration_since(Instant::now()) / 2,
+        );
+        let (mut members, finished) = self.members_from(&stats.processes, deadline);
+        if !members.iter().any(|info| info.pid == self.identity.pid)
+            && let Ok(root) = ProcInfo::read(self.identity.pid)
+            && root.alive
+            && root.started == self.started
+        {
+            members.push(root);
+        }
+        (members, finished && stats.finished)
+    }
+
+    fn unit_from(&self, members: Vec<ProcInfo>, finished: bool) -> UnitState {
+        if !members.is_empty() {
+            UnitState::Found {
+                members: members
+                    .into_iter()
+                    .map(|info| info.identity(&self.boot))
+                    .collect(),
+            }
+        } else if finished {
+            UnitState::NoneFound
+        } else {
+            UnitState::Unknown {
+                reason: "process snapshot did not finish",
+            }
+        }
+    }
+
+    pub(super) fn try_status(&self) -> Option<ExitStatus> {
+        self.status.lock().unwrap().clone()
+    }
+
+    fn wait(&self, timeout: Duration) -> Option<ExitStatus> {
+        self.exited
+            .wait_timeout_while(self.status.lock().unwrap(), timeout, |status| {
+                status.is_none()
+            })
+            .unwrap()
+            .0
+            .clone()
+    }
+
+    /// Only the thread that created the child calls this and wait_activity.
+    fn reap(&self, deadline: Option<Instant>) {
+        if self.try_status().is_some() {
+            return;
+        }
+        let result = kqueue::wait_to_reap(&mut self.child.lock().unwrap(), deadline);
+        let status = match result {
+            Ok(Some(status)) => {
+                if let Some(signal) = status.signal() {
+                    ExitStatus::UnixSignal {
+                        signal,
+                        name: unix::signal_name(signal),
+                        core_dumped: status.core_dumped(),
+                    }
+                } else {
+                    status
+                        .code()
+                        .map_or(ExitStatus::Unknown, |code| ExitStatus::UnixCode {
+                            code: code as u8,
+                        })
+                }
+            }
+            Ok(None) => return,
+            Err(_) => ExitStatus::Unknown,
+        };
+        *self.status.lock().unwrap() = Some(status.clone());
+        self.exited.notify_all();
+        self.emit(Stage::Exit(status));
+    }
+
+    pub(super) fn wait_activity(&self, wake: RawFd, timeout: Option<Duration>) -> io::Result<()> {
+        if self.try_status().is_none() {
+            let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+            match &self.watch {
+                Some(watch) => {
+                    if watch.wait(wake, timeout)? {
+                        self.reap(deadline);
+                    }
+                }
+                // Registration lost a race with an exit. Only this thread can reap the child.
+                None => self.reap(deadline),
+            }
+        } else if wake >= 0 {
+            poll(&mut [poll_fd(wake, libc::POLLIN)], timeout)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_reaping(&self) {
+        self.reap(None);
+    }
+
+    pub(super) fn interrupt_foreground(&self) -> Result<(), PlatformError> {
+        let missing = || PlatformError::unsupported("PTY foreground group");
+        let root = match ProcInfo::read(self.identity.pid) {
+            Ok(root) => root,
+            Err(error) if gone(&error) => return Err(missing()),
+            Err(error) => return Err(PlatformError::io("read PTY foreground group", error)),
+        };
+        if !root.alive
+            || root.tty != self.tty
+            || root.foreground == 0
+            || root.started != self.started
+            || positive_pid(root.foreground).is_err()
+        {
+            return Err(missing());
+        }
+        match kill_group(root.foreground, libc::SIGINT) {
+            Ok(()) => Ok(()),
+            Err(error) if gone(&error) => Err(missing()),
+            Err(error) => Err(PlatformError::io("interrupt PTY foreground group", error)),
+        }
+    }
+
+    fn signal(&self, signal: Signal) -> Result<(), PlatformError> {
+        let (members, _) = self.snapshot(Instant::now() + MEMBERS_BOUND);
+        self.signal_members(signal, &members)
+    }
+
+    fn signal_members(&self, signal: Signal, members: &[ProcInfo]) -> Result<(), PlatformError> {
+        let signal = unix::signal_number(signal);
+        let mut sent_groups = HashSet::new();
+        let mut first_error = None;
+        for member in members {
+            let current = match read_matching(member.pid, member.started) {
+                Ok(Some(current)) => current,
+                Ok(None) => continue,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            // A group signal reaches concurrent forks in the same session. An escaped
+            // member is signalled individually, since its new group belongs to that session.
+            if current.group != 0 && current.in_session(self.identity.pid) {
+                if sent_groups.contains(&current.group) {
+                    continue;
+                }
+                match kill_group(current.group, signal) {
+                    Ok(()) => {
+                        sent_groups.insert(current.group);
+                        continue;
+                    }
+                    Err(error) if gone(&error) => {}
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+            if let Err(error) = signal_exact(current.pid, current.started, signal) {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), |error| {
+            Err(PlatformError::io("signal process tree", error))
+        })
+    }
+
+    fn snapshot_with_seen(
+        &self,
+        deadline: Instant,
+        seen: &mut Vec<ProcInfo>,
+    ) -> (Vec<ProcInfo>, bool) {
+        let (mut members, finished) = self.snapshot(deadline);
+        let mut live: HashSet<_> = members.iter().map(|info| info.pid).collect();
+        for old in seen.iter() {
+            if !live.contains(&old.pid)
+                && Instant::now() < deadline
+                && let Ok(Some(info)) = read_matching(old.pid, old.started)
+            {
+                members.push(info);
+                live.insert(info.pid);
+            }
+        }
+        let known: HashSet<_> = seen.iter().map(|info| (info.pid, info.started)).collect();
+        seen.extend(
+            members
+                .iter()
+                .filter(|info| !known.contains(&(info.pid, info.started)))
+                .copied(),
+        );
+        (members, finished)
+    }
+
+    fn wait_for_unit(&self, timeout: Duration, seen: &mut Vec<ProcInfo>) -> UnitState {
+        let start = Instant::now();
+        loop {
+            let _ = self.wait_activity(-1, Some(Duration::ZERO));
+            let left = timeout.saturating_sub(start.elapsed());
+            let unit = if left.is_zero() {
+                UnitState::Unknown {
+                    reason: "process unit still live or unreadable at stop deadline",
+                }
+            } else {
+                let (members, finished) =
+                    self.snapshot_with_seen(Instant::now() + left.min(MEMBERS_BOUND), seen);
+                self.unit_from(members, finished)
+            };
+            if (self.try_status().is_some() && matches!(unit, UnitState::NoneFound))
+                || timeout.saturating_sub(start.elapsed()).is_zero()
+            {
+                return unit;
+            }
+            let pause = timeout.saturating_sub(start.elapsed()).min(SAMPLE);
+            if self.try_status().is_some() {
+                thread::sleep(pause);
+            } else {
+                let _ = self.wait_activity(-1, Some(pause));
+            }
+        }
+    }
+
+    pub(super) fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
+        let begun = Instant::now();
+        let (mut seen, _) = self.snapshot(begun + MEMBERS_BOUND);
+        let forced = first == Signal::Kill;
+        self.emit(if forced { Stage::Kill } else { Stage::Hangup });
+        let first_result = self.signal_members(first, &seen);
+        if !forced {
+            let unit = self.wait_for_unit(grace.saturating_sub(begun.elapsed()), &mut seen);
+            if matches!(unit, UnitState::NoneFound) {
+                return Ok(StopReport {
+                    root: self.try_status().unwrap_or(ExitStatus::Unknown),
+                    forced: false,
+                    unit,
+                });
+            }
+            self.emit(Stage::Kill);
+            let (members, _) = self.snapshot_with_seen(Instant::now() + MEMBERS_BOUND, &mut seen);
+            self.signal_members(Signal::Kill, &members)?;
+        } else {
+            first_result?;
+        }
+        let unit = self.wait_for_unit(KILL_WAIT, &mut seen);
+        Ok(StopReport {
+            root: self.try_status().unwrap_or(ExitStatus::Unknown),
+            forced: true,
+            unit,
+        })
+    }
+}
+
+fn kill_group(group: u32, signal: i32) -> io::Result<()> {
+    let group = positive_pid(group)?;
+    // SAFETY: the caller has identified this group. A positive id addresses only that group.
+    cvt(unsafe { libc::killpg(group, signal) }).map(drop)
+}
+
+fn read_matching(pid: u32, started: u128) -> io::Result<Option<ProcInfo>> {
+    match ProcInfo::read(pid) {
+        Ok(info) if info.alive && info.started == started => Ok(Some(info)),
+        Ok(_) => Ok(None),
+        Err(error) if gone(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn signal_exact(pid: u32, started: u128, signal: i32) -> io::Result<KillOutcome> {
+    let raw = positive_pid(pid)?;
+    match ProcInfo::read(pid) {
+        Ok(info) if info.started != started => return Ok(KillOutcome::NotSameProcess),
+        Ok(info) if !info.alive => return Ok(KillOutcome::AlreadyGone),
+        Ok(_) => {}
+        Err(error) if gone(&error) => return Ok(KillOutcome::AlreadyGone),
+        Err(error) => return Err(error),
+    }
+    // SAFETY: the immediately preceding read checked this positive pid's identity. Darwin
+    // cannot make that check and the signal atomic (contract 12.1).
+    match cvt(unsafe { libc::kill(raw, signal) }) {
+        Ok(_) => Ok(KillOutcome::Killed),
+        Err(error) if gone(&error) => Ok(KillOutcome::AlreadyGone),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) trait StopTree: Send + Sync {
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError>;
+    fn drop_tree(&self);
+}
+
+pub(super) struct ProcessHandle {
+    pub(super) tree: Arc<Tree>,
+    pub(super) stop: Arc<dyn StopTree>,
+}
+
+impl ProcessTree for ProcessHandle {
+    fn identity(&self) -> &ProcessIdentity {
+        &self.tree.identity
+    }
+
+    fn containment(&self) -> &Containment {
+        &self.tree.containment
+    }
+
+    fn members(&self) -> Result<Members, PlatformError> {
+        let (mut members, _) = self.tree.snapshot(Instant::now() + MEMBERS_BOUND);
+        members.sort_unstable_by_key(|info| info.pid);
+        Ok(Members {
+            processes: members
+                .into_iter()
+                .map(|info| info.identity(&self.tree.boot))
+                .collect(),
+            complete: false,
+        })
+    }
+
+    fn signal(&self, signal: Signal) -> Result<(), PlatformError> {
+        self.tree.signal(signal)
+    }
+
+    fn try_wait(&self) -> Result<Option<ExitStatus>, PlatformError> {
+        Ok(self.tree.try_status())
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<Option<ExitStatus>, PlatformError> {
+        Ok(self.tree.wait(timeout))
+    }
+
+    fn unit(&self) -> Result<UnitState, PlatformError> {
+        let (members, finished) = self.tree.snapshot(Instant::now() + MEMBERS_BOUND);
+        Ok(self.tree.unit_from(members, finished))
+    }
+
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
+        self.stop.stop(first, grace)
+    }
+
+    fn record(&self) -> Result<RecordedTree, PlatformError> {
+        Ok(RecordedTree {
+            tag: self.tree.tag.clone(),
+            root: self.tree.identity.clone(),
+            containment: self.tree.containment.clone(),
+            members: self.members()?.processes,
+        })
+    }
+}
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        self.stop.drop_tree();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StopStatus {
+    requested: Mutex<bool>,
+    report: Mutex<Option<Result<StopReport, String>>>,
+    finished: Condvar,
+}
+
+impl StopStatus {
+    pub(super) fn request(&self, send: impl FnOnce()) {
+        let mut requested = self.requested.lock().unwrap();
+        if !*requested {
+            *requested = true;
+            send();
+        }
+    }
+
+    pub(super) fn finish(&self, report: Result<StopReport, PlatformError>) {
+        *self.report.lock().unwrap() = Some(report.map_err(|error| error.to_string()));
+        self.finished.notify_all();
+    }
+
+    pub(super) fn wait(
+        &self,
+        what: &'static str,
+        after: Duration,
+    ) -> Result<StopReport, PlatformError> {
+        let (result, _) = self
+            .finished
+            .wait_timeout_while(self.report.lock().unwrap(), after, |slot| slot.is_none())
+            .unwrap();
+        match &*result {
+            Some(Ok(report)) => Ok(report.clone()),
+            Some(Err(reason)) => Err(PlatformError::Containment {
+                reason: reason.clone(),
+            }),
+            None => Err(PlatformError::Timeout { what, after }),
+        }
+    }
+}
+
+struct PipeStop {
+    commands: Mailbox<(Signal, Duration)>,
+    status: Arc<StopStatus>,
+}
+
+impl PipeStop {
+    fn request(&self, signal: Signal, grace: Duration) {
+        self.status.request(|| {
+            if self.commands.send((signal, grace)).is_err() {
+                self.status.finish(Err(PlatformError::Closed {
+                    what: "process control",
+                }));
+            }
+        });
+    }
+}
+
+impl StopTree for PipeStop {
+    fn stop(&self, first: Signal, grace: Duration) -> Result<StopReport, PlatformError> {
+        self.request(first, grace);
+        self.status
+            .wait("stop process tree", grace.saturating_add(CLOSE_EXTRA))
+    }
+
+    fn drop_tree(&self) {
+        self.request(Signal::Kill, Duration::ZERO);
+    }
+}
+
+pub(super) fn supervisor(
+    ctx: &Arc<NativeContext>,
+) -> Result<Arc<dyn ProcessSupervisor>, PlatformError> {
+    Ok(Arc::new(Host::new(ctx)))
+}
+
+fn stdio(enabled: bool) -> Stdio {
+    if enabled {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    }
+}
+
+impl ProcessSupervisor for Host {
     fn spawn_piped(
         &self,
-        _spec: &LaunchSpec,
-        _stdio: PipedStdio,
+        spec: &LaunchSpec,
+        pipes: PipedStdio,
     ) -> Result<PipedChild, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+        let mut command = unix::command(spec)?;
+        command
+            .stdin(stdio(pipes.stdin))
+            .stdout(stdio(pipes.stdout))
+            .stderr(stdio(pipes.stderr));
+        let host = self.clone();
+        let spec = spec.clone();
+        let (tx, rx) = mpsc::sync_channel(0);
+        let (commands, inbox) =
+            unix::mailbox().map_err(|error| PlatformError::io("create process mailbox", error))?;
+        thread::Builder::new()
+            .name("ade-process".into())
+            .spawn(move || {
+                host.trace.emit(&spec.tag, None, Stage::SpawnBegin);
+                let (tree, pipes) = match host.spawn(&spec, command, None) {
+                    Ok(spawned) => spawned,
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        return;
+                    }
+                };
+                let status = Arc::new(StopStatus::default());
+                let child = PipedChild {
+                    stdin: pipes.stdin.map(|pipe| Box::new(pipe) as _),
+                    stdout: pipes.stdout.map(|pipe| Box::new(pipe) as _),
+                    stderr: pipes.stderr.map(|pipe| Box::new(pipe) as _),
+                    tree: Box::new(ProcessHandle {
+                        tree: tree.clone(),
+                        stop: Arc::new(PipeStop {
+                            commands,
+                            status: status.clone(),
+                        }),
+                    }),
+                };
+                if tx.send(Ok(child)).is_err() {
+                    tree.emit(Stage::SpawnAbandoned);
+                    let _ = tree.stop(Signal::Kill, Duration::ZERO);
+                } else {
+                    loop {
+                        inbox.clear_wake();
+                        match inbox.rx.try_recv() {
+                            Ok((signal, grace)) => {
+                                status.finish(tree.stop(signal, grace));
+                                break;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                let _ = tree.stop(Signal::Kill, Duration::ZERO);
+                                break;
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {}
+                        }
+                        if let Err(error) = tree.wait_activity(inbox.fd(), None) {
+                            status
+                                .finish(Err(PlatformError::io("wait for process control", error)));
+                            let _ = tree.stop(Signal::Kill, Duration::ZERO);
+                            break;
+                        }
+                    }
+                }
+                tree.finish_reaping();
+            })
+            .map_err(|error| PlatformError::io("start process control thread", error))?;
+        rx.recv_timeout(SUPERVISOR_BOUND)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => PlatformError::Timeout {
+                    what: "spawn piped process",
+                    after: SUPERVISOR_BOUND,
+                },
+                mpsc::RecvTimeoutError::Disconnected => PlatformError::Closed {
+                    what: "process control",
+                },
+            })?
     }
 
-    fn find_survivors(&self, _recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+    fn find_survivors(&self, recorded: &[RecordedTree]) -> Result<Vec<Survivors>, PlatformError> {
+        if recorded.is_empty() {
+            return Ok(vec![]);
+        }
+        let start = Instant::now();
+        let deadline = start + SUPERVISOR_BOUND;
+        let stats = libproc::snapshot(start + SUPERVISOR_BOUND / 2);
+        let live: Vec<_> = self
+            .registry
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let mut own = HashSet::new();
+        let mut live_members = Vec::new();
+        let mut own_scan_finished = stats.finished;
+        for tree in &live {
+            let (members, finished) = tree.members_from(&stats.processes, deadline);
+            own_scan_finished &= finished;
+            own.extend(members.iter().map(|info| (info.pid, info.started)));
+            live_members.push((tree, members));
+        }
+        Ok(recorded.iter().map(|record| {
+            let mut answer = Survivors {
+                tag: record.tag.clone(),
+                exact: vec![],
+                related: vec![],
+                complete: false,
+            };
+            if record.root.boot != self.boot.as_str() {
+                return answer;
+            }
+            let live = live_members.iter().find(|(tree, _)| {
+                tree.tag == record.tag && tree.identity == record.root && tree.containment == record.containment
+            });
+            let candidates = live.map_or(stats.processes.as_slice(), |(_, members)| members.as_slice());
+            let exact: HashSet<_> = std::iter::once(&record.root)
+                    .chain(&record.members)
+                    .map(|identity| (identity.pid, identity.started.as_str(), identity.boot.as_str()))
+                    .collect();
+            let start_time: Option<u128> = record.root.started.parse().ok();
+            for info in candidates.iter().filter(|info| info.alive) {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let identity = info.identity(&self.boot);
+                if exact.contains(&(identity.pid, identity.started.as_str(), identity.boot.as_str())) {
+                    answer.exact.push(ExactSurvivor::new(identity, record.tag.clone()));
+                } else if live.is_some()
+                    || (own_scan_finished
+                        && !own.contains(&(info.pid, info.started))
+                        && matches!(record.containment, Containment::Session { tty: Some(tty), .. } if info.tty == Some(tty))
+                        && start_time.is_some_and(|start| info.started >= start))
+                {
+                    answer.related.push(identity);
+                }
+            }
+            answer
+        }).collect())
     }
 
-    fn kill_survivor(&self, _survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+    fn kill_survivor(&self, survivor: &ExactSurvivor) -> Result<KillOutcome, PlatformError> {
+        let identity = survivor.identity();
+        if identity.boot != self.boot.as_str() {
+            return Ok(KillOutcome::NotSameProcess);
+        }
+        let Ok(started) = identity.started.parse() else {
+            return Ok(KillOutcome::NotSameProcess);
+        };
+        signal_exact(identity.pid, started, libc::SIGKILL)
+            .map_err(|error| PlatformError::io("kill exact survivor", error))
     }
 
     fn current(&self) -> Result<ProcessIdentity, PlatformError> {
-        Err(PlatformError::unsupported(WHAT))
+        ProcInfo::read(std::process::id())
+            .map(|info| info.identity(&self.boot))
+            .map_err(|error| PlatformError::io("read current process identity", error))
     }
 
-    /// Stub: Unknown, which disables every reboot-dependent path (decision 18).
     fn boot_id(&self) -> BootId {
-        BootId::Unknown
+        self.boot.clone()
     }
 
     fn current_user(&self) -> UserId {
