@@ -1190,7 +1190,7 @@ fn a_notice_in_an_answer_being_written_is_not_read_a_second_time() {
                 None,
             )
             .await;
-        assert_eq!(wait["result"]["state"], "deadline", "{wait}");
+        assert_eq!(wait["result"]["state"], "timeout", "{wait}");
         assert_delivery(&core, id, "queued", 0);
 
         release.send(()).unwrap();
