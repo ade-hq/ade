@@ -684,3 +684,6 @@ mod approvals;
 
 #[path = "fixtures/cli_writes.rs"]
 mod writes;
+
+#[path = "fixtures/cli_tasks.rs"]
+mod task_commands;

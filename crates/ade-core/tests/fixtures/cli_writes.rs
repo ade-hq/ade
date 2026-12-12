@@ -5,7 +5,7 @@ fn cli() -> &'static Path {
     Path::new(CORE)
 }
 
-fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
+pub(super) fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
     let home = root.temp.path().join("fixture-home");
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -48,7 +48,7 @@ fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
     }
 }
 
-fn prepare(root: &Root, owner: &mut Owner) -> (PathBuf, Value, String, PathBuf) {
+pub(super) fn prepare(root: &Root, owner: &mut Owner) -> (PathBuf, Value, String, PathBuf) {
     let (repo, project_id) = project(root, owner, "alpha");
     owner.call(
         "project.set_agent_mode",
@@ -75,7 +75,13 @@ fn prepare(root: &Root, owner: &mut Owner) -> (PathBuf, Value, String, PathBuf) 
     (repo, project_id, account, brief)
 }
 
-fn start_owner(owner: &mut Owner, project: &Value, account: &str, name: &str, set: &str) -> Value {
+pub(super) fn start_owner(
+    owner: &mut Owner,
+    project: &Value,
+    account: &str,
+    name: &str,
+    set: &str,
+) -> Value {
     owner.call(
         "agent.start",
         json!({
@@ -86,14 +92,14 @@ fn start_owner(owner: &mut Owner, project: &Value, account: &str, name: &str, se
     )
 }
 
-fn send(root: &Root, name: &str, args: &[&str]) {
+pub(super) fn send(root: &Root, name: &str, args: &[&str]) {
     let request = root.temp.path().join(format!("{name}.request"));
     let temp = request.with_extension("tmp");
     fs::write(&temp, serde_json::to_vec(args).unwrap()).unwrap();
     fs::rename(temp, request).unwrap();
 }
 
-fn answer(root: &Root, name: &str) -> Value {
+pub(super) fn answer(root: &Root, name: &str) -> Value {
     let answer = root.temp.path().join(format!("{name}.answer"));
     let bytes = poll(|| fs::read(&answer).ok());
     fs::remove_file(answer).unwrap();

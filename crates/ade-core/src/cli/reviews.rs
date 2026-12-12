@@ -143,7 +143,6 @@ impl Command {
         let task = tasks::get(client, project, self.key.as_deref()).await?;
         let mut input = self.input.clone();
         input["task_id"] = task["id"].clone();
-        let resolution = (self.op == "review.resolve").then(|| input.clone());
         let result = if self.receipt() {
             client.write(self.op, input, args.op_id, None).await?
         } else {
@@ -159,8 +158,8 @@ impl Command {
             if result["receipt_id"].is_string() {
                 println!("Receipt {}", field(&result, "receipt_id"));
             }
-            if let Some(input) = resolution {
-                row(&input, &["finding", "action", "ref"]);
+            if self.op == "review.resolve" {
+                row(&self.input, &["finding", "action", "ref"]);
             }
         }
         Ok(ExitCode::SUCCESS)

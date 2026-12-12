@@ -1,0 +1,860 @@
+use super::{
+    approvals::{complete_open, decision, pending, project},
+    waiting::in_delegated_scope as delegated,
+    writes::{answer, prepare, send, start_core, start_owner},
+    *,
+};
+
+fn tab(root: &Root, role: &str, args: &[&str], exit: i32) -> Value {
+    send(root, role, args);
+    let output = answer(root, role);
+    assert_eq!(output["status"], exit, "{args:?}: {output}");
+    output
+}
+
+fn tab_json(root: &Root, role: &str, args: &[&str], exit: i32) -> Value {
+    let mut words = args.to_vec();
+    words.push("--json");
+    let output = tab(root, role, &words, exit);
+    let stream = if exit == 0 { "stdout" } else { "stderr" };
+    serde_json::from_str(output[stream].as_str().unwrap().lines().last().unwrap()).unwrap()
+}
+
+fn session(root: &Root, name: &str, args: &[&str]) -> Command {
+    let mut command = root.cli(Path::new(CORE), args);
+    command.args(["--session", name]);
+    command
+}
+
+fn open_session(root: &Root, owner: &mut Owner, project: &Value, name: &str, set: &str) {
+    let process = root
+        .cli(
+            Path::new(CORE),
+            &[
+                "session",
+                "open",
+                name,
+                "--project",
+                "alpha",
+                "--set",
+                set,
+                "--timeout",
+                "5",
+            ],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let card = pending(owner, project);
+    decision(owner, &card["id"], "approve");
+    let outcome = process.wait_with_output().unwrap();
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+}
+
+#[test]
+fn task_and_mail_commands_use_the_real_journal() {
+    if !delegated("task_commands::task_and_mail_commands_use_the_real_journal") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    let brief = brief.to_str().unwrap();
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "lead", "lead");
+    complete_open(&root, &mut owner, &project);
+
+    assert_eq!(
+        tab_json(&root, "lead", &["task", "show"], 2)["code"],
+        "usage"
+    );
+    let created = tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--key",
+            "ALPHA-1",
+            "--title",
+            "Fixture report",
+            "--kind",
+            "research",
+            "--body",
+            brief,
+            "--words",
+            "Fixture words",
+            "--said-at",
+            "2025-01-01T00:00:00Z",
+            "--source",
+            "Fixture",
+        ],
+        0,
+    );
+    assert!(created["stdout"].as_str().unwrap().contains("ALPHA-1"));
+    assert!(created["stderr"].as_str().unwrap().contains("op_id: "));
+    let updated = tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "update",
+            "ALPHA-1",
+            "--title",
+            "Updated report",
+            "--max-rounds",
+            "3",
+            "--stacked-on",
+            "none",
+        ],
+        0,
+    );
+    assert_eq!(updated["task"]["title"], "Updated report");
+    let shown = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(shown["task"]["max_review_rounds"], 3);
+    assert_eq!(shown["task"]["body"], "fixture brief\n");
+    assert_eq!(shown["task"]["words"][0]["text"], "Fixture words");
+    let dispatched = tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "dispatch",
+            "ALPHA-1",
+            "--to",
+            "session:control-lead",
+            "--for",
+            "lead",
+        ],
+        0,
+    );
+    assert_eq!(
+        dispatched["task"]["holder"]["holder"]["session"],
+        "control-lead"
+    );
+    let reassigned = result(
+        &mut session(
+            &root,
+            "control-lead",
+            &[
+                "task",
+                "reassign",
+                "--from",
+                "session:control-lead",
+                "--to",
+                "lead",
+                "ALPHA-1",
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(read_json(&reassigned.stdout)["tasks"][0]["key"], "ALPHA-1");
+    let worker = tab_json(
+        &root,
+        "lead",
+        &[
+            "role",
+            "start",
+            "worker",
+            "--main",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-1",
+            "--for",
+            "work",
+        ],
+        0,
+    );
+    assert_eq!(worker["role"]["control"]["set"], "worker");
+    let mine = tab_json(&root, "worker", &["task", "list", "--mine"], 0);
+    assert_eq!(mine["tasks"][0]["key"], "ALPHA-1");
+    assert_eq!(
+        tab_json(&root, "worker", &["task", "show"], 0)["task"]["key"],
+        "ALPHA-1"
+    );
+    let refused = tab_json(
+        &root,
+        "worker",
+        &["task", "update", "ALPHA-1", "--title", "Forbidden"],
+        3,
+    );
+    assert_eq!(refused["code"], "permission_denied");
+
+    let queued = tab_json(
+        &root,
+        "worker",
+        &[
+            "mail",
+            "send",
+            "--task",
+            "ALPHA-1",
+            "--text-file",
+            brief,
+            "--wait",
+            "0",
+        ],
+        5,
+    );
+    assert_eq!(queued["outcome"], "unconfirmed");
+    let message_id = queued["details"]["message_id"].as_str().unwrap();
+    let inbox = tab_json(&root, "lead", &["mail", "inbox"], 0);
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == message_id)
+    );
+    let plain = tab(&root, "lead", &["mail", "inbox"], 0);
+    assert!(plain["stdout"].as_str().unwrap().contains("fixture brief"));
+    assert_eq!(
+        tab_json(&root, "lead", &["mail", "ack", message_id], 0)["messages"][0]["delivery"]["state"],
+        "acked"
+    );
+    for message in inbox["messages"].as_array().unwrap() {
+        let id = message["id"].as_str().unwrap();
+        if id != message_id {
+            tab(&root, "lead", &["mail", "ack", id], 0);
+        }
+    }
+
+    send(
+        &root,
+        "worker",
+        &[
+            "mail",
+            "send",
+            "--text-file",
+            brief,
+            "--wait",
+            "5",
+            "--json",
+        ],
+    );
+    let delivery = tab_json(&root, "lead", &["event", "wait", "--timeout", "5"], 0);
+    let sent = answer(&root, "worker");
+    assert_eq!(sent["status"], 0, "{sent}");
+    let sent: Value = serde_json::from_str(sent["stdout"].as_str().unwrap()).unwrap();
+    let sent_id = sent["message"]["id"].as_str().unwrap();
+    assert!(matches!(
+        sent["message"]["delivery"]["state"].as_str(),
+        Some("delivered" | "acked")
+    ));
+    assert!(
+        delivery["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == sent_id)
+    );
+
+    let oversized = root.temp.path().join("large-report.md");
+    fs::write(&oversized, vec![b'x'; 256 * 1024 + 1]).unwrap();
+    let missing = root.temp.path().join("absent.md");
+    for report in [&oversized, &missing] {
+        let output = tab(
+            &root,
+            "worker",
+            &[
+                "task",
+                "return",
+                "--ready",
+                "--summary",
+                "Invalid",
+                "--report",
+                report.to_str().unwrap(),
+            ],
+            2,
+        );
+        assert!(output["stdout"].as_str().unwrap().is_empty());
+        assert!(!output["stderr"].as_str().unwrap().contains("op_id: "));
+        assert_eq!(
+            tab_json(&root, "worker", &["task", "show"], 0)["task"]["key"],
+            "ALPHA-1"
+        );
+    }
+    let returned = tab_json(
+        &root,
+        "worker",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "Fixture finished",
+            "--report",
+            brief,
+        ],
+        0,
+    );
+    let report = returned["task"]["report_id"].as_str().unwrap();
+    assert_eq!(
+        tab_json(&root, "lead", &["task", "report", report], 0)["text"],
+        "fixture brief\n"
+    );
+    assert!(
+        tab(&root, "lead", &["task", "report", report], 0)["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("fixture brief")
+    );
+    let events = tab_json(&root, "lead", &["task", "events", "ALPHA-1"], 0);
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["kind"] == "returned")
+    );
+    assert!(
+        tab(&root, "lead", &["task", "events", "ALPHA-1"], 0)["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("returned")
+    );
+
+    let closed = tab_json(
+        &root,
+        "lead",
+        &["task", "close", "ALPHA-1", "--as", "merged"],
+        0,
+    );
+    assert!(closed["close"]["missing"].is_array());
+    let closed_list = tab_json(&root, "lead", &["task", "list", "--closed"], 0);
+    assert_eq!(closed_list["tasks"][0]["state"], "closed");
+    tab(
+        &root,
+        "lead",
+        &[
+            "task",
+            "reopen",
+            "ALPHA-1",
+            "--why",
+            "Regression",
+            "--regression",
+        ],
+        0,
+    );
+    tab(
+        &root,
+        "lead",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "worker", "--for", "work",
+        ],
+        0,
+    );
+    tab(
+        &root,
+        "lead",
+        &["task", "recall", "ALPHA-1", "--why", "Needs clarification"],
+        0,
+    );
+    assert_eq!(
+        tab_json(&root, "lead", &["task", "show", "ALPHA-1"], 0)["task"]["holder"]["purpose"],
+        "lead"
+    );
+}
+
+#[test]
+fn report_review_and_commit_merge_commands() {
+    if !delegated("task_commands::report_review_and_commit_merge_commands") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (repo, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "worker", "worker");
+    let source = brief.to_str().unwrap();
+    let findings = root.temp.path().join("findings.json");
+    fs::write(&findings, "not JSON").unwrap();
+    let findings = findings.to_str().unwrap();
+
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Review report",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "worker", "--for", "work",
+        ],
+        0,
+    );
+    let returned = tab_json(
+        &root,
+        "worker",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "First report",
+            "--report",
+            source,
+        ],
+        0,
+    );
+    let report = returned["task"]["report_id"].as_str().unwrap();
+    let reviewer = tab_json(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "reviewer",
+            "--main",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-1",
+            "--for",
+            "review",
+        ],
+        0,
+    );
+    assert_eq!(reviewer["role"]["control"]["set"], "reviewer");
+    assert!(
+        fs::read_to_string(root.temp.path().join("reviewer.brief"))
+            .unwrap()
+            .contains("ALPHA-1")
+    );
+    let submit = [
+        "review",
+        "submit",
+        "--changes",
+        "--of-report",
+        report,
+        "--findings",
+        findings,
+        "--report",
+        source,
+    ];
+    let invalid = tab(&root, "reviewer", &submit, 2);
+    assert!(invalid["stderr"].as_str().unwrap().contains("JSON array"));
+    assert!(!invalid["stderr"].as_str().unwrap().contains("op_id: "));
+    fs::write(
+        findings,
+        r#"[{"severity":"blocking","trigger":"observed","text":"Fixture finding"}]"#,
+    )
+    .unwrap();
+    let verdict = tab_json(&root, "reviewer", &submit, 0);
+    let review = verdict["receipt_id"].as_str().unwrap();
+    let exception = tab_json(
+        &root,
+        "pm",
+        &[
+            "review",
+            "allow-same-maker",
+            "ALPHA-1",
+            "--review",
+            review,
+            "--why",
+            "Fixture",
+        ],
+        1,
+    );
+    assert_eq!(exception["code"], "not_independent");
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "worker", "--for", "work",
+        ],
+        0,
+    );
+    let fix = root.temp.path().join("fixed.md");
+    fs::write(&fix, "Updated report\n").unwrap();
+    let returned = tab_json(
+        &root,
+        "worker",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "Fixed",
+            "--report",
+            fix.to_str().unwrap(),
+        ],
+        0,
+    );
+    let fixed = returned["task"]["report_id"].as_str().unwrap();
+    tab(
+        &root,
+        "pm",
+        &[
+            "review",
+            "resolve",
+            "ALPHA-1",
+            "F1.1",
+            "--fixed-in-report",
+            fixed,
+        ],
+        0,
+    );
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "review",
+            "verify-fix",
+            "ALPHA-1",
+            "--review",
+            review,
+            "--of-report",
+            fixed,
+            "--cause",
+            "findings",
+            "--report",
+            source,
+        ],
+        0,
+    );
+
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Commit",
+            "--kind",
+            "implementation",
+            "--key",
+            "ALPHA-2",
+        ],
+        0,
+    );
+    let tree = tab_json(
+        &root,
+        "pm",
+        &[
+            "worktree",
+            "create",
+            "commit-fixture",
+            "--branch",
+            "commit-fixture",
+        ],
+        0,
+    );
+    let worktree = Path::new(tree["worktree"]["path"].as_str().unwrap());
+    fs::write(worktree.join("change.txt"), "Fixture change\n").unwrap();
+    git(worktree, &["add", "change.txt"]);
+    git(
+        worktree,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Fixture change",
+        ],
+    );
+    let head = result(
+        Command::new("git")
+            .arg("-C")
+            .arg(worktree)
+            .args(["rev-parse", "HEAD"]),
+        0,
+    );
+    let head = std::str::from_utf8(&head.stdout).unwrap().trim();
+    tab_json(
+        &root,
+        "pm",
+        &["task", "update", "ALPHA-2", "--worktree", "commit-fixture"],
+        0,
+    );
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "commit-worker",
+            "--worktree",
+            "commit-fixture",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-2",
+            "--for",
+            "work",
+        ],
+        0,
+    );
+    let stale = tab_json(
+        &root,
+        "commit-worker",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "Stale",
+            "--head",
+            "0000000000000000000000000000000000000000",
+        ],
+        1,
+    );
+    assert_eq!(stale["code"], "stale_head");
+    tab_json(
+        &root,
+        "commit-worker",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "Done",
+            "--head",
+            head,
+        ],
+        0,
+    );
+    let refused = tab(&root, "pm", &["merge", "check", "ALPHA-2", "--json"], 1);
+    assert_eq!(
+        read_json(refused["stdout"].as_str().unwrap().as_bytes())["check"]["ready"],
+        false
+    );
+    assert!(
+        tab(&root, "pm", &["merge", "check", "ALPHA-2"], 1)["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("review_approved")
+    );
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "commit-reviewer",
+            "--worktree",
+            "commit-fixture",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-2",
+            "--for",
+            "review",
+        ],
+        0,
+    );
+    fs::write(findings, "[]").unwrap();
+    tab(
+        &root,
+        "commit-reviewer",
+        &[
+            "review",
+            "submit",
+            "--approve",
+            "--head",
+            head,
+            "--findings",
+            findings,
+            "--report",
+            source,
+        ],
+        0,
+    );
+    let check = tab_json(&root, "pm", &["merge", "check", "ALPHA-2"], 0);
+    assert_eq!(check["check"]["ready"], true);
+    let approval = tab(
+        &root,
+        "pm",
+        &["merge", "approve", "ALPHA-2", "--head", head],
+        0,
+    );
+    assert!(
+        approval["stdout"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("ALPHA-2 {head}"))
+    );
+    git(&repo, &["merge", "--ff-only", head]);
+    let recorded = tab_json(
+        &root,
+        "pm",
+        &["merge", "record", "ALPHA-2", "--commit", head],
+        0,
+    );
+    assert_eq!(recorded["receipt"]["commit"], head);
+    assert_eq!(recorded["receipt"]["state"], "merged");
+}
+
+#[test]
+fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
+    if !delegated(
+        "task_commands::event_wait_reconnects_across_core_restart_and_returns_the_hand_in",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let executable = Path::new(CORE);
+    let core = root.core(executable);
+    let mut owner = core.owner();
+    let (_, project) = project(&root, &mut owner, "alpha");
+    complete_open(&root, &mut owner, &project);
+    open_session(&root, &mut owner, &project, "control-pm", "pm");
+    assert_eq!(
+        result(
+            &mut session(&root, "control-pm", &["event", "wait", "--timeout", "0"]),
+            0
+        )
+        .stdout,
+        b"deadline\n"
+    );
+    result(
+        &mut session(
+            &root,
+            "control-pm",
+            &[
+                "task", "create", "--key", "ALPHA-1", "--title", "Restart", "--kind", "research",
+            ],
+        ),
+        0,
+    );
+    result(
+        &mut session(
+            &root,
+            "control-pm",
+            &[
+                "task",
+                "dispatch",
+                "ALPHA-1",
+                "--to",
+                "session:control-lead",
+                "--for",
+                "lead",
+            ],
+        ),
+        0,
+    );
+    let task = read_json(
+        &result(
+            &mut session(&root, "control-pm", &["task", "show", "ALPHA-1", "--json"]),
+            0,
+        )
+        .stdout,
+    );
+
+    // A request on the same lane after the probe proves the probe parked. The
+    // CLI must then replace it before we stop the first core.
+    let runtime = runtime();
+    let stream = runtime
+        .block_on(root.platform.ipc.connect(BOUND))
+        .unwrap()
+        .stream;
+    let mut probe = Owner {
+        stream,
+        runtime,
+        id: 0,
+    };
+    let proof =
+        fs::read_to_string(root.platform.paths.dirs().state.join("cli/control-pm")).unwrap();
+    probe.send(&json!({"t":"hello","protocol":{"versions":[1]},
+        "client":{"name":"ade-test","version":"1"},"features":["control","tasks"],
+        "auth":{"scheme":"cli-approval","proof":proof}}));
+    assert_eq!(probe.receive()["t"], "welcome");
+    probe.send(&json!({"t":"req","id":41,"op":"event.wait","args":{
+        "for":[{"kind":"task","task_id":task["task"]["id"]}],"wait_ms":20000
+    }}));
+    probe.call("control.context", json!({}), None);
+    let started = Instant::now();
+    let waiter = session(
+        &root,
+        "control-pm",
+        &[
+            "event",
+            "wait",
+            "--task",
+            "ALPHA-1",
+            "--no-mail",
+            "--timeout",
+            "20",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    assert_eq!(probe.receive()["result"]["state"], "replaced");
+    drop(probe);
+    drop(owner);
+    drop(core);
+    let restarted = root.core(executable);
+    let _ready = restarted.owner();
+    result(
+        &mut session(
+            &root,
+            "control-lead",
+            &[
+                "task",
+                "return",
+                "ALPHA-1",
+                "--blocked",
+                "--summary",
+                "Returned after restart",
+            ],
+        ),
+        0,
+    );
+    let reply = waiter.wait_with_output().unwrap();
+    assert!(
+        reply.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reply.stderr)
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let output = String::from_utf8(reply.stdout).unwrap();
+    assert!(
+        output.contains("hand_in ALPHA-1 lead attempt 1 blocked"),
+        "{output}"
+    );
+    assert!(output.contains("Returned after restart"), "{output}");
+    drop(restarted);
+    let no_core = result(
+        &mut session(
+            &root,
+            "control-pm",
+            &["event", "wait", "--timeout", "0", "--json"],
+        ),
+        7,
+    );
+    assert_eq!(read_json(&no_core.stderr)["code"], "core_unreachable");
+}
