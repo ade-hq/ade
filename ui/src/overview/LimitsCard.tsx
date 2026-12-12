@@ -1,7 +1,7 @@
 // «Лимиты проекта»: the accounts the project draws on, in the window the
 // switch picks (docs/contracts/usage.md 6.2). The arrow opens «Лимиты»
 // for the project.
-import { For, Show, createSignal, useContext } from "solid-js";
+import { For, Show, createSignal, createUniqueId, useContext } from "solid-js";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -12,7 +12,7 @@ import {
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
-import { Bar, Card, ListPreview, NoData, usageTone } from "./parts";
+import { Bar, Card, NoData, ShowAll, usageTone } from "./parts";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
@@ -83,11 +83,15 @@ export function LimitsCard(props: {
     props.open ? { projectId: props.projectId, reads: "project" } : null,
   );
   const [window, setWindow] = createSignal<LimitWindow>("five_hour");
+  const [all, setAll] = createSignal(false);
+  const listId = createUniqueId();
   const accounts = () =>
     watch.result()?.accounts.filter((account) => account.place !== "other") ??
     [];
   const previewSize = () =>
     accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
+  const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
+  const hidden = () => accounts().length - shown().length;
   const href = () => usageHref("limits", { scope: props.projectId });
   return (
     <Card
@@ -136,32 +140,35 @@ export function LimitsCard(props: {
             when={accounts().length > 0}
             fallback={<NoData title={text.none} text={text.noneText} />}
           >
-            <ListPreview
-              count={props.showAll ? accounts().length : previewSize()}
-              initial={previewSize()}
-            >
-              {(limit, id) => (
-                <ul class="ov-limit-list" id={id}>
-                  <For
-                    each={accounts().slice(0, limit())}
-                    keyed={(account) => account.account_id}
-                  >
-                    {(account) => (
-                      <AccountRow
-                        account={account()}
-                        window={window()}
-                        watch={watch}
-                      />
-                    )}
-                  </For>
-                  <Show when={accounts().length > limit()}>
-                    <li class="ov-limit ov-limit-more muted">
-                      {strings.overview.more(accounts().length - limit())}
-                    </li>
-                  </Show>
-                </ul>
-              )}
-            </ListPreview>
+            <ul class="ov-limit-list" id={listId}>
+              <For each={shown()} keyed={(account) => account.account_id}>
+                {(account) => (
+                  <AccountRow
+                    account={account()}
+                    window={window()}
+                    watch={watch}
+                  />
+                )}
+              </For>
+              <Show when={!props.showAll && hidden() > 0}>
+                <li class="ov-limit ov-limit-more muted">
+                  {strings.overview.more(hidden())}
+                </li>
+              </Show>
+            </ul>
+            <Show when={props.showAll && accounts().length > previewSize()}>
+              <div class="ov-limit-actions">
+                <ShowAll
+                  count={accounts().length}
+                  controls={listId}
+                  expanded={all()}
+                  onToggle={() => setAll((value) => !value)}
+                />
+                <Show when={hidden() > 0}>
+                  <span class="muted">{strings.overview.more(hidden())}</span>
+                </Show>
+              </div>
+            </Show>
           </Show>
         </Show>
       </Show>

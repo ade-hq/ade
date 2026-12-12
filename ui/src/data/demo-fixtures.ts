@@ -512,7 +512,9 @@ const paymentsOverview: OverviewSpec = {
         782,
         [
           ["lint", "passed", noErrors],
-          ["unit", index % 3 === 0 ? "failed" : "passed", "1 290/1 290"],
+          index % 3 === 0
+            ? ["unit", "failed", "1 287/1 290"]
+            : ["unit", "passed", "1 290/1 290"],
           ["e2e", "passed", "58/58"],
           ["licenses", "passed", packages(312)],
           ["build", "passed", seconds(108)],
