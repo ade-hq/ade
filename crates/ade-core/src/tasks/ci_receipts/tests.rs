@@ -37,6 +37,7 @@ impl FakeGh {
         let mut config = FakeConfig::new(root.path());
         config.trace_sinks.push(trace.clone());
         let (mut platform, machine) = fake::platform(config).unwrap();
+        std::fs::create_dir_all(platform.paths.home()).unwrap();
         let bin = root.path().canonicalize().unwrap();
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin.as_os_str());
