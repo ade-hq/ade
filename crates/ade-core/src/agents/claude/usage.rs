@@ -7,7 +7,7 @@ use std::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Confirmation, Generation};
+use super::{Confirmation, Generation, StartSource};
 use crate::wire::agents::{AccountClient, AdapterBoundBy, AdapterTokens, AdapterVerification};
 
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
@@ -57,6 +57,13 @@ impl Generation {
             && !self.prompt_passed
             && self.last_prompt_submit.is_none()
             && self.usage_ends.is_empty()
+            && matches!(
+                &self.confirmation,
+                Some(Confirmation::Confirmed(evidence))
+                    if evidence.source == StartSource::Startup
+                        && evidence.transcript_path.is_some()
+                        && self.binding.session.id.as_ref() == Some(&evidence.session_id)
+            )
     }
 
     pub fn transcript(&self) -> io::Result<Option<Transcript>> {
