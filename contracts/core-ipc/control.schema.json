@@ -231,8 +231,7 @@
         "args": {
           "$ref": "common.schema.json#/$defs/control_role_keep_args"
         },
-        "op_id": false,
-        "approval": false
+        "op_id": false
       },
       "unevaluatedProperties": false
     },
@@ -253,8 +252,7 @@
         "args": {
           "$ref": "common.schema.json#/$defs/control_role_reap_args"
         },
-        "op_id": false,
-        "approval": false
+        "op_id": false
       },
       "unevaluatedProperties": false
     },
