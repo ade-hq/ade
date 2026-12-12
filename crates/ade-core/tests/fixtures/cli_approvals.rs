@@ -4,7 +4,7 @@ const SESSION: &str = "control-lead";
 
 use super::waiting::in_delegated_scope as delegated;
 
-fn project(root: &Root, owner: &mut Owner, key: &str) -> (PathBuf, Value) {
+pub(super) fn project(root: &Root, owner: &mut Owner, key: &str) -> (PathBuf, Value) {
     let repo = root.temp.path().join("projects").join(key);
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-b", "main"]);
@@ -73,7 +73,7 @@ fn send(client: &mut Owner, op: &str, args: &Value, approval: Option<&Value>) ->
     response
 }
 
-fn decision(owner: &mut Owner, id: &Value, decision: &str) {
+pub(super) fn decision(owner: &mut Owner, id: &Value, decision: &str) {
     owner.call(
         "control.approval.decide",
         json!({"approval_id":id,"decision":decision}),
@@ -81,7 +81,7 @@ fn decision(owner: &mut Owner, id: &Value, decision: &str) {
     );
 }
 
-fn pending(owner: &mut Owner, project: &Value) -> Value {
+pub(super) fn pending(owner: &mut Owner, project: &Value) -> Value {
     poll(|| {
         owner.call("control.approval.list", json!({"project_id":project}), None)["approvals"]
             .as_array()
@@ -110,7 +110,7 @@ fn session_command(root: &Root, timeout: &str) -> Command {
     )
 }
 
-fn complete_open(root: &Root, owner: &mut Owner, project: &Value) -> (Value, Value) {
+pub(super) fn complete_open(root: &Root, owner: &mut Owner, project: &Value) -> (Value, Value) {
     let child = session_command(root, "5")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

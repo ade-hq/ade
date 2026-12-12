@@ -537,14 +537,16 @@ impl Manager {
         );
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        self.launch_role(
+        let result = self.launch_role(
             service,
             store,
             Some(receipt),
             &session,
             (launch, turn),
             false,
-        )
+        )?;
+        crate::projects::create::fault::point("start_before_answer");
+        Ok(result)
     }
 
     pub(crate) fn relaunch_role(

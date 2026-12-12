@@ -17,6 +17,7 @@ pub(super) async fn call(
 ) -> Result<Value, Failure> {
     if let Some(id) = op_id {
         eprintln!("op_id: {id}");
+        crate::projects::create::fault::point("cli_before_write");
     }
     let deadline = Instant::now() + client.approval_timeout;
     let mut approval_id: Option<String> = None;

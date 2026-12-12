@@ -232,10 +232,12 @@ impl<'a> Client<'a> {
 
 fn settled(answer: Option<Result<Value, Failure>>) -> Option<Result<Value, Failure>> {
     answer.filter(|result| {
-        result
-            .as_ref()
-            .err()
-            .is_none_or(|err| err.error.code != "op_in_progress")
+        result.as_ref().err().is_none_or(|err| {
+            !matches!(
+                err.error.code.as_str(),
+                "op_in_progress" | "not_ready" | "shutting_down"
+            )
+        })
     })
 }
 
@@ -391,5 +393,79 @@ mod tests {
             assert_eq!(failure.exit, 7);
             assert!(messages.insert(failure.error.message));
         }
+    }
+    #[tokio::test]
+    async fn lost_write_reply_and_revoked_bye_replay_the_identical_request() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let mut listener = platform.ipc.bind(&guard).unwrap();
+        let op_id = Uuid::now_v7();
+        let terminal = Uuid::now_v7();
+        let reply = json!({"terminal_id":terminal, "generation":1});
+        let expected = reply.clone();
+        let server = tokio::spawn(async move {
+            let mut first_request = None;
+            for attempt in 0..3 {
+                let mut wire = Local::new(listener.accept().await.unwrap().stream);
+                let greeting = receive(&mut wire, HELLO_BYTES).await.unwrap();
+                assert_eq!(greeting["auth"]["scheme"], "cli-approval");
+                let welcome = json!({
+                    "t":"welcome","protocol":1,
+                    "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture"},
+                    "features":["control"],"limits": crate::ipc::default_limits(),
+                    "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
+                });
+                wire.send(&welcome.to_string()).await.unwrap();
+                let Receive::Text(request) = wire.receive(HELLO_BYTES).await else {
+                    panic!("missing write");
+                };
+                if let Some(first) = &first_request {
+                    assert_eq!(&request, first);
+                } else {
+                    let frame: Value = serde_json::from_str(&request).unwrap();
+                    assert_eq!(frame["op_id"], json!(op_id));
+                    first_request = Some(request);
+                }
+                match attempt {
+                    0 => {
+                        let bye = json!({"t":"bye","code":"session_expired","message":"expired","reconnect_after_ms":null});
+                        wire.send(&bye.to_string()).await.unwrap();
+                    }
+                    1 => {} // Another reply is lost before a clean EOF.
+                    _ => {
+                        wire.send(
+                            &json!({"t":"res","id":1,"ok":true,"ev":0,"result":reply}).to_string(),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let auth = Auth {
+                scheme: crate::wire::common::AuthScheme::CliApproval,
+                proof: None,
+            };
+            let mut client = Client::connect(&platform, auth)
+                .await
+                .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+            let result = client
+                .request(
+                    "agent.start",
+                    json!({"role":{"key":"worker"}}),
+                    Some(op_id),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+            assert_eq!(result, expected);
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
