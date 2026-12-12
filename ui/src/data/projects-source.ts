@@ -153,6 +153,11 @@ export interface ControlActions {
     approvalId: string,
     decision: "approve" | "deny",
   ): Promise<Common_ControlApproval>;
+  /** The approval as the core keeps it now; undefined once it keeps it no more. */
+  readApproval(
+    approvalId: string,
+    projectId: string | null,
+  ): Promise<Common_ControlApproval | undefined>;
   consents(projectId: string): Promise<readonly Common_ControlConsent[]>;
   setConsent(
     projectId: string,

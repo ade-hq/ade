@@ -3101,12 +3101,24 @@ export const en = {
       gone: "The request was already decided or has expired.",
       consentFailed:
         "The consent was not saved and the request was not approved. Try again.",
-      consentKept: (account: string) =>
-        `The consent to spending past the plan for “${account}” is saved, but the request itself was not approved. Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
-      consentKeptIn: (account: string, project: string) =>
-        `${project}: the consent to spending past the plan for “${account}” is saved, but the request itself was not approved. Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+      // What became of the request after its consent was saved.
+      keptOutcome: {
+        refused: ", but the request itself was not approved.",
+        unknown:
+          ". The reply to the request itself was lost with the connection: whether it was approved will show once the core is reachable again.",
+        allowed: ", and the request itself was approved.",
+        waiting: ", and the request itself still waits for an answer.",
+        forgotten:
+          ". The core no longer knows the request, so whether it was approved is unknown.",
+      },
+      consentKept: (account: string, outcome: string) =>
+        `The consent to spending past the plan for “${account}” is saved${outcome} Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
+      consentKeptIn: (account: string, project: string, outcome: string) =>
+        `${project}: the consent to spending past the plan for “${account}” is saved${outcome} Later starts with this account in the project will not ask. You can take the consent back in the project's settings, “Spending past the plan”.`,
       keptSaid: (account: string) =>
         `The consent for “${account}” is saved, but the request was not approved.`,
+      keptUnsure: (account: string) =>
+        `The consent for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
       termsChanged: (account: string, overage: string) =>
         `The terms changed after the request: “${account}” now reads “${overage}”. This card gives no consent, and a start on it will not pass: the agent needs a new request.`,

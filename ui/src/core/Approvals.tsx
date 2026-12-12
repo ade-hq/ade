@@ -4,10 +4,13 @@
 // about a subscription that can spend past its plan adds «Разрешать в этом
 // проекте», which gives the consent of 5.4 and then approves. A consent that
 // was saved while its approval then failed stays said above the rows until
-// the owner closes it.
+// the owner closes it; where the approval's reply was lost with the
+// connection, the note says so and reads the approval again once the core is
+// back.
 import {
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -18,11 +21,13 @@ import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
 import { modelName } from "../clients/model-name";
 import { effortLabel } from "../clients/ModelPicker";
+import { CoreNotReady } from "../data/core-source";
 import {
   ProjectsSourceContext,
   type ControlActions,
   type ControlState,
 } from "../data/projects-source";
+import { CoreError } from "../ipc/client";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
@@ -57,11 +62,16 @@ export function useControlActions(): () => ControlActions | null {
   };
 }
 
+/** What became of the request: refused, or not known while its reply is lost. */
+type KeptOutcome = keyof typeof text.keptOutcome;
+
 /** A consent saved while the approval after it failed (control.md 5.4). */
 interface KeptConsent {
   id: string;
   projectId: string;
   account: string;
+  approvalId: string;
+  outcome: KeptOutcome;
 }
 
 // Outlives the row and its card: a lost connection or an expiry can take the
@@ -69,15 +79,52 @@ interface KeptConsent {
 const [kept, setKept] = createSignal<readonly KeptConsent[]>([]);
 let keptSerial = 0;
 
-function keepConsent(projectId: string, account: string) {
+function keepConsent(note: Omit<KeptConsent, "id">) {
   keptSerial += 1;
-  const note = { id: String(keptSerial), projectId, account };
   setKept((notes) => [
     ...notes.filter(
-      (item) => item.projectId !== projectId || item.account !== account,
+      (item) =>
+        item.projectId !== note.projectId || item.account !== note.account,
     ),
-    note,
+    { ...note, id: String(keptSerial) },
   ]);
+}
+
+/**
+ * A reply that came from the core, or a request that never left, is a known
+ * failure. Any other, such as a connection that dropped while the request
+ * was out, may have come after the core decided (control.md 6.2).
+ */
+function knownFailure(cause: unknown) {
+  return cause instanceof CoreError || cause instanceof CoreNotReady;
+}
+
+function outcomeOf(approval: Common_ControlApproval | undefined): KeptOutcome {
+  if (!approval) return "forgotten";
+  if (approval.state === "approved" || approval.state === "used")
+    return "allowed";
+  return approval.state === "pending" ? "waiting" : "refused";
+}
+
+/**
+ * Reads again each approval whose reply was lost; one still out of reach
+ * waits for the next connection.
+ */
+function recheck(actions: ControlActions) {
+  for (const note of kept()) {
+    if (note.outcome !== "unknown") continue;
+    actions.readApproval(note.approvalId, note.projectId).then(
+      (approval) =>
+        setKept((notes) =>
+          notes.map((item) =>
+            item.id === note.id
+              ? { ...item, outcome: outcomeOf(approval) }
+              : item,
+          ),
+        ),
+      () => undefined,
+    );
+  }
 }
 
 /** The notes of one project, or of all of them. */
@@ -96,6 +143,23 @@ export function KeptConsents(props: {
   projectId?: string;
   projectName?: (projectId: string) => string;
 }) {
+  // Control is offered only on a live connection, so this runs once the core
+  // is back after a drop.
+  const control = useControlActions();
+  createEffect(
+    () => control(),
+    (actions) => {
+      if (actions) recheck(actions);
+    },
+  );
+  // A request read as still waiting follows its row once the owner answers.
+  const outcome = (note: KeptConsent): KeptOutcome => {
+    if (note.outcome !== "waiting") return note.outcome;
+    const approval = control()
+      ?.approvals()
+      .find((item) => item.id === note.approvalId);
+    return approval ? outcomeOf(approval) : note.outcome;
+  };
   const close = (note: KeptConsent, element: HTMLElement) => {
     const heading = element
       .closest("section")
@@ -110,14 +174,22 @@ export function KeptConsents(props: {
   return (
     <For each={keptConsents(props.projectId)} keyed={(note) => note.id}>
       {(note) => (
-        <div class="approval-kept" data-kept={note().projectId}>
+        <div
+          class="approval-kept"
+          data-kept={note().projectId}
+          data-outcome={outcome(note())}
+        >
           <p role="status">
             {props.projectName
               ? text.consentKeptIn(
                   note().account,
                   props.projectName(note().projectId),
+                  text.keptOutcome[outcome(note())],
                 )
-              : text.consentKept(note().account)}
+              : text.consentKept(
+                  note().account,
+                  text.keptOutcome[outcome(note())],
+                )}
           </p>
           <button
             type="button"
@@ -328,8 +400,11 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
 function ApprovalRow(props: {
   approval: Common_ControlApproval;
   actions: ControlActions;
-  /** Moves focus on once the row has left the list. */
-  onDecided: () => void;
+  /**
+   * Asked as a decision starts, while the row and its block are on the page;
+   * what it returns moves focus on once the row has left the list.
+   */
+  handOff: () => () => void;
 }) {
   const notice = useNotice();
   const panelId = createUniqueId();
@@ -364,10 +439,11 @@ function ApprovalRow(props: {
   async function settle(work: () => Promise<string>) {
     setBusy(true);
     setError(null);
+    const moveOn = props.handOff();
     try {
       const said = await work();
       notice.say(said);
-      props.onDecided();
+      moveOn();
     } catch (cause) {
       setError({ cause });
     } finally {
@@ -385,7 +461,7 @@ function ApprovalRow(props: {
 
   // control.md 5.4 and 6.2: the consent first, then the approval. A consent
   // that fails approves nothing. One that is saved stays said, with where to
-  // take it back, when the approval after it fails.
+  // take it back, when the approval after it fails or its reply is lost.
   async function allowInProject(given: {
     projectId: string;
     accountId: string;
@@ -393,6 +469,7 @@ function ApprovalRow(props: {
     if (changed()) return;
     setBusy(true);
     setError(null);
+    const moveOn = props.handOff();
     try {
       await props.actions.setConsent(given.projectId, given.accountId, true);
     } catch {
@@ -404,14 +481,25 @@ function ApprovalRow(props: {
     try {
       await props.actions.decide(props.approval.id, "approve");
     } catch (cause) {
-      keepConsent(given.projectId, account);
-      notice.say(text.keptSaid(account));
-      setError({ cause });
+      const known = knownFailure(cause);
+      keepConsent({
+        projectId: given.projectId,
+        account,
+        approvalId: props.approval.id,
+        outcome: known ? "refused" : "unknown",
+      });
+      if (known) {
+        notice.say(text.keptSaid(account));
+        setError({ cause });
+      } else {
+        notice.say(text.keptUnsure(account));
+        recheck(props.actions);
+      }
       setBusy(false);
       return;
     }
     notice.say(text.allowed(what(), account));
-    props.onDecided();
+    moveOn();
     setBusy(false);
   }
 
@@ -548,22 +636,25 @@ export function ApprovalRows(props: {
   onSettled(() => {
     heading = list?.closest("section")?.querySelector<HTMLElement>("h2, h3");
   });
-  const focusFrom = (index: number) => {
+  // Where focus goes is taken as the decision starts: the event that
+  // removes the row can come before the reply, and with it the block.
+  const handOff = (index: number) => {
     const elsewhere = props.afterLast?.(list?.closest("section") ?? null);
-    onSettled(() => {
-      const rows = list?.isConnected
-        ? list.querySelectorAll<HTMLButtonElement>(".approval-row")
-        : undefined;
-      const next = rows?.[Math.min(index, rows.length - 1)];
-      if (next) {
-        next.focus();
-        return;
-      }
-      const target = heading?.isConnected ? heading : elsewhere?.();
-      if (!target) return;
-      if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
-      target.focus();
-    });
+    return () =>
+      onSettled(() => {
+        const rows = list?.isConnected
+          ? list.querySelectorAll<HTMLButtonElement>(".approval-row")
+          : undefined;
+        const next = rows?.[Math.min(index, rows.length - 1)];
+        if (next) {
+          next.focus();
+          return;
+        }
+        const target = heading?.isConnected ? heading : elsewhere?.();
+        if (!target) return;
+        if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+        target.focus();
+      });
   };
   return (
     <ListPreview count={count()} initial={props.initial ?? 3}>
@@ -582,7 +673,7 @@ export function ApprovalRows(props: {
               <ApprovalRow
                 approval={item()}
                 actions={props.actions}
-                onDecided={() => focusFrom(index())}
+                handOff={() => handOff(index())}
               />
             )}
           </For>

@@ -321,6 +321,8 @@ export function createDemoControl(dataset: DemoDataset): () => ControlState {
       );
       return Promise.resolve(decided);
     },
+    readApproval: (approvalId) =>
+      Promise.resolve(approvals().find((item) => item.id === approvalId)),
     consents: (projectId) => Promise.resolve(consents.get(projectId) ?? []),
     setConsent(projectId, accountId, allowed) {
       const others = (consents.get(projectId) ?? []).filter(

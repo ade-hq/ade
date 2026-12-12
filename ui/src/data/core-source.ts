@@ -463,6 +463,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       store.listedApprovals([approval]);
       return approval;
     },
+    async readApproval(approvalId, projectId) {
+      const { approvals } = await live().request(
+        "control.approval.list",
+        projectId === null ? {} : { project_id: projectId },
+      );
+      store.listedApprovals(approvals);
+      return approvals.find((item) => item.id === approvalId);
+    },
     async consents(projectId) {
       const { consents } = await live().request("control.overage.list", {
         project_id: projectId,
