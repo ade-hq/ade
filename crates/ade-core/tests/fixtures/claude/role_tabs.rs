@@ -106,6 +106,22 @@ impl Fixture {
         configure: impl FnOnce(&mut FakeConfig),
         before_resolve: Option<Arc<ResolveHook>>,
     ) -> Self {
+        Self::with_core(
+            containment,
+            stop_record,
+            configure,
+            before_resolve,
+            |platform, machine, _| Core::start(platform, machine.another_instance()),
+        )
+    }
+
+    fn with_core(
+        containment: FakeContainment,
+        stop_record: Option<Value>,
+        configure: impl FnOnce(&mut FakeConfig),
+        before_resolve: Option<Arc<ResolveHook>>,
+        start: impl FnOnce(Platform, &FakeHandle, &Path) -> Core,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().canonicalize().unwrap();
         let mut config = FakeConfig::new(root_path);
@@ -168,8 +184,7 @@ impl Fixture {
                 let _ = process.sleep(Duration::from_secs(60));
             }),
         );
-        let (core, connection) =
-            connect_with_resolve_hook(platform, &machine, &bin, before_resolve);
+        let (core, connection) = connect_with_core(platform, &machine, &bin, before_resolve, start);
         Self {
             core,
             connection,
@@ -331,21 +346,24 @@ impl Fixture {
 }
 
 fn connect(platform: Platform, machine: &FakeHandle, bin: &Path) -> (Core, Box<dyn IpcStream>) {
-    connect_with_resolve_hook(platform, machine, bin, None)
+    connect_with_core(platform, machine, bin, None, |platform, machine, _| {
+        Core::start(platform, machine.another_instance())
+    })
 }
 
-fn connect_with_resolve_hook(
+fn connect_with_core(
     mut platform: Platform,
     machine: &FakeHandle,
     bin: &Path,
     before_resolve: Option<Arc<ResolveHook>>,
+    start: impl FnOnce(Platform, &FakeHandle, &Path) -> Core,
 ) -> (Core, Box<dyn IpcStream>) {
     platform.shells = Arc::new(FixtureShells {
         delegate: platform.shells,
         bin: bin.to_owned(),
         before_resolve,
     });
-    let core = Core::start(platform, machine.another_instance());
+    let core = start(platform, machine, bin);
     let mut connection = core.connect();
     let mut greeting = hello();
     greeting["features"] = json!(["agents", "accounts"]);

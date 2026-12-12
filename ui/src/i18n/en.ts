@@ -372,7 +372,7 @@ export const en = {
       moveAction: "Move to another account",
       moveTo: "Account",
       moveApply: "Move",
-      moveClient: "Moving is available for Claude Code and Qwen Code for now.",
+      moveClient: "Antigravity supports a single account.",
       moveNotAtLimit: "Available when the session has stopped at its limit.",
       moveWaiting:
         "The session will continue by itself after the limit resets. To move it, cancel the wait with Esc in the terminal: the automatic continuation is then dropped.",

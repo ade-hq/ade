@@ -1380,6 +1380,7 @@
                       "no_resume",
                       "history_conflict",
                       "plain_home",
+                      "codex_trust_pending",
                       "not_idle",
                       "not_at_limit"
                     ]

@@ -32,9 +32,19 @@ pub struct Core {
 
 impl Core {
     pub fn start(platform: Platform, client: Platform) -> Self {
+        Self::start_with(platform, client, |platform| {
+            run(platform, Options::default())
+        })
+    }
+
+    pub fn start_with(
+        platform: Platform,
+        client: Platform,
+        run: impl FnOnce(Platform) -> Result<(), StartError> + Send + 'static,
+    ) -> Self {
         let task = thread::Builder::new()
             .name("service-test-core".into())
-            .spawn(move || run(platform, Options::default()))
+            .spawn(move || run(platform))
             .unwrap();
         Self {
             client,

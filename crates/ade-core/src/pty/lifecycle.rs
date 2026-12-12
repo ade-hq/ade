@@ -1861,7 +1861,12 @@ fn record_codex(
     let terminal_id = terminal_id.to_owned();
     let root = process.tree.identity().pid;
     std::thread::spawn(move || {
-        let recorded = codex_process::record_at_launch(root, &program);
+        let recorded = codex_process::record(
+            service.codex_processes(),
+            root,
+            &codex_process::shape(&program),
+            &std::thread::sleep,
+        );
         let _ = process.codex_native.set(recorded);
         let mut notes = Vec::new();
         if recorded == codex_process::Recorded::LaunchShape {

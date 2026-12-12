@@ -1,11 +1,39 @@
 //! Manual Codex moves through account.move with a fake interactive client and app-server.
 
+use ade_core::homes::{
+    Approval, Owner, Scope, TargetKind,
+    hashing::value_hash,
+    manifest::{Manifest, ManifestEntry, ManifestStore},
+};
 use ade_platform::fake::{Event, ProcCtx};
 use chrono::{SecondsFormat, Utc};
 
 use super::*;
 
 const SESSION_ID: &str = "00000000-0000-7000-8000-000000000137";
+
+#[cfg(feature = "test-loopback")]
+struct CodexProcesses {
+    machine: FakeHandle,
+    program: PathBuf,
+    interactive: Arc<Mutex<Vec<u32>>>,
+}
+
+#[cfg(feature = "test-loopback")]
+impl ade_core::homes::codex_process::Procs for CodexProcesses {
+    fn exe(&self, pid: u32) -> Option<PathBuf> {
+        (self.interactive.lock().unwrap().contains(&pid) && self.machine.identity_of(pid).is_some())
+            .then(|| self.program.clone())
+    }
+
+    fn children(&self, _: u32) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn start_time(&self, pid: u32) -> Option<u64> {
+        self.machine.identity_of(pid)?.started.parse().ok()
+    }
+}
 
 struct MoveFixture {
     fixture: Fixture,
@@ -18,11 +46,38 @@ struct MoveFixture {
 
 impl MoveFixture {
     fn new(source_used: u8, old_source: bool, old_target: bool) -> Self {
-        let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, |config| {
+        Self::with_native_target(source_used, old_source, old_target, true)
+    }
+
+    fn with_native_target(
+        source_used: u8,
+        old_source: bool,
+        old_target: bool,
+        #[cfg_attr(not(feature = "test-loopback"), allow(unused_variables))] native_target: bool,
+    ) -> Self {
+        let configure = |config: &mut FakeConfig| {
             let dir = config.root.join("ade/config");
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("config.toml"), "move_confirm_ms = 1000\n").unwrap();
+        };
+        #[cfg(feature = "test-loopback")]
+        let interactive = Arc::new(Mutex::new(Vec::new()));
+        #[cfg(feature = "test-loopback")]
+        let mut fixture = Fixture::with_core(FakeContainment::Cgroup, None, configure, None, {
+            let interactive = interactive.clone();
+            move |platform, machine, bin| {
+                let processes = Arc::new(CodexProcesses {
+                    machine: machine.clone(),
+                    program: bin.join("codex"),
+                    interactive,
+                });
+                Core::start_with(platform, machine.another_instance(), move |platform| {
+                    ade_core::supervisor::run_with_codex_processes(platform, processes)
+                })
+            }
         });
+        #[cfg(not(feature = "test-loopback"))]
+        let mut fixture = Fixture::with_config(FakeContainment::Cgroup, None, configure);
         let program = fixture.bin.join("codex");
         fs::create_dir_all(&fixture.bin).unwrap();
         fs::write(&program, "").unwrap();
@@ -34,14 +89,14 @@ impl MoveFixture {
         fixture.machine.register_program(
             &program,
             Arc::new(move |ctx, args| {
+                let home = ctx
+                    .environment()
+                    .get(OsStr::new("CODEX_HOME"))
+                    .map(PathBuf::from);
+                let source = home.is_some() && home == *homes.lock().unwrap();
                 if args == ["--version"] {
                     ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
                 } else if args == ["app-server"] {
-                    let home = ctx
-                        .environment()
-                        .get(OsStr::new("CODEX_HOME"))
-                        .map(PathBuf::from);
-                    let source = home.is_some() && home == *homes.lock().unwrap();
                     let method = if source {
                         Some("chatgpt")
                     } else {
@@ -49,6 +104,10 @@ impl MoveFixture {
                     };
                     serve(&ctx, if source { source_used } else { 25 }, method);
                 } else {
+                    #[cfg(feature = "test-loopback")]
+                    if source || native_target {
+                        interactive.lock().unwrap().push(ctx.pid());
+                    }
                     send.send((ctx.environment().clone(), args)).unwrap();
                     let _ = ctx.sleep(Duration::from_secs(60));
                 }
@@ -56,6 +115,7 @@ impl MoveFixture {
         );
         let source = create(&mut fixture, "Codex source", old_source);
         let target = create(&mut fixture, "Codex target", old_target);
+        record_hook_approval(&fixture, &target, true);
         *source_home.lock().unwrap() = Some(home(&source));
         let mut args = fixture.start_args();
         args["client"] = json!("codex");
@@ -90,8 +150,7 @@ impl MoveFixture {
         &self.started["terminal"]["id"]
     }
 
-    // The fake PTY has no native process stamp. Seed the same durable evidence as the
-    // Codex SessionStart adapter for the source, which has already run a turn.
+    // Seed the durable SessionStart binding only for the source, which has already run a turn.
     fn verified(&self) {
         let at = (Utc::now() - chrono::TimeDelta::seconds(5))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -141,6 +200,8 @@ impl MoveFixture {
     }
 
     fn still_running(&mut self) {
+        self.launches.recv_timeout(BOUND).unwrap();
+        assert!(self.launches.try_recv().is_err());
         let tabs = self.fixture.listed();
         assert_eq!(tabs[0]["state"], "running");
         assert_eq!(tabs[0]["generation"], 1);
@@ -160,6 +221,51 @@ impl MoveFixture {
             "error":{"message":"Fixture limit","codex_error_info":"usage_limit_exceeded"},
         }));
     }
+
+    #[cfg(feature = "test-loopback")]
+    fn settled(&mut self, started: &Value) -> Value {
+        poll("settled Codex move", || {
+            let row = ok(self
+                .fixture
+                .read("account.move.get", json!({"move_id":started["move_id"]})))["move"]
+                .clone();
+            matches!(row["state"].as_str(), Some("done" | "failed")).then_some(row)
+        })
+    }
+}
+
+fn record_hook_approval(fixture: &Fixture, account: &Value, approved: bool) {
+    let paths = &fixture.core.client.paths;
+    let manifests = ManifestStore::new(paths.dirs().data.join("projection"), paths.clone());
+    let trust = ManifestEntry {
+        path: home(account).join("config.toml").to_string_lossy().into(),
+        kind: TargetKind::Key,
+        key_path: Some(
+            ["hooks", "state", "fixture", "trusted_hash"]
+                .map(str::to_owned)
+                .into(),
+        ),
+        hash: value_hash(&json!("fixture hook approval")),
+        mode: None,
+        scope: Scope::CodexTrustKeys,
+        approval: Approval::HookDialog,
+        revision: "fixture".into(),
+        owner: Owner::Ade,
+    };
+    let account_id = account["id"].as_str().unwrap();
+    let n = manifests
+        .active(account_id)
+        .unwrap()
+        .map_or(1, |active| active.n + 1);
+    manifests
+        .write(&Manifest {
+            account_id: account_id.into(),
+            n,
+            revision: "fixture".into(),
+            generator: "fixture".into(),
+            entries: approved.then_some(trust).into_iter().collect(),
+        })
+        .unwrap();
 }
 
 fn create(fixture: &mut Fixture, label: &str, old: bool) -> Value {
@@ -231,6 +337,7 @@ fn line(ctx: &ProcCtx, buffer: &mut Vec<u8>) -> Option<Value> {
     }
 }
 
+#[cfg(feature = "test-loopback")]
 fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + BOUND;
     loop {
@@ -243,6 +350,7 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
+#[cfg(feature = "test-loopback")]
 fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.at_limit();
@@ -271,21 +379,41 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let sqlite = OsStr::new("CODEX_SQLITE_HOME");
     assert!(env.get(sqlite).is_some());
     assert_eq!(env.get(sqlite), first.0.get(sqlite));
-    let done = poll("completed Codex move", || {
-        let row = ok(setup
-            .fixture
-            .read("account.move.get", json!({"move_id":started["move_id"]})))["move"]
-            .clone();
-        matches!(row["state"].as_str(), Some("done" | "failed")).then_some(row)
-    });
+    let done = setup.settled(&started);
     assert_eq!(done["outcome"], "moved", "{done}");
     assert!(done["carried"].is_null());
     let tab = &setup.fixture.listed()[0];
     assert_eq!(tab["id"], setup.started["terminal"]["id"]);
+    assert_eq!(tab["state"], "running");
     assert_eq!(tab["generation"], 2);
     assert_eq!(tab["agent"]["session"]["verification"], "pending");
     assert_eq!(tab["accounts"][0]["account_id"], setup.target["id"]);
     assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
+}
+
+#[test]
+#[cfg(feature = "test-loopback")]
+fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn() {
+    let mut setup = MoveFixture::with_native_target(100, false, false, false);
+    setup.at_limit();
+    let started = ok(setup.request())["move"].clone();
+    let done = setup.settled(&started);
+    assert_eq!(done["state"], "failed", "{done}");
+    assert_eq!(done["outcome"], "rolled_back", "{done}");
+    let tab = &setup.fixture.listed()[0];
+    assert_eq!(tab["state"], "running");
+    assert_eq!(tab["generation"], 3);
+    assert_eq!(tab["accounts"][0]["account_id"], setup.source["id"]);
+    assert_eq!(tab["agent"]["session"]["id"], SESSION_ID);
+    assert_eq!(tab["agent"]["session"]["verification"], "pending");
+}
+
+#[test]
+fn a_codex_target_without_approved_hooks_leaves_the_source_running() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    record_hook_approval(&setup.fixture, &setup.target, false);
+    setup.refused("codex_trust_pending");
 }
 
 #[test]

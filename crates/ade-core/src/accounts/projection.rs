@@ -344,16 +344,21 @@ impl Service {
         {
             return false;
         }
+        self.codex_hook_approval(account_id) == Some(false)
+    }
+
+    /// Whether the active projection records the owner's approval of ADE's Codex hooks.
+    pub(crate) fn codex_hook_approval(&self, account_id: &str) -> Option<bool> {
         let manifests = crate::homes::manifest::ManifestStore::new(
             self.platform.paths.dirs().data.join("projection"),
             Arc::clone(&self.platform.paths),
         );
-        matches!(
-            manifests.active(account_id),
-            Ok(Some(active)) if !active
+        let active = manifests.active(account_id).ok().flatten()?;
+        Some(
+            active
                 .entries
                 .iter()
-                .any(|entry| entry.scope == crate::homes::Scope::CodexTrustKeys)
+                .any(|entry| entry.scope == crate::homes::Scope::CodexTrustKeys),
         )
     }
 

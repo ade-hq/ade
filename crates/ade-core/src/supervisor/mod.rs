@@ -149,6 +149,8 @@ pub(crate) struct Service {
     pub(crate) adapter_reports: crate::agents::ReportDiagnostics,
     #[cfg(feature = "test-loopback")]
     pub(crate) hook_test_instance: std::sync::OnceLock<(PathBuf, String)>,
+    #[cfg(feature = "test-loopback")]
+    codex_processes: std::sync::OnceLock<Arc<dyn crate::homes::codex_process::Procs + Send + Sync>>,
     pub(crate) unit_kind: Arc<Mutex<UnitKind>>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
@@ -158,6 +160,14 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    pub(crate) fn codex_processes(&self) -> &dyn crate::homes::codex_process::Procs {
+        #[cfg(feature = "test-loopback")]
+        if let Some(processes) = self.codex_processes.get() {
+            return processes.as_ref();
+        }
+        &crate::homes::codex_process::ProcProcs
+    }
+
     /// The core's Git runner, for the source repository's reads (homes.md 1.6).
     pub(crate) fn git_runner(&self) -> &GitRunner {
         &self.git
@@ -252,6 +262,8 @@ impl Service {
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
             hook_test_instance: std::sync::OnceLock::new(),
+            #[cfg(feature = "test-loopback")]
+            codex_processes: std::sync::OnceLock::new(),
             unit_kind,
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -699,6 +711,26 @@ pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(),
                 .origin
                 .set(origin)
                 .expect("new service");
+        },
+    )
+}
+
+/// Use the fake PTY's process table to observe Codex's native launch in service tests.
+#[cfg(feature = "test-loopback")]
+pub fn run_with_codex_processes(
+    platform: Platform,
+    processes: Arc<dyn crate::homes::codex_process::Procs + Send + Sync>,
+) -> Result<(), StartError> {
+    run_service(
+        platform,
+        Options::default(),
+        ipc::default_limits(),
+        None,
+        move |service| {
+            assert!(
+                service.codex_processes.set(processes).is_ok(),
+                "new service"
+            );
         },
     )
 }

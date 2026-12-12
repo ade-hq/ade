@@ -14,6 +14,7 @@ use crate::{
     accounts::moves::TargetRequest,
     agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
+    homes::codex_process::Recorded,
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
@@ -21,7 +22,7 @@ use crate::{
             MoveLoss, MoveOutcome, MoveResult, MoveSignal, MoveState, MoveTrigger,
             parse_limit_timestamp,
         },
-        agents::{AdapterLimitKind, AdapterState, AdapterVerification},
+        agents::{AdapterLimitKind, AdapterSessionMode, AdapterState, AdapterVerification},
         projects::ProjectOrigin,
         terminals::Survivors,
     },
@@ -282,9 +283,9 @@ impl Manager {
             };
             let source = store
                 .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
-                .ok_or_else(|| unsupported("no_resume"))?;
+                .map_err(store_failure)?;
             if role.client == AccountClient::Codex
+                && let Some(source) = &source
                 && let Some(row) = store.account(&source.account_id).map_err(store_failure)?
             {
                 service.check_codex_move_home(&row)?;
@@ -299,6 +300,7 @@ impl Manager {
                 now(),
             )
             .map_err(unsupported)?;
+            let source = source.ok_or_else(|| unsupported("no_resume"))?;
             (row, role, adapter, source, project, session, resume)
         };
         if args.to_account_id == source.account_id {
@@ -857,9 +859,8 @@ impl Run {
             .map_err(Exit::Failed)
     }
 
-    /// `verifying`: wait for the adapter's confirmation of the resumed
-    /// generation, without holding the tab's lifecycle lock, which the
-    /// adapter's own report needs.
+    /// `verifying`: wait for evidence of the resumed generation without
+    /// holding the tab's lifecycle lock, which the adapter's report needs.
     fn verify(&mut self, generation: u64, expected: &Verify) -> Step {
         self.begin_step()?;
         if self.record.state != MoveState::RollingBack {
@@ -869,34 +870,73 @@ impl Run {
         loop {
             self.begin_step()?;
             let adapter = self.adapter(generation)?;
-            match &adapter.confirmation {
-                Some(Confirmation::Confirmed(evidence))
-                    if evidence.source == StartSource::Resume =>
-                {
-                    self.target_is_live(generation, &adapter)?;
-                    let reported = evidence.transcript_path.as_deref();
-                    return match expected {
-                        Verify::File(expected) => check_transcript(reported, expected),
-                        Verify::Shared { runtime, id } => check_shared(reported, runtime, id),
-                        Verify::CodexShared => {
-                            codex_shared_session(&self.service, &self.record.vendor_session_id)
-                        }
-                    }
-                    .map_err(Exit::Failed);
-                }
-                Some(Confirmation::Confirmed(_) | Confirmation::Mismatch(_)) => {
-                    return Err(Exit::Failed(not_resumable("unverified")));
-                }
-                Some(Confirmation::Ended { .. }) => {
-                    return Err(Exit::Failed(not_resumable("unverified")));
-                }
-                None => {}
+            if self.resume_ready(generation, &adapter, expected)? {
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err(Exit::Failed(timeout("confirm")));
             }
             std::thread::sleep(MONITOR_INTERVAL);
         }
+    }
+
+    fn resume_ready(&self, generation: u64, adapter: &Generation, expected: &Verify) -> Step<bool> {
+        if matches!(expected, Verify::CodexShared) {
+            return self.codex_resume_ready(generation, adapter);
+        }
+        let evidence = match &adapter.confirmation {
+            Some(Confirmation::Confirmed(evidence)) if evidence.source == StartSource::Resume => {
+                evidence
+            }
+            Some(_) => return Err(Exit::Failed(not_resumable("unverified"))),
+            None => return Ok(false),
+        };
+        self.target_is_live(generation, adapter)?;
+        let reported = evidence.transcript_path.as_deref();
+        match expected {
+            Verify::File(expected) => check_transcript(reported, expected),
+            Verify::Shared { runtime, id } => check_shared(reported, runtime, id),
+            Verify::CodexShared => unreachable!("Codex uses the native process and rollout"),
+        }
+        .map(|()| true)
+        .map_err(Exit::Failed)
+    }
+
+    // Codex runs SessionStart during its first turn. An idle resume can finish
+    // the move while the trusted hook still has to verify the binding.
+    fn codex_resume_ready(&self, generation: u64, adapter: &Generation) -> Step<bool> {
+        let id = &self.record.vendor_session_id;
+        let invalid = || Exit::Failed(not_resumable("unverified"));
+        let binding = &adapter.binding;
+        let running = self.session.running().ok_or_else(invalid)?;
+        if running.generation != generation
+            || !matches!(running.tree.try_wait(), Ok(None))
+            || binding.session_mode != AdapterSessionMode::Resume
+            || binding.session.id.as_ref() != Some(id)
+            || binding.state == AdapterState::Ended
+        {
+            return Err(invalid());
+        }
+        match (&adapter.confirmation, binding.session.verification) {
+            (None, AdapterVerification::Pending) => {}
+            (Some(Confirmation::Confirmed(evidence)), AdapterVerification::Verified)
+                if evidence.source == StartSource::Resume && &evidence.session_id == id => {}
+            _ => return Err(invalid()),
+        }
+        let native = match running.codex_native.get() {
+            Some(Recorded::Native(native)) => native,
+            Some(Recorded::LaunchShape) => return Err(invalid()),
+            None => return Ok(false),
+        };
+        let processes = self.service.codex_processes();
+        if processes.start_time(native.pid) != Some(native.start)
+            || processes.exe(native.pid).is_none()
+        {
+            return Err(invalid());
+        }
+        codex_shared_session(&self.service, id)
+            .map(|()| true)
+            .map_err(Exit::Failed)
     }
 
     /// The generation is the one running, with the moved session.
@@ -933,7 +973,16 @@ impl Run {
         // runs with the moved session; otherwise the move rolls back.
         let target = self.spawned.ok_or(Exit::Failed(internal()))?;
         let adapter = self.adapter(target)?;
-        self.target_is_live(target, &adapter).map_err(rollback)?;
+        if self.record.client == AccountClient::Codex {
+            if !self
+                .codex_resume_ready(target, &adapter)
+                .map_err(rollback)?
+            {
+                return Err(Exit::Rollback(not_resumable("unverified")));
+            }
+        } else {
+            self.target_is_live(target, &adapter).map_err(rollback)?;
+        }
         let (row, role) = {
             let mut store = self.store.lock().expect("store poisoned");
             let row = terminal(&store, &self.record.terminal_id).map_err(Exit::Failed)?;
