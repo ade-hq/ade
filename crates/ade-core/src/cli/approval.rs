@@ -111,17 +111,22 @@ async fn wait(
                 _ => return Err(Failure::unknown(None)),
             },
             Err(failure) if failure.error.code == "not_found" => return Ok(None),
-            Err(failure) if matches!(failure.error.code.as_str(), "unknown" | "shutting_down") => {
+            Err(failure)
+                if matches!(
+                    failure.error.code.as_str(),
+                    "unknown" | "shutting_down" | "not_ready"
+                ) =>
+            {
                 loop {
                     match timeout_at(deadline, client.reconnect()).await {
-                        Ok(Ok(())) => break,
-                        Ok(Err(failure)) if failure.exit == 7 && Instant::now() < deadline => {
+                        Ok(Ok(true)) => break,
+                        Ok(Err(failure)) if failure.exit != 7 => return Err(failure),
+                        Ok(Ok(false) | Err(_)) if Instant::now() < deadline => {
                             tokio::time::sleep_until(
                                 (Instant::now() + Duration::from_millis(250)).min(deadline),
                             )
                             .await;
                         }
-                        Ok(Err(failure)) if failure.exit != 7 => return Err(failure),
                         _ => return Err(pending),
                     }
                 }

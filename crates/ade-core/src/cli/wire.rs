@@ -117,36 +117,37 @@ impl<'a> Client<'a> {
         self.request(op, args, None, None, Some(bound)).await
     }
 
-    pub async fn reconnect(&mut self) -> Result<(), Failure> {
-        let mut connected = Self::connect(self.platform, self.auth.clone()).await?;
+    pub async fn reconnect(&mut self) -> Result<bool, Failure> {
+        let mut connected = match Self::connect(self.platform, self.auth.clone()).await {
+            Ok(connected) => connected,
+            Err(error) if session_unknown(&error) => {
+                // The socket can accept hellos before the store can look up a CLI session.
+                let mut readiness_auth = self.auth.clone();
+                readiness_auth.proof = None;
+                let probe = Self::connect(self.platform, readiness_auth).await?;
+                match probe.welcome.core.state {
+                    CoreState::Starting | CoreState::Stopping => {
+                        crate::projects::create::fault::point("cli_session_reconnect_starting");
+                        return Ok(false);
+                    }
+                    CoreState::Degraded => {
+                        return Err(Failure::new(
+                            1,
+                            "store_unavailable",
+                            "The store is unavailable",
+                            "Check the store status in ADE.",
+                        ));
+                    }
+                    CoreState::Ready => {}
+                }
+                drop(probe);
+                Self::connect(self.platform, self.auth.clone()).await?
+            }
+            Err(error) => return Err(error),
+        };
         connected.approval_timeout = self.approval_timeout;
         *self = connected;
-        Ok(())
-    }
-
-    pub async fn reconnect_for_wait(&mut self) -> Result<bool, Failure> {
-        match self.reconnect().await {
-            Ok(()) => return Ok(true),
-            Err(error)
-                if error.error.code == "unauthenticated"
-                    && error.error.details.get("reason").and_then(Value::as_str)
-                        == Some("session_unknown") => {}
-            Err(error) => return Err(error),
-        }
-
-        // The socket can accept hellos before the reopened store can look up
-        // a CLI session. Read readiness without using this connection to wait.
-        let mut readiness_auth = self.auth.clone();
-        readiness_auth.proof = None;
-        let probe = Self::connect(self.platform, readiness_auth).await?;
-        if matches!(
-            probe.welcome.core.state,
-            CoreState::Starting | CoreState::Stopping
-        ) {
-            return Ok(false);
-        }
-        drop(probe);
-        self.reconnect().await.map(|()| true)
+        Ok(true)
     }
 
     pub(super) fn save_session(
@@ -203,17 +204,17 @@ impl<'a> Client<'a> {
         }
 
         let deadline = Instant::now() + RETRY_BOUND;
-        while let Ok(reconnect) =
-            timeout_at(deadline, Self::connect(self.platform, self.auth.clone())).await
-        {
-            if let Ok(mut client) = reconnect {
-                client.approval_timeout = self.approval_timeout;
-                let answer = client.exchange(&frame, request.id, deadline, true).await;
-                if let Some(result) = settled(answer) {
-                    *self = client;
+        while let Ok(reconnect) = timeout_at(deadline, self.reconnect()).await {
+            match reconnect {
+                Ok(true) => {
                     self.id = request.id;
-                    return result;
+                    let answer = self.exchange(&frame, request.id, deadline, true).await;
+                    if let Some(result) = settled(answer) {
+                        return result;
+                    }
                 }
+                Err(error) if session_unknown(&error) => return Err(error),
+                Ok(false) | Err(_) => {}
             }
             sleep_until((Instant::now() + Duration::from_millis(250)).min(deadline)).await;
             if Instant::now() >= deadline {
@@ -257,6 +258,11 @@ impl<'a> Client<'a> {
         .ok()
         .flatten()
     }
+}
+
+fn session_unknown(failure: &Failure) -> bool {
+    failure.error.code == "unauthenticated"
+        && failure.error.details.get("reason").and_then(Value::as_str) == Some("session_unknown")
 }
 
 fn settled(answer: Option<Result<Value, Failure>>) -> Option<Result<Value, Failure>> {

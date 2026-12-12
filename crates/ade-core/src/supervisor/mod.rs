@@ -476,6 +476,7 @@ impl Service {
     }
 
     fn open(self: &Arc<Self>) {
+        crate::projects::create::fault::point("store_before_open");
         self.trace("store.open");
         if self.usage.rates_invalid {
             self.trace("usage.rates_invalid");

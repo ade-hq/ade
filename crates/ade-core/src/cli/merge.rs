@@ -104,9 +104,7 @@ impl Command {
                             && receipt["state"] == "merged"
                             && receipt["commit"] == commit.as_str()
                             && receipt["approved_by"].is_object()))
-                        && items(receipt, "members")
-                            .map(|member| &member["task_id"])
-                            .eq(ids.iter().copied())
+                        && same_tasks(receipt, &ids)
                 });
                 if let Some(approval) = approval {
                     input["receipt_id"] = approval["id"].clone();
@@ -121,6 +119,13 @@ impl Command {
         print(&result, args.json);
         Ok(ExitCode::SUCCESS)
     }
+}
+
+fn same_tasks(receipt: &Value, ids: &[&Value]) -> bool {
+    let approved: Vec<_> = items(receipt, "members")
+        .map(|member| &member["task_id"])
+        .collect();
+    approved.len() == ids.len() && approved.iter().all(|id| ids.contains(id))
 }
 
 fn members(tasks: &[Value]) -> Result<Vec<Value>, Failure> {
@@ -138,6 +143,26 @@ fn members(tasks: &[Value]) -> Result<Vec<Value>, Failure> {
             Ok(json!({"task_id":task["id"],"head":head}))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_matches_exact_tasks_in_any_order() {
+        let first = json!("first");
+        let second = json!("second");
+        let third = json!("third");
+        let receipt = json!({"members":[{"task_id":first},{"task_id":second}]});
+
+        assert!(same_tasks(&receipt, &[&first, &second]));
+        assert!(same_tasks(&receipt, &[&second, &first]));
+        assert!(!same_tasks(&receipt, &[&first, &first]));
+        assert!(!same_tasks(&receipt, &[&first, &third]));
+        assert!(!same_tasks(&receipt, &[&first]));
+        assert!(!same_tasks(&receipt, &[&first, &second, &third]));
+    }
 }
 
 fn print(result: &Value, json_output: bool) {

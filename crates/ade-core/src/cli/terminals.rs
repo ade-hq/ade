@@ -178,9 +178,15 @@ pub(super) async fn wait_slice(
                 return Err(failure);
             }
             sleep_until((now + Duration::from_millis(250)).min(deadline)).await;
-            match timeout_at(deadline, client.reconnect_for_wait()).await {
+            match timeout_at(deadline, client.reconnect()).await {
                 Ok(Ok(true)) => break,
-                Ok(Err(error)) if error.exit == 3 || error.error.code == "core_too_old" => {
+                Ok(Err(error))
+                    if error.exit == 3
+                        || matches!(
+                            error.error.code.as_str(),
+                            "core_too_old" | "store_unavailable"
+                        ) =>
+                {
                     return Err(error);
                 }
                 Ok(Ok(false) | Err(_)) => {}
