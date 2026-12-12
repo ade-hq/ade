@@ -168,6 +168,13 @@ pub(in crate::ipc) fn coarse(
     control: bool,
 ) -> Result<(), Error<ErrorCode>> {
     if matches!(caller, Caller::Owner) {
+        use crate::wire::tasks::TaskWaitFor;
+        if matches!(request, Request::MailInbox(_))
+            || matches!(request, Request::EventWait(wait) if wait.args.r#for.iter().any(|target|
+                matches!(target, TaskWaitFor::Mail | TaskWaitFor::Task { .. })))
+        {
+            return Err(denied(None, op, "owner_only"));
+        }
         if super::super::granted(principal, op)
             || (control
                 && principal.kind == crate::wire::common::PrincipalKind::Phone
@@ -569,6 +576,19 @@ pub(in crate::ipc) fn scope(
             is_project(Some(&merge.args.project_id))
         }
         Request::MergeRecord(merge) => {
+            if let Some(receipt) = &merge.args.receipt_id {
+                let task_ids = store
+                    .merge_receipt_task_ids(project, receipt)
+                    .map_err(|_| internal())?;
+                if task_ids.is_empty() {
+                    return Err(out());
+                }
+                for id in task_ids {
+                    if !task_assignment_scope(store, caller, &id, project, scope, false)? {
+                        return Err(out());
+                    }
+                }
+            }
             for member in merge.args.members.iter().flatten() {
                 if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
                     return Err(out());
@@ -637,7 +657,18 @@ pub(in crate::ipc) fn scope(
             )?,
             None => true,
         },
-        Request::MailAck(_) => true,
+        Request::MailAck(ack) => {
+            let holder = crate::tasks::caller_holder(caller).ok_or_else(out)?;
+            for id in &ack.args.message_ids {
+                if !store
+                    .task_mail_is_for(id.as_str(), project, &holder)
+                    .map_err(|_| internal())?
+                {
+                    return Err(out());
+                }
+            }
+            true
+        }
         _ if matches!(scope, b'H' | b'O' | b'B') => task_assignment_scope(
             store,
             caller,
@@ -989,13 +1020,12 @@ pub(in crate::ipc) fn context(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
-    #[test]
-    fn operation_matrix_matches_both_contracts_and_the_phone_list() {
+    pub(in crate::ipc::control) fn contract_rows() -> BTreeMap<String, Vec<u8>> {
         let control = include_str!("../../../../../docs/contracts/control.md");
         let tasks = include_str!("../../../../../docs/contracts/tasks.md");
         let rows = |source: &'static str, begin, end| {
@@ -1009,7 +1039,7 @@ mod tests {
                 .lines()
                 .filter(|line| line.starts_with("| `"))
         };
-        let expected = rows(control, "### 4.3 The sets", "### 4.4 Owner only")
+        rows(control, "### 4.3 The sets", "### 4.4 Owner only")
             .chain(rows(tasks, "### 7.3 Who may call what", "### 7.4 Events"))
             .flat_map(|row| {
                 let parts: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
@@ -1039,7 +1069,12 @@ mod tests {
                     .map(|op| (op.to_owned(), expected.clone()))
                     .collect::<Vec<_>>()
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect()
+    }
+
+    #[test]
+    fn operation_matrix_matches_both_contracts_and_the_phone_list() {
+        let expected = contract_rows();
         let actual: BTreeSet<_> = TABLE
             .iter()
             .flat_map(|row| row.ops.iter().copied())

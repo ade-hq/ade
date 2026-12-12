@@ -17,7 +17,6 @@ use subtle::ConstantTimeEq;
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault},
-    store::Store,
     supervisor::{Service, now},
     wire::{
         common::{AuthScheme, Error, ErrorCode, Principal, PrincipalKind},

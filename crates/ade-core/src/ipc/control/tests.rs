@@ -27,6 +27,8 @@ use crate::{
     },
 };
 
+mod matrix;
+
 const BOUND: Duration = Duration::from_secs(10);
 const FEATURES: &[&str] = &["agents", "accounts", "usage", "control", "tasks"];
 

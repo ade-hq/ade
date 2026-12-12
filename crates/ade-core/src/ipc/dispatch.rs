@@ -426,13 +426,6 @@ impl Service {
             op,
             grants::coarse(caller, principal, op, request, call.control),
         )?;
-        if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
-            && (matches!(request, Request::MailInbox(_))
-                || matches!(request, Request::EventWait(wait) if wait.args.r#for.iter().any(|target|
-                matches!(target, crate::wire::tasks::TaskWaitFor::Mail | crate::wire::tasks::TaskWaitFor::Task { .. }))))
-        {
-            return Err(grants::denied(None, op, "owner_only"));
-        }
         // A request its device sent before a revoke gets no further (core IPC §4.7); the effects
         // below pass the fence again as they take place.
         if self.lan.fence.pass(principal).is_err() {

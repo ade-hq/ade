@@ -1,8 +1,8 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{
     Millis, Store, StoreError,
-    entities::{enum_text, from_text, read_many, to_optional_json},
+    entities::{enum_text, from_text, read_many, read_one, to_optional_json},
 };
 use crate::{
     supervisor::timestamp,
@@ -24,22 +24,20 @@ impl Store {
         &self,
         digest: &[u8; 32],
     ) -> Result<Option<SessionIdentity>, StoreError> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT name, project_id, seat, expires_at
+        read_one(
+            &self.connection,
+            "SELECT name, project_id, seat, expires_at
              FROM control_sessions WHERE proof_sha256 = ?1",
-                [digest.as_slice()],
-                |row| {
-                    Ok(SessionIdentity {
-                        name: row.get("name")?,
-                        project_id: row.get("project_id")?,
-                        seat: from_text(row, "seat")?,
-                        expires_at: row.get("expires_at")?,
-                    })
-                },
-            )
-            .optional()?)
+            [digest.as_slice()],
+            |row| {
+                Ok(SessionIdentity {
+                    name: row.get("name")?,
+                    project_id: row.get("project_id")?,
+                    seat: from_text(row, "seat")?,
+                    expires_at: row.get("expires_at")?,
+                })
+            },
+        )
     }
 
     pub(crate) fn has_control_mailbox(

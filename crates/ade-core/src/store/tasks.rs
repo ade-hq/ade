@@ -380,7 +380,7 @@ impl Store {
             &self.connection,
             "SELECT task_id FROM task_assignments WHERE id = ?1",
             [assignment],
-            |row| row.get(0),
+            |row| Ok(row.get(0)?),
         )
     }
 
@@ -389,7 +389,36 @@ impl Store {
             &self.connection,
             "SELECT project_id FROM messages WHERE id = ?1",
             [message],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_mail_is_for(
+        &self,
+        message: &str,
+        project: &str,
+        holder: &TaskHolder,
+    ) -> Result<bool, StoreError> {
+        let (role, session) = holder_columns(Some(holder));
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND project_id = ?2
+                AND (to_role_id = ?3 OR to_session = ?4))",
+            params![message, project, role, session],
             |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn merge_receipt_task_ids(
+        &self,
+        project: &str,
+        receipt: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT m.task_id FROM merge_members m JOIN merge_receipts r ON r.id = m.receipt_id
+             WHERE r.id = ?1 AND r.project_id = ?2 ORDER BY m.position",
+            params![receipt, project],
+            |row| Ok(row.get(0)?),
         )
     }
 
