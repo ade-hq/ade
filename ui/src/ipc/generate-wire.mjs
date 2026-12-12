@@ -19,6 +19,7 @@ const families = [
   "agents",
   "accounts",
   "usage",
+  "control",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -179,6 +180,7 @@ for (const family of [
   "agents",
   "accounts",
   "usage",
+  "control",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
     if (!name.endsWith("_request")) continue;

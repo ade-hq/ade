@@ -63,6 +63,8 @@ fn admission_then_running_replay_success_and_conflict_do_not_resolve_the_deleted
                 project_id: None,
                 generation: None,
                 device_id: None,
+                set: None,
+                session: None,
             },
             core_instance: Uuid::now_v7().to_string(),
         },

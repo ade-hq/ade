@@ -150,6 +150,8 @@ impl Fixture {
                 project_id: None,
                 generation: None,
                 device_id: None,
+                set: None,
+                session: None,
             },
             core_instance: self.instance.clone(),
         }

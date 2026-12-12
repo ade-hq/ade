@@ -904,12 +904,16 @@ fn a_fenced_or_closing_attachment_does_not_inherit_the_terminal_size() {
         project_id: None,
         generation: None,
         device_id: None,
+        set: None,
+        session: None,
     };
     let device = uuid::Uuid::now_v7().to_string();
     let phone = Principal {
         kind: PrincipalKind::Phone,
         via: AuthScheme::PhoneSession,
         device_id: Some(device.clone()),
+        set: None,
+        session: None,
         ..local.clone()
     };
     // Each seat is a connection with one control attachment, stream 1.
@@ -1015,12 +1019,16 @@ fn a_successor_that_became_fenced_before_its_size_is_applied_is_replaced() {
         project_id: None,
         generation: None,
         device_id: None,
+        set: None,
+        session: None,
     };
     let device = uuid::Uuid::now_v7().to_string();
     let phone = Principal {
         kind: PrincipalKind::Phone,
         via: AuthScheme::PhoneSession,
         device_id: Some(device.clone()),
+        set: None,
+        session: None,
         ..local.clone()
     };
     // Each seat is a connection with one control attachment, stream 1.
@@ -1132,6 +1140,8 @@ fn a_claim_committed_while_a_successor_is_chosen_is_not_overwritten_by_the_choic
         project_id: None,
         generation: None,
         device_id: None,
+        set: None,
+        session: None,
     };
     // Each seat is a connection with one control attachment, stream 1.
     let seat = |principal: &Principal| {

@@ -201,6 +201,8 @@ pub struct AdapterRole {
     /// The role's newest handover, present once it has had one (handover.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<AdapterHandover>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<super::control::ControlRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +237,8 @@ pub struct StartArgs {
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<Size>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<super::control::ControlStart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

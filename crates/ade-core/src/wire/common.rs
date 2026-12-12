@@ -21,7 +21,8 @@ wire_enum!(Topic {
     Machine,
     Roles,
     Accounts,
-    Usage
+    Usage,
+    Control
 });
 
 wire_enum!(ErrorCode {
@@ -271,9 +272,29 @@ pub enum OperationOutcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Scope {
     All,
-    Project { project_id: Uuid7 },
-    Task { project_id: Uuid7, task: String },
-    Generation { terminal_id: Uuid7, generation: u64 },
+    Project {
+        project_id: Uuid7,
+    },
+    Task {
+        project_id: Uuid7,
+        task: String,
+    },
+    Generation {
+        terminal_id: Uuid7,
+        generation: u64,
+    },
+    Team {
+        project_id: Uuid7,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role_id: Option<Uuid7>,
+    },
+    Role {
+        role_id: Uuid7,
+    },
+    Leads {
+        role_id: Uuid7,
+    },
+    Requester,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,4 +338,8 @@ pub struct Principal {
     pub generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set: Option<super::control::ControlSet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }

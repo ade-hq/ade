@@ -566,6 +566,86 @@ export type Wire = {
       result: Common_usage_models_result;
       idempotent: false;
     };
+    "control.context": {
+      args: Common_control_context_args;
+      result: Common_control_context_result;
+      idempotent: false;
+    };
+    "control.approval.wait": {
+      args: Common_control_approval_wait_args;
+      result: Common_control_approval_wait_result;
+      idempotent: false;
+    };
+    "control.approval.list": {
+      args: Common_control_approval_list_args;
+      result: Common_control_approval_list_result;
+      idempotent: false;
+    };
+    "control.approval.decide": {
+      args: Common_control_approval_decide_args;
+      result: Common_control_approval_decide_result;
+      idempotent: false;
+    };
+    "control.overage.list": {
+      args: Common_control_overage_list_args;
+      result: Common_control_overage_list_result;
+      idempotent: false;
+    };
+    "control.overage.set": {
+      args: Common_control_overage_set_args;
+      result: Common_control_overage_set_result;
+      idempotent: false;
+    };
+    "control.session.open": {
+      args: Common_control_session_open_args;
+      result: Common_control_session_open_result;
+      idempotent: false;
+    };
+    "control.session.list": {
+      args: Common_control_session_list_args;
+      result: Common_control_session_list_result;
+      idempotent: false;
+    };
+    "control.session.end": {
+      args: Common_control_session_end_args;
+      result: Common_control_session_end_result;
+      idempotent: false;
+    };
+    "role.set_control": {
+      args: Common_control_role_set_control_args;
+      result: Common_control_role_set_control_result;
+      idempotent: false;
+    };
+    "role.keep": {
+      args: Common_control_role_keep_args;
+      result: Common_control_role_keep_result;
+      idempotent: false;
+    };
+    "role.reap": {
+      args: Common_control_role_reap_args;
+      result: Common_control_role_reap_result;
+      idempotent: false;
+    };
+    "project.set_agent_mode": {
+      args: Common_control_project_set_agent_mode_args;
+      result: Common_control_project_set_agent_mode_result;
+      idempotent: false;
+    };
+    "terminal.read": {
+      args: Common_control_terminal_read_args;
+      result: Common_control_terminal_read_result;
+      idempotent: false;
+    };
+    "terminal.send": {
+      args: Common_control_terminal_send_args;
+      result: Common_control_terminal_send_result;
+      idempotent: true;
+    };
+    "terminal.wait": {
+      args: Common_control_terminal_wait_args;
+      result: Common_control_terminal_wait_result;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -954,6 +1034,7 @@ export type Remote_Offer = {
 export type Remote_Secret = string;
 
 export type Common_adapter_start_args = {
+  control?: Common_ControlStart;
   project_id: Common_Uuid7;
   role: {
     key: Common_Slug;
@@ -1378,6 +1459,171 @@ export type Common_usage_models_result = {
   rates: Common_UsageRate[];
 };
 
+export type Common_control_context_args = Record<string, never>;
+
+export type Common_control_context_result = {
+  principal: Common_Principal;
+  project: Common_ControlProject | null;
+  role: Common_AdapterRole | null;
+  operations: {
+    op: Common_OpNameSyntax;
+    ask?: true;
+  }[];
+};
+
+export type Common_control_approval_wait_args = {
+  approval_id: Common_Uuid7;
+  wait_ms: number;
+};
+
+export type Common_control_approval_wait_result = {
+  approval: Common_ControlApproval;
+};
+
+export type Common_control_approval_list_args = {
+  project_id?: Common_Uuid7;
+};
+
+export type Common_control_approval_list_result = {
+  approvals: Common_ControlApproval[];
+};
+
+export type Common_control_approval_decide_args = {
+  approval_id: Common_Uuid7;
+  decision: "approve" | "deny";
+};
+
+export type Common_control_approval_decide_result = {
+  approval: Common_ControlApproval;
+};
+
+export type Common_control_overage_list_args = {
+  project_id: Common_Uuid7;
+};
+
+export type Common_control_overage_list_result = {
+  consents: Common_ControlConsent[];
+};
+
+export type Common_control_overage_set_args = {
+  project_id: Common_Uuid7;
+  account_id: Common_Uuid7;
+  allowed: boolean;
+};
+
+export type Common_control_overage_set_result = {
+  consents: Common_ControlConsent[];
+};
+
+export type Common_control_session_open_args = {
+  name: Common_Slug;
+  project_id: Common_Uuid7;
+  set: Common_ControlSessionSet;
+};
+
+export type Common_control_session_open_result = {
+  session: Common_ControlSession;
+  proof: Common_Base64;
+};
+
+export type Common_control_session_list_args = Record<string, never>;
+
+export type Common_control_session_list_result = {
+  sessions: Common_ControlSession[];
+};
+
+export type Common_control_session_end_args = {
+  name: Common_Slug;
+};
+
+export type Common_control_session_end_result = {
+  session: Common_ControlSession;
+};
+
+export type Common_control_role_set_control_args = {
+  role_id: Common_Uuid7;
+  set: Common_ControlSet;
+};
+
+export type Common_control_role_set_control_result = {
+  role: Common_AdapterRole;
+};
+
+export type Common_control_role_keep_args =
+  | {
+      role_id: Common_Uuid7;
+      keep: true;
+      until?: Common_Timestamp;
+    }
+  | {
+      role_id: Common_Uuid7;
+      keep: false;
+    };
+
+export type Common_control_role_keep_result = {
+  role: Common_AdapterRole;
+};
+
+export type Common_control_role_reap_args = {
+  project_id: Common_Uuid7;
+  role_ids?: Common_Uuid7[];
+  dry_run?: boolean;
+};
+
+export type Common_control_role_reap_result = {
+  reaped: Common_ControlReaped[];
+  kept: Common_ControlKept[];
+  more: boolean;
+};
+
+export type Common_control_project_set_agent_mode_args = {
+  project_id: Common_Uuid7;
+  mode: Common_AdapterAgentMode;
+};
+
+export type Common_control_project_set_agent_mode_result = {
+  project: Common_Project;
+};
+
+export type Common_control_terminal_read_args = {
+  terminal_id: Common_Uuid7;
+  lines?: number;
+};
+
+export type Common_control_terminal_read_result = {
+  terminal: Common_Terminal;
+  seq: Common_Seq;
+  screen: "normal" | "alternate";
+  lines: string[];
+  truncated: boolean;
+};
+
+export type Common_control_terminal_send_args = {
+  terminal_id: Common_Uuid7;
+  expect_generation?: number;
+  text: string;
+};
+
+export type Common_control_terminal_send_result = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  sent_at: Common_Timestamp;
+  submission: "confirmed" | "unconfirmed";
+  file?: string;
+};
+
+export type Common_control_terminal_wait_args = {
+  watch: Common_ControlWatch[];
+  until: Common_ControlCondition[];
+  wait_ms: number;
+};
+
+export type Common_control_terminal_wait_result = {
+  met: Common_ControlMet[];
+  tabs: Common_ControlTab[];
+  as_of: Common_Timestamp;
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -1520,7 +1766,8 @@ export type Common_Topic =
   | ("core" | "projects" | "worktrees" | "terminals" | "operations" | "machine")
   | Common_AdapterTopic
   | Common_AccountTopic
-  | Common_UsageTopic;
+  | Common_UsageTopic
+  | Common_ControlTopic;
 
 export type Events_stream_event =
   | Events_stream_snapshot
@@ -1548,6 +1795,8 @@ export type Events_subscription_event =
   | Events_role_added
   | Events_role_updated
   | Events_role_removed
+  | Events_control_approval_updated
+  | Events_control_session_updated
   | Events_usage_changed
   | Events_account_added
   | Events_account_updated
@@ -1869,6 +2118,10 @@ export type Common_SizeArgs = Common_Size;
 
 export type Remote_EndpointId = string;
 
+export type Common_ControlStart = {
+  set: Common_ControlSet;
+};
+
 export type Common_AdapterCwd =
   | {
       kind: "worktree";
@@ -1888,6 +2141,7 @@ export type Common_AdapterEffort = string;
 export type Common_AdapterPrompt = string;
 
 export type Common_AdapterRole = {
+  control?: Common_ControlRole;
   id: Common_Uuid7;
   project_id: Common_Uuid7;
   key: Common_Slug;
@@ -2325,20 +2579,9 @@ export type Common_UsageOutcomes = {
   reason: "no_task_journal";
 };
 
-export type Session_Feature = string;
-
-export type Session_AuthScheme =
-  | "peer"
-  | "loopback-token"
-  | "role-capability"
-  | "owner-credential"
-  | "cli-approval"
-  | "phone-session"
-  | "phone-pairing"
-  | "remote-session"
-  | "remote-pairing";
-
 export type Common_Principal = {
+  set?: Common_ControlSet;
+  session?: Common_Slug;
   kind: "owner" | "role" | "duty" | "cli" | "phone" | "pairing";
   via:
     | "peer"
@@ -2360,6 +2603,121 @@ export type Common_Principal = {
   unknown &
   unknown;
 
+export type Common_ControlProject = {
+  id: Common_Uuid7;
+  key: Common_Slug;
+  name: string;
+  path: Common_AbsPath;
+  default_branch: string | null;
+  agent_mode: Common_AdapterAgentMode;
+};
+
+export type Common_ControlApproval = {
+  id: Common_Uuid7;
+  project_id: Common_Uuid7 | null;
+  requester: Common_ControlRequester;
+  op: Common_OpNameSyntax;
+  reasons: Common_ControlApprovalReason[];
+  subject: Common_ControlApprovalSubject;
+  state: "pending" | "approved" | "denied" | "used" | "expired";
+  created_at: Common_Timestamp;
+  expires_at: Common_Timestamp;
+  decided_at: Common_Timestamp | null;
+};
+
+export type Common_ControlConsent = {
+  account_id: Common_Uuid7;
+  overage: Common_ControlOverage;
+  consented_at: Common_Timestamp;
+  in_force: boolean;
+};
+
+export type Common_ControlSessionSet = "pm" | "lead" | "duty";
+
+export type Common_ControlSession = {
+  name: Common_Slug;
+  project_id: Common_Uuid7;
+  set: Common_ControlSessionSet;
+  created_at: Common_Timestamp;
+  expires_at: Common_Timestamp;
+};
+
+export type Common_ControlSet =
+  "pm" | "lead" | "duty" | "worker" | "reviewer" | "agent";
+
+export type Common_ControlReaped = {
+  role_id: Common_Uuid7;
+  key: Common_Slug;
+  worktree_id: Common_Uuid7 | null;
+  outcome: "graceful" | "forced" | "already_exited";
+};
+
+export type Common_ControlKept = {
+  role_id: Common_Uuid7;
+  key: Common_Slug;
+  reason:
+    | "kept"
+    | "standing"
+    | "task_open"
+    | "owner_started"
+    | "no_task"
+    | "working"
+    | "draft_possible"
+    | "needs_owner"
+    | "no_source"
+    | "waiting"
+    | "busy"
+    | "failed"
+    | "gone";
+  until?: Common_Timestamp;
+  error?: Common_Error;
+};
+
+export type Common_ControlWatch = {
+  terminal_id: Common_Uuid7;
+  generation?: number;
+  after?: Common_Timestamp;
+};
+
+export type Common_ControlCondition =
+  | "launch_settled"
+  | "brief_running"
+  | "turn_ended"
+  | "at_rest"
+  | "needs_owner"
+  | "ended";
+
+export type Common_ControlMet = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  condition: Common_ControlCondition;
+  at: Common_Timestamp;
+};
+
+export type Common_ControlTab = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  state: Common_TerminalState;
+  agent_state: Common_AdapterState | null;
+  launch: Common_ControlLaunch | null;
+  at_rest: boolean | null;
+  last_error: string | null;
+  limit: Common_AdapterLimit | null;
+};
+
+export type Session_Feature = string;
+
+export type Session_AuthScheme =
+  | "peer"
+  | "loopback-token"
+  | "role-capability"
+  | "owner-credential"
+  | "cli-approval"
+  | "phone-session"
+  | "phone-pairing"
+  | "remote-session"
+  | "remote-pairing";
+
 export type Common_Grant = {
   ops: ("*" | Common_OpNameSyntax)[];
   scope: Common_Scope;
@@ -2368,6 +2726,12 @@ export type Common_Grant = {
 export type Common_ErrorCodeSyntax = string;
 
 export type Common_DetailsByCode = unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
+  unknown &
   unknown &
   unknown &
   unknown &
@@ -2470,6 +2834,8 @@ export type Common_AdapterTopic = "roles";
 export type Common_AccountTopic = "accounts";
 
 export type Common_UsageTopic = "usage";
+
+export type Common_ControlTopic = "control";
 
 export type Events_stream_snapshot = Envelope_stream_event_base & {
   name?: "stream.snapshot";
@@ -2629,6 +2995,16 @@ export type Events_role_updated = Envelope_sub_event_base & {
 export type Events_role_removed = Envelope_sub_event_base & {
   name?: "role.removed";
   data?: Common_adapter_role_removed_data;
+};
+
+export type Events_control_approval_updated = Envelope_sub_event_base & {
+  name?: "control.approval.updated";
+  data?: Common_control_approval_updated_data;
+};
+
+export type Events_control_session_updated = Envelope_sub_event_base & {
+  name?: "control.session.updated";
+  data?: Common_control_session_updated_data;
 };
 
 export type Events_usage_changed = Envelope_sub_event_base & {
@@ -2850,6 +3226,13 @@ export type Common_AccountGateStop = {
   percent: number | null;
   window: string | null;
   resets_at: Common_Timestamp | null;
+};
+
+export type Common_ControlRole = {
+  set: Common_ControlSet;
+  started_by: Common_ControlStartedBy;
+  keep: Common_ControlKeep | null;
+  launch: Common_ControlLaunch | null;
 };
 
 export type Common_AdapterHandoverKind = "other_client" | "fresh_session";
@@ -3165,6 +3548,55 @@ export type Common_UsageModelMeasures = {
   rate_ids: Common_UsageRateIds;
 };
 
+export type Common_ControlRequester =
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+      key: Common_Slug;
+      title: string;
+    }
+  | {
+      kind: "cli";
+      session?: Common_Slug;
+    };
+
+export type Common_ControlApprovalReason =
+  | "api_account"
+  | "overage_account"
+  | "standing_role"
+  | "external_worktree"
+  | "ignored_files"
+  | "cli_write"
+  | "cli_session";
+
+export type Common_ControlApprovalSubject = {
+  terms: Common_ControlTerms;
+  role_key?: Common_Slug;
+  role_title?: string;
+  account_label?: string;
+  worktree_path?: Common_DisplayPath;
+  branch?: string;
+  ignored?: Common_ControlIgnored;
+  session_expires_at?: Common_Timestamp;
+  replaces?: {
+    created_at: Common_Timestamp;
+    open_tasks: number;
+  };
+  text?: string;
+  text_truncated?: boolean;
+};
+
+export type Common_ControlOverage = "possible" | "unknown";
+
+export type Common_ControlLaunch = {
+  generation: number;
+  state: "spawned" | "brief_running" | "exited" | "unverified";
+  reason?: "no_report" | "no_source";
+  evidence?: string;
+  spawned_at: Common_Timestamp;
+  at: Common_Timestamp;
+};
+
 export type Common_Scope =
   | {
       kind: "all";
@@ -3182,6 +3614,22 @@ export type Common_Scope =
       kind: "generation";
       terminal_id: Common_Uuid7;
       generation: number;
+    }
+  | {
+      kind: "team";
+      project_id: Common_Uuid7;
+      role_id?: Common_Uuid7;
+    }
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "leads";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "requester";
     };
 
 export type Envelope_stream_event_base = {
@@ -3220,6 +3668,15 @@ export type Common_adapter_role_data = {
 export type Common_adapter_role_removed_data = {
   role_id: Common_Uuid7;
   project_id: Common_Uuid7;
+};
+
+export type Common_control_approval_updated_data = {
+  approval: Common_ControlApproval;
+};
+
+export type Common_control_session_updated_data = {
+  session: Common_ControlSession;
+  ended: boolean;
 };
 
 export type Common_usage_changed_data = {
@@ -3266,6 +3723,22 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_ControlStartedBy =
+  | {
+      kind: "owner";
+    }
+  | {
+      kind: "cli";
+    }
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    };
+
+export type Common_ControlKeep = {
+  until: Common_Timestamp | null;
+};
 
 export type Common_AdapterHandoverNoteState =
   "pending" | "received" | "skipped" | "failed";
@@ -3399,6 +3872,28 @@ export type Common_UsageLimitWindow = {
 export type Common_UsageKind = {
   source: "role_key";
   key: Common_Slug;
+};
+
+export type Common_ControlTerms = {
+  set?: Common_ControlSet;
+  client?: Common_AccountClient;
+  account_id?: Common_Uuid7;
+  account_kind?: Common_AccountKind;
+  overage?: Common_AccountOverage;
+  model?: string | null;
+  effort?: string | null;
+  worktree_id?: Common_Uuid7;
+  ignored_digest?: string;
+  session_name?: Common_Slug;
+};
+
+export type Common_ControlIgnored = {
+  count: number;
+  groups: {
+    path: string;
+    files: number;
+  }[];
+  truncated: boolean;
 };
 
 export type Common_AccountMoveBlocked = {
@@ -3550,3 +4045,50 @@ export type Common_CreationErrorCode =
   | "creation_cancelled"
   | "creation_finished"
   | "creation_running";
+
+export type Common_ControlReceiptRequester =
+  | {
+      kind: "role";
+      role_id: Common_Uuid7;
+    }
+  | {
+      kind: "session";
+      name: Common_Slug;
+      project_id: Common_Uuid7;
+    }
+  | {
+      kind: "outside";
+    };
+
+export type Common_ControlPermissionReason =
+  | "not_in_set"
+  | "outside_scope"
+  | "self"
+  | "owner_only"
+  | "capability_required";
+
+export type Common_ControlAuthenticationReason =
+  | "capability_unknown"
+  | "capability_required"
+  | "session_unknown"
+  | "peer_gone"
+  | "control_unavailable";
+
+export type Common_ControlApprovalInvalidReason =
+  | "pending"
+  | "denied"
+  | "expired"
+  | "used"
+  | "mismatch"
+  | "terms_changed"
+  | "unknown";
+
+export type Common_ControlNotIdleReason =
+  "working" | "draft_possible" | "needs_owner" | "no_source";
+
+export type Common_ControlUnavailableCause = "no_containment" | "platform";
+
+export type Common_ControlAvailability = {
+  available: boolean;
+  cause?: Common_ControlUnavailableCause;
+};

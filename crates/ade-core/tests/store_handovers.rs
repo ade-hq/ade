@@ -88,6 +88,7 @@ fn role(id: &str, key: &str) -> AdapterRole {
         standing: None,
         first_prompt_set: None,
         handover: None,
+        control: None,
     }
 }
 
@@ -661,7 +662,7 @@ fn a_part_carries_only_the_detail_of_its_kind() {
 }
 
 #[test]
-fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
+fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let fixture = Fixture::new();
     {
         let (_guard, mut store) = fixture.open();
@@ -673,7 +674,14 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
         let connection = Connection::open(fixture.database()).unwrap();
         connection
             .execute_batch(
-                "DROP TABLE role_handovers;
+                "DROP TRIGGER control_project_removed;
+                 DROP TRIGGER control_account_changed;
+                 DROP TABLE control_sessions;
+                 DROP TABLE control_overage;
+                 ALTER TABLE roles DROP COLUMN seat;
+                 ALTER TABLE roles DROP COLUMN started_by;
+                 ALTER TABLE roles DROP COLUMN keep;
+                 DROP TABLE role_handovers;
                  PRAGMA user_version = 7;
                  DELETE FROM backups;
                  UPDATE roles SET first_prompt = 'Draw the screens',
@@ -694,8 +702,8 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
-    assert_eq!(store.status().unwrap().schema_version, Some(8));
+    assert_eq!(version, 9);
+    assert_eq!(store.status().unwrap().schema_version, Some(9));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -736,16 +744,17 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
     store.apply(&[Change::PutHandover(&row)]).unwrap();
     assert_eq!(store.handover("handover-a").unwrap().unwrap(), row);
 
-    // Exactly one backup was made, of the v7 store, and it still has the v7 data and no table.
+    // Each step has its own backup. The v7 backup still has the v7 data and no handover table.
     let backups: Vec<(i64, i64, String)> = connection
-        .prepare("SELECT from_version, to_version, path FROM backups")
+        .prepare("SELECT from_version, to_version, path FROM backups ORDER BY from_version")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(backups.len(), 2, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
+    assert_eq!((backups[1].0, backups[1].1), (8, 9));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform
@@ -773,6 +782,6 @@ fn a_populated_v7_store_opens_at_v8_with_its_data_and_one_backup() {
     let last = store.status().unwrap().last_backup.unwrap();
     assert_eq!(
         Path::new(&last).file_name().unwrap().to_str().unwrap(),
-        backups[0].2
+        backups[1].2
     );
 }

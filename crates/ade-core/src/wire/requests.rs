@@ -1,8 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts, agents, common::Uuid7, envelope::RequestTag, lan, projects, remote, session,
-    telemetry, terminals, usage, worktrees,
+    accounts, agents,
+    common::Uuid7,
+    control,
+    envelope::{Approval, RequestTag},
+    lan, projects, remote, session, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +18,8 @@ pub struct Call<A> {
     pub t: RequestTag,
     pub id: u32,
     pub args: A,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +29,8 @@ pub struct IdempotentCall<A> {
     pub id: u32,
     pub op_id: Uuid7,
     pub args: A,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
 }
 
 // Keep schema selection and the typed operation discriminant together.
@@ -35,6 +42,12 @@ macro_rules! requests {
             $(#[serde(rename = $op)] $variant($body),)*
         }
 
+        impl Request {
+            pub(crate) fn has_approval(&self) -> bool {
+                match self { $(Self::$variant(call) => call.approval.is_some(),)* }
+            }
+        }
+
         pub(super) const REQUEST_SCHEMAS: &[(&str, &str)] = &[
             $(($op, concat!($file, ".schema.json#/$defs/", $schema)),)*
         ];
@@ -42,6 +55,22 @@ macro_rules! requests {
 }
 
 requests! {
+    ControlContext(Call<EmptyArgs>) => "control.context", "control", "context_request";
+    ControlApprovalWait(Call<control::ApprovalWaitArgs>) => "control.approval.wait", "control", "approval_wait_request";
+    ControlApprovalList(Call<control::ApprovalListArgs>) => "control.approval.list", "control", "approval_list_request";
+    ControlApprovalDecide(Call<control::ApprovalDecideArgs>) => "control.approval.decide", "control", "approval_decide_request";
+    ControlOverageList(Call<control::OverageListArgs>) => "control.overage.list", "control", "overage_list_request";
+    ControlOverageSet(Call<control::OverageSetArgs>) => "control.overage.set", "control", "overage_set_request";
+    ControlSessionOpen(Call<control::SessionOpenArgs>) => "control.session.open", "control", "session_open_request";
+    ControlSessionList(Call<EmptyArgs>) => "control.session.list", "control", "session_list_request";
+    ControlSessionEnd(Call<control::SessionEndArgs>) => "control.session.end", "control", "session_end_request";
+    RoleSetControl(Call<control::SetControlArgs>) => "role.set_control", "control", "role_set_control_request";
+    RoleKeep(Call<control::KeepArgs>) => "role.keep", "control", "role_keep_request";
+    RoleReap(Call<control::ReapArgs>) => "role.reap", "control", "role_reap_request";
+    ProjectSetAgentMode(Call<control::SetAgentModeArgs>) => "project.set_agent_mode", "control", "project_set_agent_mode_request";
+    TerminalRead(Call<control::ReadArgs>) => "terminal.read", "control", "terminal_read_request";
+    TerminalSend(IdempotentCall<control::SendArgs>) => "terminal.send", "control", "terminal_send_request";
+    TerminalWait(Call<control::WaitArgs>) => "terminal.wait", "control", "terminal_wait_request";
     AccountDetect(Call<accounts::DetectArgs>) => "account.detect", "accounts", "detect_request";
     AccountProbeHome(Call<accounts::ProbeHomeArgs>) => "account.probe_home", "accounts", "probe_home_request";
     AccountList(Call<accounts::ListArgs>) => "account.list", "accounts", "list_request";

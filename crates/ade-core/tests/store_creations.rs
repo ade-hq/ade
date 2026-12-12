@@ -25,7 +25,14 @@ fn migrating_a_populated_v6_store_keeps_every_projects_mode() {
         let connection = Connection::open(&database).unwrap();
         connection
             .execute_batch(
-                "DROP TABLE role_handovers;
+                "DROP TRIGGER control_project_removed;
+                 DROP TRIGGER control_account_changed;
+                 DROP TABLE control_sessions;
+                 DROP TABLE control_overage;
+                 ALTER TABLE roles DROP COLUMN seat;
+                 ALTER TABLE roles DROP COLUMN started_by;
+                 ALTER TABLE roles DROP COLUMN keep;
+                 DROP TABLE role_handovers;
                  DROP TABLE project_creations;
                  ALTER TABLE roles DROP COLUMN first_prompt;
                  ALTER TABLE roles DROP COLUMN standing;
@@ -60,7 +67,7 @@ fn migrating_a_populated_v6_store_keeps_every_projects_mode() {
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(8));
+    assert_eq!(store.status().unwrap().schema_version, Some(9));
     assert_eq!(
         store.agent_mode("sandbox").unwrap(),
         Some(AdapterAgentMode::Team)

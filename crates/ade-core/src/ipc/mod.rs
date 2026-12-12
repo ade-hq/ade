@@ -3,6 +3,7 @@
 #[cfg(all(feature = "test-loopback", not(debug_assertions)))]
 compile_error!("test-loopback cannot be enabled in a release build");
 
+mod control;
 mod dispatch;
 mod local;
 mod receipts;
@@ -451,6 +452,8 @@ impl Authentication {
             project_id: None,
             generation: None,
             device_id: None,
+            set: None,
+            session: None,
         })
     }
 }
@@ -477,6 +480,8 @@ fn lan_principal(service: &Service, hello: &Hello) -> Result<Principal, Fault> {
         project_id: None,
         generation: None,
         device_id,
+        set: None,
+        session: None,
     })
 }
 
@@ -513,6 +518,8 @@ fn remote_principal(
         project_id: None,
         generation: None,
         device_id,
+        set: None,
+        session: None,
     })
 }
 
@@ -547,8 +554,8 @@ pub(crate) async fn connection(
         Authentication::Peer(parent) => *parent,
         _ => None,
     };
-    let (principal, agents, accounts, create_project, usage, sandbox, size_owner) = match hello
-        .and_then(|hello| {
+    let (principal, agents, accounts, create_project, usage, sandbox, size_owner, control) =
+        match hello.and_then(|hello| {
             let agents = hello
                 .features
                 .iter()
@@ -569,6 +576,10 @@ pub(crate) async fn connection(
                 && agents
                 && hello.features.iter().any(|feature| feature == "sandbox")
                 && crate::projects::sandbox::available(service.platform.paths.as_ref());
+            let control = hello
+                .features
+                .iter()
+                .any(|feature| feature == crate::wire::control::FEATURE);
             let size_owner = hello
                 .features
                 .iter()
@@ -582,15 +593,16 @@ pub(crate) async fn connection(
                     usage,
                     sandbox,
                     size_owner,
+                    control,
                 )
             })
         }) {
-        Ok(negotiated) => negotiated,
-        Err(fault) => {
-            let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
-            return;
-        }
-    };
+            Ok(negotiated) => negotiated,
+            Err(fault) => {
+                let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
+                return;
+            }
+        };
 
     let mut welcome = welcome_with(
         &service,
@@ -627,7 +639,13 @@ pub(crate) async fn connection(
         .features
         .iter()
         .any(|feature| feature == crate::wire::usage::FEATURE);
+    // CT-2 enables native negotiation when peer processes can be classified by containment.
+    let control = control && agents && accounts && principal.via == AuthScheme::LoopbackToken;
     let (id, wake) = service.hub.attach_with_features(agents, accounts);
+    if control {
+        welcome.features.push(crate::wire::control::FEATURE.into());
+        service.hub.enable_control(id);
+    }
     if create_project {
         service.hub.enable_create_project(id);
     }
@@ -766,7 +784,7 @@ pub(crate) async fn connection(
                     accounts,
                     create_project,
                     usage,
-                    sandbox,
+                    (sandbox, control),
                 ) {
                     Ok(call) => call,
                     Err(fault) => {

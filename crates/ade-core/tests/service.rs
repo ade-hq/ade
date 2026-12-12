@@ -376,6 +376,8 @@ fn startup_settles_a_durable_running_operation_before_ready() {
                 project_id: None,
                 generation: None,
                 device_id: None,
+                set: None,
+                session: None,
             },
             core_instance: Uuid::now_v7().to_string(),
         };
@@ -593,6 +595,8 @@ fn internal_worktree_unlock_receipts_are_invisible_to_clients() {
                     project_id: None,
                     generation: None,
                     device_id: None,
+                    set: None,
+                    session: None,
                 },
                 core_instance: epoch.clone(),
             };

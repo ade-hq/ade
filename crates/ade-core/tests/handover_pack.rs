@@ -132,6 +132,7 @@ impl Fixture {
             standing: None,
             first_prompt_set: None,
             handover: None,
+            control: None,
         };
         Self {
             _temporary: temporary,

@@ -905,6 +905,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 standing: wanted.standing,
                 first_prompt_set: Some(wanted.prompt.is_some()),
                 handover: None,
+                control: None,
             };
             let binding = account.map(|account_id| AccountBinding {
                 client: wanted.client,
@@ -995,6 +996,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 effort: wanted.effort.clone(),
                 prompt: wanted.prompt.clone(),
                 size: None,
+                control: None,
             };
             let request =
                 child_request(&self.request, "agent.start", child, &start).map_err(broken)?;

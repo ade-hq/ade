@@ -15,6 +15,7 @@ mod arguments;
 #[cfg(feature = "write-census")]
 mod census;
 mod claude;
+mod control;
 mod creations;
 mod database;
 mod entities;
@@ -253,6 +254,8 @@ pub struct GenerationRecord {
 /// have a project and task, so this retains all applicable scope components.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OperationScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<crate::wire::control::ControlReceiptRequester>,
     pub project_id: Option<String>,
     pub task: Option<String>,
     pub terminal_id: Option<String>,

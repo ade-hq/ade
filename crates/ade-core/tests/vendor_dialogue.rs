@@ -356,6 +356,7 @@ fn build_pack(root: &Path, generation: &Generation) -> Pack {
         standing: None,
         first_prompt_set: None,
         handover: None,
+        control: None,
     };
     let from = HandoverSide {
         client,

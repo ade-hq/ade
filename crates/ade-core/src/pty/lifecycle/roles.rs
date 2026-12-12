@@ -14,7 +14,8 @@ use crate::{
             AdapterSession, AdapterSessionMode, AdapterVerification, RelaunchArgs, StartArgs,
             StopArgs,
         },
-        common::CoreState,
+        common::{CoreState, Principal},
+        control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
         projects::ProjectOrigin,
     },
 };
@@ -73,7 +74,95 @@ fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
     Ok(())
 }
 
+fn control_invalid(pointer: &str, reason: &str) -> Failure {
+    error(
+        ErrorCode::InvalidArgument,
+        "Invalid role control set",
+        false,
+        json!({"pointer": pointer, "reason": reason}),
+    )
+}
+
 impl Manager {
+    pub(crate) fn set_role_control(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &SetControlArgs,
+    ) -> Result<RoleResult> {
+        self.update_role_control(
+            service,
+            store,
+            principal,
+            &args.role_id,
+            |store, role, control| {
+                let mode = store
+                    .agent_mode(&role.project_id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("project", &role.project_id))?;
+                if (mode == AdapterAgentMode::Single) != (args.set == ControlSet::Agent) {
+                    return Err(control_invalid("/args/set", "set_not_allowed_in_mode"));
+                }
+                control.set = args.set;
+                Ok(())
+            },
+        )
+    }
+
+    pub(crate) fn keep_role(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        args: &KeepArgs,
+    ) -> Result<RoleResult> {
+        self.update_role_control(service, store, principal, &args.role_id, |_, _, control| {
+            control.keep = args.keep.then(|| ControlKeep {
+                until: args.until.clone(),
+            });
+            Ok(())
+        })
+    }
+
+    fn update_role_control(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        principal: &Principal,
+        role_id: &str,
+        update: impl FnOnce(&Store, &AdapterRole, &mut ControlRole) -> Result<()>,
+    ) -> Result<RoleResult> {
+        let project = role_project(store, role_id)?;
+        let operations = self.project_role_operations(&project);
+        let _order = operations.lock().expect("role operations poisoned");
+        let store = store.lock().expect("store poisoned");
+        let _pass = service
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        let mut role = live_role(&store, role_id)?;
+        let mut control = role.control.clone().ok_or_else(internal)?;
+        update(&store, &role, &mut control)?;
+        if role.control.as_ref() != Some(&control) {
+            let at = now();
+            store
+                .set_role_control(role_id, control.set, control.keep.as_ref(), at)
+                .map_err(store_failure)?;
+            role.control = Some(control);
+            role.updated_at = timestamp(at);
+            self.live_handover(&mut role);
+            service.hub.publish(
+                SubscriptionData::RoleUpdated { role: role.clone() },
+                Some(project),
+            );
+        } else {
+            self.live_handover(&mut role);
+        }
+        Ok(RoleResult { role })
+    }
+
     pub(crate) fn start_role(
         &self,
         service: &Arc<Service>,
@@ -95,21 +184,39 @@ impl Manager {
                 .agent_mode(&args.project_id)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("project", &args.project_id))?;
-            if mode == AdapterAgentMode::Single && args.role.key != "agent" {
+            let roles = store
+                .roles(Some(&args.project_id), false)
+                .map_err(store_failure)?;
+            let has_role = !roles.is_empty();
+            let existing = roles.into_iter().find(|role| role.key == args.role.key);
+            if mode == AdapterAgentMode::Single
+                && existing.is_none()
+                && (has_role || args.role.key != "agent")
+            {
                 return Err(error(
                     ErrorCode::SingleAgentProject,
-                    "A single-agent project uses the agent role",
+                    "A single-agent project uses one role",
                     false,
                     json!({}),
                 ));
             }
-            let existing = store
-                .roles(Some(&args.project_id), false)
-                .map_err(store_failure)?
-                .into_iter()
-                .find(|role| role.key == args.role.key);
             if let Some(role) = &existing {
+                if let Some(control) = &args.control
+                    && role
+                        .control
+                        .as_ref()
+                        .is_some_and(|saved| saved.set != control.set)
+                {
+                    return Err(control_invalid("/args/control/set", "set_fixed"));
+                }
                 super::handovers::refuse(&store, &role.id)?;
+            }
+            let set = args.control.as_ref().map_or_else(
+                || ControlSet::for_owner_key(&args.role.key),
+                |control| control.set,
+            );
+            if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
+                return Err(control_invalid("/args/control/set", "single_agent_project"));
             }
             let previous = existing
                 .as_ref()
@@ -178,6 +285,7 @@ impl Manager {
                 standing: None,
                 first_prompt_set: None,
                 handover: None,
+                control: Some(ControlRole::owner(set)),
             });
             let row = match previous {
                 Some(row) => row,
@@ -1359,6 +1467,7 @@ fn remove_waiting_role(
         id: role.id.clone(),
     });
     request.scope = OperationScope {
+        requester: request.scope.requester.clone(),
         project_id: Some(role.project_id.clone()),
         ..OperationScope::default()
     };

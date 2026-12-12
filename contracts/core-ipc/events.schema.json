@@ -304,6 +304,8 @@
         }
       }
     },
+    "control_approval_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.approval.updated"},"data":{"$ref":"common.schema.json#/$defs/control_approval_updated_data"}}},
+    "control_session_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.session.updated"},"data":{"$ref":"common.schema.json#/$defs/control_session_updated_data"}}},
     "usage_changed": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -330,6 +332,8 @@
         { "$ref": "#/$defs/role_added" },
         { "$ref": "#/$defs/role_updated" },
         { "$ref": "#/$defs/role_removed" },
+        { "$ref": "#/$defs/control_approval_updated" },
+        { "$ref": "#/$defs/control_session_updated" },
         { "$ref": "#/$defs/usage_changed" },
         { "$ref": "#/$defs/account_added" },
         { "$ref": "#/$defs/account_updated" },

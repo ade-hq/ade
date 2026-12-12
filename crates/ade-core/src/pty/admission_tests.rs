@@ -64,6 +64,8 @@ fn receipt(op: &str, service: &Service) -> Receipt {
                 project_id: None,
                 generation: None,
                 device_id: None,
+                set: None,
+                session: None,
             },
             core_instance: service.status_data().core.instance_id,
         },

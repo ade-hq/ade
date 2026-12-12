@@ -7,7 +7,10 @@ use super::{
     BootId, Change, FileId, GenerationRecord, Lock, ProjectRecord, Store, StoreError,
     TerminalRecord, Uuid, WorktreeRecord,
 };
-use crate::wire::agents::{AccountClient, AdapterRole};
+use crate::wire::{
+    agents::{AccountClient, AdapterRole},
+    control::{ControlRole, ControlSet, ControlStartedBy},
+};
 
 impl Store {
     pub(crate) fn roles(
@@ -280,13 +283,19 @@ pub(super) fn apply_changes(
             }
             Change::PutGeneration(record) => put_generation(connection, record)?,
             Change::PutRole(role, at) => {
+                let control = role
+                    .control
+                    .clone()
+                    .unwrap_or_else(|| ControlRole::owner(ControlSet::for_owner_key(&role.key)));
                 connection.execute(
                     "INSERT INTO roles (id, project_id, key, title, client, model, effort, worktree_id,
-                     state, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'never_started', ?9, ?9)
+                     state, created_at, updated_at, seat, started_by, keep)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'never_started', ?9, ?9, ?10, ?11, ?12)
                      ON CONFLICT(id) DO UPDATE SET client = excluded.client, model = excluded.model,
                      effort = excluded.effort, worktree_id = excluded.worktree_id, updated_at = excluded.updated_at",
                     params![role.id, role.project_id, role.key, role.title, enum_text(role.client)?,
-                        role.model, role.effort, role.worktree_id, at],
+                        role.model, role.effort, role.worktree_id, at, enum_text(control.set)?,
+                        to_json(&control.started_by)?, to_optional_json(control.keep.as_ref())?],
                 )?;
             }
             Change::LinkRole { terminal, role } => {
@@ -337,10 +346,12 @@ pub(super) fn apply_changes(
 
 fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     use crate::supervisor::timestamp;
+    let key: String = row.get("key")?;
+    let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
         id: row.get("id")?,
         project_id: row.get("project_id")?,
-        key: row.get("key")?,
+        key,
         title: row.get("title")?,
         client: from_text(row, "client")?,
         model: row.get("model")?,
@@ -357,6 +368,12 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         standing: optional_json(row, "standing")?,
         first_prompt_set: row.get::<_, Option<String>>("first_prompt")?.map(|_| true),
         handover: None,
+        control: Some(ControlRole {
+            set,
+            started_by: from_json::<ControlStartedBy>(row, "started_by")?,
+            keep: optional_json(row, "keep")?,
+            launch: None,
+        }),
     })
 }
 

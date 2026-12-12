@@ -17,7 +17,7 @@
   ],
   "$defs": {
     "approval": {
-      "description": "Reserved for S12: single-use owner approval for exactly this operation and target. An S1 core answers invalid_argument at /approval.",
+      "description": "Single-use owner approval for this operation and target (control.md section 5). Without control, the core answers invalid_argument at /approval.",
       "type": "object",
       "required": ["approval_id"],
       "properties": { "approval_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },

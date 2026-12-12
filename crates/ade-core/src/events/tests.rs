@@ -366,6 +366,8 @@ fn settled_internal_unlock_is_hidden_from_live_and_replay_clients() {
             project_id: None,
             generation: None,
             device_id: None,
+            set: None,
+            session: None,
         },
         core_instance: EPOCH.into(),
     };

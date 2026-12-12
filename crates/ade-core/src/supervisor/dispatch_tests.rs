@@ -568,6 +568,8 @@ fn welcome_accounts_grants_are_for_a_negotiating_phone_and_exclude_roles() {
         project_id: None,
         generation: None,
         device_id: Some(Uuid::now_v7().to_string()),
+        set: None,
+        session: None,
     };
     let role = Principal {
         kind: PrincipalKind::Role,
@@ -576,6 +578,8 @@ fn welcome_accounts_grants_are_for_a_negotiating_phone_and_exclude_roles() {
         project_id: Some(Uuid::now_v7().to_string()),
         generation: Some(1),
         device_id: None,
+        set: None,
+        session: None,
     };
     let phone_welcome = ipc::welcome(&service, &phone, false, true);
     assert_eq!(phone_welcome.features, ["accounts"]);

@@ -50,6 +50,7 @@ struct Subscription {
     agents: bool,
     accounts: bool,
     create_project: bool,
+    control: bool,
     topics: Vec<Topic>,
     project: Option<String>,
     written: Seq,
@@ -60,9 +61,10 @@ impl Subscription {
     fn matches(&self, entry: &Entry) -> bool {
         let project_scoped = matches!(
             entry.topic,
-            Topic::Worktrees | Topic::Terminals | Topic::Roles | Topic::Usage
+            Topic::Worktrees | Topic::Terminals | Topic::Roles | Topic::Usage | Topic::Control
         ) || matches!(&entry.data, SubscriptionData::ProjectCiUpdated { .. });
         self.topics.contains(&entry.topic)
+            && (self.control || entry.topic != Topic::Control)
             && (self.accounts
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::OPS.contains(&operation.op.as_str())
@@ -91,6 +93,7 @@ struct Outbox {
     accounts: bool,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
+    control: bool,
     /// The connection negotiated feature `size-owner` (core-ipc 4.5.6).
     size_owner: bool,
     notify: Arc<Notify>,
@@ -204,6 +207,12 @@ impl Hub {
     pub(crate) fn enable_create_project(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.create_project = true;
+        }
+    }
+
+    pub(crate) fn enable_control(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.control = true;
         }
     }
 
@@ -406,6 +415,8 @@ impl Hub {
                 (Topic::Roles, Some(role.project_id.clone()))
             }
             RoleRemoved { project_id, .. } => (Topic::Roles, Some(project_id.clone())),
+            ControlApprovalUpdated(data) => (Topic::Control, data.approval.project_id.clone()),
+            ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
             AccountAdded { .. }
             | AccountUpdated { .. }
@@ -502,6 +513,7 @@ impl Hub {
             agents: outbox.agents,
             accounts: outbox.accounts,
             create_project: outbox.create_project,
+            control: outbox.control,
             topics: args.topics,
             project: args.project_id,
             written: start,
@@ -585,6 +597,7 @@ impl Outbox {
             agents,
             accounts,
             create_project,
+            control,
             ..
         } = *subscription;
         let visible = match &entry.data {
@@ -613,9 +626,24 @@ impl Outbox {
                 terminal.filter_features(agents, accounts);
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
-            SubscriptionData::OperationUpdated { operation } if !accounts => {
+            SubscriptionData::RoleAdded { role } if !control && role.control.is_some() => {
+                let mut role = role.clone();
+                role.control = None;
+                Some(SubscriptionData::RoleAdded { role })
+            }
+            SubscriptionData::RoleUpdated { role } if !control && role.control.is_some() => {
+                let mut role = role.clone();
+                role.control = None;
+                Some(SubscriptionData::RoleUpdated { role })
+            }
+            SubscriptionData::OperationUpdated { operation } if !accounts || !control => {
                 let mut operation = operation.clone();
-                crate::wire::accounts::strip_receipt_bindings(&mut operation);
+                if !accounts {
+                    crate::wire::accounts::strip_receipt_bindings(&mut operation);
+                }
+                if !control {
+                    crate::wire::control::strip_operation(&mut operation);
+                }
                 Some(SubscriptionData::OperationUpdated { operation })
             }
             _ => None,

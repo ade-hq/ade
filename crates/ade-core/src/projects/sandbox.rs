@@ -209,6 +209,7 @@ pub(crate) fn create(
                 effort: None,
                 prompt: None,
                 size: None,
+                control: None,
             },
         )?;
     }

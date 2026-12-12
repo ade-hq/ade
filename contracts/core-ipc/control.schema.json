@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/control.schema.json",
+  "title": "Control operations (optional control feature)",
+  "$defs": {
+    "context_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.context"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_context_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "context_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_context_result"
+        }
+      }
+    },
+    "approval_wait_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.approval.wait"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_approval_wait_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "approval_wait_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_approval_wait_result"
+        }
+      }
+    },
+    "approval_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.approval.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_approval_list_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "approval_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_approval_list_result"
+        }
+      }
+    },
+    "approval_decide_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.approval.decide"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_approval_decide_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "approval_decide_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_approval_decide_result"
+        }
+      }
+    },
+    "overage_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.overage.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_overage_list_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "overage_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_overage_list_result"
+        }
+      }
+    },
+    "overage_set_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.overage.set"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_overage_set_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "overage_set_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_overage_set_result"
+        }
+      }
+    },
+    "session_open_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.session.open"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_session_open_args"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "session_open_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_session_open_result"
+        }
+      }
+    },
+    "session_list_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.session.list"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_session_list_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "session_list_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_session_list_result"
+        }
+      }
+    },
+    "session_end_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "control.session.end"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_session_end_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "session_end_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_session_end_result"
+        }
+      }
+    },
+    "role_set_control_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "role.set_control"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_role_set_control_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "role_set_control_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_role_set_control_result"
+        }
+      }
+    },
+    "role_keep_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "role.keep"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_role_keep_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "role_keep_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_role_keep_result"
+        }
+      }
+    },
+    "role_reap_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "role.reap"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_role_reap_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "role_reap_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_role_reap_result"
+        }
+      }
+    },
+    "project_set_agent_mode_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "project.set_agent_mode"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_project_set_agent_mode_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "project_set_agent_mode_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_project_set_agent_mode_result"
+        }
+      }
+    },
+    "terminal_read_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "terminal.read"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_terminal_read_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "terminal_read_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_terminal_read_result"
+        }
+      }
+    },
+    "terminal_send_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": [
+        "op_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "terminal.send"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_terminal_send_args"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "terminal_send_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_terminal_send_result"
+        }
+      }
+    },
+    "terminal_wait_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "terminal.wait"
+        },
+        "args": {
+          "$ref": "common.schema.json#/$defs/control_terminal_wait_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "terminal_wait_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "common.schema.json#/$defs/control_terminal_wait_result"
+        }
+      }
+    }
+  }
+}

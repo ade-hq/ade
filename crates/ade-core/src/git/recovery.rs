@@ -400,6 +400,8 @@ pub(super) fn retry_unlock(
         project_id: None,
         generation: None,
         device_id: None,
+        set: None,
+        session: None,
     };
     let request = OperationRequest {
         op_id: Uuid::now_v7(),

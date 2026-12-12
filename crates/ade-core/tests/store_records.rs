@@ -185,6 +185,7 @@ fn request(at: Millis, salt: u64) -> OperationRequest {
             id: "worktree-id".into(),
         }),
         scope: OperationScope {
+            requester: None,
             project_id: Some("project-id".into()),
             task: Some("store-test".into()),
             terminal_id: None,
@@ -197,6 +198,8 @@ fn request(at: Millis, salt: u64) -> OperationRequest {
             project_id: None,
             generation: None,
             device_id: None,
+            set: None,
+            session: None,
         },
         core_instance: "instance-id".into(),
     }

@@ -19,6 +19,7 @@ const SCHEMAS: &[&str] = &[
     include_str!("../../../../contracts/core-ipc/accounts.schema.json"),
     include_str!("../../../../contracts/core-ipc/agents.schema.json"),
     include_str!("../../../../contracts/core-ipc/common.schema.json"),
+    include_str!("../../../../contracts/core-ipc/control.schema.json"),
     include_str!("../../../../contracts/core-ipc/envelope.schema.json"),
     include_str!("../../../../contracts/core-ipc/events.schema.json"),
     include_str!("../../../../contracts/core-ipc/lan.schema.json"),
@@ -35,6 +36,7 @@ pub enum DecodeError {
     BadFrame,
     UnknownOp { id: u32, op: String },
     InvalidArgument { id: u32, pointer: String },
+    TerminalControlCharacters { id: u32 },
     Internal { id: u32, incident: Uuid },
 }
 
@@ -55,6 +57,15 @@ impl DecodeError {
                 ErrorCode::InvalidArgument,
                 "Invalid request argument".into(),
                 JsonObject::from_iter([("pointer".into(), pointer.into())]),
+            ),
+            Self::TerminalControlCharacters { id } => (
+                id,
+                ErrorCode::InvalidArgument,
+                "Terminal message contains control characters".into(),
+                JsonObject::from_iter([
+                    ("pointer".into(), "/args/text".into()),
+                    ("reason".into(), "control_characters".into()),
+                ]),
             ),
             Self::Internal { id, incident } => (
                 id,
@@ -93,6 +104,7 @@ enum Feature {
     Accounts,
     CreateProject,
     Usage,
+    Control,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +160,7 @@ impl RequestDecoder {
                     _ if super::projects::CREATE_OPS.contains(&op) => Some(Feature::CreateProject),
                     Some(("agents", _)) => Some(Feature::Agents),
                     Some(("accounts", _)) => Some(Feature::Accounts),
+                    Some(("control", _)) => Some(Feature::Control),
                     Some(("usage", _)) => Some(Feature::Usage),
                     _ => None,
                 };
@@ -192,6 +205,19 @@ impl RequestDecoder {
         create_project: bool,
         usage: bool,
     ) -> Result<Request, DecodeError> {
+        self.decode_with_control(message, agents, accounts, create_project, usage, false)
+    }
+
+    pub fn decode_with_control(
+        &self,
+        message: Value,
+        agents: bool,
+        accounts: bool,
+        create_project: bool,
+        usage: bool,
+        control: bool,
+    ) -> Result<Request, DecodeError> {
+        let control = control && agents && accounts;
         if self.schemas.validate(&message, self.base).is_err() {
             return Err(DecodeError::BadFrame);
         }
@@ -202,6 +228,7 @@ impl RequestDecoder {
             Some(Feature::Accounts) => accounts,
             Some(Feature::CreateProject) => create_project,
             Some(Feature::Usage) => usage,
+            Some(Feature::Control) => control,
             None => true,
         }) else {
             return Err(DecodeError::UnknownOp {
@@ -209,16 +236,51 @@ impl RequestDecoder {
                 op: op.to_owned(),
             });
         };
+        if op == "terminal.send"
+            && message["args"]["text"].as_str().is_some_and(|text| {
+                text.chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+            })
+        {
+            return Err(DecodeError::TerminalControlCharacters { id });
+        }
         if let Err(error) = self.schemas.validate(&message, schema) {
             return Err(DecodeError::InvalidArgument {
                 id,
                 pointer: argument_pointer(&error),
             });
         }
-        if message.get("approval").is_some() {
+        if !control && op == "agent.start" && message["args"].get("control").is_some() {
+            return Err(DecodeError::InvalidArgument {
+                id,
+                pointer: "/args/control".into(),
+            });
+        }
+        if message.get("approval").is_some()
+            && (!control
+                || !matches!(
+                    op,
+                    "agent.start"
+                        | "agent.relaunch"
+                        | "worktree.remove"
+                        | "terminal.send"
+                        | "control.session.open"
+                ))
+        {
             return Err(DecodeError::InvalidArgument {
                 id,
                 pointer: "/approval".into(),
+            });
+        }
+
+        if op == "terminal.send"
+            && message["args"]["text"]
+                .as_str()
+                .is_some_and(|text| text.len() > 16_384)
+        {
+            return Err(DecodeError::InvalidArgument {
+                id,
+                pointer: "/args/text".into(),
             });
         }
 

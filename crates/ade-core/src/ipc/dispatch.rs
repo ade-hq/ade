@@ -39,6 +39,7 @@ pub(super) struct Call {
     accounts: bool,
     agents: bool,
     create_project: bool,
+    control: bool,
     decoded: Result<Request, DecodeError>,
 }
 
@@ -82,6 +83,9 @@ impl Call {
                 | Request::WorktreeRemove(_)
                 | Request::ProjectRegister(_)
                 | Request::ProjectRemove(_)
+                | Request::ProjectSetAgentMode(_)
+                | Request::RoleSetControl(_)
+                | Request::RoleKeep(_)
                 | Request::ProjectPlan(_)
                 | Request::ProjectCreate(_)
                 | Request::ProjectCreateChooseAccount(_)
@@ -126,7 +130,7 @@ impl Service {
         accounts: bool,
         create_project: bool,
         usage: bool,
-        sandbox: bool,
+        (sandbox, control): (bool, bool),
     ) -> Result<Call, Fault> {
         let received_at = Instant::now();
         let fields = message.as_object().ok_or(Fault::BadFrame("syntax"))?;
@@ -151,7 +155,7 @@ impl Service {
         let decoded = self
             .decoder
             .requests
-            .decode_with_all(message, agents, accounts, create_project, usage)
+            .decode_with_control(message, agents, accounts, create_project, usage, control)
             .and_then(|request| {
                 if !sandbox
                     && matches!(
@@ -166,6 +170,7 @@ impl Service {
                         (*topic == Topic::Roles && !agents)
                             || (*topic == Topic::Accounts && !accounts)
                             || (*topic == Topic::Usage && !usage)
+                            || (*topic == Topic::Control && !control)
                     })
                 {
                     return Err(DecodeError::InvalidArgument {
@@ -189,6 +194,7 @@ impl Service {
             accounts,
             agents,
             create_project,
+            control,
             decoded,
         })
     }
@@ -243,6 +249,9 @@ impl Service {
                 return;
             }
             Ok(Execution::Reply(mut result)) => {
+                if !call.control {
+                    crate::wire::control::strip_result(&mut result);
+                }
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
                 }
@@ -293,6 +302,7 @@ impl Service {
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
+        let call_control = call.control;
         if !accounts
             && (matches!(request, Request::TerminalCreate(call) if call.args.accounts.is_some())
                 || matches!(request, Request::TerminalRespawn(call) if call.args.accounts.is_some()))
@@ -339,7 +349,11 @@ impl Service {
             }
             _ => {}
         }
-        if !granted(principal, op) {
+        if !(granted(principal, op)
+            || (call.control
+                && principal.kind == PrincipalKind::Phone
+                && crate::wire::control::PHONE_OPS.contains(&op)))
+        {
             return Err(error(
                 ErrorCode::PermissionDenied,
                 "The connection's grants do not name this operation",
@@ -353,6 +367,9 @@ impl Service {
             return Err(Fault::CapabilityRevoked.into_error());
         }
 
+        if request.has_approval() {
+            return Err(unsupported(op));
+        }
         let result = match request {
             Request::CoreStatus(_) => object(StatusResult {
                 state,
@@ -412,6 +429,15 @@ impl Service {
                 if let (Some(snapshot), Some(machine)) = (&mut snapshot, &machine) {
                     snapshot.machine_load = Some((**machine).clone());
                 }
+                if !call_control
+                    && let Some(operations) = snapshot
+                        .as_mut()
+                        .and_then(|snapshot| snapshot.operations.as_mut())
+                {
+                    for operation in operations {
+                        crate::wire::control::strip_operation(operation);
+                    }
+                }
                 self.subscribe_at_core_cut(connection, id, &call.args, |state| {
                     if let Some(snapshot) = &mut snapshot
                         && call.args.topics.contains(&Topic::Core)
@@ -450,15 +476,12 @@ impl Service {
                     .ok_or_else(internal)?
                     .lock()
                     .expect("store poisoned");
-                object(OperationGetResult {
-                    operation: receipts::get_visible(
-                        &*store,
-                        op_id,
-                        agents,
-                        accounts,
-                        create_project,
-                    )?,
-                })
+                let mut operation =
+                    receipts::get_visible(&*store, op_id, agents, accounts, create_project)?;
+                if !call_control {
+                    crate::wire::control::strip_operation(&mut operation);
+                }
+                object(OperationGetResult { operation })
             }
             Request::TerminalAttach(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -569,6 +592,17 @@ impl Service {
                 }
                 object(list)
             }
+            Request::ControlContext(_)
+            | Request::ControlApprovalWait(_)
+            | Request::ControlApprovalList(_)
+            | Request::ControlApprovalDecide(_)
+            | Request::ControlSessionOpen(_)
+            | Request::ControlSessionList(_)
+            | Request::ControlSessionEnd(_)
+            | Request::RoleReap(_)
+            | Request::TerminalRead(_)
+            | Request::TerminalSend(_)
+            | Request::TerminalWait(_) => return Err(unsupported(op)),
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let receipt = if let Some(op_id) = op_id {
@@ -871,6 +905,23 @@ fn dispatch_module(
             receipt.ok_or_else(internal)?,
             &call.args,
         ),
+        Request::ProjectSetAgentMode(call) => service.with_git_context(store, |context| {
+            git_response(crate::projects::set_agent_mode(
+                service, context, principal, &call.args,
+            ))
+        }),
+        Request::RoleSetControl(call) => service
+            .pty
+            .set_role_control(service, store, principal, &call.args)
+            .map(object),
+        Request::RoleKeep(call) => service
+            .pty
+            .keep_role(service, store, principal, &call.args)
+            .map(object),
+        Request::ControlOverageList(call) => super::control::list(store, &call.args).map(object),
+        Request::ControlOverageSet(call) => {
+            super::control::set(service, store, principal, &call.args).map(object)
+        }
         Request::AgentStart(call) => {
             service
                 .pty
@@ -937,6 +988,15 @@ fn dispatch_module(
             .map(object),
         _ => Err(internal()),
     }
+}
+
+fn unsupported(op: &str) -> Error<ErrorCode> {
+    error(
+        ErrorCode::Unsupported,
+        "This operation is not implemented yet",
+        false,
+        json!({"what": op}),
+    )
 }
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {

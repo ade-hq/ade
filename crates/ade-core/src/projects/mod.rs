@@ -433,6 +433,57 @@ fn remove_with(
     committed.result
 }
 
+pub(crate) fn set_agent_mode(
+    service: &crate::supervisor::Service,
+    context: &GitContext<'_>,
+    principal: &crate::wire::common::Principal,
+    args: &crate::wire::control::SetAgentModeArgs,
+) -> Result<crate::wire::control::SetAgentModeResult, Error> {
+    use crate::wire::{agents::AdapterAgentMode, control::SetAgentModeResult};
+
+    let operations = service.pty.project_role_operations(&args.project_id);
+    let _roles = operations.lock().expect("role operations poisoned");
+    let common_dir = {
+        let store = lock(context.store)?;
+        live_project(&store, &args.project_id)?.common_dir
+    };
+    let _turn = context.queue.enter(&common_dir)?;
+    let mut store = lock(context.store)?;
+    let _pass = service
+        .lan
+        .fence
+        .pass(principal)
+        .map_err(|_| error("capability_revoked", "The device was revoked", json!({})))?;
+    let row = live_project(&store, &args.project_id)?;
+    if args.mode == AdapterAgentMode::Single
+        && store
+            .live_role_ids(&args.project_id)
+            .map_err(store_error)?
+            .len()
+            > 1
+    {
+        return Err(error(
+            "conflict",
+            "The project has several roles",
+            json!({"state": "several_roles"}),
+        ));
+    }
+    let mut project = crate::supervisor::project_view(service, &store, row).map_err(store_error)?;
+    if project.agent_mode != Some(args.mode) {
+        store
+            .apply(&[Change::SetAgentMode {
+                project: &args.project_id,
+                mode: args.mode,
+            }])
+            .map_err(store_error)?;
+        project.agent_mode = Some(args.mode);
+        (context.publish)(SubscriptionData::ProjectUpdated {
+            project: project.clone(),
+        });
+    }
+    Ok(SetAgentModeResult { project })
+}
+
 fn live_project(store: &Store, id: &str) -> Result<ProjectRecord, Error> {
     store
         .project(id)

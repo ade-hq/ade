@@ -30,11 +30,11 @@ impl Fixture {
         Self::start_with(limits, |_, _| {})
     }
 
-    fn start_with(limits: Limits, seed: impl FnOnce(&Platform, &FakeHandle)) -> Self {
+    fn start_with(limits: Limits, seed: impl FnOnce(&mut Platform, &FakeHandle)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let port_file = root.path().join("port.json");
-        let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
-        seed(&platform, &machine);
+        let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+        seed(&mut platform, &machine);
         let loopback = LoopbackOptions {
             test_root: root.path().into(),
             port_file: port_file.clone(),
@@ -471,6 +471,8 @@ fn websocket_retry_reads_the_committed_receipt_after_the_worktree_is_gone() {
                     project_id: None,
                     generation: None,
                     device_id: None,
+                    set: None,
+                    session: None,
                 },
                 core_instance: Uuid::now_v7().to_string(),
             },
@@ -510,4 +512,259 @@ fn websocket_retry_reads_the_committed_receipt_after_the_worktree_is_gone() {
     assert_eq!(conflict["error"]["code"], "op_id_conflict", "{conflict}");
     assert_eq!(conflict["error"]["details"]["op"], "worktree.remove");
     assert_eq!(conflict["error"]["admitted"], false);
+}
+
+#[test]
+fn control_sets_mode_and_consent_over_the_owner_connection() {
+    use ade_platform::{BaseEnvironment, Environment, PlatformError, ShellInfo, Shells};
+    use rusqlite::{Connection, params};
+    use std::{ffi::OsStr, fs, path::PathBuf};
+    use uuid::Uuid;
+
+    struct FixtureShells {
+        delegate: Arc<dyn Shells>,
+        claude: PathBuf,
+    }
+
+    impl Shells for FixtureShells {
+        fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+            self.delegate.default_shell()
+        }
+        fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+            self.delegate.available()
+        }
+        fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+            self.delegate.base_environment(refresh)
+        }
+        fn resolve_program(
+            &self,
+            name: &OsStr,
+            env: &Environment,
+        ) -> Result<PathBuf, PlatformError> {
+            if name == "claude" {
+                Ok(self.claude.clone())
+            } else {
+                self.delegate.resolve_program(name, env)
+            }
+        }
+    }
+
+    let project_id = Uuid::now_v7().to_string();
+    let mut registry = None;
+    let fixture = Fixture::start_with(default_limits(), |platform, machine| {
+        let paths = &platform.paths;
+        let cwd = paths.projects_root_default().join("fixture");
+        let git = cwd.join(".git");
+        fs::create_dir_all(&git).unwrap();
+        let home = paths.home().join(".claude");
+        fs::create_dir_all(&home).unwrap();
+        let claude = machine.root().join("bin").join("claude");
+        fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        fs::write(&claude, "").unwrap();
+        let config_directory = home.clone();
+        machine.register_program(
+            &claude,
+            Arc::new(move |process, args| {
+                if args == ["--version"] {
+                    process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                } else if args == ["auth", "status"] {
+                    let status =
+                        json!({"configDirectory":config_directory,"authMethod":"claude.ai"});
+                    process.write_out(status.to_string().as_bytes()).unwrap();
+                } else {
+                    let _ = process.sleep(Duration::from_secs(60));
+                }
+            }),
+        );
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let _store = crate::store::Store::open(paths.as_ref(), &guard).unwrap();
+        let database = Connection::open(paths.dirs().state.join("ade.sqlite3")).unwrap();
+        database.busy_timeout(BOUND).unwrap();
+        let cwd = paths.canonicalize(&cwd).unwrap();
+        let git = paths.canonicalize(&git).unwrap();
+        database.execute(
+            "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+             VALUES (?1,'fixture','Fixture',?2,?2,?3,?4,?5,'ok',1,1)",
+            params![project_id,cwd.as_str(),paths.file_id(cwd.as_path()).unwrap().as_str(),git.as_str(),
+                    paths.file_id(git.as_path()).unwrap().as_str()],
+        ).unwrap();
+        registry = Some((database, home));
+        platform.shells = Arc::new(FixtureShells {
+            delegate: platform.shells.clone(),
+            claude,
+        });
+    });
+    let (database, home) = registry.unwrap();
+    let mut plain = fixture.connect(ORIGIN).unwrap();
+    let mut old_hello = hello(&fixture.token, json!([1]));
+    old_hello["features"] = json!(["agents", "control"]);
+    send(&mut plain, &old_hello);
+    assert_eq!(read(&mut plain)["features"], json!(["agents"]));
+    let mut control = fixture.connect(ORIGIN).unwrap();
+    let mut control_hello = hello(&fixture.token, json!([1]));
+    control_hello["features"] = json!(["agents", "accounts", "control"]);
+    send(&mut control, &control_hello);
+    assert_eq!(read(&mut control)["features"], control_hello["features"]);
+    let deadline = Instant::now() + BOUND;
+    loop {
+        let status = request(&mut control, 1, "core.status", json!({}));
+        if status["result"]["core"]["state"] == "ready" {
+            break;
+        }
+        assert_eq!(status["result"]["core"]["state"], "starting", "{status}");
+        assert!(Instant::now() < deadline, "{status}");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let read_ok = |socket: &mut WebSocket<TcpStream>, op, args| {
+        let response = request(socket, 2, op, args);
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"].clone()
+    };
+    let write = |socket: &mut WebSocket<TcpStream>, op, args| {
+        send(
+            socket,
+            &json!({"t":"req","id":3,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+        );
+        read(socket)
+    };
+    let registered = write(
+        &mut control,
+        "account.register",
+        json!({
+            "client":"claude_code","path":home,"kind":"subscription","label":"Fixture",
+        }),
+    );
+    assert_eq!(registered["ok"], true, "{registered}");
+    let account_id = registered["result"]["account"]["id"].as_str().unwrap();
+    let first_args = json!({"project_id":project_id,"role":{"key":"agent","title":"Agent"},
+                            "client":"claude_code","account_id":account_id});
+    let first = write(&mut control, "agent.start", first_args.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let role_id = &first["result"]["role"]["id"];
+    assert_eq!(
+        first["result"]["role"]["control"],
+        json!({"set":"agent","started_by":{"kind":"owner"},"keep":null,"launch":null})
+    );
+    let list = read_ok(&mut plain, "role.list", json!({"project_id":project_id}));
+    assert!(list["roles"][0].get("control").is_none());
+    let unknown = request(
+        &mut plain,
+        2,
+        "project.set_agent_mode",
+        json!({"project_id":project_id,"mode":"team"}),
+    );
+    assert_eq!(unknown["error"]["code"], "unknown_op", "{unknown}");
+    let unsupported = request(
+        &mut control,
+        2,
+        "terminal.read",
+        json!({"terminal_id": first["result"]["terminal"]["id"]}),
+    );
+    assert_eq!(unsupported["error"]["code"], "unsupported", "{unsupported}");
+    assert_eq!(unsupported["error"]["details"]["what"], "terminal.read");
+
+    let team = read_ok(
+        &mut control,
+        "project.set_agent_mode",
+        json!({"project_id":project_id,"mode":"team"}),
+    );
+    assert_eq!(team["project"]["agent_mode"], "team");
+    let mut wrong_set = first_args;
+    wrong_set["control"] = json!({"set":"lead"});
+    let fixed = write(&mut control, "agent.start", wrong_set);
+    assert_eq!(fixed["error"]["code"], "invalid_argument", "{fixed}");
+    assert_eq!(fixed["error"]["details"]["reason"], "set_fixed");
+    let second = write(
+        &mut control,
+        "agent.start",
+        json!({
+            "project_id":project_id,"role":{"key":"design","title":"Design"},"client":"claude_code",
+            "account_id":account_id,"control":{"set":"reviewer"},
+        }),
+    );
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["result"]["role"]["control"]["set"], "reviewer");
+    let conflict = request(
+        &mut control,
+        2,
+        "project.set_agent_mode",
+        json!({"project_id":project_id,"mode":"single"}),
+    );
+    assert_eq!(conflict["error"]["code"], "conflict", "{conflict}");
+    assert_eq!(conflict["error"]["details"]["state"], "several_roles");
+    let projects = read_ok(&mut control, "project.list", json!({}));
+    assert_eq!(projects["projects"][0]["agent_mode"], "team");
+    assert_eq!(
+        projects["projects"][0]["summary"]["terminals"]["running"],
+        2
+    );
+    let role = read_ok(
+        &mut control,
+        "role.set_control",
+        json!({"role_id":role_id,"set":"lead"}),
+    );
+    assert_eq!(role["role"]["control"]["set"], "lead");
+    let keep = read_ok(
+        &mut control,
+        "role.keep",
+        json!({"role_id":role_id,"keep":true}),
+    );
+    assert_eq!(keep["role"]["control"]["keep"], json!({"until":null}));
+    let unkeep = read_ok(
+        &mut control,
+        "role.keep",
+        json!({"role_id":role_id,"keep":false}),
+    );
+    assert_eq!(unkeep["role"]["control"]["keep"], Value::Null);
+
+    database
+        .execute(
+            "UPDATE accounts SET overage = 'unknown' WHERE id = ?1",
+            [account_id],
+        )
+        .unwrap();
+    let consent = read_ok(
+        &mut control,
+        "control.overage.set",
+        json!({"project_id":project_id,"account_id":account_id,"allowed":true}),
+    );
+    assert_eq!(consent["consents"][0]["overage"], "unknown");
+    assert_eq!(consent["consents"][0]["in_force"], true);
+    database
+        .execute(
+            "UPDATE accounts SET overage = 'possible' WHERE id = ?1",
+            [account_id],
+        )
+        .unwrap();
+    let changed = read_ok(
+        &mut control,
+        "control.overage.list",
+        json!({"project_id":project_id}),
+    );
+    assert_eq!(changed["consents"][0]["overage"], "unknown");
+    assert_eq!(changed["consents"][0]["in_force"], false);
+    database
+        .execute(
+            "UPDATE accounts SET kind = 'api_key' WHERE id = ?1",
+            [account_id],
+        )
+        .unwrap();
+    let changed_kind = read_ok(
+        &mut control,
+        "control.overage.list",
+        json!({"project_id":project_id}),
+    );
+    assert_eq!(changed_kind["consents"], json!([]));
+    let api = request(
+        &mut control,
+        2,
+        "control.overage.set",
+        json!({"project_id":project_id,"account_id":account_id,"allowed":true}),
+    );
+    assert_eq!(
+        api["error"]["details"]["reason"], "not_a_subscription",
+        "{api}"
+    );
 }

@@ -8,6 +8,7 @@ use std::{
 use ade_core::wire::{
     DecodeError, RequestDecoder, accounts, agents,
     common::ErrorCode,
+    control,
     envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, projects, remote, session,
@@ -387,6 +388,54 @@ fn response(example: &Example) -> Value {
             round_trip::<remote::PairingOfferResponse>(example)
         }
         "remote.schema.json#/$defs/pair_response" => round_trip::<remote::PairResponse>(example),
+        "control.schema.json#/$defs/context_response" => {
+            round_trip::<Success<control::ContextResult>>(example)
+        }
+        "control.schema.json#/$defs/approval_wait_response" => {
+            round_trip::<Success<control::ApprovalResult>>(example)
+        }
+        "control.schema.json#/$defs/approval_list_response" => {
+            round_trip::<Success<control::ApprovalListResult>>(example)
+        }
+        "control.schema.json#/$defs/approval_decide_response" => {
+            round_trip::<Success<control::ApprovalResult>>(example)
+        }
+        "control.schema.json#/$defs/overage_list_response" => {
+            round_trip::<Success<control::OverageResult>>(example)
+        }
+        "control.schema.json#/$defs/overage_set_response" => {
+            round_trip::<Success<control::OverageResult>>(example)
+        }
+        "control.schema.json#/$defs/session_open_response" => {
+            round_trip::<Success<control::SessionOpenResult>>(example)
+        }
+        "control.schema.json#/$defs/session_list_response" => {
+            round_trip::<Success<control::SessionListResult>>(example)
+        }
+        "control.schema.json#/$defs/session_end_response" => {
+            round_trip::<Success<control::SessionResult>>(example)
+        }
+        "control.schema.json#/$defs/role_set_control_response" => {
+            round_trip::<Success<control::RoleResult>>(example)
+        }
+        "control.schema.json#/$defs/role_keep_response" => {
+            round_trip::<Success<control::RoleResult>>(example)
+        }
+        "control.schema.json#/$defs/role_reap_response" => {
+            round_trip::<Success<control::ReapResult>>(example)
+        }
+        "control.schema.json#/$defs/project_set_agent_mode_response" => {
+            round_trip::<Success<control::SetAgentModeResult>>(example)
+        }
+        "control.schema.json#/$defs/terminal_read_response" => {
+            round_trip::<Success<control::ReadResult>>(example)
+        }
+        "control.schema.json#/$defs/terminal_send_response" => {
+            round_trip::<Success<control::SendResult>>(example)
+        }
+        "control.schema.json#/$defs/terminal_wait_response" => {
+            round_trip::<Success<control::WaitResult>>(example)
+        }
         unknown => panic!(
             "{} has no typed success response for {unknown}",
             example.name
@@ -394,18 +443,32 @@ fn response(example: &Example) -> Value {
     }
 }
 
+fn control_example(example: &Example) -> bool {
+    example.reference.starts_with("control.schema.json#/$defs/")
+        || example.message["args"].get("control").is_some()
+}
+
+fn decode_example(
+    decoder: &RequestDecoder,
+    example: &Example,
+    message: Value,
+) -> Result<ade_core::wire::requests::Request, DecodeError> {
+    let control = control_example(example);
+    decoder.decode_with_control(
+        message,
+        control || example.reference.starts_with(AGENTS),
+        control || example.reference.starts_with(ACCOUNTS),
+        creates(&example.reference),
+        example.reference.starts_with(USAGE),
+        control,
+    )
+}
+
 fn typed(example: &Example, decoder: &RequestDecoder) -> Value {
     match example.message["t"].as_str().unwrap() {
         "req" if example.reference.ends_with("_request") => {
-            let request = decoder
-                .decode_with_all(
-                    example.message.clone(),
-                    example.reference.starts_with(AGENTS),
-                    example.reference.starts_with(ACCOUNTS),
-                    creates(&example.reference),
-                    example.reference.starts_with(USAGE),
-                )
-                .unwrap_or_else(|error| {
+            let request =
+                decode_example(decoder, example, example.message.clone()).unwrap_or_else(|error| {
                     panic!("{} failed strict Rust dispatch: {error:?}", example.name)
                 });
             serde_json::to_value(request).unwrap()
@@ -497,20 +560,12 @@ fn check_optional_args(
             continue;
         }
 
-        let request = decoder
-            .decode_with_all(
-                shortened.clone(),
-                example.reference.starts_with(AGENTS),
-                example.reference.starts_with(ACCOUNTS),
-                creates(&example.reference),
-                example.reference.starts_with(USAGE),
+        let request = decode_example(decoder, example, shortened.clone()).unwrap_or_else(|error| {
+            panic!(
+                "{} failed strict Rust dispatch without args.{property}: {error:?}",
+                example.name
             )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "{} failed strict Rust dispatch without args.{property}: {error:?}",
-                    example.name
-                )
-            });
+        });
         assert_eq!(
             serde_json::to_value(request).unwrap(),
             shortened,
@@ -541,8 +596,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 12);
-    assert_eq!(examples.len(), 20);
+    assert_eq!(schemas.len(), 13);
+    assert_eq!(examples.len(), 22);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
@@ -567,15 +622,7 @@ fn core_ipc_conformance() {
                 );
                 if example.reference.ends_with("_request") {
                     assert!(
-                        decoder
-                            .decode_with_all(
-                                example.message.clone(),
-                                example.reference.starts_with(AGENTS),
-                                example.reference.starts_with(ACCOUNTS),
-                                creates(&example.reference),
-                                example.reference.starts_with(USAGE),
-                            )
-                            .is_err(),
+                        decode_example(&decoder, example, example.message.clone()).is_err(),
                         "Rust accepted {}",
                         example.name
                     );
@@ -657,8 +704,13 @@ fn core_ipc_conformance() {
                     covered.contains(reference.as_str()),
                     "no valid example for {reference}"
                 );
-                if matches!(file.as_str(), "accounts.schema.json" | "agents.schema.json")
-                    || (event && (name.starts_with("account_") || name.starts_with("role_")))
+                if matches!(
+                    file.as_str(),
+                    "accounts.schema.json" | "agents.schema.json" | "control.schema.json"
+                ) || (event
+                    && (name.starts_with("account_")
+                        || name.starts_with("role_")
+                        || name.starts_with("control_")))
                 {
                     assert!(
                         covered_invalid.contains(reference.as_str()),
@@ -828,6 +880,8 @@ fn session_examples_drive_the_service_dispatcher_and_its_strict_outputs() {
                     project_id: None,
                     generation: None,
                     device_id: None,
+                    set: None,
+                    session: None,
                 },
                 core_instance: Uuid::now_v7().to_string(),
             };

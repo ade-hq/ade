@@ -1513,6 +1513,7 @@ fn scoped_receipt(receipt: &Receipt, row: &TerminalRecord, task: Option<String>)
         id: row.id.clone(),
     });
     request.scope = OperationScope {
+        requester: request.scope.requester.clone(),
         project_id: row.project_id.clone(),
         task,
         terminal_id: Some(row.id.clone()),

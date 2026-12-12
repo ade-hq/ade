@@ -17,6 +17,7 @@ macro_rules! wire_enum {
 pub mod accounts;
 pub mod agents;
 pub mod common;
+pub mod control;
 mod decoder;
 pub mod envelope;
 pub mod events;

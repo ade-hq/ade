@@ -261,8 +261,8 @@ pub(super) fn put_waiting_role(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO roles (id, project_id, key, title, client, model, effort, worktree_id, state,
-          created_at, updated_at, first_prompt, standing)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 'never_started', ?8, ?8, ?9, ?10)",
+          created_at, updated_at, first_prompt, standing, seat)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 'never_started', ?8, ?8, ?9, ?10, ?11)",
         params![
             role.id,
             role.project_id,
@@ -274,6 +274,7 @@ pub(super) fn put_waiting_role(
             at,
             first_prompt,
             standing.map(to_json).transpose()?,
+            enum_text(crate::wire::control::ControlSet::for_owner_key(&role.key))?,
         ],
     )?;
     Ok(())
