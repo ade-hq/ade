@@ -36,7 +36,11 @@ pub(crate) fn install(data: &Path) -> std::io::Result<PathBuf> {
     ade_memory::launcher::install_link(
         data,
         &env::current_exe()?,
-        if cfg!(windows) { "ade.exe" } else { NAME },
+        if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            "ade.exe"
+        } else {
+            NAME
+        },
     )
 }
 

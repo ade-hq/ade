@@ -1,24 +1,24 @@
 //! The installed entry point against a real isolated core, with no vendor client.
 
-#![cfg(all(target_os = "linux", feature = "test-loopback"))]
+#![cfg(feature = "test-loopback")]
 
 use std::{
     fs,
-    io::{self, Read, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use ade_platform::{EndpointAddress, Platform, PlatformConfig};
+use ade_platform::{EndpointAddress, HostOs, IpcStream, Platform, PlatformConfig, host_os};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    runtime::Runtime,
+    time::timeout,
+};
 use uuid::Uuid;
 
 const CORE: &str = env!("CARGO_BIN_EXE_ade-core");
@@ -105,23 +105,17 @@ impl Drop for Core<'_> {
 }
 
 impl Core<'_> {
-    fn owner(&mut self) -> Owner {
-        let endpoint = self.root.endpoint();
-        let deadline = Instant::now() + BOUND;
-        let stream = loop {
-            if let Ok(stream) = UnixStream::connect(&endpoint) {
-                break stream;
-            }
-            assert!(
-                self.child.try_wait().unwrap().is_none(),
-                "core exited before binding"
-            );
-            assert!(Instant::now() < deadline, "local socket did not bind");
-            thread::sleep(Duration::from_millis(20));
+    fn owner(&self) -> Owner {
+        let runtime = runtime();
+        let stream = runtime
+            .block_on(self.root.platform.ipc.connect(BOUND))
+            .unwrap()
+            .stream;
+        let mut owner = Owner {
+            stream,
+            runtime,
+            id: 0,
         };
-        stream.set_read_timeout(Some(BOUND)).unwrap();
-        stream.set_write_timeout(Some(BOUND)).unwrap();
-        let mut owner = Owner { stream, id: 0 };
         owner.send(&json!({"t":"hello","protocol":{"versions":[1]},
                           "client":{"name":"ade-test","version":"1"},
                           "features":["agents","accounts","usage","control","tasks"],
@@ -136,7 +130,8 @@ impl Core<'_> {
 }
 
 struct Owner {
-    stream: UnixStream,
+    stream: Box<dyn IpcStream>,
+    runtime: Runtime,
     id: u32,
 }
 
@@ -144,19 +139,32 @@ impl Owner {
     fn send(&mut self, value: &Value) {
         let text = value.to_string();
         let length = u32::try_from(text.len() + 1).unwrap();
-        self.stream.write_all(&length.to_be_bytes()).unwrap();
-        self.stream.write_all(&[0]).unwrap();
-        self.stream.write_all(text.as_bytes()).unwrap();
+        self.runtime.block_on(async {
+            timeout(BOUND, async {
+                self.stream.write_all(&length.to_be_bytes()).await?;
+                self.stream.write_all(&[0]).await?;
+                self.stream.write_all(text.as_bytes()).await
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        });
     }
 
     fn receive(&mut self) -> Value {
-        let mut prefix = [0; 5];
-        self.stream.read_exact(&mut prefix).unwrap();
-        assert_eq!(prefix[4], 0);
-        let size = u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize;
-        let mut data = vec![0; size - 1];
-        self.stream.read_exact(&mut data).unwrap();
-        serde_json::from_slice(&data).unwrap()
+        self.runtime.block_on(async {
+            timeout(BOUND, async {
+                let mut prefix = [0; 5];
+                self.stream.read_exact(&mut prefix).await.unwrap();
+                assert_eq!(prefix[4], 0);
+                let size = u32::from_be_bytes(prefix[..4].try_into().unwrap()) as usize;
+                let mut data = vec![0; size - 1];
+                self.stream.read_exact(&mut data).await.unwrap();
+                serde_json::from_slice(&data).unwrap()
+            })
+            .await
+            .unwrap()
+        })
     }
 
     fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
@@ -171,6 +179,13 @@ impl Owner {
         assert_eq!(response["ok"], true, "{op}: {response}");
         response["result"].clone()
     }
+}
+
+fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 fn poll<T>(mut check: impl FnMut() -> Option<T>) -> T {
@@ -208,11 +223,17 @@ fn git(repo: &Path, args: &[&str]) {
 
 #[test]
 fn incomplete_role_does_not_open_a_connection() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
     let root = Root::new();
     let endpoint = root.endpoint();
-    fs::create_dir_all(endpoint.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(&endpoint).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let runtime = runtime();
+    let guard = root.platform.lifetime.acquire_instance().unwrap();
+    let mut listener = {
+        let _enter = runtime.enter();
+        root.platform.ipc.bind(&guard).unwrap()
+    };
     let executable = Path::new(CORE);
     let rejected = result(
         root.cli(executable, &["context", "--json"])
@@ -237,12 +258,16 @@ fn incomplete_role_does_not_open_a_connection() {
         2,
     );
     assert!(String::from_utf8_lossy(&usage.stderr).contains("--session cannot be used"));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    assert!(runtime.block_on(async {
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    }));
     drop(listener);
-    fs::remove_file(endpoint).unwrap();
+    drop(guard);
+    if endpoint.exists() {
+        fs::remove_file(endpoint).unwrap();
+    }
 
     let stopped = result(&mut root.cli(executable, &["context"]), 7);
     assert!(String::from_utf8_lossy(&stopped.stderr).contains("ADE is not running"));
@@ -259,6 +284,9 @@ fn incomplete_role_does_not_open_a_connection() {
 
 #[test]
 fn cli_reads_live_core_in_delegated_scope() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
     const IN_SCOPE: &str = "ADE_CLI_TEST_SCOPE";
     if std::env::var_os(IN_SCOPE).is_none() {
         let uid = result(Command::new("id").arg("-u"), 0);
@@ -294,7 +322,7 @@ fn cli_reads_live_core_in_delegated_scope() {
     let root = Root::new();
     let first = root.temp.path().join("first-core");
     fs::copy(CORE, &first).unwrap();
-    let mut core = root.core(&first);
+    let core = root.core(&first);
     let mut owner = core.owner();
     let cli = root.platform.paths.dirs().data.join("bin/ade");
     assert_eq!(fs::read_link(&cli).unwrap(), first);
@@ -468,7 +496,7 @@ fn cli_reads_live_core_in_delegated_scope() {
 
     let moved = root.temp.path().join("updated-core");
     fs::rename(&first, &moved).unwrap();
-    let mut core = root.core(&moved);
+    let core = root.core(&moved);
     let _owner = core.owner();
     assert_eq!(fs::read_link(&cli).unwrap(), moved);
     result(&mut root.cli(&cli, &["context"]), 0);
@@ -481,7 +509,7 @@ fn seed_session_and_receipt(root: &Root, project: &str, op: Uuid) {
     let proof = STANDARD.encode([19; 32]);
     let file = cli.join("lead");
     fs::write(&file, &proof).unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    ade_platform::fixture_fs::set_file_mode(&file, 0o600).unwrap();
     let db = rusqlite::Connection::open(state.join("ade.sqlite3")).unwrap();
     let at = chrono::Utc::now().timestamp_millis();
     db.execute(
