@@ -1820,13 +1820,11 @@ fn unrecorded_session_launch_fences_the_row_but_a_job_launch_clears() {
 }
 
 #[test]
-#[cfg(unix)]
 fn review_coverage_compares_whole_trees_after_moving_a_change() {
     use crate::{
         tasks::coverage::{Coverage, coverage},
         wire::tasks::TaskSubject,
     };
-    use std::os::unix::fs::PermissionsExt;
 
     let Some(fixture) = Fixture::new() else {
         return;
@@ -1895,10 +1893,26 @@ fn review_coverage_compares_whole_trees_after_moving_a_change() {
         &subject(&conflict_base, &resolved),
     );
 
-    let old_git = fixture.root.path().join("old-git");
-    fs::write(&old_git, "#!/bin/sh\nfor arg in \"$@\"; do\n case \"$arg\" in\n  --version) echo 'git version 2.39.0'; exit 0;;\n  --merge-base=*) exit 129;;\n esac\ndone\nexit 1\n").unwrap();
-    fs::set_permissions(&old_git, fs::Permissions::from_mode(0o700)).unwrap();
-    fixture.use_git(old_git);
-    check(Coverage::Same, &reviewed, &reviewed);
-    check(Coverage::Stale, &reviewed, &subject(&new_base, &rebased));
+    let (platform, fake_git) = fake::platform(FakeConfig::new(
+        fixture.root.path().join("old-git-platform"),
+    ))
+    .unwrap();
+    let program = fixture.root.path().join("old-git");
+    fake_git.register_program(
+        &program,
+        Arc::new(|ctx, args| {
+            if args.iter().any(|arg| arg == "--version") {
+                ctx.write_out(b"git version 2.39.0\n").unwrap();
+                ctx.exit(0);
+            } else {
+                assert!(args.iter().any(|arg| arg.starts_with("--merge-base=")));
+                ctx.exit(129);
+            }
+        }),
+    );
+    let runner = GitRunner::new(Arc::new(platform), Arc::new(Mutex::new(UnitKind::Unknown)));
+    refresh_git(&runner, repo, Some(program), Environment::new()).unwrap();
+    let older = |offered| coverage(Some((&runner, repo)), &reviewed, offered).unwrap();
+    assert_eq!(older(&reviewed), Coverage::Same);
+    assert_eq!(older(&subject(&new_base, &rebased)), Coverage::Stale);
 }
