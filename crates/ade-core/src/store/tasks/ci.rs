@@ -292,6 +292,11 @@ fn final_notice(
         return Ok(None);
     };
     let (role, session) = holder_columns(Some(&holder));
+    let reach = if active || session.is_some() {
+        TaskMailDeliveryReach::OnRead
+    } else {
+        TaskMailDeliveryReach::Stopped
+    };
     let n: i64 = tx.query_row(
         "SELECT n FROM task_events WHERE task_id = ?1 AND kind = 'ci_updated'
            AND json_extract(data, '$.receipt_id') = ?2 LIMIT 1",
@@ -353,11 +358,7 @@ fn final_notice(
         sent_at: timestamp(at),
         delivery: TaskMailDelivery {
             state: TaskMailDeliveryState::Queued,
-            reach: if active || session.is_some() {
-                TaskMailDeliveryReach::OnRead
-            } else {
-                TaskMailDeliveryReach::Stopped
-            },
+            reach,
             deliveries: 0,
             delivered_at: None,
             acked_at: None,
