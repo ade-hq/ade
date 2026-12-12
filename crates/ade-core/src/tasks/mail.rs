@@ -1,7 +1,10 @@
 //! Role mail (tasks.md 3): addresses, delivery and its states, reach, and
 //! what follows a change. The nudge is in `nudge.rs`, waiting in `wait.rs`.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use uuid::Uuid;
 
@@ -32,6 +35,7 @@ const TEXT_BYTES: usize = 16 * 1024;
 pub(crate) struct Mail {
     pub(crate) waits: super::wait::Registry,
     pub(crate) nudges: super::nudge::Nudges,
+    pub(crate) claims: Arc<Claims>,
     /// `mail_lease_ms`: how long a delivery waits for its confirmation.
     pub(crate) lease_ms: Millis,
 }
@@ -41,8 +45,76 @@ impl Default for Mail {
         Self {
             waits: Default::default(),
             nudges: Default::default(),
+            claims: Default::default(),
             lease_ms: 600_000,
         }
+    }
+}
+
+/// The mail that answers not yet written have selected (tasks.md 3.2): while an
+/// answer holds a row, every other one skips it.
+#[derive(Default)]
+pub(crate) struct Claims(Mutex<HeldState>);
+
+#[derive(Default)]
+struct HeldState {
+    next: u64,
+    held: HashMap<u64, Held>,
+}
+
+/// What one answer holds of one mailbox.
+struct Held {
+    project_id: String,
+    holder: TaskHolder,
+    /// The queued messages it carries.
+    ids: Vec<String>,
+    /// The CI results it carries in `met`, which stand for their notices.
+    receipts: Vec<String>,
+}
+
+impl Claims {
+    fn claim(self: &Arc<Self>, held: Held) -> Claim {
+        let mut state = self.state();
+        state.next += 1;
+        let ticket = state.next;
+        state.held.insert(ticket, held);
+        Claim {
+            claims: self.clone(),
+            ticket,
+        }
+    }
+
+    /// The messages of this mailbox that are held now, the CI notices of held
+    /// results among them.
+    pub(crate) fn held(&self, store: &Store, inbox: Inbox<'_>) -> Result<Vec<String>, StoreError> {
+        let mut ids = Vec::new();
+        let mut receipts = Vec::new();
+        for held in self.state().held.values() {
+            if held.project_id == inbox.project_id && held.holder == *inbox.holder {
+                ids.extend_from_slice(&held.ids);
+                receipts.extend_from_slice(&held.receipts);
+            }
+        }
+        if !receipts.is_empty() {
+            ids.extend(store.mail_ci_notices(inbox, &receipts)?);
+        }
+        Ok(ids)
+    }
+
+    fn state(&self) -> MutexGuard<'_, HeldState> {
+        self.0.lock().expect("mail claims poisoned")
+    }
+}
+
+/// The lease of one pending write. Dropping it gives the rows back.
+struct Claim {
+    claims: Arc<Claims>,
+    ticket: u64,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.claims.state().held.remove(&self.ticket);
     }
 }
 
@@ -103,6 +175,7 @@ impl Reader {
         }
         let at = now();
         let mut bytes = 0;
+        let mut ids = Vec::new();
         let messages: Vec<TaskMail> = messages
             .into_iter()
             .take_while(|message| {
@@ -112,6 +185,7 @@ impl Reader {
             })
             .map(|mut message| {
                 if message.delivery.state == TaskMailDeliveryState::Queued {
+                    ids.push(message.id.clone());
                     message.delivery.deliveries += 1;
                     message.delivery.delivered_at = Some(timestamp(at));
                     if message.kind == TaskMailKind::Notice {
@@ -125,11 +199,19 @@ impl Reader {
                 message
             })
             .collect();
+        // Claimed under the store lock the rows were selected under.
+        let claim = service.mail.claims.claim(Held {
+            project_id: self.project_id.clone(),
+            holder: self.holder.clone(),
+            ids: ids.clone(),
+            receipts: receipts.clone(),
+        });
         let delivery = Delivery {
             reader: self.clone(),
-            ids: messages.iter().map(|message| message.id.clone()).collect(),
+            ids,
             receipts,
             at,
+            claim,
         };
         Ok((messages, delivery))
     }
@@ -139,9 +221,11 @@ impl Reader {
 /// An answer that is never written records nothing, so its mail stays unread.
 pub(crate) struct Delivery {
     reader: Reader,
+    /// The queued messages the answer carries.
     ids: Vec<String>,
     receipts: Vec<String>,
     at: Millis,
+    claim: Claim,
 }
 
 impl Delivery {
@@ -181,6 +265,8 @@ impl Delivery {
         {
             service.trace("mail.delivery_failed");
         }
+        // Recorded: the rows speak for themselves now.
+        drop(self.claim);
         flush(service, &store);
     }
 }
@@ -567,10 +653,17 @@ pub(crate) fn inbox(
     let reader = Reader::of(store, caller, OP)?;
     super::project(store, caller, OP, &reader.project_id)?;
     let inbox = reader.inbox(args.task_id.as_deref());
-    let found = store
-        .mail_open(inbox, false, args.limit.unwrap_or(PAGE))
+    let held = service
+        .mail
+        .claims
+        .held(store, reader.inbox(None))
         .map_err(|_| internal())?;
-    let total = store.mail_open_count(inbox).map_err(|_| internal())?;
+    let found = store
+        .mail_open(inbox, false, args.limit.unwrap_or(PAGE), &held)
+        .map_err(|_| internal())?;
+    let total = store
+        .mail_open_count(inbox, &held)
+        .map_err(|_| internal())?;
     let (messages, delivery) = reader.answer(service, store, found, Vec::new())?;
     let more = total.saturating_sub(messages.len() as u64);
     Ok((MailInboxResult { messages, more }, delivery))
@@ -631,7 +724,7 @@ impl RoleMessages for Service {
             task_id: None,
         };
         store
-            .mail_open(inbox, false, u64::MAX)
+            .mail_open(inbox, false, u64::MAX, &[])
             .map_err(unreadable)?
             .into_iter()
             .map(|message| {

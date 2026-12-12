@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     store::tasks::Inbox,
-    tasks::wait,
+    tasks::{mail, wait},
     wire::{
         agents::AdapterAgentMode,
         control::ControlSet,
@@ -73,6 +73,7 @@ fn a_ci_result_in_met_does_not_come_again_as_a_notice() {
                 },
                 true,
                 10,
+                &[],
             )
             .unwrap()
     };
@@ -83,14 +84,26 @@ fn a_ci_result_in_met_does_not_come_again_as_a_notice() {
         json!([{"kind":"mail"},{"kind":"ci","project_id":PROJECT,"head":HEAD}]),
         0,
     );
-    let (answer, delivery) = run(async {
-        let (connection, _abort) = service.hub.attach();
-        wait::prepare(service, &lead, &args)
+    let finished = || {
+        run(async {
+            let (connection, _abort) = service.hub.attach();
+            wait::prepare(service, &lead, &args)
+                .unwrap()
+                .finish(connection)
+                .await
+                .unwrap()
+        })
+    };
+    // An inbox answer that is thrown away.
+    let inbox = || {
+        let args = serde_json::from_value(json!({})).unwrap();
+        let store = store.lock().unwrap();
+        mail::inbox(service, &store, &lead, &args)
             .unwrap()
-            .finish(connection)
-            .await
-            .unwrap()
-    });
+            .0
+            .messages
+    };
+    let (answer, delivery) = finished();
     assert_eq!(answer.state, EventWaitResultState::Met);
     assert_eq!(answer.met.len(), 1, "{:?}", answer.met);
     assert_eq!(answer.met[0].index, 1);
@@ -100,7 +113,11 @@ fn a_ci_result_in_met_does_not_come_again_as_a_notice() {
         1,
         "consumed only once the answer is written"
     );
-    delivery.unwrap().after_write(service)();
+    assert!(inbox().is_empty(), "the pending answer holds the notice");
+    // An answer that is never written gives it back.
+    drop(delivery);
+    assert_eq!(inbox().len(), 1);
+    finished().1.unwrap().after_write(service)();
     assert!(unread().is_empty());
 }
 

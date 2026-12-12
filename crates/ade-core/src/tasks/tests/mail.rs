@@ -1089,6 +1089,118 @@ fn a_notice_whose_wait_answer_is_lost_comes_again() {
     });
 }
 
+/// A carrier that hands the answer of request 100 to the client and then
+/// waits: that write is not over, so the core has recorded nothing of it.
+struct Slow {
+    receive: mpsc::UnboundedReceiver<Value>,
+    send: mpsc::UnboundedSender<Value>,
+    release: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl Carrier for Slow {
+    async fn receive(&mut self, _limit: u64) -> Receive {
+        self.receive
+            .recv()
+            .await
+            .map_or(Receive::End, |message| Receive::Text(message.to_string()))
+    }
+
+    async fn send(&mut self, text: &str) -> std::io::Result<()> {
+        let frame: Value = serde_json::from_str(text).unwrap();
+        let held = frame["id"] == 100;
+        self.send
+            .send(frame)
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        if held && let Some(release) = self.release.take() {
+            let _ = release.await;
+        }
+        Ok(())
+    }
+
+    async fn send_binary(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        panic!("task operations do not use binary frames")
+    }
+
+    async fn close(&mut self, _fault: Fault) {}
+}
+
+/// `cli` over a `Slow` carrier, with what ends the held write.
+async fn slow_cli(core: &Core, proof: &str) -> (Client, tokio::sync::oneshot::Sender<()>) {
+    let (input, receive) = mpsc::unbounded_channel();
+    let (send, output) = mpsc::unbounded_channel();
+    let (release, held) = tokio::sync::oneshot::channel();
+    let mut client = Client {
+        input,
+        output,
+        welcome: Value::Null,
+        id: 0,
+    };
+    client.send(json!({"t":"hello","protocol":{"versions":[1]},
+        "client":{"name":"tasks-test","version":"1"},"features":FEATURES,
+        "auth":{"scheme":"cli-approval","proof":proof}}));
+    let carrier = Slow {
+        receive,
+        send,
+        release: Some(held),
+    };
+    let auth = Authentication::LocalPeer {
+        pid: Some(std::process::id()),
+        parent: None,
+    };
+    tokio::spawn(ipc::connection(core.service.clone(), carrier, auth, BOUND));
+    client.welcome = client.read().await;
+    assert_eq!(client.welcome["t"], "welcome");
+    (client, release)
+}
+
+#[test]
+fn a_notice_in_an_answer_being_written_is_not_read_a_second_time() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let (_, proof) = approved_session(&db, &project, "external-lead", "lead");
+
+        // The lead's standing wait takes the notice of the owner's new task.
+        let (mut waiting, release) = slow_cli(&core, &proof).await;
+        waiting.send(json!({"t":"req","id":100,"op":"event.wait",
+            "args":{"for":[{"kind":"mail"}],"wait_ms":60_000}}));
+        call(
+            &core,
+            &Caller::Owner,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap();
+        let first = waiting.read().await;
+        let id = first["result"]["messages"][0]["id"]
+            .as_str()
+            .expect("the wait carries the notice");
+
+        // While that answer is being written, the mailbox is read again.
+        let mut other = cli(&core, &proof).await;
+        let inbox = other.request("mail.inbox", json!({}), None).await;
+        assert_eq!(inbox["result"], json!({"messages":[],"more":0}), "{inbox}");
+        let wait = other
+            .request(
+                "event.wait",
+                json!({"for":[{"kind":"mail"}],"wait_ms":0}),
+                None,
+            )
+            .await;
+        assert_eq!(wait["result"]["state"], "deadline", "{wait}");
+        assert_delivery(&core, id, "queued", 0);
+
+        release.send(()).unwrap();
+        waiting.request("core.status", json!({}), None).await;
+        assert_delivery(&core, id, "acked", 1);
+        let inbox = other.request("mail.inbox", json!({}), None).await;
+        assert_eq!(inbox["result"]["messages"], json!([]), "{inbox}");
+    });
+}
+
 #[derive(Default)]
 struct Traced(std::sync::Mutex<Vec<String>>);
 

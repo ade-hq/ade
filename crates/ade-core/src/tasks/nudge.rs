@@ -133,7 +133,9 @@ fn nudge(
         holder: &holder,
         task_id: None,
     };
-    let messages = store.mail_open(inbox, true, u64::MAX).ok()?;
+    // Mail an answer is being written with needs no line.
+    let held = service.mail.claims.held(store, inbox).ok()?;
+    let messages = store.mail_open(inbox, true, u64::MAX, &held).ok()?;
     // An open wait hands over what it takes by itself.
     if messages
         .iter()

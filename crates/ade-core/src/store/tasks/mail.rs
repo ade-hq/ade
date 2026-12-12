@@ -159,13 +159,16 @@ impl Store {
         inbox: Inbox<'_>,
         unread: bool,
         limit: u64,
+        except: &[String],
     ) -> Result<Vec<TaskMail>, StoreError> {
         let (role, session) = holder_columns(Some(inbox.holder));
+        let except = to_json(&except)?;
         read_many(
             &self.connection,
             "SELECT * FROM messages WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
                  AND (?4 IS NULL OR task_id = ?4)
                  AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
+                 AND id NOT IN (SELECT value FROM json_each(?7))
              ORDER BY id LIMIT ?6",
             params![
                 inbox.project_id,
@@ -173,19 +176,26 @@ impl Store {
                 session,
                 inbox.task_id,
                 unread,
-                integer(limit.min(i64::MAX as u64))?
+                integer(limit.min(i64::MAX as u64))?,
+                except
             ],
             row,
         )
     }
 
-    pub(crate) fn mail_open_count(&self, inbox: Inbox<'_>) -> Result<u64, StoreError> {
+    pub(crate) fn mail_open_count(
+        &self,
+        inbox: Inbox<'_>,
+        except: &[String],
+    ) -> Result<u64, StoreError> {
         let (role, session) = holder_columns(Some(inbox.holder));
+        let except = to_json(&except)?;
         unsigned(self.connection.query_row(
             "SELECT count(*) FROM messages WHERE project_id = ?1
                  AND (to_role_id = ?2 OR to_session = ?3) AND (?4 IS NULL OR task_id = ?4)
-                 AND state IN ('queued', 'delivered')",
-            params![inbox.project_id, role, session, inbox.task_id],
+                 AND state IN ('queued', 'delivered')
+                 AND id NOT IN (SELECT value FROM json_each(?5))",
+            params![inbox.project_id, role, session, inbox.task_id, except],
             |row| row.get::<_, i64>(0),
         )?)
     }

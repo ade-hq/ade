@@ -391,22 +391,31 @@ impl EventWait {
             .filter_map(|item| item.ci.as_ref())
             .flat_map(|ci| ci.receipts.iter().map(|receipt| receipt.id.clone()))
             .collect();
-        let held = match &self.reader {
-            Some(reader) if !receipts.is_empty() => store
-                .mail_ci_notices(reader.inbox(None), &receipts)
-                .map_err(|_| internal())?,
-            _ => Vec::new(),
-        };
+        // Nor does what another answer holds.
+        let mut skipped = Vec::new();
+        if let Some(reader) = &self.reader {
+            let inbox = reader.inbox(None);
+            skipped = self
+                .service
+                .mail
+                .claims
+                .held(store, inbox)
+                .map_err(|_| internal())?;
+            if !receipts.is_empty() {
+                skipped.extend(
+                    store
+                        .mail_ci_notices(inbox, &receipts)
+                        .map_err(|_| internal())?,
+                );
+            }
+        }
         let unread = |task: Option<&str>, limit: u64| -> Result<Vec<TaskMail>, TaskFault> {
             let Some(reader) = &self.reader else {
                 return Ok(Vec::new());
             };
-            let mut found = store
-                .mail_open(reader.inbox(task), true, limit + held.len() as u64)
-                .map_err(|_| internal())?;
-            found.retain(|message| !held.contains(&message.id));
-            found.truncate(limit as usize);
-            Ok(found)
+            store
+                .mail_open(reader.inbox(task), true, limit, &skipped)
+                .map_err(|_| internal())
         };
         let mut all_mail = false;
         let mut tasks = Vec::new();
@@ -421,7 +430,7 @@ impl EventWait {
                 Condition::Task(task) => {
                     let holds = match &self.reader {
                         Some(reader) => store
-                            .mail_has_unread_notice(reader.inbox(Some(task)), &held)
+                            .mail_has_unread_notice(reader.inbox(Some(task)), &skipped)
                             .map_err(|_| internal())?,
                         None => false,
                     };
@@ -481,5 +490,34 @@ impl EventWait {
             EventWaitResultState::Met
         };
         Ok(Some((answer(state, met, messages), delivery)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::wire::common::ErrorCode;
+
+    /// No waiter runs here, so only `stop` can have sent the answer.
+    #[test]
+    fn the_ordered_stop_sends_the_answers_itself() {
+        let waits = Registry::default();
+        let (send, sent) = mpsc::channel();
+        let answer = || -> Answer {
+            let send = send.clone();
+            Box::new(move |finished| {
+                send.send(finished.err().map(|fault| fault.code)).unwrap();
+            })
+        };
+        let ticket = waits.owe(answer()).expect("the core is running");
+        waits.stop();
+        assert_eq!(sent.try_recv(), Ok(Some(ErrorCode::ShuttingDown)));
+        // The waiter that ends later finds nothing to answer.
+        waits.settle(ticket, Err(internal()));
+        assert!(sent.try_recv().is_err());
+        assert!(waits.owe(answer()).is_none());
+        assert_eq!(sent.try_recv(), Ok(Some(ErrorCode::ShuttingDown)));
     }
 }
