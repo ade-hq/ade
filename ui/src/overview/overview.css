@@ -1080,6 +1080,10 @@
   white-space: nowrap;
 }
 
+.ov-row-brief {
+  display: none;
+}
+
 .ov-row-summary.literal {
   font-family: var(--font-terminal);
   font-size: var(--text-xs);
@@ -1117,6 +1121,22 @@
     flex-basis: 100%;
     order: 1;
     margin-inline-start: 1.875rem;
+  }
+}
+
+/* Below this a long summary in full could lose its end, «по ценам API»: the
+   short one is shown, and the full one is still read out. */
+@container (max-width: 50rem) {
+  .shortened .ov-row-full {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .ov-row-brief {
+    display: inline;
   }
 }
 
@@ -1174,11 +1194,6 @@
 }
 
 /* Расход */
-
-/* A price never loses «по ценам API»: a long summary takes a second line. */
-.ov-spend .ov-row-summary {
-  white-space: normal;
-}
 
 .ov-spend-body {
   display: grid;

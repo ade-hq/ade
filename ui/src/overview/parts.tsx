@@ -63,6 +63,8 @@ export function RowBlock(props: {
   qualifier?: string;
   /** One line; `noValue` when there is nothing to show. */
   summary: string;
+  /** The same in short, for a row too narrow for the summary in full. */
+  brief?: string;
   /** The summary is a name, such as a server's: not translated, in mono. */
   literal?: boolean;
   /** Links and buttons of the row itself, before the chevron. */
@@ -110,12 +112,19 @@ export function RowBlock(props: {
           class={[
             "ov-row-summary",
             `ov-${props.area}-summary`,
-            { literal: props.literal },
+            { literal: props.literal, shortened: props.brief !== undefined },
           ]}
           translate={props.literal ? "no" : undefined}
           title={props.summary}
         >
-          {props.summary}
+          <span class="ov-row-full">{props.summary}</span>
+          <Show when={props.brief}>
+            {(brief) => (
+              <span class="ov-row-brief" aria-hidden="true">
+                {brief()}
+              </span>
+            )}
+          </Show>
         </span>
         <Show when={props.end}>
           <span class="ov-row-end">{props.end}</span>

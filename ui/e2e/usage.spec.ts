@@ -141,6 +141,32 @@ async function expectPriceLines(page: Page) {
   }
 }
 
+/** The overview's closed «Расход»: one line, whole, with what the price is. */
+async function expectSummaryLine(page: Page, says: RegExp) {
+  const summary = page.locator(".ov-spend .ov-row-summary");
+  const shown = summary.locator(
+    (page.viewportSize()?.width ?? 0) < 600 ? ".ov-row-brief" : ".ov-row-full",
+  );
+  await expect(shown).toHaveText(says);
+  expect(
+    await shown.evaluate((text) => {
+      const line = text.parentElement as HTMLElement;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const tops = [...range.getClientRects()].map(({ top }) =>
+        Math.round(top),
+      );
+      return {
+        lines: new Set(tops).size,
+        cut: line.scrollWidth > line.clientWidth,
+        tall:
+          line.clientHeight >
+          1.5 * Number.parseFloat(getComputedStyle(line).lineHeight),
+      };
+    }),
+  ).toEqual({ lines: 1, cut: false, tall: false });
+}
+
 test.describe("the phone's first screen with the worst case set", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -683,11 +709,12 @@ for (const viewport of sizes) {
       await expect(page.locator(".ov-spend")).toContainText(
         /7 д: .+ токенов · от .+ по ценам API/,
       );
-      // The closed card keeps the whole price too.
-      const summary = page.locator(".ov-spend .ov-row-summary");
-      expect(
-        await summary.evaluate((line) => line.scrollWidth - line.clientWidth),
-      ).toBeLessThanOrEqual(0);
+      await expectSummaryLine(
+        page,
+        phone
+          ? /^7 д: .+ токенов · от [\d,]+\s\$ API$/
+          : /^7 д: .+ токенов · от [\d,]+\s\$ по ценам API$/,
+      );
       await toggle("spend");
       await toggle("models");
       await expect(page.locator(".ov-spend .ov-model")).toHaveCount(3);
@@ -908,8 +935,8 @@ type Bridge = {
   /** While true, the answers to `usage.*` wait for `release`. */
   holding: boolean;
   release: () => void;
-  /** The next `usage.spend` fails, once. */
-  failing: boolean;
+  /** The operation whose next request is refused. */
+  failing: string | null;
   emit: (topic: string, name: string, data: object) => void;
 };
 
@@ -987,7 +1014,7 @@ function coreBridge(setup: Setup) {
       held = [];
       for (const give of answers) give();
     },
-    failing: false,
+    failing: null,
     emit(topic, name, data) {
       ev += 1;
       for (const [sub, topics] of subscriptions)
@@ -1006,6 +1033,10 @@ function coreBridge(setup: Setup) {
     else answer(frame);
   };
   const answer = ({ id, op, args }: Frame) => {
+    if (bridge.failing === op) {
+      bridge.failing = null;
+      return refuse(id, "internal");
+    }
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits: frames });
@@ -1056,18 +1087,15 @@ function coreBridge(setup: Setup) {
       }
       case "usage.limits":
         return reply(id, setup.limits);
-      case "usage.spend": {
-        const error = bridge.failing ? "internal" : setup.spendError;
-        bridge.failing = false;
-        return error
-          ? refuse(id, error)
+      case "usage.spend":
+        return setup.spendError
+          ? refuse(id, setup.spendError)
           : reply(id, {
               ...setup.spend,
               ...(args.period === "24h" ? setup.day : {}),
               by: args.by,
               period: args.period,
             });
-      }
       case "usage.models":
         return reply(id, { ...setup.models, period: args.period });
       default:
@@ -1338,7 +1366,7 @@ for (const viewport of sizes) {
           (hour) => {
             const bridge = (window as unknown as { ADE_BRIDGE: Bridge })
               .ADE_BRIDGE;
-            bridge.failing = true;
+            bridge.failing = "usage.spend";
             bridge.emit("usage", "usage.changed", {
               first_hour: hour,
               last_hour: hour,
@@ -1353,6 +1381,58 @@ for (const viewport of sizes) {
         await expect(page.locator("[data-row]")).toHaveCount(1, {
           timeout: 15_000,
         });
+      });
+
+      test("neither does a failed «Остальные» or «Повторить»", async ({
+        page,
+      }) => {
+        // The only answer before the failures changes ten seconds later.
+        await openCore(page, "section=resources&by=model", {
+          spend: {
+            ...spend,
+            to: new Date(Date.parse(now) + 10_000).toISOString(),
+            rows: [
+              ...spend.rows,
+              { ...measures, key: { kind: "rest", rows: 3 }, rate_ids: [] },
+            ],
+          },
+        });
+        const failed = page.locator(".usage-problem");
+        const again = failed.getByRole("button", { name: "Повторить" });
+        const failNext = async (op: string, press: Locator) => {
+          await page.evaluate((name) => {
+            (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.failing =
+              name;
+          }, op);
+          await press.click();
+          await expect
+            .poll(() =>
+              page.evaluate(
+                () =>
+                  (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE
+                    .failing,
+              ),
+            )
+            .toBeNull();
+          await expect(failed).toBeVisible();
+        };
+        await failNext("usage.spend", fold(page, "rest"));
+        await failNext("usage.spend", again);
+        await failNext("events.subscribe", again);
+        const long = { period: "7d", by: "model", limit: 1000 };
+        expect((await asked(page, "usage.spend")).slice(1)).toEqual([
+          long,
+          long,
+        ]);
+        await expect(page.locator("[data-row]")).toHaveCount(1, {
+          timeout: 15_000,
+        });
+        await expect(failed).toHaveCount(0);
+        expect((await asked(page, "usage.spend")).slice(1)).toEqual([
+          long,
+          long,
+          long,
+        ]);
       });
     }
 

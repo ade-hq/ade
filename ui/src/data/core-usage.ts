@@ -153,6 +153,12 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
     };
     const [problem, setProblem] = createSignal<UsageProblem | null>(null);
     const [attempt, setAttempt] = createSignal(0);
+    const startOver = () => setAttempt((count) => count + 1);
+    /** What to do when the last answer's time comes. */
+    let due = () => {};
+    // One for all runs below: «Остальные», «Повторить» and a new connection
+    // ask about the same selection, and a failure leaves its last answer's time.
+    const clock = createDeadline(() => due());
 
     createEffect(
       () => ({ key: key(), client: core.currentClient(), attempt: attempt() }),
@@ -166,7 +172,15 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
         }
         let active = true;
         let last: T | undefined;
-        const clock = createDeadline(() => pacer.poke());
+        const selected = selectionOf(args);
+        const fail = (error: unknown) => {
+          const failed = problemOf(error);
+          setProblem(failed);
+          // The other problems have the same answer an hour later, and another
+          // selection's time says nothing about this one.
+          if (failed === "failed" && untrack(answer)?.selection === selected)
+            clock.restore();
+        };
         const rule = plan.rule();
         const pacer = createPacer(plan.minMs, async () => {
           clock.pause();
@@ -175,18 +189,15 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
             if (!active) return;
             const first = last === undefined;
             last = result;
-            setAnswer({ key: asked, selection: selectionOf(args), result });
+            setAnswer({ key: asked, selection: selected, result });
             setProblem(null);
             clock.set(plan.next(result));
             if (first) plan.opened?.(client, args, result, () => active);
           } catch (error) {
-            if (!active) return;
-            const failed = problemOf(error);
-            setProblem(failed);
-            // The other problems have the same answer an hour later.
-            if (failed === "failed") clock.restore();
+            if (active) fail(error);
           }
         });
+        due = pacer.poke;
         // Subscribed first, so no change falls between the answer and the
         // events that follow it.
         const feed = follow(client, plan.subscribe(args), {
@@ -197,7 +208,10 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
           gap: pacer.poke,
         });
         feed.ready.then(pacer.poke, (error: unknown) => {
-          if (active) setProblem(problemOf(error));
+          if (!active) return;
+          // Without its events the view has to subscribe anew.
+          due = startOver;
+          fail(error);
         });
         const stop = () => {
           if (!active) return;
@@ -223,7 +237,7 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
         (current() === undefined && core.core.connection().state === "failed"
           ? "offline"
           : null),
-      retry: () => setAttempt((count) => count + 1),
+      retry: startOver,
     };
   }
 

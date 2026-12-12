@@ -7,7 +7,7 @@ import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
 import { TokenKinds } from "../usage/parts";
-import { keyLabel, priceText } from "../usage/texts";
+import { keyLabel, priceShort, priceText } from "../usage/texts";
 import { UsageSourceContext } from "../usage/usage-source";
 import { NoData, RowBlock, noValue } from "./parts";
 
@@ -36,13 +36,13 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
       ? result
       : undefined;
   };
-  const summary = () => {
+  const summary = (price: typeof priceText) => {
     const total = spent()?.total;
     return total
       ? usage.card.spend(
           usage.periods["7d"],
           text.tokens(total.counted_tokens),
-          priceText(total),
+          price(total),
         )
       : noValue;
   };
@@ -58,7 +58,8 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
       area="spend"
       icon={<DatabaseIcon />}
       title={text.title}
-      summary={summary()}
+      summary={summary(priceText)}
+      brief={summary(priceShort)}
       expanded={expanded()}
       onToggle={() => setExpanded((open) => !open)}
       end={
