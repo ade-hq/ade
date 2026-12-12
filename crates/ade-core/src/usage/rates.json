@@ -23,6 +23,48 @@
       }
     },
     {
+      "id": "antigravity-gemini-3.6-flash-2027-01-01",
+      "client": "antigravity",
+      "model": "gemini-3.6-flash",
+      "from": "2027-01-01",
+      "currency": "USD",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "$1.50 starting January 1, 2027.\n\n  ---\n\n  * Output price (including thinking tokens)\n  * Free of charge\n  * $3.75 through December 31, 2026.   \n  $7.50 starting January 1, 2027.\n\n  ---\n\n  * Context caching price\n  * Free of charge\n  * $0.075 through December 31, 2026.   \n  $0.15 starting January 1, 2027.   \n  $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026.   \n  $1.00 / 1,000,000 tokens per hour (storage price) starting January 1, 2027.",
+      "id_source": "https://antigravity.google/docs/enterprise#supported-models-in-gemini-enterprise",
+      "archive": "https://web.archive.org/web/20261103115142/https://aistudio.google.com/docs/pricing",
+      "archived_on": "2026-11-03",
+      "lower_bound": true,
+      "note": "Section \"Gemini 3.6 Flash\" (id gemini-3.6-flash), Standard tab, Paid Tier: input, output, context caching per 1M tokens, from 2027-01-01; the page lists lower prices through 2026-12-31. Cache writes take the input price. The Priority tier costs more.",
+      "micros_per_mtok": {
+        "input": 1500000,
+        "cache_write": 1500000,
+        "cache_read": 150000,
+        "output": 7500000
+      }
+    },
+    {
+      "id": "antigravity-gemini-3.8-flash-2027-01-01",
+      "client": "antigravity",
+      "model": "gemini-3.8-flash",
+      "from": "2027-01-01",
+      "currency": "USD",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "read_on": "2026-12-11",
+      "evidence": "$1.50 starting January 1, 2027.\n\n  ---\n\n  * Output price (including thinking tokens)\n  * Free of charge\n  * $3.75 through December 31, 2026.   \n  $7.50 starting January 1, 2027.\n\n  ---\n\n  * Context caching price\n  * Free of charge\n  * $0.075 through December 31, 2026.   \n  $0.15 starting January 1, 2027.   \n  $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026.   \n  $1.00 / 1,000,000 tokens per hour (storage price) starting January 1, 2027.",
+      "id_source": "https://antigravity.google/docs/enterprise#supported-models-in-gemini-enterprise",
+      "archive": "https://web.archive.org/web/20261103115142/https://aistudio.google.com/docs/pricing",
+      "archived_on": "2026-11-03",
+      "lower_bound": true,
+      "note": "Section \"Gemini 3.8 Flash\" (id gemini-3.8-flash), Standard tab, Paid Tier: input, output, context caching per 1M tokens, from 2027-01-01; the page lists lower prices through 2026-12-31. Cache writes take the input price. The Priority tier costs more.",
+      "micros_per_mtok": {
+        "input": 1500000,
+        "cache_write": 1500000,
+        "cache_read": 150000,
+        "output": 7500000
+      }
+    },
+    {
       "id": "antigravity-gemini-4-carbon-2026-12-02",
       "client": "antigravity",
       "model": "gemini-4-carbon",
