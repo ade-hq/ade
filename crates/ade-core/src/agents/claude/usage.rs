@@ -12,6 +12,7 @@ use crate::wire::agents::{AccountClient, AdapterBoundBy, AdapterTokens, AdapterV
 
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 const BATCH_LINES: usize = 256;
+const FIRST_TRANSCRIPT_GRACE_MS: i64 = 10_000;
 
 #[derive(Debug)]
 pub struct UsageRecord {
@@ -50,13 +51,17 @@ impl Generation {
     }
 
     /// Claude's startup hook can verify a new session before it writes its first message.
-    pub(crate) fn awaiting_first_transcript(&self) -> bool {
+    pub(crate) fn awaiting_first_transcript(&self, now: i64) -> bool {
         self.binding.client == AccountClient::ClaudeCode
             && self.binding.session.bound_by == Some(AdapterBoundBy::Launch)
             && !self.binding.session.resumable
-            && !self.prompt_passed
-            && self.last_prompt_submit.is_none()
             && self.usage_ends.is_empty()
+            && self
+                .first_prompt_submit
+                .or(self.last_prompt_submit)
+                .map_or(!self.prompt_passed, |at| {
+                    now.saturating_sub(at) < FIRST_TRANSCRIPT_GRACE_MS
+                })
             && matches!(
                 &self.confirmation,
                 Some(Confirmation::Confirmed(evidence))

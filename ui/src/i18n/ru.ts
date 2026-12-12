@@ -322,8 +322,8 @@ export const ru = {
     namedDefault: (model: string) => `По умолчанию · ${model}`,
     other: "Другая модель…",
     custom: "Идентификатор модели",
-    clientModel: "Из настроек или каталога клиента",
-    saved: "Текущая модель",
+    cheaper: "Быстрее, дешевле",
+    pricier: "Сильнее, дороже",
     outputRate: (usd: number) =>
       `Ответ API · ${usd.toLocaleString("ru-RU", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1 млн токенов`,
     levels: {

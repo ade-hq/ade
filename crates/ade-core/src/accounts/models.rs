@@ -7,7 +7,9 @@ use super::{Result, get, internal, invalid, select};
 use crate::{
     supervisor::{Service, now},
     wire::{
-        accounts::{AccountClient, AccountModelOption, ModelOptionsResult, ResolveArgs},
+        accounts::{
+            AccountClient, AccountKind, AccountModelOption, ModelOptionsResult, ResolveArgs,
+        },
         common::ErrorCode,
     },
 };
@@ -38,42 +40,23 @@ impl Service {
                     model_id(settings["model"].as_str()?)
                 }
                 AccountClient::Codex => {
-                    if let Some(cache) = json(&home.join("models_cache.json"), false)
-                        && let Some(entries) = cache["models"].as_array()
-                    {
-                        for entry in entries.iter().filter(|entry| entry["visibility"] == "list") {
-                            let Some(id) = entry["slug"].as_str().and_then(model_id) else {
-                                continue;
-                            };
-                            let efforts =
-                                entry["supported_reasoning_levels"]
-                                    .as_array()
-                                    .map(|levels| {
-                                        levels
-                                            .iter()
-                                            .filter_map(|level| {
-                                                level["effort"]
-                                                    .as_str()
-                                                    .filter(|value| valid_effort(value))
-                                                    .map(str::to_owned)
-                                            })
-                                            .collect()
-                                    });
-                            models.insert(id, efforts);
-                        }
-                    }
-                    let config =
-                        toml::from_str::<toml::Value>(&read(&home.join("config.toml"))?).ok()?;
-                    model_id(config.get("model")?.as_str()?)
+                    let config = read(&home.join("config.toml"))
+                        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+                        .unwrap_or_default();
+                    let catalogue = config
+                        .get("model_catalog_json")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or("models_cache.json");
+                    models.extend(codex_models(&home.join(catalogue), row.account.kind));
+                    config.get("model")?.as_str().and_then(model_id)
                 }
                 AccountClient::QwenCode => {
                     let settings = json(&home.join("settings.json"), true)?;
-                    let auth =
-                        if row.account.kind == crate::wire::accounts::AccountKind::Subscription {
-                            Some("qwen-subscription")
-                        } else {
-                            settings["security"]["auth"]["selectedType"].as_str()
-                        };
+                    let auth = if row.account.kind == AccountKind::Subscription {
+                        Some("qwen-subscription")
+                    } else {
+                        settings["security"]["auth"]["selectedType"].as_str()
+                    };
                     if let Some(auth) = auth
                         && let Some(entries) = settings["modelProviders"][auth].as_array()
                     {
@@ -90,12 +73,15 @@ impl Service {
         });
         let at = now();
         let rates = &self.usage.rates;
-        let priced = rates.models_for(args.client, at);
-        for rate in priced {
-            models.entry(rate.model.clone()).or_insert(None);
-        }
-        if let Some(id) = &default_model {
-            models.entry(id.clone()).or_insert(None);
+        // Codex access comes from the selected account's catalogue. Prices annotate
+        // those entries; neither a price nor a configured default proves access.
+        if args.client != AccountClient::Codex {
+            for rate in rates.models_for(args.client, at) {
+                models.entry(rate.model.clone()).or_insert(None);
+            }
+            if let Some(id) = &default_model {
+                models.entry(id.clone()).or_insert(None);
+            }
         }
         let models = models
             .into_iter()
@@ -121,6 +107,39 @@ impl Service {
             efforts: efforts.iter().map(|level| (*level).to_owned()).collect(),
         })
     }
+}
+
+fn codex_models(path: &Path, kind: AccountKind) -> Vec<(String, Option<Vec<String>>)> {
+    let Some(catalogue) = json(path, false) else {
+        return Vec::new();
+    };
+    let Some(entries) = catalogue["models"].as_array() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|entry| {
+            entry["visibility"] == "list"
+                && (kind != AccountKind::ApiKey || entry["supported_in_api"] == true)
+        })
+        .filter_map(|entry| {
+            let id = entry["slug"].as_str().and_then(model_id)?;
+            let efforts = entry["supported_reasoning_levels"]
+                .as_array()
+                .map(|levels| {
+                    levels
+                        .iter()
+                        .filter_map(|level| {
+                            level["effort"]
+                                .as_str()
+                                .filter(|value| valid_effort(value))
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                });
+            Some((id, efforts))
+        })
+        .collect()
 }
 
 fn valid_effort(value: &str) -> bool {

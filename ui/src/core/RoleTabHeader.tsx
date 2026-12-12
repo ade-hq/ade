@@ -9,7 +9,11 @@ import {
   onSettled,
 } from "solid-js";
 import { nextGateReset, roleGateLine, type RoleGate } from "../accounts/gates";
-import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
+import {
+  ModelPicker,
+  createModelOptions,
+  effortLabel,
+} from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { Common_Account, Common_Terminal } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
@@ -380,6 +384,11 @@ export function RoleTabHeader(props: {
     setPending(undefined);
     menuButton?.focus();
   };
+  const focusOptions = () => {
+    onSettled(() =>
+      optionsForm?.querySelector<HTMLElement>('[role="combobox"]')?.focus(),
+    );
+  };
   const toggleOptions = (kind: "restart" | "move") => {
     if (panel() === kind) {
       closeOptions();
@@ -393,9 +402,7 @@ export function RoleTabHeader(props: {
       setMoveTo("");
     }
     setPanel(kind);
-    onSettled(() =>
-      optionsForm?.querySelector<HTMLElement>('[role="combobox"]')?.focus(),
-    );
+    focusOptions();
   };
   const toggleMenu = () => {
     if (panel()) {
@@ -514,7 +521,7 @@ export function RoleTabHeader(props: {
             <Show when={!props.sandbox}>
               <div>
                 <dt>{text.effort}</dt>
-                <dd>{agent().effort ?? text.default}</dd>
+                <dd>{effortLabel(agent().effort ?? "")}</dd>
               </div>
             </Show>
             <Show when={limit()}>
@@ -656,24 +663,12 @@ export function RoleTabHeader(props: {
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            const values = new FormData(event.currentTarget);
             if (settings()) {
-              const selectedModel = String(values.get("model") ?? "").trim();
-              const selectedEffort = values.get("effort");
               const args = {
                 session: "new" as const,
                 account_id: restartTo() || undefined,
-                ...(selectedModel === ""
-                  ? { model: null }
-                  : selectedModel !== agent().model
-                    ? { model: selectedModel }
-                    : {}),
-                ...(selectedEffort === ""
-                  ? { effort: null }
-                  : typeof selectedEffort === "string" &&
-                      selectedEffort !== agent().effort
-                    ? { effort: selectedEffort }
-                    : {}),
+                model: model().trim() || null,
+                effort: effort() || null,
               };
               guarded(text.applyRestart, (at) =>
                 props.controls.mutateRole(
@@ -681,6 +676,9 @@ export function RoleTabHeader(props: {
                   { ...args, ...at },
                   () => {
                     if (settings()) closeOptions();
+                  },
+                  () => {
+                    if (settings()) focusOptions();
                   },
                 ),
               )();
@@ -704,14 +702,16 @@ export function RoleTabHeader(props: {
           }}
         >
           <div class="single-agent-start-head">
-            <button
-              type="button"
-              class="quiet"
-              aria-expanded="true"
-              onClick={closeOptions}
-            >
-              {settings() ? text.restart : text.moveAction}
-            </button>
+            <h5>
+              <button
+                type="button"
+                class="role-options-title"
+                aria-expanded="true"
+                onClick={closeOptions}
+              >
+                {settings() ? text.restart : text.moveAction}
+              </button>
+            </h5>
             <button
               type="button"
               class="icon-button quiet"
@@ -745,8 +745,7 @@ export function RoleTabHeader(props: {
                 options={modelOptions()}
                 model={model()}
                 effort={effort()}
-                modelName="model"
-                effortName="effort"
+                popupAside
                 onModel={(value) => {
                   setModel(value);
                   setEffort("");

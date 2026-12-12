@@ -691,6 +691,23 @@ fn claude_session(home: &Path, id: &str) -> (Generation, PathBuf) {
 }
 
 #[test]
+fn the_watch_reports_when_the_first_transcript_grace_ends() {
+    let folder = tempfile::tempdir().expect("folder");
+    let home = folder.path().canonicalize().expect("home");
+    let (mut state, path) = claude_session(&home, "10000000-0000-4000-8000-000000000003");
+    fs::remove_file(&path).expect("remove transcript");
+    let mut watch = Watch::default();
+    assert_eq!(watch.grown(&state, 0), None);
+    state.last_prompt_submit = Some(1_000);
+    assert_eq!(watch.grown(&state, 5_000), None);
+    assert_eq!(watch.grown(&state, 10_999), None);
+    assert_eq!(watch.grown(&state, 11_000), Some(0));
+    assert_eq!(watch.grown(&state, 11_001), None);
+    fs::write(&path, "{}\n").expect("first record");
+    assert_eq!(watch.grown(&state, 16_000), Some(3));
+}
+
+#[test]
 fn growth_follows_the_bound_claude_session_and_not_an_older_file_that_sorts_first() {
     let folder = tempfile::tempdir().expect("folder");
     let home = folder.path().canonicalize().expect("home");

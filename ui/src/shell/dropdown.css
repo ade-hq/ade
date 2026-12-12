@@ -76,7 +76,10 @@
   display: flex;
   flex-direction: column;
   min-inline-size: max(var(--dropdown-width, 12rem), 12rem);
-  max-inline-size: min(28rem, calc(100vw - 1rem));
+  max-inline-size: min(
+    28rem,
+    var(--dropdown-available-width, calc(100vw - 1rem))
+  );
   max-block-size: min(22rem, var(--dropdown-room, 22rem));
   padding: var(--space-1);
   border: 1px solid var(--border);

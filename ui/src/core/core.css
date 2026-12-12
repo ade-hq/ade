@@ -656,6 +656,15 @@
   font-size: var(--text-lg);
 }
 
+.role-tab-settings .role-options-title {
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
 /* ADE-65 B1: a confirmed action that was not sent, because the agent was
    restarted while the question was open. */
 .role-tab-notice {

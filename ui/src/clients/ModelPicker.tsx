@@ -1,6 +1,7 @@
 import {
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   onSettled,
@@ -15,6 +16,12 @@ import { strings } from "../strings";
 const text = strings.modelPicker;
 const other = "other";
 const listed = (model: string) => `model:${model}`;
+
+export function effortLabel(value: string) {
+  return value
+    ? (text.levels[value as keyof typeof text.levels] ?? value)
+    : text.default;
+}
 
 export function createModelOptions(
   actions: () => AccountActions | null,
@@ -74,6 +81,7 @@ export function ModelPicker(props: {
   modelName?: string;
   effortName?: string;
   describedBy?: string;
+  popupAside?: boolean;
   onCustom?: (custom: boolean) => void;
 }) {
   const modelId = createUniqueId();
@@ -82,6 +90,20 @@ export function ModelPicker(props: {
   const [editing, setEditing] = createSignal(false);
   let input: HTMLInputElement | undefined;
   const models = () => props.options?.models ?? [];
+  const priceRange = createMemo(() => {
+    const prices = models().flatMap((model) =>
+      model.output_micros_per_mtok === null
+        ? []
+        : [model.output_micros_per_mtok],
+    );
+    return { low: Math.min(...prices), high: Math.max(...prices) };
+  });
+  const priceHint = (price: number | null) => {
+    const { low, high } = priceRange();
+    if (price === null || low === high) return;
+    if (price === low) return text.cheaper;
+    if (price === high) return text.pricier;
+  };
   const current = () => models().find((item) => item.id === props.model);
   const selection = () =>
     editing() ? other : props.model ? listed(props.model) : "";
@@ -115,6 +137,7 @@ export function ModelPicker(props: {
           id={modelId}
           label={text.model}
           describedBy={props.describedBy}
+          popupAside={props.popupAside}
           value={selection()}
           options={[
             {
@@ -126,9 +149,10 @@ export function ModelPicker(props: {
             ...models().map((model) => ({
               value: listed(model.id),
               label: model.id,
-              hint:
+              hint: priceHint(model.output_micros_per_mtok),
+              title:
                 model.output_micros_per_mtok === null
-                  ? text.clientModel
+                  ? undefined
                   : text.outputRate(model.output_micros_per_mtok / 1_000_000),
             })),
             ...(props.model && !editing() && !current()
@@ -136,7 +160,7 @@ export function ModelPicker(props: {
                   {
                     value: listed(props.model),
                     label: props.model,
-                    hint: text.saved,
+                    disabled: true,
                   },
                 ]
               : []),
@@ -177,7 +201,7 @@ export function ModelPicker(props: {
               { value: "", label: text.default },
               ...availableEfforts().map((level) => ({
                 value: level,
-                label: text.levels[level as keyof typeof text.levels] ?? level,
+                label: effortLabel(level),
               })),
             ]}
             onChange={(value) => props.onEffort?.(value)}

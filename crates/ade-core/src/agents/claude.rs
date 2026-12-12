@@ -112,6 +112,8 @@ pub struct Generation {
     clear_pending: bool,
     last_input: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_prompt_submit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_prompt_submit: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
@@ -169,6 +171,7 @@ impl Generation {
             reports_enabled: false,
             clear_pending: false,
             last_input: None,
+            first_prompt_submit: None,
             last_prompt_submit: None,
             last_status: None,
             quota_reset: None,
@@ -370,6 +373,8 @@ impl Generation {
         use AdapterState::{AtLimit, Running, WaitingApproval, WaitingInput};
         let state = match event {
             Some("UserPromptSubmit") => {
+                self.first_prompt_submit
+                    .get_or_insert(self.last_prompt_submit.unwrap_or(at));
                 self.last_prompt_submit = Some(at);
                 Running
             }

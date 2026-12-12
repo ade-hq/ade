@@ -103,6 +103,10 @@ function coreBridge({
   shares,
   moveRefusal,
   failedMoveReads,
+  extraTerminal,
+  savedEffort,
+  refuseRestart,
+  modelWithoutEffort,
   build,
   desktop,
 }: FixtureBuild & {
@@ -117,6 +121,10 @@ function coreBridge({
   moveRefusal?: object;
   /** How many reads of the move fail before one is answered. */
   failedMoveReads?: number;
+  extraTerminal?: Common_Terminal;
+  savedEffort?: string;
+  refuseRestart?: boolean;
+  modelWithoutEffort?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -156,6 +164,8 @@ function coreBridge({
   let index = 0;
   let ev = 1;
   const requests: unknown[] = [];
+  const terminals = extraTerminal ? [terminal, extraTerminal] : [terminal];
+  let rejectRestart = refuseRestart;
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
   let failedReads = failedMoveReads ?? 0;
@@ -254,7 +264,7 @@ function coreBridge({
                   snapshot: {
                     core: status,
                     projects: [project],
-                    terminals: [terminal],
+                    terminals,
                     operations: [],
                     worktrees: [],
                     ...(accounts ? { accounts } : {}),
@@ -262,7 +272,7 @@ function coreBridge({
                 });
                 break;
               case "terminal.list":
-                reply(frame.id, { terminals: [terminal] });
+                reply(frame.id, { terminals });
                 break;
               case "worktree.list":
                 reply(frame.id, { worktrees: [] });
@@ -279,7 +289,7 @@ function coreBridge({
                     {
                       id: "claude-sonnet-5-5",
                       output_micros_per_mtok: 15_000_000,
-                      efforts: null,
+                      efforts: modelWithoutEffort ? [] : null,
                     },
                   ],
                   efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -314,14 +324,38 @@ function coreBridge({
                 reply(frame.id, { settings: projectSettings });
                 break;
               }
-              case "agent.relaunch":
+              case "agent.relaunch": {
                 requests.push(frame.args);
+                if (rejectRestart) {
+                  rejectRestart = false;
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "internal",
+                      message: "Restart refused by fixture",
+                      retryable: false,
+                      admitted: false,
+                      details: {},
+                    },
+                  });
+                  break;
+                }
+                const args = frame.args as { effort?: string | null };
                 terminal.generation++;
                 terminal.state = "running";
-                if (terminal.agent) terminal.agent.state = "running";
+                if (terminal.agent) {
+                  terminal.agent.state = "running";
+                  if (savedEffort !== undefined)
+                    terminal.agent.effort =
+                      "effort" in args ? (args.effort ?? null) : savedEffort;
+                }
                 updateTerminal(terminal);
                 reply(frame.id, { terminal });
                 break;
+              }
               case "account.move":
                 requests.push(frame.args);
                 if (moveRefusal) {
@@ -923,6 +957,142 @@ test.describe("account move", () => {
   };
 
   for (const width of [390, 1440]) {
+    test(`restart sends the effort shown and restores focus on refusal at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: {
+          ...stopped,
+          agent: { ...stopped.agent!, model: "claude-opus-5-5", effort: "max" },
+        },
+        epoch,
+        at,
+        accounts: [subscription, second],
+        savedEffort: "high",
+        refuseRestart: true,
+        modelWithoutEffort: true,
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      const more = header.getByRole("button", { name: "Ещё действия" });
+      await more.click();
+      await header
+        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .click();
+      const form = header.getByRole("form", { name: "Параметры перезапуска" });
+      await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveText(
+        "Максимальное",
+      );
+      await form
+        .getByRole("button", { name: "Перезапустить", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await expect(page.getByRole("alert")).toBeVisible();
+      await expect(form).toBeVisible();
+      await expect(
+        form.getByRole("combobox", { name: "Модель" }),
+      ).toBeFocused();
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([
+        {
+          role_id: roleId,
+          expect_generation: 1,
+          session: "new",
+          model: "claude-opus-5-5",
+          effort: "max",
+        },
+      ]);
+      await page.keyboard.press("Escape");
+      await expect(form).toHaveCount(0);
+      await expect(more).toBeFocused();
+      await more.click();
+      await header
+        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .click();
+      await form
+        .getByRole("button", { name: "Перезапустить", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await expect(form).toHaveCount(0);
+      await expect(
+        header.getByText("Максимальное", { exact: true }),
+      ).toBeVisible();
+      await more.click();
+      await header
+        .getByRole("button", { name: "Параметры перезапуска", exact: true })
+        .click();
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^claude-sonnet-5-5/ }).click();
+      await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveCount(
+        0,
+      );
+      await form
+        .getByRole("button", { name: "Перезапустить", exact: true })
+        .click();
+      await header.getByRole("button", { name: "Да, перезапустить" }).click();
+      await expect(form).toHaveCount(0);
+      expect(
+        await page.evaluate(() =>
+          (Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown[]).at(-1),
+        ),
+      ).toEqual({
+        role_id: roleId,
+        expect_generation: 2,
+        session: "new",
+        model: "claude-sonnet-5-5",
+        effort: null,
+      });
+    });
+
+    test(`switching role tabs closes restart and move options at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        extraTerminal: {
+          ...stopped,
+          id: "01a254bc-f780-7008-8008-5eed00000008",
+          title: "Другая роль",
+          position: 2,
+          agent: {
+            ...stopped.agent!,
+            role_id: "01a254bc-f780-7009-8009-5eed00000009",
+          },
+        },
+        epoch,
+        at,
+        accounts: [subscription, second],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = page
+        .getByRole("tabpanel")
+        .getByRole("region", { name: "Агент", exact: true });
+      for (const name of [
+        "Параметры перезапуска",
+        "Перенести на другой аккаунт",
+      ]) {
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header.getByRole("button", { name, exact: true }).click();
+        const form = header.getByRole("form", { name, exact: true });
+        await expect(form).toBeVisible();
+        await page.getByRole("tab", { name: /Другая роль/ }).click();
+        await expect(form).toHaveCount(0);
+        await page
+          .getByRole("tab", { name: new RegExp(stopped.title) })
+          .click();
+        await expect(form).toHaveCount(0);
+      }
+    });
+
     test(`restart and move panels can be dismissed at ${width}px`, async ({
       page,
     }) => {

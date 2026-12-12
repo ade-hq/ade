@@ -328,8 +328,8 @@ export const en = {
     namedDefault: (model: string) => `Default · ${model}`,
     other: "Other model…",
     custom: "Model ID",
-    clientModel: "From client settings or catalogue",
-    saved: "Current model",
+    cheaper: "Faster, cheaper",
+    pricier: "Stronger, more expensive",
     outputRate: (usd: number) =>
       `API output · ${usd.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 })} / 1M tokens`,
     levels: {

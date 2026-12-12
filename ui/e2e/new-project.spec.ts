@@ -1090,7 +1090,16 @@ function coreBridge(setup: Setup) {
                 reply({
                   default_model: "claude-opus-5-5",
                   models: [
-                    { id: "opus", output_micros_per_mtok: null, efforts: null },
+                    {
+                      id: "opus",
+                      output_micros_per_mtok: 25_000_000,
+                      efforts: null,
+                    },
+                    {
+                      id: "sonnet",
+                      output_micros_per_mtok: 15_000_000,
+                      efforts: null,
+                    },
                   ],
                   efforts: ["low", "high"],
                 });
@@ -2089,8 +2098,11 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · claude-opus-5-5");
   await page.keyboard.press("Enter");
+  const opus = box.getByRole("option", { name: /opus.*Сильнее, дороже/ });
+  await expect(opus).toBeVisible();
+  await expect(opus).toHaveAttribute("title", /25.*1 млн токенов/);
   await expect(
-    box.getByRole("option", { name: /opus.*Из настроек/ }),
+    box.getByRole("option", { name: /sonnet.*Быстрее, дешевле/ }),
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");

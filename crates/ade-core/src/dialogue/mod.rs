@@ -147,7 +147,9 @@ pub(crate) fn read_with(
     let (client, located) = locate(generation);
     let path = match located {
         Ok(path) => path,
-        Err(DialogueUnavailable::FileMissing) if generation.awaiting_first_transcript() => {
+        Err(DialogueUnavailable::FileMissing)
+            if generation.awaiting_first_transcript(crate::supervisor::now()) =>
+        {
             if args.after.is_some_and(|offset| offset > 0)
                 || args.before.is_some_and(|offset| offset > 0)
             {
@@ -220,6 +222,7 @@ pub(crate) struct Watch {
     path: Option<PathBuf>,
     size: Option<u64>,
     retry_at: i64,
+    awaiting_first: bool,
 }
 
 impl Watch {
@@ -241,14 +244,23 @@ impl Watch {
                 ..Self::default()
             };
         }
+        let awaiting_first = generation.awaiting_first_transcript(now);
+        let wait_ended = self.awaiting_first && !awaiting_first;
         let path = match &self.path {
             Some(path) => path.clone(),
-            None if now < self.retry_at => return None,
+            None if now < self.retry_at && !wait_ended => return None,
             None => match locate(generation).1 {
-                Ok(path) => self.path.insert(path).clone(),
-                Err(_) => {
+                Ok(path) => {
+                    self.awaiting_first = false;
+                    self.path.insert(path).clone()
+                }
+                Err(reason) => {
                     self.retry_at = now + RETRY_MS;
-                    return None;
+                    let still_waiting =
+                        reason == DialogueUnavailable::FileMissing && awaiting_first;
+                    let was_waiting = std::mem::replace(&mut self.awaiting_first, still_waiting);
+                    // A view that held the empty page needs to read the missing-file state.
+                    return (was_waiting && !still_waiting).then_some(0);
                 }
             },
         };

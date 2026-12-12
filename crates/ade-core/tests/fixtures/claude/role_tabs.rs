@@ -559,6 +559,44 @@ fn model_options_follows_account_selection_without_starting_an_agent() {
 }
 
 #[test]
+fn codex_model_options_exclude_hidden_and_pricing_only_models() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let home = fixture.account_home.with_file_name(".codex");
+    fs::create_dir(&home).unwrap();
+    let catalogue = json!({"models": [
+        {"slug":"gpt-6.2-sol","visibility":"list","supported_in_api":true,
+         "supported_reasoning_levels":[{"effort":"xhigh"}]},
+        {"slug":"hidden-fixture","visibility":"hide","supported_in_api":true},
+        {"slug":"subscription-only-fixture","visibility":"list","supported_in_api":false},
+    ]});
+    fs::write(home.join("models_cache.json"), catalogue.to_string()).unwrap();
+    ok(fixture.write(
+        "account.register",
+        json!({"client":"codex","path":home,"kind":"api_key"}),
+    ));
+    let options = ok(fixture.read("account.model_options", json!({"client":"codex"})));
+    let models = options["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["id"], "gpt-6.2-sol");
+    assert_eq!(models[0]["efforts"], json!(["xhigh"]));
+
+    fs::write(
+        home.join("config.toml"),
+        "model_catalog_json = 'catalogue.json'\nmodel = 'custom-fixture'\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join("catalogue.json"),
+        r#"{"models":[{"slug":"custom-fixture","visibility":"list","supported_in_api":true}]}"#,
+    )
+    .unwrap();
+    let options = ok(fixture.read("account.model_options", json!({"client":"codex"})));
+    assert_eq!(options["default_model"], "custom-fixture");
+    assert_eq!(options["models"].as_array().unwrap().len(), 1);
+    assert_eq!(options["models"][0]["id"], "custom-fixture");
+}
+
+#[test]
 fn dialogue_waits_for_the_first_message_in_a_verified_claude_session() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
     fixture.account();

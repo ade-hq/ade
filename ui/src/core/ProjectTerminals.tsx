@@ -104,18 +104,22 @@ export function createProjectTerminals(
 
   function mutateRole<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
-  >(op: K, args: Args<K>, onSuccess?: () => void) {
+  >(op: K, args: Args<K>, onSuccess?: () => void, onFailure?: () => void) {
     const connected = client();
     if (!connected || busy()) return;
     setAttemptedAgent(undefined);
     setActivity("changingRole");
-    void action.run(async (track) => {
-      const operation = prepareOperation(op, args);
-      track(operation.opId);
-      const result = await operation.attempt(connected);
-      if ("terminal" in result) setChosen(result.terminal.id);
-      onSuccess?.();
-    });
+    void action
+      .run(async (track) => {
+        const operation = prepareOperation(op, args);
+        track(operation.opId);
+        const result = await operation.attempt(connected);
+        if ("terminal" in result) setChosen(result.terminal.id);
+        onSuccess?.();
+      })
+      .then((ok) => {
+        if (!ok) onFailure?.();
+      });
   }
 
   function create(input: Args<"terminal.create">, agent?: AgentProgram) {
@@ -559,15 +563,18 @@ export function ProjectTerminals(props: {
           !props.sandbox && terminal() ? tabId(terminal()?.id ?? "") : undefined
         }
       >
-        <Show when={terminal()?.agent && terminal()}>
-          {(current) => (
-            <RoleTabHeader
-              terminal={current()}
-              controls={props.controls}
-              sandbox={props.sandbox}
-              onDialog={props.sandbox ? undefined : showDialogue}
-            />
-          )}
+        <Show when={terminal()?.agent && terminal()?.id} keyed>
+          {(id) => {
+            const activeAtMount = terminal()!;
+            return (
+              <RoleTabHeader
+                terminal={terminal()?.id === id ? terminal()! : activeAtMount}
+                controls={props.controls}
+                sandbox={props.sandbox}
+                onDialog={props.sandbox ? undefined : showDialogue}
+              />
+            );
+          }}
         </Show>
         <Show when={isRole() && !props.sandbox && client()}>
           <div
