@@ -444,6 +444,7 @@ impl Service {
         let agents = call.agents;
         let create_project = call.create_project;
         let tasks = call.tasks;
+        let window_close = call.features.window_close;
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
         let state = self.status_data();
@@ -615,7 +616,7 @@ impl Service {
                             self,
                             &call.args,
                             store.as_deref(),
-                            (agents, accounts, create_project, call.features.window_close),
+                            (agents, accounts, create_project, window_close),
                         )
                         .map_err(|_| internal())?,
                     )
@@ -802,7 +803,7 @@ impl Service {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let mut list = self.pty.list(self, &store, &request.args)?;
                 for terminal in &mut list.terminals {
-                    terminal.filter_features(call.agents, accounts, call.features.window_close);
+                    terminal.filter_features(agents, accounts, window_close);
                 }
                 object(list)
             }
