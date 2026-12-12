@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use ade_platform::{TraceEvent, TraceSink};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -962,7 +963,8 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
 
 /// A session with `seat` that can open a connection with the returned proof.
 fn approved_session(db: &Connection, project: &str, name: &str, seat: &str) -> (Caller, String) {
-    let proof = format!("fixture-proof-{name}");
+    // The wire carries a proof as base64.
+    let proof = STANDARD.encode(format!("fixture-proof-{name}"));
     db.execute(
         "INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
          VALUES (?1, ?2, ?3, ?4, 1, ?5)",

@@ -665,7 +665,7 @@ mod tests {
             ("due 2026-12-13, 09:00", true),
             ("13 Dec, 09:00 reset", true),
             ("09:00, 13 Dec expected", true),
-            ("буду 13 декабря, 09:00", true),
+            ("будет 13 декабря, 09:00", true),
             ("merged 13 Dec, 09:00", false),
             // A comma outside the date and time still ends the clause.
             ("ETA, 13 Dec 09:00", false),

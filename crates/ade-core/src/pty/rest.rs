@@ -105,7 +105,7 @@ mod tests {
 
     fn writer() -> (Arc<Writer>, Tab) {
         let root = tempfile::tempdir().unwrap();
-        let config = fake::FakeConfig::new(&root.path().canonicalize().unwrap());
+        let config = fake::FakeConfig::new(root.path().canonicalize().unwrap());
         let (platform, _machine) = fake::platform(config).unwrap();
         let tab = Tab::default();
         let writer = Writer::start(
