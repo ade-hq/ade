@@ -2,18 +2,8 @@ use super::{Call, Caller, Fault, Service, internal, object, receipts};
 use crate::{
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     supervisor::now,
-    tasks::{self, TaskFault, policy, record},
-    wire::{
-        JsonObject,
-        common::Principal,
-        events::SubscriptionData,
-        requests::Request,
-        tasks::{
-            TaskGetResult, TaskMailUpdatedData, TaskPolicyResult, TaskRef, TaskResult,
-            TaskUpdatedData,
-        },
-        terminals::Survivors,
-    },
+    tasks::{self, TaskFault, chain, close, policy, record, returns},
+    wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
 };
 
 impl Service {
@@ -43,6 +33,39 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let op = call.trace.op.as_str();
         let store = self.store_handle().ok_or_else(internal)?;
+        if matches!(caller, Caller::Cli { session: None, .. })
+            && !matches!(
+                request,
+                Request::TaskList(_)
+                    | Request::TaskGet(_)
+                    | Request::TaskEvents(_)
+                    | Request::TaskReport(_)
+                    | Request::TaskPolicyGet(_)
+                    | Request::MailList(_)
+                    | Request::MergeCheck(_)
+            )
+        {
+            return Err(tasks::denied(caller, op, "owner_only"));
+        }
+        if matches!(
+            request,
+            Request::TaskDispatch(_)
+                | Request::TaskReturn(_)
+                | Request::TaskRecall(_)
+                | Request::TaskReassign(_)
+                | Request::TaskClose(_)
+                | Request::TaskReopen(_)
+        ) || matches!(request, Request::TaskUpdate(request) if request.args.head.is_some())
+        {
+            let receipt = receipts::request(
+                principal,
+                self.status_data().core.instance_id,
+                op,
+                call.trace.op_id.as_deref().ok_or_else(internal)?,
+                &call.args,
+            )?;
+            return self.dispatch_journal(&store, caller, op, request, receipt);
+        }
         let policy_project = match request {
             Request::TaskCreate(request) => {
                 tasks::require_planner(caller, op)?;
@@ -204,14 +227,24 @@ impl Service {
         changes: &[Change<'_>],
     ) -> Result<JsonObject, TaskFault> {
         let task = &result.task;
-        let op_id = receipt.request.op_id;
         receipt.request.scope.project_id = Some(task.project_id.clone());
         receipt.request.scope.task = Some(task.id.clone());
         receipt.request.target = Some(OperationTarget {
             kind: "task".into(),
             id: task.id.clone(),
         });
-        let response = object(result);
+        self.complete_journal(store, receipt, object(result), changes)
+    }
+
+    fn complete_journal(
+        &self,
+        store: &mut Store,
+        receipt: receipts::Receipt,
+        response: JsonObject,
+        changes: &[Change<'_>],
+    ) -> Result<JsonObject, TaskFault> {
+        let op_id = receipt.request.op_id;
+        let since = store.task_max_event().map_err(|_| internal())?;
         if let Some(replayed) = receipt.admit_completed(
             store,
             &OperationProgress {
@@ -226,26 +259,258 @@ impl Service {
         )? {
             return Ok(replayed);
         }
-        if !changes.is_empty()
-            && let Ok(Some(event)) = store.latest_task_event(&task.id)
-        {
-            self.hub.publish(
-                SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
-                    task: task.clone(),
-                    event: Some(event),
-                })),
-                None,
-            );
-        }
-        if result.assignment_id.is_some()
-            && let Ok(Some(message)) = store.task_initial_notice(&task.id)
-        {
-            self.hub.publish(
-                SubscriptionData::MailUpdated(Box::new(TaskMailUpdatedData { message })),
-                None,
-            );
-        }
+        tasks::publish(self, store, since);
         crate::projects::create::publish_operation(self, store, op_id);
         Ok(response)
+    }
+}
+
+impl Service {
+    fn dispatch_journal(
+        &self,
+        shared: &std::sync::Mutex<Store>,
+        caller: &Caller,
+        op: &str,
+        request: &Request,
+        mut receipt: receipts::Receipt,
+    ) -> Result<JsonObject, TaskFault> {
+        if !matches!(request, Request::TaskReturn(_)) {
+            tasks::require_planner(caller, op)?;
+        }
+        for _ in 0..3 {
+            let mut store = shared.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let (task_id, override_tree) = match request {
+                Request::TaskDispatch(call) => (&call.args.task_id, None),
+                Request::TaskReturn(call) => (&call.args.task_id, None),
+                Request::TaskClose(call) => (&call.args.task_id, None),
+                Request::TaskReopen(call) => (&call.args.task_id, None),
+                Request::TaskUpdate(call) => (&call.args.task_id, call.args.worktree_id.as_deref()),
+                Request::TaskRecall(call) => {
+                    let id = store
+                        .task_for_assignment(&call.args.assignment_id)
+                        .map_err(|_| internal())?
+                        .ok_or_else(|| {
+                            tasks::missing(caller, op, "assignment", &call.args.assignment_id)
+                        })?;
+                    let mut task = chain::find(&store, caller, op, &id)?;
+                    let list = chain::assignments(&store, &task)?;
+                    let mutation =
+                        chain::recall(&mut task, &list, &store, caller, &call.args, now())?;
+                    return self.complete_task(
+                        &mut store,
+                        receipt,
+                        &record::result(&task, Some(call.args.assignment_id.clone())),
+                        &[Change::MutateTask(&task, &mutation)],
+                    );
+                }
+                Request::TaskReassign(call) => {
+                    let (mutations, messages) = chain::reassign(&store, caller, &call.args, now())?;
+                    let mut changes = vec![Change::ReassignTaskMail(&call.args)];
+                    changes.extend(
+                        mutations
+                            .iter()
+                            .map(|(task, mutation)| Change::MutateTask(task, mutation)),
+                    );
+                    let result = object(TaskReassignResult {
+                        tasks: mutations
+                            .iter()
+                            .map(|(task, _)| task.summary.clone())
+                            .collect(),
+                        messages,
+                    });
+                    receipt.request.scope.project_id = Some(call.args.project_id.clone());
+                    return self.complete_journal(&mut store, receipt, result, &changes);
+                }
+                _ => return Err(internal()),
+            };
+            let mut task = chain::find(&store, caller, op, task_id)?;
+            let mut branch = None;
+            let mut subject = None;
+            let handin = match request {
+                Request::TaskReturn(call) => {
+                    let assignments = chain::assignments(&store, &task)?;
+                    let holder = returns::holder(caller, &task, &assignments)?;
+                    call.args.result == TaskReturnResult::Ready
+                        && holder.purpose == TaskPurpose::Work
+                }
+                _ => false,
+            };
+            let dispatch = matches!(request, Request::TaskDispatch(_));
+            let review = matches!(request, Request::TaskDispatch(call) if call.args.purpose == TaskDispatchPurpose::Review);
+            let update = matches!(request, Request::TaskUpdate(_));
+            if dispatch || update {
+                chain::planner_in_chain(&store, caller, op, &task)?;
+                record::require_open(&task)?;
+            }
+            if handin || update || dispatch && task.summary.head.is_some() {
+                let checkout = returns::Checkout::load(&store, &task, override_tree)?;
+                let journal = store
+                    .latest_task_event(task_id)
+                    .map_err(|_| internal())?
+                    .map(|event| event.n);
+                drop(store);
+                let observation = (|| -> Result<_, TaskFault> {
+                    if let Some(checkout) = &checkout {
+                        if dispatch {
+                            let tip = checkout.tip(self)?;
+                            let reviewed = if review {
+                                let head = task.summary.head.as_deref().ok_or_else(internal)?;
+                                returns::check_tip(head, &tip).and_then(|()| {
+                                    checkout.base(self, head).map(|base| TaskSubject::Commit {
+                                        base,
+                                        head: head.into(),
+                                    })
+                                })
+                            } else {
+                                Err(internal())
+                            };
+                            return Ok((None, Some(tip), review.then_some(reviewed)));
+                        }
+                        let branch = match request {
+                            Request::TaskReturn(call) => checkout.ready(
+                                self,
+                                call.args.head.as_deref(),
+                                call.args.report.is_some(),
+                                true,
+                            )?,
+                            Request::TaskUpdate(call) => {
+                                checkout.ready(self, call.args.head.as_deref(), false, false)?
+                            }
+                            _ => return Err(internal()),
+                        };
+                        Ok((Some(branch), None, None))
+                    } else if update
+                        || review
+                        || matches!(request, Request::TaskReturn(call) if call.args.head.is_some())
+                    {
+                        Err(returns::git_unavailable())
+                    } else {
+                        Ok((None, None, None))
+                    }
+                })();
+                store = shared.lock().expect("store poisoned");
+                let _admission_pass = self
+                    .lan
+                    .fence
+                    .pass(&receipt.request.principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let fresh = chain::find(&store, caller, op, task_id)?;
+                if fresh.summary != task.summary
+                    || store
+                        .latest_task_event(task_id)
+                        .map_err(|_| internal())?
+                        .map(|event| event.n)
+                        != journal
+                    || returns::Checkout::load(&store, &fresh, override_tree)? != checkout
+                {
+                    continue;
+                }
+                let (seen_branch, tip, reviewed) = observation?;
+                if let Some(tip) = tip {
+                    let since = store.task_max_event().map_err(|_| internal())?;
+                    store
+                        .apply(&[Change::ObserveTaskHead(task_id, &tip, now())])
+                        .map_err(|_| internal())?;
+                    tasks::publish(self, &store, since);
+                    task = chain::find(&store, caller, op, task_id)?;
+                }
+                branch = seen_branch;
+                subject = reviewed.transpose()?;
+            }
+            let at = now();
+            let (mutation, assignment) = match request {
+                Request::TaskDispatch(call) => {
+                    let args = &call.args;
+                    let role = match &args.to {
+                        TaskHolder::Role { role_id } => Some(chain::role_receiver(
+                            &store,
+                            caller,
+                            op,
+                            &task.summary.project_id,
+                            role_id,
+                        )?),
+                        TaskHolder::Cli { .. } => None,
+                    };
+                    if review && subject.is_none() {
+                        subject = returns::report_subject(&store, &task)?;
+                    }
+                    let assignment = TaskAssignArgs {
+                        task_id: args.task_id.clone(),
+                        purpose: args.purpose,
+                        note: args.note.clone(),
+                        continues: args.continues.clone(),
+                        same_maker: args.same_maker.clone(),
+                    };
+                    let plan = chain::dispatch(
+                        &store,
+                        &mut task,
+                        chain::Dispatch {
+                            caller,
+                            op,
+                            args: &assignment,
+                            to: args.to.clone(),
+                            role: role.as_ref(),
+                            launch: None,
+                            subject,
+                            at,
+                        },
+                    )?;
+                    (plan.mutation, Some(plan.id))
+                }
+                Request::TaskReturn(call) => {
+                    let (mutation, id) =
+                        returns::return_task(&store, caller, &mut task, &call.args, branch, at)?;
+                    (mutation, Some(id))
+                }
+                Request::TaskUpdate(call) => {
+                    let mut mutation = crate::store::tasks::TaskMutation::default();
+                    if let Some(mut event) =
+                        record::update(&store, caller, &mut task, &call.args, at)?
+                    {
+                        if let Some(branch) = branch
+                            && task.summary.branch.as_ref() != Some(&branch)
+                        {
+                            task.summary.branch = Some(branch);
+                            event
+                                .data
+                                .fields
+                                .get_or_insert_with(Vec::new)
+                                .push("branch".into());
+                        }
+                        event.data.head.clone_from(&call.args.head);
+                        mutation.events.push(event);
+                    }
+                    (mutation, None)
+                }
+                Request::TaskClose(call) => (
+                    close::close(&store, caller, &mut task, &call.args, None, at)?,
+                    None,
+                ),
+                Request::TaskReopen(call) => (
+                    close::reopen(&store, caller, &mut task, &call.args, at)?,
+                    None,
+                ),
+                _ => return Err(internal()),
+            };
+            let change = Change::MutateTask(&task, &mutation);
+            let changes = if mutation.events.is_empty() {
+                &[][..]
+            } else {
+                std::slice::from_ref(&change)
+            };
+            return self.complete_task(
+                &mut store,
+                receipt,
+                &record::result(&task, assignment),
+                changes,
+            );
+        }
+        Err(chain::conflict("changed"))
     }
 }

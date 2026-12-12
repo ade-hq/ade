@@ -104,6 +104,7 @@ struct Running {
     /// Codex: the tab's last input when the latest turn completion came,
     /// `None` before any (accounts.md 4.4).
     turn_end: Mutex<Option<Option<i64>>>,
+    last_task_report: std::sync::atomic::AtomicI64,
     handover_note: Mutex<Option<handover_note::NoteTurn>>,
 }
 
@@ -268,6 +269,9 @@ impl Manager {
             }
             // Codex completion reports reach only the notification episode
             // below and the gates of accounts.md 4.4.
+            if let Some(process) = &running {
+                process.last_task_report.store(now(), Ordering::Release);
+            }
             if role_client.is_some()
                 && report.source == AdapterReportSource::CodexNotify
                 && !report.truncated

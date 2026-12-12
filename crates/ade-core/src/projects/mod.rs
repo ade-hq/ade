@@ -392,6 +392,7 @@ fn remove_with(
             project_id: &project_id,
             at: now,
         });
+        let since = store.task_max_event().map_err(store_error)?;
         let committed = commit(
             &mut store,
             request,
@@ -402,6 +403,7 @@ fn remove_with(
             &changes,
         )?;
         if committed.updated.is_some() && committed.result.is_ok() {
+            crate::tasks::publish_events(&store, since, context.publish);
             for role in &roles {
                 crate::handover::remove_role_packs(&mut store, role);
             }

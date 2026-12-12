@@ -24,6 +24,7 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     {
         let mut store = store.lock().expect("store poisoned");
         recover_processes(service, &mut store)?;
+        store.recover_task_mail()?;
         store.recover_claude()?;
         recover_handover_files(service, &mut store)?;
         // A move the crash left running is settled before the tabs are

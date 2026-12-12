@@ -49,9 +49,27 @@ impl Core {
         let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
         let env = platform.shells.base_environment(false).unwrap().env;
         let git = canonical.join("git-fixture");
+        let fixture = canonical.clone();
         machine.register_program(
             &git,
             Arc::new(move |ctx: ProcCtx, args| {
+                let response = if args.iter().any(|arg| arg == "status") {
+                    Some("status")
+                } else if args.iter().any(|arg| arg == "ls-remote") {
+                    Some("remote")
+                } else if args.iter().any(|arg| arg == "symbolic-ref") {
+                    Some("branch")
+                } else if args.last().is_some_and(|arg| arg == "HEAD^{commit}") {
+                    Some("tip")
+                } else {
+                    None
+                };
+                if let Some(response) = response {
+                    let output = std::fs::read(fixture.join(response)).unwrap_or_default();
+                    let _ = ctx.write_out(&output);
+                    ctx.exit(0);
+                    return;
+                }
                 let output = match args.last().map(String::as_str) {
                     Some("--version") => "git version 2.49.0\n".into(),
                     Some("--show-toplevel") => format!("{}\n", path.display()),
@@ -377,11 +395,11 @@ fn paired_phone_negotiates_tasks_but_pairing_and_legacy_connections_do_not() {
             .await;
         assert_eq!(refused["error"]["code"], "invalid_argument");
         assert_eq!(refused["error"]["details"]["pointer"], "/args/task");
-        let unsupported = owner
-            .request("agent.start", start, Some(Uuid::now_v7()))
+        let invalid_task = owner
+            .request("agent.start", json!({ "project_id": project_id, "client": "codex", "role": {"key":"worker","title":"Worker"}, "task": {"task_id": Uuid::now_v7(), "purpose":"work"} }), Some(Uuid::now_v7()))
             .await;
-        assert_eq!(unsupported["error"]["code"], "unsupported");
-        assert_eq!(unsupported["error"]["details"], json!({"what":"tasks"}));
+        assert_eq!(invalid_task["error"]["code"], "not_found");
+        assert_eq!(invalid_task["error"]["details"]["kind"], "task");
         let topics = json!({"topics":["tasks"],"project_id":project_id});
         let refused = legacy
             .request("events.subscribe", topics.clone(), None)
@@ -771,5 +789,428 @@ fn task_words_are_append_only_and_replay_does_not_append_twice() {
             .await;
         assert_eq!(result(&older)["events"].as_array().unwrap().len(), 1);
         assert_eq!(result(&older)["events"][0]["kind"], "created");
+    });
+}
+
+fn running_role(db: &Connection, project: &str, key: &str, seat: &str) -> Caller {
+    let role_id = seed_seated_role(db, project, key, seat);
+    let terminal_id = Uuid::now_v7().to_string();
+    db.execute(
+        "UPDATE roles SET state = 'running' WHERE id = ?1",
+        [&role_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+                env_names, cols, rows, state, generation, position, created_at, updated_at, role_id)
+         SELECT ?1, id, path, canonical_path, 'fake', '[]', '[]', 100, 30, 'running', 1, 1, 1, 1, ?2
+         FROM projects WHERE id = ?3",
+        params![terminal_id, role_id, project],
+    )
+    .unwrap();
+    Caller::Role {
+        role_id,
+        terminal_id,
+        generation: 1,
+        seat: serde_json::from_value(json!(seat)).unwrap(),
+    }
+}
+
+#[test]
+fn journal_round_trip_with_role_and_cli_leads() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let other_project = core.seed_project("other");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead_role = running_role(&db, &project, "developer", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let lead_session = Caller::Cli {
+            project_id: Some(project.clone()),
+            seat: Some(ControlSet::Lead),
+            session: Some("external-lead".into()),
+        };
+        db.execute("INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
+            VALUES ('external-lead', ?1, 'lead', zeroblob(32), 1, ?2)", params![project, now() + 60_000]).unwrap();
+        let outside = Caller::Cli {
+            project_id: None,
+            seat: None,
+            session: None,
+        };
+        let request = |caller: &Caller, op: &str, args: Value, id: Uuid| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({
+                    "t":"req", "id": 1, "op": op, "op_id": id, "args": args
+                }),
+            )
+        };
+        let call = |caller, op, args| request(caller, op, args, Uuid::now_v7());
+        let holder = |caller| serde_json::to_value(super::caller_holder(caller).unwrap()).unwrap();
+        let create = |caller, project: &str| {
+            call(
+                caller,
+                "task.create",
+                json!({"project_id":project,"kind":"research","title":"Read the design"}),
+            )
+            .unwrap()
+        };
+        let other = create(&Caller::Owner, &other_project);
+        let read = core.service.dispatch_task_as(&outside, &principal,
+            json!({"t":"req","id":1,"op":"task.get","args":{"task":{"task_id":other["task"]["id"]}}})).unwrap();
+        assert_eq!(read["task"]["id"], other["task"]["id"]);
+        for lead in [&lead_role, &lead_session] {
+            let created = create(&pm, &project);
+            let id = &created["task"]["id"];
+            let dispatch = |from, to, purpose| {
+                call(
+                    from,
+                    "task.dispatch",
+                    json!({"task_id":id,"to":holder(to),"purpose":purpose}),
+                )
+                .unwrap()
+            };
+            let to_lead = dispatch(&pm, lead, "lead");
+            assert_eq!(to_lead["task"]["step"], "lead");
+            assert_eq!(to_lead["task"]["holder"]["holder"], holder(lead));
+            assert_eq!(
+                to_lead["task"]["status"],
+                if matches!(lead, Caller::Cli { .. }) {
+                    "waiting"
+                } else {
+                    "working"
+                }
+            );
+            let work = dispatch(lead, &worker, "work");
+            assert_eq!(work["task"]["step"], "worker");
+            assert_eq!(work["task"]["status"], "working");
+            let second = create(&pm, &project);
+            let busy = call(
+                &pm,
+                "task.dispatch",
+                json!({"task_id":second["task"]["id"],"to":holder(&worker),"purpose":"work"}),
+            )
+            .unwrap_err();
+            assert_eq!(busy.code, ErrorCode::RoleBusy);
+            let return_id = Uuid::now_v7();
+            let args =
+                json!({"task_id":id,"result":"ready","summary":"Done","report":"First report"});
+            let handed_in = request(&worker, "task.return", args.clone(), return_id).unwrap();
+            assert_eq!(handed_in["task"]["holder"]["holder"], holder(lead));
+            assert_eq!(
+                request(&worker, "task.return", args, return_id).unwrap(),
+                handed_in
+            );
+            let review = dispatch(lead, &reviewer, "review");
+            assert_eq!(review["task"]["step"], "review");
+            let review_return = call(
+                &reviewer,
+                "task.return",
+                json!({"task_id":id,"result":"blocked","summary":"Needs another pass"}),
+            )
+            .unwrap();
+            assert_eq!(review_return["task"]["holder"]["holder"], holder(lead));
+            let fix = dispatch(lead, &worker, "work");
+            assert_eq!(fix["task"]["status"], "returned");
+            let events: Vec<String> = db
+                .prepare("SELECT kind FROM task_events WHERE task_id = ?1 ORDER BY n")
+                .unwrap()
+                .query_map([id.as_str().unwrap()], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                events,
+                [
+                    "created",
+                    "dispatched",
+                    "dispatched",
+                    "returned",
+                    "dispatched",
+                    "returned",
+                    "dispatched"
+                ]
+            );
+            let close = json!({"task_id":id,"outcome":"abandoned"});
+            assert_eq!(
+                call(lead, "task.close", close.clone()).unwrap_err().code,
+                ErrorCode::TaskBusy
+            );
+            let mut withdraw = close;
+            withdraw["withdraw"] = json!(true);
+            let closed = call(lead, "task.close", withdraw).unwrap();
+            assert_eq!(closed["task"]["status"], "closed");
+        }
+        for (op, args) in [
+            (
+                "task.dispatch",
+                json!({"task_id":other["task"]["id"],"to":holder(&worker),"purpose":"work"}),
+            ),
+            (
+                "task.return",
+                json!({"task_id":other["task"]["id"],"result":"blocked","summary":"Waiting"}),
+            ),
+            (
+                "task.recall",
+                json!({"assignment_id":Uuid::now_v7(),"why":"Recall"}),
+            ),
+            (
+                "task.reassign",
+                json!({"project_id":project,"from":holder(&lead_role),"to":holder(&lead_session)}),
+            ),
+            (
+                "task.close",
+                json!({"task_id":other["task"]["id"],"outcome":"abandoned"}),
+            ),
+            (
+                "task.reopen",
+                json!({"task_id":other["task"]["id"],"why":"Reopen"}),
+            ),
+            (
+                "task.update",
+                json!({"task_id":other["task"]["id"],"head":"1111111111111111111111111111111111111111"}),
+            ),
+        ] {
+            let refused = call(&outside, op, args).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::PermissionDenied);
+            assert_eq!(refused.details["reason"], "owner_only");
+        }
+    });
+}
+
+#[test]
+fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let role = super::caller_holder(&worker).unwrap();
+        let call = |caller: &Caller, op: &str, args: Value| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({
+                    "t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args
+                }),
+            )
+        };
+        let created = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"implementation","title":"Ship the change"}),
+        )
+        .unwrap();
+        let id = created["task"]["id"].as_str().unwrap();
+        let tree = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location,
+                    origin, branch, state, created_at, updated_at)
+             SELECT ?1, id, path, canonical_path, file_id, 'sibling', 'ade', 'topic', 'ready', 1, 1
+             FROM projects WHERE id = ?2",
+            params![tree, project],
+        )
+        .unwrap();
+        let Caller::Role { terminal_id, .. } = &worker else {
+            unreachable!()
+        };
+        db.execute(
+            "UPDATE terminals SET worktree_id = ?1 WHERE id = ?2",
+            params![tree, terminal_id],
+        )
+        .unwrap();
+        call(
+            &pm,
+            "task.dispatch",
+            json!({"task_id":id,"to":role,"purpose":"work"}),
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE projects SET task_policy = json_set(task_policy, '$.target.remote','origin',
+            '$.handin.pushed',json('true')) WHERE id = ?1",
+            [&project],
+        )
+        .unwrap();
+        let tip = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let write =
+            |file: &str, value: &[u8]| std::fs::write(core.root.path().join(file), value).unwrap();
+        write("tip", tip.as_bytes());
+        write("branch", b"topic\n");
+        let handin = |head| {
+            call(
+                &worker,
+                "task.return",
+                json!({"task_id":id,"result":"ready","summary":"Done","head":head}),
+            )
+        };
+        assert_eq!(handin(other).unwrap_err().code, ErrorCode::StaleHead);
+        for status in [b"1 M. tracked\0".as_slice(), b"? new-file\0"] {
+            write("status", status);
+            let fault = handin(tip).unwrap_err();
+            assert_eq!(fault.code, ErrorCode::WorktreeDirty);
+            assert_eq!(fault.details["count"], 1);
+        }
+        write("status", b"! ignored.log\0");
+        assert_eq!(handin(tip).unwrap_err().details["reason"], "not_pushed");
+        write("remote", format!("{tip}\trefs/heads/topic\n").as_bytes());
+        assert_eq!(handin(tip).unwrap()["task"]["head"], tip);
+    });
+}
+
+#[test]
+fn close_keeps_missing_evidence_and_limits_reopenings() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let call = |op, args| {
+            core.service.dispatch_task_as(
+                &Caller::Owner,
+                &principal,
+                json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            )
+        };
+        let task = call(
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Read the design"}),
+        )
+        .unwrap();
+        let id = &task["task"]["id"];
+        let child = call(
+            "task.create",
+            json!({"project_id":project,"kind":"routine","title":"Child","parent_id":id}),
+        )
+        .unwrap();
+        let close = |id: &Value| {
+            call(
+                "task.close",
+                json!({"task_id":id,"outcome":"abandoned","withdraw":true}),
+            )
+        };
+        let error = close(id).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TaskBusy);
+        assert_eq!(error.details["task_ids"], json!([child["task"]["id"]]));
+        close(&child["task"]["id"]).unwrap();
+        Connection::open(core.database()).unwrap().execute(
+            "UPDATE projects SET task_policy = json_set(task_policy, '$.ci', json_object('mode', 'none')) WHERE id = ?1",
+            [&project],
+        ).unwrap();
+        let denied = call(
+            "task.close",
+            json!({"task_id":id,"outcome":"abandoned","typed":{"gate":"pass"}}),
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::InvalidArgument);
+        assert_eq!(denied.details["pointer"], "/args/typed/gate");
+        let reopen = || call("task.reopen", json!({"task_id":id,"why":"More work"}));
+        for _ in 0..20 {
+            close(id).unwrap();
+            reopen().unwrap();
+        }
+        close(id).unwrap();
+        assert_eq!(reopen().unwrap_err().details["reason"], "reopen_limit");
+        let detail = core
+            .service
+            .dispatch_task_as(
+                &Caller::Owner,
+                &principal,
+                json!({
+                    "t":"req","id":1,"op":"task.get","args":{"task":{"task_id":id}}
+                }),
+            )
+            .unwrap();
+        let record = &detail["task"]["close"];
+        assert!(record["reviews"].is_null());
+        assert!(
+            record["missing"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("reviews"))
+        );
+    });
+}
+
+#[test]
+fn task_handover_prefers_the_active_work_and_counts_other_open_tasks() {
+    use crate::handover::RoleTask;
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "planner", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let Caller::Role {
+            role_id: lead_id, ..
+        } = &lead
+        else {
+            unreachable!()
+        };
+        let Caller::Role {
+            role_id: worker_id, ..
+        } = &worker
+        else {
+            unreachable!()
+        };
+        let call = |caller: &Caller, op, args| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            )
+        };
+        let create = |title| {
+            call(&lead, "task.create",
+            json!({"project_id":project,"kind":"routine","title":title,"body":"Keep this brief"})).unwrap()
+        };
+        let first = create("Earlier");
+        let newest = create("Newest");
+        let context = core.service.current_for(lead_id).unwrap().unwrap();
+        assert_eq!(context.title, "Newest");
+        assert_eq!(context.other_open, 1);
+        call(
+            &lead,
+            "task.dispatch",
+            json!({"task_id":first["task"]["id"],"purpose":"work",
+            "to":{"kind":"role","role_id":worker_id}}),
+        )
+        .unwrap();
+        let context = core.service.current_for(worker_id).unwrap().unwrap();
+        assert_eq!(context.title, "Earlier");
+        assert_eq!(context.body, "Keep this brief");
+        assert_eq!(context.other_open, 0);
+        assert_eq!(
+            core.service.current_for(lead_id).unwrap().unwrap().id,
+            newest["task"]["key"]
+        );
+        call(
+            &worker,
+            "task.return",
+            json!({"task_id":first["task"]["id"],"result":"ready",
+            "summary":"Done","report":"Result"}),
+        )
+        .unwrap();
+        let shared = core.service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        assert_eq!(
+            store.tasks_worked_by(worker_id).unwrap(),
+            [first["task"]["id"].as_str().unwrap()]
+        );
     });
 }

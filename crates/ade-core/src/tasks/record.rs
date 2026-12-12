@@ -1,9 +1,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{
-    TaskFault, caller_holder, denied, invalid, missing, project, require_planner, unsupported,
-};
+use super::{TaskFault, caller_holder, denied, invalid, missing, project, require_planner};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -123,6 +121,22 @@ pub(crate) fn create(
     let (key, next) = allocate_key(store, policy, args)?;
     let by = actor(caller)?;
     let holder = initial_assignment(store, caller, &args.project_id)?;
+    let status = if let Some(TaskHolder::Role { role_id }) =
+        holder.as_ref().map(|current| &current.holder)
+        && store
+            .role(role_id)
+            .map_err(|_| internal())?
+            .is_some_and(|role| {
+                matches!(
+                    role.state,
+                    crate::wire::agents::AdapterRoleState::Starting
+                        | crate::wire::agents::AdapterRoleState::Running
+                )
+            }) {
+        TaskStatus::Working
+    } else {
+        TaskStatus::Waiting
+    };
     let journal = TaskJournalEntry {
         kind: TaskEventKind::Created,
         by: by.clone(),
@@ -134,6 +148,7 @@ pub(crate) fn create(
     };
     Ok(CreatedTask {
         record: TaskRecord {
+            opened_at: at,
             summary: TaskSummary {
                 id: Uuid::now_v7().to_string(),
                 project_id: args.project_id.clone(),
@@ -144,7 +159,7 @@ pub(crate) fn create(
                 step: holder
                     .as_ref()
                     .map_or(TaskStep::Pm, |current| step(current.purpose)),
-                status: TaskStatus::Waiting,
+                status,
                 holder,
                 parent_id: args.parent_id.clone(),
                 worktree_id: None,
@@ -240,9 +255,6 @@ pub(crate) fn update(
     at: Millis,
 ) -> Result<Option<TaskJournalEntry>, TaskFault> {
     const OP: &str = "task.update";
-    if args.head.is_some() {
-        return Err(unsupported());
-    }
     require_planner(caller, OP)?;
     let by = actor(caller)?;
     if let Some(holder) = caller_holder(caller)
@@ -295,6 +307,10 @@ pub(crate) fn update(
             &mut fields,
         );
         replace(&mut summary.branch, worktree.branch, "branch", &mut fields);
+    }
+    if let Some(head) = &args.head {
+        replace(&mut summary.head, Some(head.clone()), "head", &mut fields);
+        replace(&mut summary.report_id, None, "report_id", &mut fields);
     }
     if let Some(stacked_on) = &args.stacked_on {
         if let Some(id) = stacked_on {
@@ -368,7 +384,7 @@ fn replace<T: PartialEq>(field: &mut T, value: T, name: &str, fields: &mut Vec<S
     }
 }
 
-fn linked_task(
+pub(super) fn linked_task(
     store: &Store,
     caller: &Caller,
     op: &str,
@@ -390,7 +406,7 @@ fn linked_task(
     Ok(task)
 }
 
-fn require_open(task: &TaskRecord) -> Result<(), TaskFault> {
+pub(super) fn require_open(task: &TaskRecord) -> Result<(), TaskFault> {
     if task.summary.state == TaskState::Open {
         return Ok(());
     }
@@ -435,7 +451,7 @@ fn validate_body(body: &str) -> Result<(), TaskFault> {
     Ok(())
 }
 
-fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
+pub(super) fn actor(caller: &Caller) -> Result<TaskActor, TaskFault> {
     match caller {
         Caller::Owner => Ok(TaskActor::Owner),
         Caller::Role {

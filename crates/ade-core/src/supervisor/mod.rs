@@ -143,6 +143,7 @@ pub(crate) struct Service {
     pub(crate) accounts: crate::accounts::Registry,
     pub(crate) note_submit: Duration,
     pub(crate) handover_build: Duration,
+    pub(crate) worker_ended_quiet_ms: i64,
     pub(crate) usage: crate::usage::Usage,
     pub(crate) handover_confirm_default: crate::handover::ConfirmDefault,
     /// The owner's own client icons, read once at start (core-ipc 14).
@@ -277,6 +278,7 @@ impl Service {
             handover_confirm_default: Default::default(),
             note_submit: Duration::from_secs(15),
             handover_build: Duration::from_secs(30),
+            worker_ended_quiet_ms: 300_000,
             client_icons,
             adapter_reports: crate::agents::ReportDiagnostics::default(),
             #[cfg(feature = "test-loopback")]
@@ -513,6 +515,7 @@ struct Config {
     handover_confirm: crate::handover::ConfirmDefault,
     note_submit: Duration,
     handover_build: Duration,
+    worker_ended_quiet_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -532,6 +535,7 @@ const CONFIG_KEYS: &[&str] = &[
     "handover_confirm",
     "note_submit_ms",
     "handover_build_ms",
+    "worker_ended_quiet_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -658,6 +662,7 @@ impl Config {
             ring_bytes: number("ring_bytes", 2_097_152, 262_144, 67_108_864)? as usize,
             snapshot_lines: number("snapshot_lines", 1000, 0, 10_000)? as usize,
             note_submit: Duration::from_millis(number("note_submit_ms", 15_000, 1, 900_000)? as u64),
+            worker_ended_quiet_ms: number("worker_ended_quiet_ms", 300_000, 1, i64::MAX)?,
             handover_build: Duration::from_millis(
                 number("handover_build_ms", 30_000, 1, 900_000)? as u64
             ),
@@ -825,6 +830,7 @@ pub(crate) fn run_service(
     service.handover_confirm_default = config.handover_confirm;
     service.note_submit = config.note_submit;
     service.handover_build = config.handover_build;
+    service.worker_ended_quiet_ms = config.worker_ended_quiet_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {

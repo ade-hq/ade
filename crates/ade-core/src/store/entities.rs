@@ -273,14 +273,25 @@ pub(super) fn apply_changes(
                 super::tasks::insert(connection, task, *next, entry)?
             }
             Change::UpdateTask(task, entry) => super::tasks::update(connection, task, entry)?,
+            Change::MutateTask(task, mutation) => {
+                super::tasks::apply_mutation(connection, task, mutation)?
+            }
+            Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::RemoveProjectRoles { project_id, at } => {
+                super::tasks::remove_holders(connection, Some(project_id), None, *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL
                      WHERE project_id = ?1 AND removed_at IS NULL",
                     params![project_id, at],
                 )?;
             }
-            Change::PutWorktree(record) => put_worktree(connection, record)?,
+            Change::ObserveTaskHead(task, tip, at) => {
+                super::tasks::observe_head(connection, task, tip, *at)?
+            }
+            Change::PutWorktree(record) => {
+                put_worktree(connection, record)?;
+                super::tasks::observe_worktree(connection, record)?;
+            }
             Change::RemoveWorktree(id) => {
                 connection.execute("DELETE FROM worktrees WHERE id = ?1", [id])?;
             }
@@ -288,7 +299,10 @@ pub(super) fn apply_changes(
             Change::SetTerminalAccounts(terminal, bindings) => {
                 super::accounts::set_terminal_accounts(connection, terminal, bindings)?;
             }
-            Change::PutGeneration(record) => put_generation(connection, record)?,
+            Change::PutGeneration(record) => {
+                super::tasks::end_generation(connection, record)?;
+                put_generation(connection, record)?;
+            }
             Change::PutRole(role, at) => {
                 let control = role
                     .control
@@ -319,6 +333,7 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::RemoveRole { role, at } => {
+                super::tasks::remove_holders(connection, None, Some(role), *at)?;
                 connection.execute(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
                     params![role, at],
@@ -334,6 +349,7 @@ pub(super) fn apply_changes(
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
             }
             Change::RemoveWaitingRole { role, at } => {
+                super::tasks::remove_holders(connection, None, Some(role), *at)?;
                 super::creations::remove_waiting_role(connection, role, *at)?
             }
             Change::SetAgentMode { project, mode } => {

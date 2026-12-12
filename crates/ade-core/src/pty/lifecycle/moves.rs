@@ -816,6 +816,7 @@ impl Run {
             },
         )
         .map_err(Exit::Failed)?;
+        launch.task_cause = crate::wire::tasks::TaskEventDataCause::Move;
         launch.saves_account = false;
         launch.rollback = rollback;
         launch.non_metered = !rollback;

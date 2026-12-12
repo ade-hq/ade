@@ -1,8 +1,13 @@
 //! Authorization and persistence for the task journal (tasks.md 7.3).
 
+pub(crate) mod chain;
 pub(crate) mod ci_receipts;
+pub(crate) mod close;
+pub(crate) mod ended;
 pub(crate) mod policy;
 pub(crate) mod record;
+pub(crate) mod returns;
+pub(crate) mod vendors;
 
 use serde_json::json;
 
@@ -125,3 +130,39 @@ pub(crate) fn invalid(pointer: &str, message: &str) -> TaskFault {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after: u64) {
+    publish_events(store, after, &|data| service.hub.publish(data, None));
+}
+
+pub(crate) fn publish_events(
+    store: &Store,
+    after: u64,
+    publish: &dyn Fn(crate::wire::events::SubscriptionData),
+) {
+    use crate::wire::{
+        events::SubscriptionData,
+        tasks::{TaskMailUpdatedData, TaskRef, TaskUpdatedData},
+    };
+
+    let Ok(events) = store.task_events_after(after) else {
+        return;
+    };
+    for event in events {
+        if let Ok(Some(task)) = store.task(&TaskRef::Id {
+            task_id: event.task_id.clone(),
+        }) {
+            publish(SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
+                task: task.summary,
+                event: Some(event.clone()),
+            })));
+        }
+        if let Ok(notices) = store.task_notices(event.n) {
+            for message in notices {
+                publish(SubscriptionData::MailUpdated(Box::new(
+                    TaskMailUpdatedData { message },
+                )));
+            }
+        }
+    }
+}

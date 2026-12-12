@@ -1,0 +1,554 @@
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{TaskFault, caller_holder, chain, invalid, record};
+use crate::{
+    ipc::{Caller, error, internal},
+    store::{
+        Millis, Store,
+        tasks::{TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis},
+    },
+    supervisor::timestamp,
+    wire::{common::ErrorCode, tasks::*},
+};
+
+pub(crate) struct MergeEvidence {
+    pub(crate) gate: Option<TaskCloseGate>,
+    pub(crate) commits: Vec<String>,
+    pub(crate) size: Option<TaskCloseSize>,
+}
+
+/// Shared close path for a report acceptance, a manual close and merge.record.
+pub(crate) fn close(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskCloseArgs,
+    merge: Option<MergeEvidence>,
+    at: Millis,
+) -> Result<TaskMutation, TaskFault> {
+    const OP: &str = "task.close";
+    chain::planner_in_chain(store, caller, OP, task)?;
+    record::require_open(task)?;
+    let children = store
+        .task_open_children(&task.summary.id)
+        .map_err(|_| internal())?;
+    if !children.is_empty() {
+        return Err(error(
+            TaskErrorCode::TaskBusy.into(),
+            "The task has open child tasks",
+            false,
+            json!({"task_ids": children}),
+        ));
+    }
+    match (&args.superseded_by, args.outcome) {
+        (Some(id), TaskOutcome::Superseded) if id != &task.summary.id => {
+            record::linked_task(
+                store,
+                caller,
+                OP,
+                &task.summary.project_id,
+                id,
+                "/args/superseded_by",
+            )?;
+        }
+        (None, TaskOutcome::Superseded) | (Some(_), _) => {
+            return Err(invalid(
+                "/args/superseded_by",
+                "Name another task only for a superseded outcome",
+            ));
+        }
+        _ => {}
+    }
+    let assignments = chain::assignments(store, task)?;
+    let open = assignments
+        .iter()
+        .filter(|a| a.state == TaskAssignmentState::Open)
+        .collect::<Vec<_>>();
+    let caller_holder = caller_holder(caller);
+    let own = open
+        .iter()
+        .rev()
+        .find(|a| caller_holder.as_ref() == Some(&a.holder));
+    let outstanding = if let Some(own) = own {
+        chain::below(&assignments, &own.id)
+            .into_iter()
+            .skip(1)
+            .collect::<Vec<_>>()
+    } else {
+        open.iter()
+            .filter(|a| matches!(a.purpose, TaskPurpose::Work | TaskPurpose::Review))
+            .map(|a| a.id.clone())
+            .collect()
+    };
+    if !outstanding.is_empty() && args.withdraw != Some(true) {
+        return Err(error(
+            TaskErrorCode::TaskBusy.into(),
+            "The task has open assignments",
+            false,
+            json!({"assignment_ids": outstanding}),
+        ));
+    }
+    let manual_merge = args.outcome == TaskOutcome::Merged && merge.is_none();
+    if manual_merge && (task.summary.head.is_some() || task.summary.report_id.is_none()) {
+        return Err(chain::conflict("has_commit"));
+    }
+    let by = record::actor(caller)?;
+    let mut mutation = TaskMutation::default();
+    if !outstanding.is_empty() {
+        chain::withdraw(
+            task,
+            &mut mutation,
+            &assignments,
+            &outstanding,
+            TaskAssignmentEndReason::Withdrawn,
+            &TaskJournalEntry {
+                kind: TaskEventKind::Withdrawn,
+                by: by.clone(),
+                at,
+                data: TaskEventData {
+                    note: args.note.clone(),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    for assignment in open.iter().rev().filter(|a| !outstanding.contains(&a.id)) {
+        mutation.writes.push(TaskWrite::End(
+            assignment.id.clone(),
+            chain::end(TaskAssignmentEndReason::Closed, at),
+        ));
+    }
+    let evidence = store.task_close_evidence(task).map_err(|_| internal())?;
+    let report_sha = task
+        .summary
+        .report_id
+        .as_ref()
+        .map(|id| {
+            store
+                .task_report(id)
+                .map_err(|_| internal())?
+                .map(|(_, report)| report.report.sha256)
+                .ok_or_else(internal)
+        })
+        .transpose()?;
+    let covers = |subject: &TaskSubject| match subject {
+        TaskSubject::Commit { head, .. } => task.summary.head.as_ref() == Some(head),
+        TaskSubject::Report { sha256, .. } => report_sha.as_ref() == Some(sha256),
+    };
+    let last_review = evidence.reviews.last();
+    let accepted =
+        if let Some(verification) = evidence.verified.as_ref().filter(|v| {
+            last_review.is_some_and(|(id, _, _)| id == &v.review_id) && covers(&v.subject)
+        }) {
+            Some(TaskCloseAccepted {
+                by: TaskCloseAcceptedBy::Lead,
+                receipt_id: verification.id.clone(),
+            })
+        } else {
+            last_review
+                .filter(|(_, verdict, subject)| *verdict == TaskVerdict::Approve && covers(subject))
+                .map(|(id, _, _)| TaskCloseAccepted {
+                    by: TaskCloseAcceptedBy::Review,
+                    receipt_id: id.clone(),
+                })
+        };
+    let open_findings = evidence.findings.iter().any(Option::is_none);
+    let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
+    if manual_merge && was_reviewed && (accepted.is_none() || open_findings) {
+        let mut items = Vec::new();
+        if accepted.is_none() {
+            let reason = match last_review {
+                None => "none",
+                Some((_, _, subject)) if !covers(subject) => "stale",
+                _ => "changes",
+            };
+            items.push(json!({"name":"review_approved","task_id":task.summary.id,"reason":reason}));
+        }
+        if open_findings {
+            items
+                .push(json!({"name":"findings_settled","task_id":task.summary.id,"reason":"open"}));
+        }
+        return Err(error(
+            TaskErrorCode::MergeRefused.into(),
+            "The report has not passed its review",
+            false,
+            json!({"items":items}),
+        ));
+    }
+    let policy = store
+        .task_policy(&task.summary.project_id)
+        .map_err(|_| internal())?
+        .ok_or_else(internal)?;
+    let calculate_gate = |receipts: Vec<&TaskCiReceipt>| -> Option<TaskCloseGate> {
+        let head = receipts.first()?.head.clone();
+        let pass = match &policy.ci {
+            TaskCiChecks::None => return None,
+            TaskCiChecks::All => {
+                receipts.iter().all(|r| {
+                    matches!(
+                        r.conclusion.as_deref(),
+                        Some("success" | "neutral" | "skipped")
+                    )
+                }) && receipts
+                    .iter()
+                    .any(|r| r.conclusion.as_deref() == Some("success"))
+            }
+            TaskCiChecks::Required { required } => {
+                if !required
+                    .iter()
+                    .all(|rule| receipts.iter().any(|r| r.check == rule.check))
+                {
+                    return None;
+                }
+                required
+                    .iter()
+                    .all(|rule| receipts.iter().any(|r| r.check == rule.check && r.accepted))
+            }
+        };
+        Some(TaskCloseGate {
+            result: if pass {
+                TaskCloseGateResult::Pass
+            } else {
+                TaskCloseGateResult::Fail
+            },
+            head: Some(head),
+            receipt_ids: receipts.iter().map(|r| r.id.clone()).collect(),
+        })
+    };
+    let mut by_head: std::collections::BTreeMap<&str, Vec<&TaskCiReceipt>> = Default::default();
+    let mut first_gate = None;
+    for receipt in &evidence.checks {
+        let receipts = by_head.entry(&receipt.head).or_default();
+        receipts.retain(|previous: &&TaskCiReceipt| previous.check != receipt.check);
+        receipts.push(receipt);
+        if first_gate.is_none()
+            && let Some(gate) = calculate_gate(receipts.clone())
+        {
+            first_gate = match gate.result {
+                TaskCloseGateResult::Pass => Some(TaskCloseFirstGate::Pass),
+                TaskCloseGateResult::Fail => Some(TaskCloseFirstGate::Fail),
+                TaskCloseGateResult::None => None,
+            };
+        }
+    }
+    let report = task.summary.report_id.is_some();
+    let gate = if report || policy.ci == TaskCiChecks::None {
+        Some(TaskCloseGate {
+            result: TaskCloseGateResult::None,
+            head: None,
+            receipt_ids: Vec::new(),
+        })
+    } else {
+        merge
+            .as_ref()
+            .and_then(|merge| merge.gate.clone())
+            .or_else(|| {
+                task.summary
+                    .head
+                    .as_deref()
+                    .and_then(|head| by_head.remove(head))
+                    .and_then(calculate_gate)
+            })
+    };
+    let reviews =
+        (!evidence.reviews.is_empty() || manual_merge).then_some(evidence.reviews.len() as u64);
+    let serious = (!evidence.reviews.is_empty()).then_some(evidence.findings.len() as u64);
+    let findings = serious.map(|_| {
+        let mut fixed = 0;
+        let mut backlog = 0;
+        let mut dropped = 0;
+        let mut open = 0;
+        for action in &evidence.findings {
+            match action.as_ref().map(|a| a.action) {
+                Some(TaskFindingActionAction::Fixed) => fixed += 1,
+                Some(TaskFindingActionAction::Backlog) => backlog += 1,
+                Some(TaskFindingActionAction::Dropped) => dropped += 1,
+                None => open += 1,
+            }
+        }
+        TaskCloseFindings {
+            fixed: Some(fixed),
+            backlog: Some(backlog),
+            dropped: Some(dropped),
+            open: Some(open),
+        }
+    });
+    let worker_ended_at = assignments
+        .iter()
+        .rev()
+        .find(|a| {
+            a.purpose == TaskPurpose::Work
+                && millis(&a.started_at).is_ok_and(|at| at >= task.opened_at)
+        })
+        .and_then(|a| {
+            a.end
+                .as_ref()
+                .map(|end| end.at.clone())
+                .or_else(|| Some(timestamp(at)))
+        });
+    let mut record = TaskClose {
+        outcome: args.outcome,
+        gate,
+        first_gate,
+        reviews,
+        verdict: last_review.map(|(_, verdict, _)| *verdict),
+        accepted,
+        serious,
+        findings,
+        rollback: (evidence.regressions != 0 || args.outcome == TaskOutcome::Merged)
+            .then_some(evidence.regressions),
+        commits: merge
+            .as_ref()
+            .map(|merge| merge.commits.clone())
+            .or_else(|| report.then(Vec::new)),
+        size: merge.and_then(|merge| merge.size),
+        worker_ended_at,
+        superseded_by: args.superseded_by.clone(),
+        note: args.note.clone(),
+        typed: Vec::new(),
+        missing: Vec::new(),
+        by: by.clone(),
+        at: timestamp(at),
+    };
+    if let Some(typed) = &args.typed {
+        fill_typed(&mut record, typed)?;
+    }
+    for (missing, field) in [
+        (TaskCloseMissingItem::Gate, record.gate.is_none()),
+        (TaskCloseMissingItem::FirstGate, record.first_gate.is_none()),
+        (TaskCloseMissingItem::Reviews, record.reviews.is_none()),
+        (TaskCloseMissingItem::Verdict, record.verdict.is_none()),
+        (TaskCloseMissingItem::Accepted, record.accepted.is_none()),
+        (TaskCloseMissingItem::Serious, record.serious.is_none()),
+        (
+            TaskCloseMissingItem::Findings,
+            record.findings.as_ref().is_none_or(|f| f.open.is_none()),
+        ),
+        (TaskCloseMissingItem::Rollback, record.rollback.is_none()),
+        (TaskCloseMissingItem::Commits, record.commits.is_none()),
+        (TaskCloseMissingItem::Size, record.size.is_none()),
+    ] {
+        if field {
+            record.missing.push(missing);
+        }
+    }
+    task.close = Some(record);
+    task.summary.state = TaskState::Closed;
+    task.summary.status = TaskStatus::Closed;
+    task.summary.holder = None;
+    task.summary.outcome = Some(args.outcome);
+    if args.outcome == TaskOutcome::Merged {
+        task.summary.step = TaskStep::Merge;
+    }
+    chain::event(
+        task,
+        &mut mutation,
+        TaskEventKind::Closed,
+        by,
+        at,
+        TaskEventData {
+            note: args.note.clone(),
+            ..Default::default()
+        },
+    );
+    for assignment in open {
+        chain::notice(
+            &mut mutation,
+            Some(assignment.holder.clone()),
+            TaskNoticeEvent::Closed,
+            &assignment.id,
+            None,
+            format!("{} was closed.", task.summary.key),
+        );
+    }
+    Ok(mutation)
+}
+
+fn fill_typed(record: &mut TaskClose, typed: &TaskCloseArgsTyped) -> Result<(), TaskFault> {
+    macro_rules! fill {
+        ($field:ident, $name:ident, $value:expr) => {
+            if let Some(value) = $value {
+                if record.$field.is_some() {
+                    return Err(invalid(
+                        concat!("/args/typed/", stringify!($field)),
+                        "The journal has evidence for this field",
+                    ));
+                }
+                record.typed.push(TaskCloseTypedItem::$name);
+                record.$field = Some(value);
+            }
+        };
+    }
+    fill!(
+        gate,
+        Gate,
+        typed.gate.map(|gate| TaskCloseGate {
+            result: match gate {
+                TaskCloseArgsTypedGate::Pass => TaskCloseGateResult::Pass,
+                TaskCloseArgsTypedGate::Fail => TaskCloseGateResult::Fail,
+                TaskCloseArgsTypedGate::None => TaskCloseGateResult::None,
+            },
+            head: None,
+            receipt_ids: Vec::new(),
+        })
+    );
+    fill!(
+        first_gate,
+        FirstGate,
+        typed.first_gate.map(|gate| match gate {
+            TaskCloseArgsTypedFirstGate::Pass => TaskCloseFirstGate::Pass,
+            TaskCloseArgsTypedFirstGate::Fail => TaskCloseFirstGate::Fail,
+        })
+    );
+    fill!(reviews, Reviews, typed.reviews);
+    fill!(verdict, Verdict, typed.verdict);
+    fill!(serious, Serious, typed.serious);
+    fill!(commits, Commits, typed.commits.clone());
+    if let Some(dropped) = typed.dropped {
+        if record.findings.is_some() {
+            return Err(invalid(
+                "/args/typed/dropped",
+                "The journal has evidence for this field",
+            ));
+        }
+        record.typed.push(TaskCloseTypedItem::Dropped);
+        record.findings = Some(TaskCloseFindings {
+            fixed: None,
+            backlog: None,
+            dropped: Some(dropped),
+            open: None,
+        });
+    }
+    if let Some(rollback) = typed.rollback {
+        record.typed.push(TaskCloseTypedItem::Rollback);
+        record.rollback = Some(rollback.max(record.rollback.unwrap_or_default()));
+    }
+    Ok(())
+}
+
+pub(crate) fn reopen(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskReopenArgs,
+    at: Millis,
+) -> Result<TaskMutation, TaskFault> {
+    const OP: &str = "task.reopen";
+    super::require_planner(caller, OP)?;
+    let list = chain::assignments(store, task)?;
+    let last_chain = list
+        .iter()
+        .rev()
+        .filter(|a| {
+            matches!(a.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
+                && a.end
+                    .as_ref()
+                    .is_some_and(|end| end.reason == TaskAssignmentEndReason::Closed)
+        })
+        .collect::<Vec<_>>();
+    if let Some(holder) = caller_holder(caller)
+        && !last_chain.iter().any(|assignment| {
+            assignment.holder == holder
+                && millis(&assignment.started_at).is_ok_and(|started| started >= task.opened_at)
+        })
+    {
+        return Err(chain::not_holder(task));
+    }
+    let previous = task
+        .close
+        .take()
+        .ok_or_else(|| chain::conflict("changed"))?;
+    if args.regression == Some(true) && previous.outcome != TaskOutcome::Merged {
+        return Err(invalid(
+            "/args/regression",
+            "A regression reopens merged work",
+        ));
+    }
+    if task.earlier_closes.len() >= 20 {
+        return Err(chain::conflict("reopen_limit"));
+    }
+    let mut receiver = None;
+    for assignment in last_chain {
+        match &assignment.holder {
+            TaskHolder::Role { role_id }
+                if store.role(role_id).map_err(|_| internal())?.is_none() =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        receiver = Some((assignment.holder.clone(), assignment.purpose));
+        break;
+    }
+    if receiver.is_none() {
+        receiver = caller_holder(caller).map(|holder| {
+            let purpose = if caller.seat() == Some(crate::wire::control::ControlSet::Pm) {
+                TaskPurpose::Plan
+            } else {
+                TaskPurpose::Lead
+            };
+            (holder, purpose)
+        });
+    }
+    task.earlier_closes.push(previous);
+    task.opened_at = at;
+    task.summary.state = TaskState::Open;
+    task.summary.outcome = None;
+    let by = record::actor(caller)?;
+    let mut mutation = TaskMutation::default();
+    let assignment = receiver.map(|(holder, purpose)| TaskAssignment {
+        id: Uuid::now_v7().to_string(),
+        task_id: task.summary.id.clone(),
+        parent_id: None,
+        holder,
+        purpose,
+        attempt: 1,
+        by: by.clone(),
+        note: None,
+        subject: None,
+        continues: None,
+        same_maker_id: None,
+        state: TaskAssignmentState::Open,
+        end: None,
+        worker_ended: None,
+        generations: Vec::new(),
+        started_at: timestamp(at),
+    });
+    chain::project_holder(
+        task,
+        assignment.as_ref(),
+        chain::working(store, assignment.as_ref())?,
+    );
+    chain::event(
+        task,
+        &mut mutation,
+        TaskEventKind::Reopened,
+        by.clone(),
+        at,
+        TaskEventData {
+            note: Some(args.why.clone()),
+            assignment_id: assignment.as_ref().map(|a| a.id.clone()),
+            ..Default::default()
+        },
+    );
+    if args.regression == Some(true) {
+        chain::event(
+            task,
+            &mut mutation,
+            TaskEventKind::Regression,
+            by,
+            at,
+            TaskEventData {
+                note: Some(args.why.clone()),
+                ..Default::default()
+            },
+        );
+    }
+    if let Some(assignment) = assignment {
+        mutation
+            .writes
+            .push(TaskWrite::Assign(Box::new(assignment)));
+    }
+    Ok(mutation)
+}

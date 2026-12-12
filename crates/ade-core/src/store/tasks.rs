@@ -21,6 +21,14 @@ use crate::{
     },
 };
 
+mod journal;
+pub use journal::TaskMutation;
+pub(crate) use journal::{Notice, TaskWrite, millis};
+pub(super) use journal::{
+    apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
+    observe_worktree, remove_holders,
+};
+
 const PAGE_LIMIT: u64 = 100;
 
 const HOLDER_JOIN: &str = "
@@ -35,11 +43,22 @@ const HOLDER_JOIN: &str = "
     )";
 
 const HOLDER_COLUMNS: &str =
-    "a.id AS assignment_id, a.role_id AS holder_role, a.session AS holder_session, a.purpose";
+    "a.id AS assignment_id, a.role_id AS holder_role, a.session AS holder_session, a.purpose, a.attempt,
+     EXISTS(SELECT 1 FROM terminals tm JOIN roles r ON r.id = tm.role_id
+         WHERE tm.role_id = a.role_id
+         AND (tm.state = 'starting' OR (tm.state = 'running' AND r.state IN ('starting','running')))) AS holder_working,
+     EXISTS(SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.kind = 'question'
+         AND m.to_role_id IS NULL AND m.to_session IS NULL AND m.answered_at IS NULL) AS owner_waiting,
+     (SELECT r.verdict = 'approve' AND (
+          json_extract(r.subject, '$.head') = t.head OR
+          json_extract(r.subject, '$.sha256') = (SELECT sha256 FROM task_reports WHERE id = t.report_id)
+      ) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
+      ORDER BY r.round DESC LIMIT 1) AS approved";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TaskRecord {
     pub summary: TaskSummary,
+    pub opened_at: Millis,
     pub body: String,
     pub words: Vec<TaskWords>,
     pub max_review_rounds: Option<u64>,
@@ -122,17 +141,14 @@ impl Store {
         )
     }
 
-    pub(crate) fn task_initial_notice(
-        &self,
-        task_id: &str,
-    ) -> Result<Option<TaskMail>, StoreError> {
-        read_one(
+    pub(crate) fn task_notices(&self, n: u64) -> Result<Vec<TaskMail>, StoreError> {
+        read_many(
             &self.connection,
             "SELECT m.*, EXISTS(SELECT 1 FROM terminals
                 WHERE role_id = m.to_role_id AND state IN ('starting', 'running')) AS active
-             FROM messages m WHERE m.task_id = ?1 AND m.kind = 'notice'
-             ORDER BY m.id LIMIT 1",
-            [task_id],
+             FROM messages m WHERE m.kind = 'notice' AND json_extract(m.notice, '$.n') = ?1
+             ORDER BY m.id",
+            [integer(n)?],
             |row| {
                 Ok(TaskMail {
                     id: row.get("id")?,
@@ -142,8 +158,10 @@ impl Store {
                         installation_id: row.get("origin_installation_id")?,
                     },
                     from: from_json(row, "from_actor")?,
-                    to: TaskMailbox::Role {
-                        role_id: row.get("to_role_id")?,
+                    to: match (row.get("to_role_id")?, row.get("to_session")?) {
+                        (Some(role_id), _) => TaskMailbox::Role { role_id },
+                        (_, Some(session)) => TaskMailbox::Cli { session },
+                        _ => TaskMailbox::Owner,
                     },
                     kind: TaskMailKind::Notice,
                     notice: Some(from_json(row, "notice")?),
@@ -152,7 +170,9 @@ impl Store {
                     sent_at: timestamp(row.get("sent_at")?),
                     delivery: TaskMailDelivery {
                         state: TaskMailDeliveryState::Queued,
-                        reach: if row.get::<_, bool>("active")? {
+                        reach: if row.get::<_, bool>("active")?
+                            || row.get::<_, Option<String>>("to_role_id")?.is_none()
+                        {
                             TaskMailDeliveryReach::OnRead
                         } else {
                             TaskMailDeliveryReach::Stopped
@@ -185,6 +205,7 @@ impl Store {
                 let outcome = close.as_ref().map(|close| close.outcome);
                 Ok(TaskRecord {
                     summary: summary(row, outcome)?,
+                    opened_at: row.get("opened_at")?,
                     body: row.get("body")?,
                     words: from_json(row, "words")?,
                     max_review_rounds: row
@@ -538,25 +559,8 @@ pub(super) fn update(
     task: &TaskRecord,
     entry: &TaskJournalEntry,
 ) -> Result<(), StoreError> {
-    let summary = &task.summary;
-    connection.execute(
-        "UPDATE tasks SET title = ?2, kind = ?3, body = ?4, words = ?5, worktree_id = ?6,
-            branch = ?7, stacked_on = ?8, max_review_rounds = ?9, updated_at = ?10
-         WHERE id = ?1",
-        params![
-            summary.id,
-            summary.title,
-            enum_text(summary.kind)?,
-            task.body,
-            to_json(&task.words)?,
-            summary.worktree_id,
-            summary.branch,
-            summary.stacked_on,
-            task.max_review_rounds.map(integer).transpose()?,
-            entry.at
-        ],
-    )?;
-    append_event(connection, summary, entry)?;
+    journal::write_record(connection, task)?;
+    append_event(connection, &task.summary, entry)?;
     Ok(())
 }
 
@@ -622,6 +626,11 @@ fn summary(
         .transpose()?;
     let step = match (state, current.as_ref().map(|current| current.purpose)) {
         (TaskState::Closed, _) => from_text(row, "last_step")?,
+        (_, Some(TaskPurpose::Plan | TaskPurpose::Lead))
+            if row.get::<_, Option<bool>>("approved")?.unwrap_or(false) =>
+        {
+            crate::wire::tasks::TaskStep::Merge
+        }
         (_, Some(purpose)) => super::tasks::step(purpose),
         _ => crate::wire::tasks::TaskStep::Pm,
     };
@@ -635,6 +644,16 @@ fn summary(
         step,
         status: if state == TaskState::Closed {
             TaskStatus::Closed
+        } else if current
+            .as_ref()
+            .is_some_and(|holder| holder.purpose == TaskPurpose::Work)
+            && row
+                .get::<_, Option<i64>>("attempt")?
+                .is_some_and(|attempt| attempt > 1)
+        {
+            TaskStatus::Returned
+        } else if row.get("holder_working")? {
+            TaskStatus::Working
         } else {
             TaskStatus::Waiting
         },
@@ -673,4 +692,201 @@ fn event(row: &Row<'_>) -> Result<TaskEvent, StoreError> {
         at: timestamp(row.get("at")?),
         data: from_json(row, "data")?,
     })
+}
+
+impl Store {
+    pub(crate) fn task_session_seat(
+        &self,
+        project: &str,
+        session: &str,
+        at: Millis,
+    ) -> Result<Option<crate::wire::control::ControlSet>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT seat FROM control_sessions WHERE project_id = ?1 AND name = ?2 AND expires_at > ?3",
+            params![project, session, at],
+            |row| from_text(row, "seat"),
+        )
+    }
+
+    pub(crate) fn task_busy_role(&self, role: &str) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT task_id FROM task_assignments WHERE role_id = ?1 AND ended_at IS NULL
+                 AND purpose IN ('work','review')",
+            [role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_open_children(&self, id: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT id FROM tasks WHERE parent_id = ?1 AND state = 'open' ORDER BY id",
+            [id],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_planning_ids(
+        &self,
+        project: &str,
+        from: &TaskHolder,
+    ) -> Result<Vec<String>, StoreError> {
+        let (role, session) = holder_columns(Some(from));
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT t.id FROM tasks t JOIN task_assignments a ON a.task_id = t.id
+             WHERE t.project_id = ?1 AND a.ended_at IS NULL AND a.purpose IN ('plan','lead')
+               AND (a.role_id = ?2 OR a.session = ?3) ORDER BY t.id",
+            params![project, role, session],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_unread_for(
+        &self,
+        project: &str,
+        holder: &TaskHolder,
+        ids: Option<&Vec<String>>,
+    ) -> Result<u64, StoreError> {
+        let (role, session) = holder_columns(Some(holder));
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM messages WHERE project_id = ?1
+             AND (to_role_id = ?2 OR to_session = ?3) AND state IN ('queued','delivered')
+             AND (?4 IS NULL OR task_id IN (SELECT value FROM json_each(?4)))",
+            params![project, role, session, ids.map(to_json).transpose()?],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Historical work and review participation, including closed tasks.
+    pub fn tasks_worked_by(&self, role: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT task_id FROM task_assignments WHERE role_id = ?1
+             AND purpose IN ('work','review') ORDER BY task_id",
+            [role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_max_event(&self) -> Result<u64, StoreError> {
+        Ok(self
+            .connection
+            .query_row("SELECT coalesce(max(n), 0) FROM task_events", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub(crate) fn task_events_after(&self, n: u64) -> Result<Vec<TaskEvent>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT * FROM task_events WHERE n > ?1 ORDER BY n",
+            [integer(n)?],
+            event,
+        )
+    }
+
+    pub(crate) fn task_open_for_role(&self, role: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.id FROM tasks t JOIN task_assignments a ON a.task_id = t.id
+             WHERE a.role_id = ?1 AND a.ended_at IS NULL
+             GROUP BY t.id ORDER BY max(a.purpose IN ('work','review')) DESC, t.id DESC",
+            [role],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn task_open_for_generation(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(&self.connection,
+            "SELECT a.task_id FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
+             WHERE g.terminal_id = ?1 AND g.generation = ?2 AND a.ended_at IS NULL
+               AND a.purpose IN ('work','review')",
+            params![terminal, integer(generation)?], |row| Ok(row.get(0)?))
+    }
+}
+
+pub(crate) struct CloseEvidence {
+    pub(crate) reviews: Vec<(
+        String,
+        crate::wire::tasks::TaskVerdict,
+        crate::wire::tasks::TaskSubject,
+    )>,
+    pub(crate) findings: Vec<Option<crate::wire::tasks::TaskFindingAction>>,
+    pub(crate) verified: Option<crate::wire::tasks::TaskFixVerification>,
+    pub(crate) checks: Vec<crate::wire::tasks::TaskCiReceipt>,
+    pub(crate) regressions: u64,
+}
+
+impl Store {
+    pub(crate) fn task_close_evidence(
+        &self,
+        task: &TaskRecord,
+    ) -> Result<CloseEvidence, StoreError> {
+        let since = params![task.summary.id, task.opened_at];
+        Ok(CloseEvidence {
+            reviews: read_many(&self.connection,
+                "SELECT id, verdict, subject FROM review_receipts
+                 WHERE task_id = ?1 AND at >= ?2 ORDER BY round", since,
+                |row| Ok((row.get(0)?, from_text(row, "verdict")?, from_json(row, "subject")?)))?,
+            findings: read_many(&self.connection,
+                "SELECT action FROM review_findings f WHERE f.task_id = ?1 AND EXISTS (
+                    SELECT 1 FROM finding_reports fr JOIN review_receipts r ON r.id = fr.receipt_id
+                    WHERE fr.task_id = f.task_id AND fr.finding_id = f.id AND fr.severity = 'blocking' AND r.at >= ?2
+                 )", since, |row| optional_json(row, "action"))?,
+            verified: read_one(&self.connection,
+                "SELECT data FROM fix_verifications WHERE task_id = ?1 AND at >= ?2
+                 ORDER BY at DESC, id DESC LIMIT 1", since, |row| from_json(row, "data"))?,
+            checks: read_many(&self.connection,
+                "SELECT data FROM ci_receipts WHERE project_id = ?1 AND final = 1 AND read_at >= ?3
+                 AND (head = ?4 OR head IN (
+                    SELECT json_extract(data, '$.head') FROM task_events
+                    WHERE task_id = ?2 AND at >= ?3 AND kind IN ('returned','updated')
+                 )) ORDER BY read_at, id",
+                params![task.summary.project_id, task.summary.id, task.opened_at, task.summary.head],
+                |row| from_json(row, "data"))?,
+            regressions: self.connection.query_row(
+                "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'regression'",
+                [&task.summary.id], |row| row.get(0))?,
+        })
+    }
+}
+
+impl Store {
+    pub(crate) fn task_for_assignment(&self, id: &str) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT task_id FROM task_assignments WHERE id = ?1",
+            [id],
+            |row| Ok(row.get(0)?),
+        )
+    }
+}
+
+impl Store {
+    pub(crate) fn recover_task_mail(&mut self) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE messages SET state = 'queued', delivered_at = NULL,
+                 delivered_terminal_id = NULL, delivered_generation = NULL
+             WHERE state = 'delivered' AND kind <> 'notice' AND NOT EXISTS (
+                 SELECT 1 FROM generations g WHERE g.terminal_id = delivered_terminal_id
+                   AND g.n = delivered_generation AND g.ended_at IS NULL
+             )",
+            [],
+        )?;
+        transaction.execute(
+            "UPDATE messages SET nudge = json_set(nudge, '$.result', 'unconfirmed')
+             WHERE json_extract(nudge, '$.result') = 'pending'",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
 }

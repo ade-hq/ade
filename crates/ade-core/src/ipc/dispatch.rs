@@ -488,9 +488,6 @@ impl Service {
                 .dispatch_task(caller, principal, call, request)
                 .map(Execution::Reply);
         }
-        if matches!(request, Request::AgentStart(start) if start.args.task.is_some()) {
-            return Err(crate::tasks::unsupported());
-        }
 
         let result = match request {
             Request::CoreStatus(_) => object(StatusResult {
@@ -1087,11 +1084,13 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             super::control::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentStart(call) => {
-            service
-                .pty
-                .start_role(service, store, receipt.ok_or_else(internal)?, &call.args)
-        }
+        Request::AgentStart(call) => service.pty.start_role(
+            service,
+            store,
+            receipt.ok_or_else(internal)?,
+            &Caller::Owner,
+            &call.args,
+        ),
         Request::AgentRelaunch(call) => {
             service
                 .pty

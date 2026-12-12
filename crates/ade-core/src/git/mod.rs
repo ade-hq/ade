@@ -168,3 +168,12 @@ fn timestamp(millis: i64) -> Timestamp {
         .unwrap_or(DateTime::UNIX_EPOCH)
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
+
+pub(crate) fn task_worktree_status(runner: &GitRunner, path: &Path) -> Result<(u64, u64), Error> {
+    let status = porcelain::status(
+        runner,
+        path,
+        &["--untracked-files=all", "--", ".", ":(top,exclude).adehq"],
+    )?;
+    Ok((status.modified, status.untracked))
+}

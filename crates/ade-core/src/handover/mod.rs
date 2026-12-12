@@ -86,6 +86,7 @@ pub struct Task {
     pub title: String,
     pub id: String,
     pub body: String,
+    pub other_open: usize,
 }
 
 pub trait RoleMessages {
@@ -489,7 +490,11 @@ impl Build<'_> {
         let (source, text) = if let Ok(Some(task)) = self.tasks.current_for(&self.role.id) {
             let title = filter(&task.title);
             let id = filter(&task.id);
-            let content = format!("# {title}\n\nTask: {id}\n\n{}", filter(&task.body));
+            let mut content = format!("# {title}\n\nTask: {id}\n\n{}", filter(&task.body));
+            if task.other_open > 0 {
+                use std::fmt::Write as _;
+                let _ = write!(content, "\n\nOther open tasks: {}\n", task.other_open);
+            }
             detail = Some(AdapterHandoverTaskDetail {
                 title: Some(title.chars().take(200).collect()),
                 task_id: (!id.is_empty()).then(|| id.chars().take(128).collect()),
@@ -637,4 +642,33 @@ fn instruction_reason(
         Subfolder => "subfolder",
         OverLimit => "over the size limit",
     }
+}
+
+impl RoleTask for crate::supervisor::Service {
+    fn current_for(&self, role_id: &str) -> Result<Option<Task>, Unavailable> {
+        let store = self.store_handle().ok_or(Unavailable::Unreadable)?;
+        let store = store.lock().map_err(|_| Unavailable::Unreadable)?;
+        current_task(&store, role_id)
+    }
+}
+
+fn current_task(store: &crate::store::Store, role_id: &str) -> Result<Option<Task>, Unavailable> {
+    let ids = store
+        .task_open_for_role(role_id)
+        .map_err(|_| Unavailable::Unreadable)?;
+    let Some(id) = ids.first() else {
+        return Ok(None);
+    };
+    let row = store
+        .task(&crate::wire::tasks::TaskRef::Id {
+            task_id: id.clone(),
+        })
+        .map_err(|_| Unavailable::Unreadable)?
+        .ok_or(Unavailable::Unreadable)?;
+    Ok(Some(Task {
+        id: row.summary.key,
+        title: row.summary.title,
+        body: row.body,
+        other_open: ids.len() - 1,
+    }))
 }

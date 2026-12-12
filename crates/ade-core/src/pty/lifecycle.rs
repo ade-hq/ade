@@ -96,6 +96,7 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    assignment_id: Option<String>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
 }
@@ -419,6 +420,7 @@ impl Manager {
                 generation,
                 spec,
                 role: None,
+                assignment_id: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
             },
@@ -437,6 +439,7 @@ impl Manager {
             mut generation,
             mut spec,
             role,
+            assignment_id,
             sign_in_account,
             mut handover,
         }: Spawn,
@@ -600,6 +603,7 @@ impl Manager {
                         &adapter.binding.role_id,
                     );
                 }
+                let since = store.task_max_event().map_err(store_failure)?;
                 let mut changes = vec![
                     Change::PutTerminal(&row),
                     Change::PutGeneration(&generation),
@@ -632,6 +636,7 @@ impl Manager {
                         &commit.row.role_id,
                     );
                 }
+                crate::tasks::publish(service, &store, since);
                 self.publish_updated(service, &store, row)?;
                 if let Some(receipt) = receipt {
                     publish_receipt(service, &store, receipt)?;
@@ -672,6 +677,7 @@ impl Manager {
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             turn_end: Mutex::new(None),
+            last_task_report: std::sync::atomic::AtomicI64::new(0),
             handover_note: Mutex::default(),
             sign_in_account,
         });
@@ -699,7 +705,7 @@ impl Manager {
                         terminal: view,
                         handover: None,
                         r#move: None,
-                        assignment_id: None,
+                        assignment_id,
                     })
                 } else {
                     object(TerminalResult { terminal: view })
@@ -1051,6 +1057,7 @@ impl Manager {
                 self.usage_committed(&binding.account_id);
             }
         }
+        let since = store.task_max_event().map_err(store_failure)?;
         apply_end(&mut generation, end, reason, final_seq, at);
         row.state = if reason == EndReason::CoreStop {
             State::Lost
@@ -1099,6 +1106,7 @@ impl Manager {
             store.apply(&changes).map_err(store_failure)?;
             None
         };
+        crate::tasks::publish(service, &store, since);
         self.remember(session, &generation, process);
         if generation.survivors == Survivors::None {
             store.clean_claude_directory(
@@ -1397,6 +1405,26 @@ fn update_adapter(
         );
         service.pty.publish_updated(service, &store, row)?;
     }
+    let last_input = process.writer.last_write();
+    let last_report = process
+        .last_task_report
+        .load(std::sync::atomic::Ordering::Acquire);
+
+    crate::tasks::ended::observe(
+        service,
+        &mut store,
+        &session.id,
+        &adapter,
+        &crate::tasks::ended::Activity {
+            latest: last_input
+                .max(session.ring.last_output())
+                .max(Some(last_report)),
+            confirmed_idle: adapter.confirmed_idle(last_input),
+            turn_report: process.turn_ended(last_input),
+            waiting: false,
+        },
+        now(),
+    )?;
     let grown = process
         .dialogue
         .lock()

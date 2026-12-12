@@ -1147,6 +1147,7 @@ impl Flow<'_> {
         }
         launch.saves_account = self.row.request.explicit_account;
         launch.handover = Some(self.row.clone());
+        launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
         let result = self.service.pty.launch_role(
             self.service,
             self.store,

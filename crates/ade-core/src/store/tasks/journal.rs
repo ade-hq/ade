@@ -1,0 +1,525 @@
+use rusqlite::{Connection, params};
+use uuid::Uuid;
+
+use super::*;
+use crate::wire::tasks::{TaskAssignmentEnd, TaskGeneration, TaskReassignArgs, TaskWorkerEnded};
+
+#[derive(Debug)]
+pub(crate) enum TaskWrite {
+    Assign(Box<TaskAssignment>),
+    End(String, TaskAssignmentEnd),
+    Generation(String, TaskGeneration),
+    Reassign(String, TaskHolder),
+    Report(TaskReportRef, String),
+    WorkerEnded(String, Option<TaskWorkerEnded>),
+}
+
+#[derive(Debug, Default)]
+pub struct TaskMutation {
+    pub(crate) writes: Vec<TaskWrite>,
+    pub(crate) events: Vec<TaskJournalEntry>,
+    pub(crate) notices: Vec<Notice>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Notice {
+    pub(crate) to: Option<TaskHolder>,
+    pub(crate) text: String,
+    pub(crate) data: TaskNotice,
+    pub(crate) event_index: usize,
+}
+
+pub(super) fn apply(
+    connection: &Connection,
+    task: &TaskRecord,
+    mutation: &TaskMutation,
+) -> Result<(), StoreError> {
+    for write in &mutation.writes {
+        match write {
+            TaskWrite::Assign(assignment) => {
+                let (role, session) = holder_columns(Some(&assignment.holder));
+                let continues = assignment.continues.as_ref();
+                connection.execute(
+                    "INSERT INTO task_assignments (id, task_id, parent_id, role_id, session,
+                         purpose, attempt, by_actor, note, subject, continues_id, cause, started_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        assignment.id,
+                        assignment.task_id,
+                        assignment.parent_id,
+                        role,
+                        session,
+                        enum_text(assignment.purpose)?,
+                        integer(assignment.attempt)?,
+                        to_json(&assignment.by)?,
+                        assignment.note,
+                        assignment.subject.as_ref().map(to_json).transpose()?,
+                        continues.map(|c| &c.assignment_id),
+                        continues.map(|c| enum_text(c.cause)).transpose()?,
+                        millis(&assignment.started_at)?
+                    ],
+                )?;
+            }
+            TaskWrite::End(id, end) => finish_assignment(connection, id, end)?,
+            TaskWrite::Generation(id, generation) => {
+                let at = millis(&generation.started_at)?;
+                connection.execute(
+                    "UPDATE assignment_generations SET ended_at = ?2
+                     WHERE assignment_id = ?1 AND ended_at IS NULL
+                       AND (terminal_id <> ?3 OR generation <> ?4)",
+                    params![
+                        id,
+                        at,
+                        generation.terminal_id,
+                        integer(generation.generation)?
+                    ],
+                )?;
+                connection.execute(
+                    "INSERT OR IGNORE INTO assignment_generations (assignment_id, terminal_id,
+                         generation, client, model, vendors, started_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        id,
+                        generation.terminal_id,
+                        integer(generation.generation)?,
+                        enum_text(generation.client)?,
+                        generation.model,
+                        to_json(&generation.vendors)?,
+                        at
+                    ],
+                )?;
+                connection.execute(
+                    "UPDATE task_assignments SET worker_ended = NULL WHERE id = ?1",
+                    [id],
+                )?;
+            }
+            TaskWrite::Reassign(id, to) => {
+                let (role, session) = holder_columns(Some(to));
+                connection.execute(
+                    "UPDATE task_assignments SET role_id = ?2, session = ?3 WHERE id = ?1",
+                    params![id, role, session],
+                )?;
+            }
+            TaskWrite::Report(report, body) => {
+                connection.execute(
+                    "INSERT INTO task_reports (id, task_id, sha256, bytes, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![report.report_id, task.summary.id, report.sha256, integer(report.bytes)?, body],
+                )?;
+            }
+            TaskWrite::WorkerEnded(id, ended) => {
+                connection.execute(
+                    "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
+                    params![id, ended.as_ref().map(to_json).transpose()?],
+                )?;
+            }
+        }
+    }
+    write_record(connection, task)?;
+    for (index, entry) in mutation.events.iter().enumerate() {
+        let sequence = append_event(connection, &task.summary, entry)?;
+        for notice in mutation
+            .notices
+            .iter()
+            .filter(|notice| notice.event_index == index)
+        {
+            put_notice(
+                connection,
+                &task.summary.project_id,
+                &task.summary.id,
+                entry.at,
+                sequence,
+                notice,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_record(connection: &Connection, task: &TaskRecord) -> Result<(), StoreError> {
+    let summary = &task.summary;
+    let at = millis(&summary.updated_at)?;
+    connection.execute(
+        "UPDATE tasks SET title = ?2, kind = ?3, body = ?4, words = ?5, worktree_id = ?6,
+             branch = ?7, stacked_on = ?8, max_review_rounds = ?9, updated_at = ?10,
+             head = ?11, report_id = ?12, state = ?13, last_step = ?14, close = ?15,
+             earlier_closes = ?16, opened_at = ?17, closed_at = ?18
+         WHERE id = ?1",
+        params![
+            summary.id,
+            summary.title,
+            enum_text(summary.kind)?,
+            task.body,
+            to_json(&task.words)?,
+            summary.worktree_id,
+            summary.branch,
+            summary.stacked_on,
+            task.max_review_rounds.map(integer).transpose()?,
+            at,
+            summary.head,
+            summary.report_id,
+            enum_text(summary.state)?,
+            enum_text(summary.step)?,
+            task.close.as_ref().map(to_json).transpose()?,
+            to_json(&task.earlier_closes)?,
+            task.opened_at,
+            task.close
+                .as_ref()
+                .map(|close| millis(&close.at))
+                .transpose()?
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn finish_assignment(
+    connection: &Connection,
+    id: &str,
+    end: &TaskAssignmentEnd,
+) -> Result<(), StoreError> {
+    let at = millis(&end.at)?;
+    connection.execute(
+        "UPDATE task_assignments SET end = ?2, ended_at = ?3, worker_ended = NULL WHERE id = ?1 AND ended_at IS NULL",
+        params![id, to_json(end)?, at],
+    )?;
+    connection.execute(
+        "UPDATE assignment_generations SET ended_at = ?2 WHERE assignment_id = ?1 AND ended_at IS NULL",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
+pub(super) fn put_notice(
+    connection: &Connection,
+    project: &str,
+    task: &str,
+    at: Millis,
+    sequence: u64,
+    notice: &Notice,
+) -> Result<(), StoreError> {
+    let (role, session) = holder_columns(notice.to.as_ref());
+    let mut data = notice.data.clone();
+    data.n = Some(sequence);
+    connection.execute(
+        "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
+             to_role_id, to_session, kind, notice, text, sent_at, state)
+         VALUES (?1, ?2, ?3, (SELECT id FROM installation WHERE singleton = 1), ?4, ?5, ?6, 'notice', ?7, ?8, ?9, 'queued')",
+        params![Uuid::now_v7().to_string(), project, task, to_json(&TaskActor::Core)?,
+            role, session, to_json(&data)?, notice.text, at],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn millis(timestamp: &str) -> Result<Millis, StoreError> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .map(|at| at.timestamp_millis())
+        .map_err(|_| StoreError::InvalidData("invalid task timestamp"))
+}
+
+pub(in crate::store) fn move_mail(
+    connection: &Connection,
+    args: &TaskReassignArgs,
+) -> Result<(), StoreError> {
+    let (from_role, from_session) = holder_columns(Some(&args.from));
+    let (role, session) = holder_columns(Some(&args.to));
+    let ids = args.task_ids.as_ref().map(to_json).transpose()?;
+    connection.execute(
+                    "UPDATE messages SET to_role_id = ?4, to_session = ?5, state = 'queued',
+                         delivered_at = NULL, delivered_terminal_id = NULL, delivered_generation = NULL
+                     WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
+                       AND state IN ('queued','delivered')
+                       AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))",
+                    params![args.project_id, from_role, from_session, role, session, ids],
+                )?;
+    Ok(())
+}
+
+pub(in crate::store) fn observe_head(
+    connection: &Connection,
+    task: &str,
+    tip: &str,
+    at: Millis,
+) -> Result<(), StoreError> {
+    let should_record: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id = ?1 AND t.state = 'open'
+         AND t.head IS NOT NULL AND t.head <> ?2 AND ?2 IS NOT (
+            SELECT json_extract(data, '$.head') FROM task_events
+            WHERE task_id = ?1 AND kind = 'head_changed' ORDER BY n DESC LIMIT 1
+         ))",
+        params![task, tip],
+        |row| row.get(0),
+    )?;
+    if should_record {
+        connection.execute(
+            "INSERT INTO task_events (task_id, project_id, kind, by_actor, at, data)
+             SELECT id, project_id, 'head_changed', ?2, ?3, json_object('head', ?4)
+             FROM tasks WHERE id = ?1",
+            params![task, to_json(&TaskActor::Core)?, at, tip],
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::store) fn observe_worktree(
+    connection: &Connection,
+    row: &crate::store::WorktreeRecord,
+) -> Result<(), StoreError> {
+    if let Some(tip) = &row.head {
+        let ids = read_many(
+            connection,
+            "SELECT id FROM tasks WHERE worktree_id = ?1 AND state = 'open' AND head IS NOT NULL",
+            [&row.id],
+            |row| Ok(row.get::<_, String>(0)?),
+        )?;
+        for id in ids {
+            observe_head(connection, &id, tip, row.updated_at)?;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::store) fn remove_holders(
+    connection: &Connection,
+    project: Option<&str>,
+    role: Option<&str>,
+    at: Millis,
+) -> Result<(), StoreError> {
+    use crate::wire::tasks::TaskAssignmentEndReason;
+    let rows = read_many(
+        connection,
+        "SELECT a.id, a.task_id, t.project_id, t.key FROM task_assignments a
+         JOIN tasks t ON t.id = a.task_id WHERE a.ended_at IS NULL
+           AND ((?1 IS NOT NULL AND t.project_id = ?1) OR a.role_id = ?2)
+         ORDER BY a.started_at, a.id",
+        params![project, role],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        },
+    )?;
+    for (id, task, project, key) in rows {
+        let chain = read_many(
+            connection,
+            "WITH RECURSIVE chain(id, depth) AS (
+                SELECT id, 0 FROM task_assignments WHERE id = ?1 AND ended_at IS NULL
+                UNION ALL SELECT a.id, depth + 1 FROM task_assignments a
+                   JOIN chain ON a.parent_id = chain.id WHERE a.ended_at IS NULL
+             )
+             SELECT a.id, a.role_id, a.session, a.by_actor, p.role_id AS parent_role,
+                    p.session AS parent_session, chain.depth
+             FROM chain JOIN task_assignments a ON a.id = chain.id
+             LEFT JOIN task_assignments p ON p.id = a.parent_id ORDER BY chain.depth DESC",
+            [&id],
+            |row| {
+                let parent_role: Option<String> = row.get("parent_role")?;
+                let parent_session: Option<String> = row.get("parent_session")?;
+                let dispatcher = match (parent_role, parent_session, from_json(row, "by_actor")?) {
+                    (Some(role_id), _, _) | (None, None, TaskActor::Role { role_id, .. }) => {
+                        Some(TaskHolder::Role { role_id })
+                    }
+                    (_, Some(session), _) | (None, None, TaskActor::Cli { session }) => {
+                        Some(TaskHolder::Cli { session })
+                    }
+                    _ => None,
+                };
+                Ok((
+                    row.get::<_, String>("id")?,
+                    holder(row.get("role_id")?, row.get("session")?)?,
+                    dispatcher,
+                    row.get::<_, i64>("depth")?,
+                ))
+            },
+        )?;
+        for (assignment, receiver, dispatcher, depth) in chain {
+            let (reason, result) = if depth == 0 {
+                (TaskAssignmentEndReason::RoleRemoved, "role_removed")
+            } else {
+                (TaskAssignmentEndReason::Withdrawn, "withdrawn")
+            };
+            finish_assignment(
+                connection,
+                &assignment,
+                &crate::tasks::chain::end(reason, at),
+            )?;
+            let n = assignment_event(connection, &task, &project, at, "withdrawn", &assignment)?;
+            for to in [Some(receiver), dispatcher] {
+                put_notice(
+                    connection,
+                    &project,
+                    &task,
+                    at,
+                    n,
+                    &Notice {
+                        to,
+                        text: format!("{key}: {result}"),
+                        event_index: 0,
+                        data: TaskNotice {
+                            event: TaskNoticeEvent::Withdrawn,
+                            n: None,
+                            subject: None,
+                            assignment_id: Some(assignment.clone()),
+                            receipt_id: None,
+                            result: Some(result.into()),
+                        },
+                    },
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn assignment_event(
+    connection: &Connection,
+    task: &str,
+    project: &str,
+    at: Millis,
+    kind: &str,
+    assignment: &str,
+) -> Result<u64, StoreError> {
+    connection.execute(
+        "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+        params![task, at],
+    )?;
+    Ok(connection.query_row(
+        "INSERT INTO task_events (task_id, project_id, kind, by_actor, at, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, json_object('assignment_id', ?6)) RETURNING n",
+        params![
+            task,
+            project,
+            kind,
+            to_json(&TaskActor::Core)?,
+            at,
+            assignment
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+pub(in crate::store) fn end_generation(
+    connection: &Connection,
+    generation: &crate::store::GenerationRecord,
+) -> Result<(), StoreError> {
+    use crate::{
+        store::EndReason,
+        wire::tasks::{TaskAssignmentEndReason, TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+    };
+    let Some(at) = generation.ended_at else {
+        return Ok(());
+    };
+    let number = integer(generation.n)?;
+    let start_failed: Option<String> = read_one(connection,
+        "SELECT json_extract(o.scope, '$.task') FROM generations g JOIN operations o ON o.op_id = g.op_id
+         WHERE g.terminal_id = ?1 AND g.n = ?2 AND g.state = 'spawning'
+             AND o.op = 'agent.start' AND json_extract(o.scope, '$.task') IS NOT NULL",
+        params![generation.terminal_id, number], |row| Ok(row.get(0)?))?;
+    let rows = read_many(connection,
+        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.worker_ended,
+                p.role_id AS parent_role, p.session AS parent_session
+         FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
+         JOIN tasks t ON t.id = a.task_id LEFT JOIN task_assignments p ON p.id = a.parent_id
+         WHERE g.terminal_id = ?1 AND g.generation = ?2 AND g.ended_at IS NULL AND a.ended_at IS NULL",
+        params![generation.terminal_id, number], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?, from_text::<TaskPurpose>(row, "purpose")?,
+            optional_json::<TaskWorkerEnded>(row, "worker_ended")?,
+            row.get::<_, Option<String>>("parent_role")?, row.get::<_, Option<String>>("parent_session")?,
+        )))?;
+    connection.execute(
+        "UPDATE assignment_generations SET ended_at = ?3
+         WHERE terminal_id = ?1 AND generation = ?2 AND ended_at IS NULL",
+        params![generation.terminal_id, number, at],
+    )?;
+    for (id, task, project, key, purpose, prior, role, session) in rows {
+        let (kind, notice, result) = if start_failed.as_ref() == Some(&task) {
+            finish_assignment(
+                connection,
+                &id,
+                &crate::tasks::chain::end(TaskAssignmentEndReason::StartFailed, at),
+            )?;
+            ("withdrawn", TaskNoticeEvent::Withdrawn, "start_failed")
+        } else if matches!(purpose, TaskPurpose::Work | TaskPurpose::Review)
+            && matches!(
+                generation.end_reason,
+                Some(EndReason::Exited | EndReason::CoreCrash | EndReason::Reboot)
+            )
+            && !prior.is_some_and(|ended| ended.reason == TaskWorkerEndedReason::Exited)
+        {
+            let ended = TaskWorkerEnded {
+                reason: TaskWorkerEndedReason::Exited,
+                evidence: TaskWorkerEndedEvidence::ProcessExit,
+                at: timestamp(at),
+            };
+            connection.execute(
+                "UPDATE task_assignments SET worker_ended = ?2 WHERE id = ?1",
+                params![id, to_json(&ended)?],
+            )?;
+            ("worker_ended", TaskNoticeEvent::WorkerStopped, "exited")
+        } else {
+            continue;
+        };
+        let n = assignment_event(connection, &task, &project, at, kind, &id)?;
+        put_notice(
+            connection,
+            &project,
+            &task,
+            at,
+            n,
+            &Notice {
+                to: holder(role, session).ok(),
+                text: format!("{key}: {result}"),
+                event_index: 0,
+                data: TaskNotice {
+                    event: notice,
+                    n: None,
+                    subject: None,
+                    assignment_id: Some(id),
+                    receipt_id: None,
+                    result: Some(result.into()),
+                },
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::store) fn observe_vendor(
+    connection: &Connection,
+    terminal: &str,
+    generation: u64,
+    client: crate::wire::agents::AccountClient,
+    model: &str,
+) -> Result<(), StoreError> {
+    use crate::wire::tasks::TaskVendor;
+    let vendor = crate::tasks::vendors::vendor(client, Some(model));
+    if vendor == TaskVendor::Unknown {
+        return Ok(());
+    }
+    let number = integer(generation)?;
+    let rows = read_many(
+        connection,
+        "SELECT assignment_id, vendors FROM assignment_generations
+         WHERE terminal_id = ?1 AND generation = ?2 AND ended_at IS NULL",
+        params![terminal, number],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                from_json::<Vec<TaskVendor>>(row, "vendors")?,
+            ))
+        },
+    )?;
+    for (assignment, mut vendors) in rows {
+        if !vendors.contains(&vendor) {
+            vendors.retain(|maker| *maker != TaskVendor::Unknown);
+            vendors.push(vendor);
+            connection.execute(
+                "UPDATE assignment_generations SET vendors = ?4 WHERE assignment_id = ?1 AND terminal_id = ?2 AND generation = ?3",
+                params![assignment, terminal, number, to_json(&vendors)?],
+            )?;
+        }
+    }
+    Ok(())
+}

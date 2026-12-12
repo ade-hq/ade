@@ -28,6 +28,8 @@ pub(super) struct RoleLaunch {
     pub(super) plan: LaunchPlan,
     pub(super) account: Option<AccountBinding>,
     pub(super) task: Option<String>,
+    pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
+    task_start: Option<TaskStart>,
     /// An explicit account becomes the role's saved account (accounts.md 3.4).
     /// A move writes it in its own `done` transaction instead (5.4).
     pub(super) saves_account: bool,
@@ -41,6 +43,13 @@ pub(super) struct RoleLaunch {
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
+}
+
+struct TaskStart {
+    caller: crate::ipc::Caller,
+    args: crate::wire::tasks::TaskAssignArgs,
+    subject: Option<crate::wire::tasks::TaskSubject>,
+    prompt: String,
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -180,8 +189,19 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         receipt: &Receipt,
+        caller: &crate::ipc::Caller,
         args: &StartArgs,
     ) -> Result<JsonObject> {
+        if let Some(task) = &args.task {
+            let store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let task = crate::tasks::chain::find(&store, caller, "agent.start", &task.task_id)?;
+            if task.summary.project_id != args.project_id {
+                return Err(crate::tasks::denied(caller, "agent.start", "outside_scope"));
+            }
+        }
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
@@ -336,7 +356,64 @@ impl Manager {
             args.model.clone(),
             args.effort.clone(),
         );
-        let launch = plan_role(
+        let task_start = args
+            .task
+            .as_ref()
+            .map(|args| {
+                use crate::tasks::{chain, returns};
+                use crate::wire::tasks::TaskDispatchPurpose;
+                let (mut task, checkout) = {
+                    let store = store.lock().expect("store poisoned");
+                    let task = chain::find(&store, caller, "agent.start", &args.task_id)?;
+                    chain::planner_in_chain(&store, caller, "agent.start", &task)?;
+                    if task.summary.project_id != role.project_id {
+                        return Err(crate::tasks::denied(caller, "agent.start", "outside_scope"));
+                    }
+                    let checkout = returns::Checkout::load(&store, &task, None)?;
+                    (task, checkout)
+                };
+                let subject = if args.purpose == TaskDispatchPurpose::Review {
+                    if let Some(head) = &task.summary.head {
+                        let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
+                        returns::check_tip(head, &checkout.tip(service)?)?;
+                        Some(crate::wire::tasks::TaskSubject::Commit {
+                            base: checkout.base(service, head)?,
+                            head: head.clone(),
+                        })
+                    } else {
+                        let store = store.lock().expect("store poisoned");
+                        returns::report_subject(&store, &task)?
+                    }
+                } else {
+                    None
+                };
+                let mut proposed = row.clone();
+                proposed.worktree_id.clone_from(&location.worktree);
+                let store = store.lock().expect("store poisoned");
+                let planned = task_dispatch_for_start(
+                    &store,
+                    caller,
+                    args,
+                    &mut task,
+                    &role,
+                    &proposed,
+                    subject.clone(),
+                )?;
+                Ok::<_, Failure>(TaskStart {
+                    caller: caller.clone(),
+                    args: args.clone(),
+                    subject,
+                    prompt: planned.prompt,
+                })
+            })
+            .transpose()?;
+        let task_prompt = task_start.as_ref().map(|task| {
+            args.prompt.as_ref().map_or_else(
+                || task.prompt.clone(),
+                |prompt| format!("{}\n{prompt}", task.prompt),
+            )
+        });
+        let mut launch = plan_role(
             service,
             role,
             row,
@@ -345,11 +422,15 @@ impl Manager {
             LaunchOptions {
                 account_id: args.account_id.as_deref(),
                 registered_role,
-                prompt: args.prompt.as_deref().or(stored_prompt.as_deref()),
+                prompt: task_prompt
+                    .as_deref()
+                    .or(args.prompt.as_deref())
+                    .or(stored_prompt.as_deref()),
                 resume: None,
                 gated: true,
             },
         )?;
+        launch.task_start = task_start;
         let session = self.session(&launch.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         self.launch_role(
@@ -412,7 +493,7 @@ impl Manager {
         select_client(&mut role, client, args.model.clone(), args.effort.clone());
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let launch = plan_role(
+        let mut launch = plan_role(
             service,
             role,
             row,
@@ -426,6 +507,9 @@ impl Manager {
                 gated: true,
             },
         )?;
+        if resume.is_some() {
+            launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        }
         let receipt = role_receipt(receipt, &launch.row, &launch.role, launch.task.clone());
         let progress = progress("relaunching");
         {
@@ -612,6 +696,7 @@ impl Manager {
             row.closed_at = Some(at);
             row.updated_at = at;
             let result = object(json!({"role_id": id}));
+            let since = store.task_max_event().map_err(store_failure)?;
             settle(
                 &mut store,
                 &receipt,
@@ -640,6 +725,7 @@ impl Manager {
             session
                 .lock_streams()
                 .end(&service.hub, StreamEndReason::Closed, session.ring.head());
+            crate::tasks::publish(service, &store, since);
             crate::handover::remove_role_packs(&mut store, id);
             self.sessions
                 .lock()
@@ -709,6 +795,8 @@ impl Manager {
             plan,
             account,
             task,
+            task_cause,
+            task_start,
             saves_account,
             gated,
             rollback,
@@ -716,10 +804,15 @@ impl Manager {
             mut handover,
         } = launch;
         pty_size(row.size)?;
+        let task = task_start
+            .as_ref()
+            .map(|start| start.args.task_id.clone())
+            .or(task);
         let receipt = receipt.map(|receipt| role_receipt(receipt, &row, &role, task));
         let generation = spawning(service, &row, receipt.as_ref());
         let mut progress = progress("spawning");
         let prepared;
+        let assignment_id;
         {
             let mut store = store.lock().expect("store poisoned");
             if !admitted
@@ -813,6 +906,49 @@ impl Manager {
                     });
                 }
             }
+            let since = store.task_max_event().map_err(store_failure)?;
+            let task_change = if let Some(start) = &task_start {
+                let mut task = crate::tasks::chain::find(
+                    &store,
+                    &start.caller,
+                    "agent.start",
+                    &start.args.task_id,
+                )?;
+                if task.summary.project_id != role.project_id {
+                    return Err(crate::tasks::denied(
+                        &start.caller,
+                        "agent.start",
+                        "outside_scope",
+                    ));
+                }
+                crate::tasks::returns::check_subject(&task, start.subject.as_ref())?;
+                let planned = task_dispatch_for_start(
+                    &store,
+                    &start.caller,
+                    &start.args,
+                    &mut task,
+                    &role,
+                    &row,
+                    start.subject.clone(),
+                )?;
+                if planned.prompt != start.prompt {
+                    return Err(crate::tasks::chain::conflict("changed"));
+                }
+                Some((task, planned))
+            } else {
+                None
+            };
+            assignment_id = task_change.as_ref().map(|(_, planned)| planned.id.clone());
+            let existing =
+                crate::tasks::ended::generation_changes(&store, &role, &row, task_cause)?;
+            changes.extend(
+                existing
+                    .iter()
+                    .map(|(task, mutation)| Change::MutateTask(task, mutation)),
+            );
+            if let Some((task, planned)) = &task_change {
+                changes.push(Change::MutateTask(task, &planned.mutation));
+            }
             match &receipt {
                 None => store.apply(&changes).map_err(store_failure)?,
                 Some(receipt) if admitted => store
@@ -824,6 +960,7 @@ impl Manager {
                     }
                 }
             }
+            crate::tasks::publish(service, &store, since);
             let view = self.load_view(service, &store, row.clone())?;
             let mut updated = live_role(&store, &role.id)?;
             self.live_handover(&mut updated);
@@ -875,6 +1012,7 @@ impl Manager {
                 spec,
                 role: Some(plan),
                 sign_in_account: None,
+                assignment_id,
                 handover: handover.map(|row| super::handovers::SpawnCommit {
                     row,
                     role,
@@ -1291,6 +1429,8 @@ pub(super) fn plan_role(
         plan,
         account,
         task: location.task,
+        task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
+        task_start: None,
         saves_account: true,
         gated: options.gated,
         rollback: false,
@@ -1549,6 +1689,7 @@ fn remove_waiting_role(
     }
     let at = now();
     let result = object(json!({"role_id": id}));
+    let since = store.task_max_event().map_err(store_failure)?;
     settle(
         &mut store,
         &receipt,
@@ -1556,6 +1697,7 @@ fn remove_waiting_role(
         &Completion::Succeeded(result.clone()),
         &[Change::RemoveWaitingRole { role: id, at }],
     )?;
+    crate::tasks::publish(service, &store, since);
     service.hub.publish(
         SubscriptionData::RoleRemoved {
             role_id: id.into(),
@@ -1810,4 +1952,32 @@ mod tests {
             AdapterVerification::Unverified
         );
     }
+}
+
+fn task_dispatch_for_start(
+    store: &Store,
+    caller: &crate::ipc::Caller,
+    args: &crate::wire::tasks::TaskAssignArgs,
+    task: &mut crate::store::tasks::TaskRecord,
+    role: &AdapterRole,
+    terminal: &TerminalRecord,
+    subject: Option<crate::wire::tasks::TaskSubject>,
+) -> Result<crate::tasks::chain::DispatchPlan> {
+    use crate::{tasks::chain, wire::tasks::TaskHolder};
+    chain::dispatch(
+        store,
+        task,
+        chain::Dispatch {
+            caller,
+            op: "agent.start",
+            args,
+            to: TaskHolder::Role {
+                role_id: role.id.clone(),
+            },
+            role: Some(role),
+            launch: Some(terminal),
+            subject,
+            at: now(),
+        },
+    )
 }

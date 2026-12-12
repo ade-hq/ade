@@ -391,6 +391,9 @@ pub enum Change<'a> {
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
     InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
     UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
+    MutateTask(&'a tasks::TaskRecord, &'a tasks::TaskMutation),
+    ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
+    ObserveTaskHead(&'a str, &'a str, Millis),
 }
 
 /// Counts of records removed by retention (§6.6).

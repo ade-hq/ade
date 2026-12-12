@@ -569,6 +569,13 @@ impl Store {
                         params![client, transcript.session_id, record.id, at],
                     )?;
                     if inserted != 0 {
+                        super::tasks::observe_vendor(
+                            &tx,
+                            terminal,
+                            generation,
+                            state.binding.client,
+                            &record.model,
+                        )?;
                         changed_hours.push(record.hour);
                         let tokens = record.tokens;
                         tx.execute(

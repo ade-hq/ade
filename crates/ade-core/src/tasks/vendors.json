@@ -1,0 +1,12 @@
+{
+  "prefixes": {
+    "claude-": "anthropic",
+    "gpt-": "openai",
+    "codex-": "openai",
+    "gemini-": "google",
+    "qwen": "alibaba",
+    "deepseek-": "deepseek",
+    "glm-": "zhipu"
+  },
+  "claude_aliases": ["opus", "sonnet", "haiku", "fable"]
+}

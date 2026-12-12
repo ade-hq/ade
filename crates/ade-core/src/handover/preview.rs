@@ -194,7 +194,7 @@ impl Snapshot {
             interrupted,
             runner: &service.git,
             deadline,
-            tasks: &MissingSources,
+            tasks: service,
             messages: &MissingSources,
         }
         .pack()

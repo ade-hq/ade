@@ -719,10 +719,14 @@ fn reconcile_rows(
 }
 
 fn apply_row(context: &GitContext<'_>, row: &WorktreeRecord, added: bool) -> Result<(), Error> {
-    context
-        .store()?
-        .apply(&[Change::PutWorktree(row)])
-        .map_err(store_error)?;
+    {
+        let mut store = context.store()?;
+        let since = store.task_max_event().map_err(store_error)?;
+        store
+            .apply(&[Change::PutWorktree(row)])
+            .map_err(store_error)?;
+        crate::tasks::publish_events(&store, since, context.publish);
+    }
     publish_worktree(context, Change::PutWorktree(row), added);
     Ok(())
 }
