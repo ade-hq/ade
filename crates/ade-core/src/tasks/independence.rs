@@ -9,7 +9,7 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{AccountClient, ResolveArgs, parse_limit_timestamp},
-        common::{ErrorCode, Principal, PrincipalKind},
+        common::{Principal, PrincipalKind},
         tasks::*,
     },
 };
