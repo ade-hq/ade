@@ -82,6 +82,22 @@ fn recorded_reports_drive_waits_and_old_generations_stay_ended() {
     assert_eq!(owner["met"][0]["condition"], "needs_owner");
     assert_eq!(owner["tabs"][0]["at_rest"], false);
 
+    let home = fixture.account_home.clone();
+    let (finish, exit) = std::sync::mpsc::channel();
+    let exit = std::sync::Mutex::new(exit);
+    fixture.machine.register_program(
+        fixture.bin.join("claude"),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["auth", "status"] {
+                let status = json!({"configDirectory":home,"authMethod":"claude.ai"});
+                process.write_out(status.to_string().as_bytes()).unwrap();
+            } else if exit.lock().unwrap().recv_timeout(BOUND).is_ok() {
+                process.exit(0);
+            }
+        }),
+    );
     let second = ok(fixture.relaunch(&first, "new", json!({"prompt":"next fixture brief"})));
     assert_eq!(second["terminal"]["generation"], 2);
     assert_eq!(second["role"]["control"]["launch"]["state"], "spawned");
@@ -94,8 +110,7 @@ fn recorded_reports_drive_waits_and_old_generations_stay_ended() {
 
     let untouched = wait(&mut fixture, watch(&second), &["brief_running"], 0);
     assert_eq!(untouched["met"], json!([]));
-    let pid = second["terminal"]["process"]["pid"].as_u64().unwrap() as u32;
-    assert!(fixture.machine.crash(pid));
+    finish.send(()).unwrap();
     let exited = wait(&mut fixture, watch(&second), &["launch_settled"], 2000);
     assert_eq!(exited["met"][0]["condition"], "launch_settled");
     assert_eq!(exited["tabs"][0]["launch"]["state"], "exited");

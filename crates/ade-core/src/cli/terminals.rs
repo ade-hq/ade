@@ -1,6 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::{

@@ -643,9 +643,20 @@ fn control_sets_mode_and_consent_over_the_owner_connection() {
     let first = write(&mut control, "agent.start", first_args.clone());
     assert_eq!(first["ok"], true, "{first}");
     let role_id = &first["result"]["role"]["id"];
+    let started_at: i64 = database
+        .query_row(
+            "SELECT started_at FROM generations WHERE terminal_id = ?1 AND n = 1",
+            [first["result"]["terminal"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let spawned_at = crate::supervisor::timestamp(started_at);
     assert_eq!(
         first["result"]["role"]["control"],
-        json!({"set":"agent","started_by":{"kind":"owner"},"keep":null,"launch":null})
+        json!({
+            "set":"agent","started_by":{"kind":"owner"},"keep":null,
+            "launch":{"generation":1,"state":"spawned","spawned_at":spawned_at,"at":spawned_at},
+        })
     );
     let list = read_ok(&mut plain, "role.list", json!({"project_id":project_id}));
     assert!(list["roles"][0].get("control").is_none());
