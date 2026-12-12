@@ -1818,3 +1818,87 @@ fn unrecorded_session_launch_fences_the_row_but_a_job_launch_clears() {
         }
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn review_coverage_compares_whole_trees_after_moving_a_change() {
+    use crate::{
+        tasks::coverage::{Coverage, coverage},
+        wire::tasks::TaskSubject,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let repo = &fixture.repo;
+    let git = |args: &[&str]| {
+        String::from_utf8(fixture.git(repo, args))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let commit = |file: &str, text: &str| {
+        fs::write(repo.join(file), text).unwrap();
+        git(&["add", "--", file]);
+        git(&["commit", "-m", file]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let subject = |base: &str, head: &str| TaskSubject::Commit {
+        base: base.into(),
+        head: head.into(),
+    };
+    let base = commit("reviewed.txt", "original\n");
+    git(&["switch", "-c", "topic"]);
+    let head = commit("reviewed.txt", "reviewed change\n");
+    let reviewed = subject(&base, &head);
+    let check = |expected, from, to| {
+        assert_eq!(
+            coverage(Some((&fixture.runner, repo)), from, to).unwrap(),
+            expected
+        );
+    };
+    git(&["switch", "main"]);
+    let new_base = commit("target.txt", "new target\n");
+    git(&["switch", "-c", "rebased", &head]);
+    git(&["rebase", "main"]);
+    let rebased = git(&["rev-parse", "HEAD"]);
+    check(Coverage::Carried, &reviewed, &subject(&new_base, &rebased));
+    git(&["commit", "--allow-empty", "-m", "empty"]);
+    let empty = git(&["rev-parse", "HEAD"]);
+    check(Coverage::Carried, &reviewed, &subject(&new_base, &empty));
+    let changed = commit("reviewed.txt", "reviewed change\nadditional line\n");
+    check(Coverage::Stale, &reviewed, &subject(&new_base, &changed));
+    git(&["switch", "topic"]);
+    git(&["merge", "--no-edit", "main"]);
+    let merged = git(&["rev-parse", "HEAD"]);
+    check(Coverage::Carried, &reviewed, &subject(&new_base, &merged));
+    git(&["switch", "-c", "lower", "main"]);
+    let lower = commit("lower.txt", "lower task\n");
+    git(&["switch", "-c", "stacked"]);
+    git(&["cherry-pick", &head]);
+    let stacked = git(&["rev-parse", "HEAD"]);
+    check(Coverage::Carried, &reviewed, &subject(&lower, &stacked));
+    check(
+        Coverage::Stale,
+        &subject(&lower, &stacked),
+        &subject(&new_base, &stacked),
+    );
+
+    git(&["switch", "-c", "conflict-base", &base]);
+    let conflict_base = commit("reviewed.txt", "competing change\n");
+    git(&["switch", "-c", "resolved"]);
+    let resolved = commit("reviewed.txt", "resolved change\n");
+    check(
+        Coverage::Stale,
+        &reviewed,
+        &subject(&conflict_base, &resolved),
+    );
+
+    let old_git = fixture.root.path().join("old-git");
+    fs::write(&old_git, "#!/bin/sh\nfor arg in \"$@\"; do\n case \"$arg\" in\n  --version) echo 'git version 2.39.0'; exit 0;;\n  --merge-base=*) exit 129;;\n esac\ndone\nexit 1\n").unwrap();
+    fs::set_permissions(&old_git, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.use_git(old_git);
+    check(Coverage::Same, &reviewed, &reviewed);
+    check(Coverage::Stale, &reviewed, &subject(&new_base, &rebased));
+}

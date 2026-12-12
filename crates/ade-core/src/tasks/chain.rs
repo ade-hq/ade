@@ -1,7 +1,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, denied, invalid, missing, record, require_planner};
+use super::{TaskFault, caller_holder, denied, invalid, missing, record, require_planner, reviews};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -136,6 +136,7 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) role: Option<&'a AdapterRole>,
     pub(crate) launch: Option<&'a TerminalRecord>,
     pub(crate) subject: Option<TaskSubject>,
+    pub(crate) review_pool: Option<&'a super::independence::Pool>,
     pub(crate) at: Millis,
 }
 
@@ -158,6 +159,7 @@ pub(crate) fn dispatch(
         role,
         launch,
         subject,
+        review_pool,
         at,
     } = request;
     let purpose = match args.purpose {
@@ -312,7 +314,7 @@ pub(crate) fn dispatch(
         })
         .count() as u64
         + 1;
-    let assignment = TaskAssignment {
+    let mut assignment = TaskAssignment {
         id: id.clone(),
         task_id: task.summary.id.clone(),
         parent_id: parent.map(|parent| parent.id.clone()),
@@ -355,14 +357,24 @@ pub(crate) fn dispatch(
     } else {
         None
     };
-    let review_round = if purpose == TaskPurpose::Review {
-        store
-            .task_used_review_rounds(task)
-            .map_err(|_| internal())?
-            + 1
+    let (review_round, exception) = if purpose == TaskPurpose::Review {
+        reviews::ReviewDispatch {
+            to: &to,
+            role,
+            same_maker: args.same_maker.as_ref(),
+            pool: review_pool,
+        }
+        .admit(store, caller, task, &policy, &list, at)?
     } else {
-        0
+        if args.same_maker.is_some() {
+            return Err(invalid(
+                "/args/same_maker",
+                "A same-maker exception applies to a review",
+            ));
+        }
+        (0, None)
     };
+    assignment.same_maker_id = exception.as_ref().map(|exception| exception.id.clone());
     let prompt = prompt(
         task,
         &assignment,
@@ -430,6 +442,12 @@ pub(crate) fn dispatch(
             None,
             prompt.clone(),
         );
+    }
+    if let Some(exception) = exception {
+        reviews::same_maker_event(task, &mut mutation, &exception, &id, at);
+        mutation
+            .writes
+            .insert(0, TaskWrite::SameMaker(Box::new(exception), None));
     }
     Ok(DispatchPlan {
         mutation,

@@ -64,7 +64,7 @@ impl Checkout {
         }))
     }
 
-    fn git(&self, service: &Service, args: &[&str]) -> Result<GitOutput, TaskFault> {
+    pub(crate) fn path(&self, service: &Service) -> Result<&Path, TaskFault> {
         let path = Path::new(&self.tree.path);
         let paths = service.platform.paths.as_ref();
         let canonical = paths.canonicalize(path).map_err(|_| git_unavailable())?;
@@ -74,6 +74,11 @@ impl Checkout {
         {
             return Err(git_unavailable());
         }
+        Ok(path)
+    }
+
+    pub(crate) fn git(&self, service: &Service, args: &[&str]) -> Result<GitOutput, TaskFault> {
+        let path = self.path(service)?;
         let args = args.iter().map(OsString::from).collect::<Vec<_>>();
         run_git_read(&service.git, path, &args).map_err(|_| git_unavailable())
     }
@@ -254,8 +259,25 @@ pub(crate) fn report_subject(
             sha256: report.report.sha256,
         }))
     } else {
-        Err(chain::conflict("other_report"))
+        Err(error(
+            TaskErrorCode::StaleHead.into(),
+            "The task has no subject to review",
+            false,
+            json!({"expected":null,"actual":null}),
+        ))
     }
+}
+
+pub(super) fn report_ref(text: &str) -> Result<TaskReportRef, TaskFault> {
+    if text.len() > 256 * 1024 {
+        return Err(invalid("/args/report", "Keep the report within 256 KiB"));
+    }
+    Ok(TaskReportRef {
+        report_id: Uuid::now_v7().to_string(),
+        bytes: text.len() as u64,
+        sha256: crate::homes::hashing::sha256_hex(text.as_bytes()),
+        kept: true,
+    })
 }
 
 pub(crate) fn holder<'a>(
@@ -290,21 +312,7 @@ pub(crate) fn return_task(
 ) -> Result<(TaskMutation, String), TaskFault> {
     let list = chain::assignments(store, task)?;
     let assignment = holder(caller, task, &list)?;
-    let report = args
-        .report
-        .as_ref()
-        .map(|text| {
-            if text.len() > 256 * 1024 {
-                return Err(invalid("/args/report", "Keep the report within 256 KiB"));
-            }
-            Ok(TaskReportRef {
-                report_id: Uuid::now_v7().to_string(),
-                bytes: text.len() as u64,
-                sha256: crate::homes::hashing::sha256_hex(text.as_bytes()),
-                kept: true,
-            })
-        })
-        .transpose()?;
+    let report = args.report.as_deref().map(report_ref).transpose()?;
     if args.result == TaskReturnResult::Ready && assignment.purpose != TaskPurpose::Review {
         if args.head.is_none() && report.is_none() {
             return Err(invalid(

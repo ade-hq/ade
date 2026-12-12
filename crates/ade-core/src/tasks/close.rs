@@ -1,7 +1,7 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{TaskFault, caller_holder, chain, invalid, record};
+use super::{TaskFault, caller_holder, chain, independence, invalid, record, reviews};
 use crate::{
     ipc::{Caller, error, internal},
     store::{
@@ -154,11 +154,21 @@ pub(crate) fn close(
                     receipt_id: id.clone(),
                 })
         };
-    let open_findings = evidence.findings.iter().any(Option::is_none);
+    let policy = reviews::policy(store, task)?;
     let was_reviewed = assignments.iter().any(|a| a.purpose == TaskPurpose::Review);
-    if manual_merge && was_reviewed && (accepted.is_none() || open_findings) {
+    if manual_merge && was_reviewed {
+        let journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        let independence = journal.latest(task).and_then(|review| {
+            independence::review_reason(
+                policy.independence,
+                &independence::Authors::new(&assignments),
+                review,
+            )
+        });
         let mut items = Vec::new();
-        if accepted.is_none() {
+        if accepted.is_none() && policy.independence != TaskIndependence::None {
             let reason = match last_review {
                 None => "none",
                 Some((_, _, subject)) if !covers(subject) => "stale",
@@ -166,21 +176,28 @@ pub(crate) fn close(
             };
             items.push(json!({"name":"review_approved","task_id":task.summary.id,"reason":reason}));
         }
-        if open_findings {
+        if let Some(reason) = independence {
+            items.push(
+                json!({"name":"review_independent","task_id":task.summary.id,"reason":reason}),
+            );
+        }
+        if journal
+            .findings
+            .iter()
+            .any(|item| item.severity == TaskFindingSeverity::Blocking && item.action.is_none())
+        {
             items
                 .push(json!({"name":"findings_settled","task_id":task.summary.id,"reason":"open"}));
         }
-        return Err(error(
-            TaskErrorCode::MergeRefused.into(),
-            "The report has not passed its review",
-            false,
-            json!({"items":items}),
-        ));
+        if !items.is_empty() {
+            return Err(error(
+                TaskErrorCode::MergeRefused.into(),
+                "The report has not passed its review",
+                false,
+                json!({"items":items}),
+            ));
+        }
     }
-    let policy = store
-        .task_policy(&task.summary.project_id)
-        .map_err(|_| internal())?
-        .ok_or_else(internal)?;
     let calculate_gate = |receipts: Vec<&TaskCiReceipt>| -> Option<TaskCloseGate> {
         let head = receipts.first()?.head.clone();
         let pass = match &policy.ci {
