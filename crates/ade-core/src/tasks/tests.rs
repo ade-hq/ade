@@ -2507,3 +2507,371 @@ fn review_pins_commit_when_target_moves_and_verifies_bounded_fixes() {
         );
     });
 }
+
+#[test]
+fn review_verifies_failed_ci_on_a_covered_rebase_and_keeps_closed_acceptance() {
+    verify_ci_after_rebase(false);
+}
+
+#[test]
+fn review_verifies_failed_ci_on_a_stack_of_a_covered_rebase() {
+    verify_ci_after_rebase(true);
+}
+
+fn verify_ci_after_rebase(stacked: bool) {
+    use std::{
+        process::Command,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::close::{MergeEvidence, close};
+    use crate::{supervisor::timestamp, wire::tasks::TaskOutcome};
+
+    run(async {
+        let core = Core::start();
+        let root = core.root.path().canonicalize().unwrap();
+        let path = root.join("shop");
+        let config = root.join("global.gitconfig");
+        let git_command = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&path)
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+        };
+        let git = |args: &[&str]| {
+            let output = git_command(args);
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.name", "ADE review fixture"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        let commit = |file: &str, text: &str| {
+            std::fs::write(path.join(file), text).unwrap();
+            git(&["add", "--", file]);
+            git(&["commit", "-m", file]);
+            git(&["rev-parse", "HEAD"])
+        };
+        commit("base.txt", "base\n");
+        git(&["switch", "-c", "topic"]);
+        let original = commit("feature.txt", "work\n");
+        let fixture_path = path.clone();
+        let fixture_config = config.clone();
+        let git_calls = Arc::new(AtomicUsize::new(0));
+        let observed = git_calls.clone();
+        core.machine.register_program(
+            root.join("git-fixture"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                observed.fetch_add(1, Ordering::Relaxed);
+                let output = Command::new("git")
+                    .args(args)
+                    .current_dir(&fixture_path)
+                    .env("GIT_CONFIG_GLOBAL", &fixture_config)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .unwrap();
+                ctx.write_out(&output.stdout).unwrap();
+                ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
+            }),
+        );
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let call = |caller: &Caller, op: &str, args: Value| {
+            let mut request = json!({"t":"req","id":1,"op":op,"args":args});
+            if !matches!(op, "task.get" | "task.list") {
+                request["op_id"] = json!(Uuid::now_v7());
+            }
+            core.service.dispatch_task_as(caller, &principal, request)
+        };
+        let task = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"implementation","title":"Feature"}),
+        )
+        .unwrap();
+        let id = task["task"]["id"].as_str().unwrap();
+        db.execute(
+            "UPDATE projects SET task_policy = json_set(task_policy, '$.ci', json(?2)) WHERE id = ?1",
+            params![project, json!({"mode":"all"}).to_string()],
+        )
+        .unwrap();
+        let tree = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location,
+                 origin, branch, state, created_at, updated_at)
+             SELECT ?1, id, path, canonical_path, file_id, 'sibling', 'ade', 'topic', 'ready', 1, 1
+             FROM projects WHERE id = ?2",
+            params![tree, project],
+        )
+        .unwrap();
+        let Caller::Role { terminal_id, .. } = &worker else {
+            unreachable!()
+        };
+        db.execute(
+            "UPDATE terminals SET worktree_id = ?1 WHERE id = ?2",
+            params![tree, terminal_id],
+        )
+        .unwrap();
+        let dispatch = |to, purpose| {
+            call(
+                &pm,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(to),"purpose":purpose}),
+            )
+            .unwrap()
+        };
+        let offer = |head: &str| {
+            dispatch(&worker, "work");
+            call(
+                &worker,
+                "task.return",
+                json!({"task_id":id,"result":"ready","summary":"Done","head":head}),
+            )
+            .unwrap();
+        };
+        offer(&original);
+        dispatch(&reviewer, "review");
+        let review = call(
+            &reviewer,
+            "review.submit",
+            json!({"task_id":id,"of":{"kind":"commit","head":original},
+                "verdict":"approve","findings":[],"report":"Approved feature.txt"}),
+        )
+        .unwrap();
+        git(&["switch", "main"]);
+        commit("main-only.txt", "target moved\n");
+        git(&["switch", "topic"]);
+        git(&["rebase", "main"]);
+        let rebased = git(&["rev-parse", "HEAD"]);
+        assert_ne!(rebased, original);
+        offer(&rebased);
+
+        let save_failure = |head: &str, check_id| {
+            let receipt = Uuid::now_v7().to_string();
+            let at = now();
+            let data = json!({
+                "id":receipt,"project_id":project,"head":head,"check":"tests","check_id":check_id,
+                "app":null,"status":"completed","conclusion":"failure","run":null,"runner":null,
+                "accepted":false,"refused":"conclusion","superseded_by":null,"read_at":timestamp(at)
+            })
+            .to_string();
+            db.execute(
+                "INSERT INTO ci_receipts (id,project_id,head,check_name,check_id,data,accepted,final,read_at)
+                 VALUES (?1,?2,?3,'tests',?4,?5,0,1,?6)",
+                params![receipt, project, head, check_id, data, at],
+            )
+            .unwrap();
+            receipt
+        };
+        let failed_head = if stacked {
+            git(&["switch", "-c", "stack"]);
+            let head = commit("stack.txt", "stacked change\n");
+            git(&["switch", "topic"]);
+            let child = call(
+                &pm,
+                "task.create",
+                json!({"project_id":project,"kind":"implementation","title":"Stack","stacked_on":id}),
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE tasks SET head = ?2 WHERE id = ?1",
+                params![child["task"]["id"].as_str().unwrap(), head],
+            )
+            .unwrap();
+            head
+        } else {
+            rebased
+        };
+        let failure = save_failure(&failed_head, 1);
+        let fix = commit("feature.txt", "work with CI fix\n");
+        offer(&fix);
+
+        let verify = |receipt: &str| {
+            call(
+                &pm,
+                "review.verify_fix",
+                json!({"task_id":id,"review_id":review["receipt_id"],"of":{"kind":"commit","head":fix},
+                    "cause":"ci","ci_receipt_id":receipt,"report":"Verified the CI fix"}),
+            )
+        };
+        let uncovered = save_failure(&fix, 2);
+        assert_eq!(
+            verify(&uncovered).unwrap_err().details["pointer"],
+            "/args/ci_receipt_id"
+        );
+        let verified = verify(&failure).unwrap();
+        assert_eq!(verified["task"]["review"]["accepted_by"], "lead");
+        if stacked {
+            return;
+        }
+
+        // Merge recording uses this same close path. Keep the real commit and journal
+        // evidence, then read the durable result after removing the checkout.
+        {
+            let shared = core.service.store_handle().unwrap();
+            let mut store = shared.lock().unwrap();
+            let mut task = super::chain::find(&store, &pm, "task.close", id).unwrap();
+            let args = serde_json::from_value(json!({"task_id":id,"outcome":TaskOutcome::Merged}))
+                .unwrap();
+            let mutation = close(
+                &store,
+                &pm,
+                &mut task,
+                &args,
+                Some(MergeEvidence {
+                    gate: None,
+                    commits: vec![fix],
+                    size: None,
+                }),
+                now(),
+            )
+            .unwrap();
+            store
+                .apply(&[Change::MutateTask(&task, &mutation)])
+                .unwrap();
+        }
+        let assert_closed = || {
+            let count = git_calls.load(Ordering::Relaxed);
+            let detail = call(&pm, "task.get", json!({"task":{"task_id":id}})).unwrap();
+            let list = call(
+                &pm,
+                "task.list",
+                json!({"project_id":project,"state":"closed"}),
+            )
+            .unwrap();
+            assert_eq!(git_calls.load(Ordering::Relaxed), count);
+            assert_eq!(
+                detail["task"]["close"]["accepted"]["receipt_id"],
+                verified["receipt_id"]
+            );
+            assert_eq!(
+                detail["task"]["summary"]["review"],
+                verified["task"]["review"]
+            );
+            assert_eq!(list["tasks"][0]["review"], verified["task"]["review"]);
+        };
+        assert_closed();
+        std::fs::rename(&path, root.join("removed-shop")).unwrap();
+        assert_closed();
+    });
+}
+
+#[test]
+fn same_maker_exception_refuses_available_account_and_records_active_limit() {
+    use std::ffi::OsStr;
+
+    use crate::supervisor::timestamp;
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let env = core
+            .service
+            .platform
+            .shells
+            .base_environment(false)
+            .unwrap()
+            .env;
+        let bin = std::env::split_paths(env.get(OsStr::new("PATH")).unwrap())
+            .find(|path| path.is_absolute())
+            .unwrap();
+        core.machine.register_program(
+            bin.join("claude"),
+            Arc::new(|ctx, _| {
+                ctx.exit(1);
+            }),
+        );
+        let account = Uuid::now_v7().to_string();
+        add_account(&core.database(), &project, &account, "claude_code", 1);
+        let home = core.root.path().join("account-home");
+        std::fs::create_dir(&home).unwrap();
+        let canonical = home.canonicalize().unwrap();
+        db.execute(
+            "UPDATE accounts SET home_path = ?2, home_canonical = ?2 WHERE id = ?1",
+            params![account, canonical.to_str().unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE projects SET task_policy = json_set(task_policy, '$.independence', 'vendor') WHERE id = ?1",
+            [&project],
+        )
+        .unwrap();
+        let call = |caller: &Caller, op: &str, args: Value| {
+            let mut request = json!({"t":"req","id":1,"op":op,"args":args});
+            if op != "task.get" {
+                request["op_id"] = json!(Uuid::now_v7());
+            }
+            core.service.dispatch_task_as(caller, &principal, request)
+        };
+        let task = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Research"}),
+        )
+        .unwrap();
+        let id = &task["task"]["id"];
+        call(
+            &pm,
+            "task.dispatch",
+            json!({"task_id":id,"to":super::caller_holder(&worker),"purpose":"work"}),
+        )
+        .unwrap();
+        call(
+            &worker,
+            "task.return",
+            json!({"task_id":id,"result":"ready","summary":"Done","report":"Text"}),
+        )
+        .unwrap();
+        let exception = || {
+            call(
+                &pm,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(&reviewer),"purpose":"review",
+                    "same_maker":{"why":"No usable alternative"}}),
+            )
+        };
+        let refusal = exception().unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::NotIndependent);
+        assert_eq!(refusal.details["available"], json!(["anthropic"]));
+
+        let at = now();
+        let reset = timestamp(at + 60_000);
+        let reading = json!({
+            "source":"claude_statusline","read_at":timestamp(at),"verdict":"full",
+            "windows":[{"name":"five_hour","used_percent":100,"resets_at":reset,
+                        "window_minutes":300,"reached":true}]
+        });
+        db.execute(
+            "INSERT INTO account_readings (account_id,reading,read_at) VALUES (?1,?2,?3)",
+            params![account, reading.to_string(), at],
+        )
+        .unwrap();
+        exception().unwrap();
+        let detail = call(&pm, "task.get", json!({"task":{"task_id":id}})).unwrap();
+        assert_eq!(
+            detail["task"]["same_maker"][0]["pool"],
+            json!([{"account_id":account,"client":"claude_code","vendor":"anthropic",
+                   "reason":"limit_reached","until":reset}])
+        );
+    });
+}

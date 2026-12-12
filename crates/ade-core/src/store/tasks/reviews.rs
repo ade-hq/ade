@@ -242,6 +242,21 @@ impl Store {
         )
     }
 
+    pub(crate) fn task_offered_heads(
+        &self,
+        task_id: &str,
+        since: Millis,
+    ) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT DISTINCT json_extract(data, '$.head') AS head FROM task_events
+             WHERE task_id = ?1 AND at >= ?2 AND kind IN ('returned','updated')
+             AND json_extract(data, '$.head') IS NOT NULL ORDER BY head",
+            params![task_id, since],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
     pub(crate) fn task_stack_head(&self, task_id: &str, head: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "WITH RECURSIVE stack(id, head) AS (

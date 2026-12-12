@@ -379,11 +379,9 @@ pub(crate) fn submit(
 
 pub(crate) fn resolve(
     store: &Store,
-    service: &Service,
     caller: &Caller,
     task: &mut TaskRecord,
     args: &ReviewResolveArgs,
-    checkout: Option<&Checkout>,
     at: Millis,
 ) -> Result<TaskMutation, TaskFault> {
     let reviews = store
@@ -437,20 +435,12 @@ pub(crate) fn resolve(
                                 || (end.at == reviewed.at && args.r#ref > reviewed.id))
                     })
                 })
-            } else if let Some(checkout) = checkout
-                && matches!(args.r#ref.len(), 40 | 64)
-                && args.r#ref.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                let tip = checkout.tip(service)?;
-                ancestor(checkout, service, &args.r#ref, &tip)?
             } else {
-                false
+                matches!(args.r#ref.len(), 40 | 64)
+                    && args.r#ref.bytes().all(|byte| byte.is_ascii_hexdigit())
             };
             if !valid {
-                return Err(invalid(
-                    "/args/ref",
-                    "Choose a fix commit on the task branch or a report handed in after the finding",
-                ));
+                return Err(fix_ref());
             }
             TaskFindingActionAction::Fixed
         }
@@ -488,6 +478,29 @@ pub(crate) fn resolve(
     Ok(mutation)
 }
 
+fn fix_ref() -> TaskFault {
+    invalid(
+        "/args/ref",
+        "Choose a fix commit on the task branch or a report handed in after the finding",
+    )
+}
+
+pub(crate) fn check_resolution(
+    service: &Service,
+    task: &TaskRecord,
+    args: &ReviewResolveArgs,
+    checkout: Option<&Checkout>,
+) -> Result<(), TaskFault> {
+    if args.action == ReviewResolveArgsAction::Fixed && task.summary.report_id.is_none() {
+        let checkout = checkout.ok_or_else(fix_ref)?;
+        let tip = checkout.tip(service)?;
+        if !ancestor(checkout, service, &args.r#ref, &tip)? {
+            return Err(fix_ref());
+        }
+    }
+    Ok(())
+}
+
 fn ancestor(
     checkout: &Checkout,
     service: &Service,
@@ -500,15 +513,37 @@ fn ancestor(
         == Some(0))
 }
 
-pub(crate) fn verify(
+#[derive(PartialEq, Eq)]
+pub(crate) struct VerifyEvidence {
+    review: TaskReviewReceipt,
+    from: TaskSubject,
+    cause: TaskFixVerificationCause,
+    failed: Option<FailedCheck>,
+    report_subject: Option<TaskSubject>,
+    finding_ids: Vec<String>,
+    rounds: u64,
+    max_rounds: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct FailedCheck {
+    head: String,
+    stacked: bool,
+    offered_heads: Vec<String>,
+}
+
+fn failed_check() -> TaskFault {
+    invalid(
+        "/args/ci_receipt_id",
+        "Choose a failed required check on a covered task head or its stack",
+    )
+}
+
+pub(crate) fn verify_evidence(
     store: &Store,
-    service: &Service,
-    caller: &Caller,
-    task: &mut TaskRecord,
+    task: &TaskRecord,
     args: &ReviewVerifyFixArgs,
-    checkout: Option<&Checkout>,
-    at: Millis,
-) -> Result<(TaskMutation, TaskResult), TaskFault> {
+) -> Result<VerifyEvidence, TaskFault> {
     let reviews = store
         .task_reviews(&task.summary.id)
         .map_err(|_| internal())?;
@@ -558,40 +593,127 @@ pub(crate) fn verify(
         }
     };
     let policy = policy(store, task)?;
-    if let Some(id) = &args.ci_receipt_id {
+    let failed = if let Some(id) = &args.ci_receipt_id {
         let receipt = store
             .task_ci_receipt(&task.summary.project_id, id)
-            .map_err(|_| internal())?;
-        let valid = if let (Some(receipt), TaskSubject::Commit { head, .. }, Some(checkout)) =
-            (receipt, from, checkout)
-        {
-            receipt.status == TaskCiReceiptStatus::Completed
-                && !receipt.accepted
-                && ci_receipts::includes(&policy.ci, &receipt.check)
-                && (receipt.head == *head
-                    || (store
-                        .task_stack_head(&task.summary.id, &receipt.head)
-                        .map_err(|_| internal())?
-                        && ancestor(checkout, service, head, &receipt.head)?))
-        } else {
-            false
+            .map_err(|_| internal())?
+            .filter(|receipt| {
+                receipt.status == TaskCiReceiptStatus::Completed
+                    && !receipt.accepted
+                    && ci_receipts::includes(&policy.ci, &receipt.check)
+            })
+            .ok_or_else(failed_check)?;
+        let TaskSubject::Commit { head, .. } = from else {
+            return Err(failed_check());
         };
-        if !valid {
-            return Err(invalid(
-                "/args/ci_receipt_id",
-                "Choose a failed required check on the accepted head or its stack",
-            ));
+        let mut offered_heads = Vec::new();
+        let mut stacked = false;
+        if receipt.head != *head {
+            let since = millis(previous.map_or(&review.at, |verification| &verification.at))
+                .map_err(|_| internal())?;
+            stacked = store
+                .task_stack_head(&task.summary.id, &receipt.head)
+                .map_err(|_| internal())?;
+            offered_heads = store
+                .task_offered_heads(&task.summary.id, since)
+                .map_err(|_| internal())?;
+            offered_heads.retain(|head| stacked || *head == receipt.head);
         }
-    }
+        Some(FailedCheck {
+            head: receipt.head,
+            stacked,
+            offered_heads,
+        })
+    } else {
+        None
+    };
     let report_subject = if task.summary.report_id.is_some() {
         returns::report_subject(store, task)?
     } else {
         None
     };
+    let finding_ids = if cause == TaskFixVerificationCause::Findings {
+        reviews
+            .findings
+            .iter()
+            .filter(|item| item.severity == TaskFindingSeverity::Blocking)
+            .map(|item| item.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(VerifyEvidence {
+        review: review.clone(),
+        from: from.clone(),
+        cause,
+        failed,
+        report_subject,
+        finding_ids,
+        rounds: store
+            .task_used_review_rounds(task)
+            .map_err(|_| internal())?,
+        max_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
+    })
+}
+
+impl FailedCheck {
+    fn covered(
+        &self,
+        service: &Service,
+        checkout: &Checkout,
+        from: &TaskSubject,
+    ) -> Result<bool, TaskFault> {
+        let TaskSubject::Commit { head, .. } = from else {
+            return Ok(false);
+        };
+        if self.head == *head || (self.stacked && ancestor(checkout, service, head, &self.head)?) {
+            return Ok(true);
+        }
+        let repo = Some((&service.git, checkout.path(service)?));
+        for offered_head in &self.offered_heads {
+            if offered_head == head
+                || (offered_head != &self.head
+                    && !ancestor(checkout, service, offered_head, &self.head)?)
+            {
+                continue;
+            }
+            let candidate = offered(service, Some(checkout), None, Some(offered_head))?;
+            if coverage::coverage(repo, from, &candidate)? != Coverage::Stale {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+pub(crate) fn verify(
+    service: &Service,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &ReviewVerifyFixArgs,
+    checkout: Option<&Checkout>,
+    evidence: &VerifyEvidence,
+    at: Millis,
+) -> Result<(TaskMutation, TaskResult), TaskFault> {
+    let VerifyEvidence {
+        review,
+        from,
+        cause,
+        failed,
+        report_subject,
+        finding_ids,
+        rounds,
+        max_rounds,
+    } = evidence;
+    if let Some(failed) = failed
+        && !failed.covered(service, checkout.ok_or_else(failed_check)?, from)?
+    {
+        return Err(failed_check());
+    }
     let subject = offered(
         service,
         checkout,
-        report_subject,
+        report_subject.clone(),
         task.summary.head.as_deref(),
     )?;
     check_ref(&subject, &args.of)?;
@@ -607,7 +729,7 @@ pub(crate) fn verify(
     } else {
         (None, Vec::new())
     };
-    if cause == TaskFixVerificationCause::Conflict {
+    if *cause == TaskFixVerificationCause::Conflict {
         let conflicted = if let (
             TaskSubject::Commit { base, head },
             TaskSubject::Commit { base: new_base, .. },
@@ -648,24 +770,14 @@ pub(crate) fn verify(
     let by = record::actor(caller)?;
     let id = Uuid::now_v7().to_string();
     let report = returns::report_ref(&args.report)?;
-    let finding_ids = if cause == TaskFixVerificationCause::Findings {
-        reviews
-            .findings
-            .iter()
-            .filter(|item| item.severity == TaskFindingSeverity::Blocking)
-            .map(|item| item.id.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
     let verification = TaskFixVerification {
         id: id.clone(),
         task_id: task.summary.id.clone(),
         review_id: review.id.clone(),
-        cause,
+        cause: *cause,
         from: from.clone(),
         subject,
-        finding_ids,
+        finding_ids: finding_ids.clone(),
         ci_receipt_id: args.ci_receipt_id.clone(),
         size,
         outside,
@@ -692,17 +804,7 @@ pub(crate) fn verify(
             ..Default::default()
         },
     );
-    let rounds = store
-        .task_used_review_rounds(task)
-        .map_err(|_| internal())?;
-    set_summary(
-        &mut task.summary,
-        rounds,
-        task.max_review_rounds.unwrap_or(policy.max_review_rounds),
-        review,
-        true,
-        true,
-    );
+    set_summary(&mut task.summary, *rounds, *max_rounds, review, true, true);
     let mut response = record::result(task, None);
     response.receipt_id = Some(id);
     Ok((mutation, response))
@@ -872,4 +974,30 @@ pub(crate) fn summarize(
         covers,
         verification.is_some(),
     );
+}
+
+pub(crate) fn summarize_closed(task: &mut TaskRecord, policy: &TaskPolicy) {
+    let Some(close) = &task.close else {
+        return;
+    };
+    let Some(rounds_used) = close
+        .reviews
+        .filter(|rounds| *rounds > 0 && !close.typed.contains(&TaskCloseTypedItem::Reviews))
+    else {
+        return;
+    };
+    let accepted_by = close.accepted.as_ref().map(|accepted| match accepted.by {
+        TaskCloseAcceptedBy::Review => TaskReviewSummaryAcceptedBy::Review,
+        TaskCloseAcceptedBy::Lead => TaskReviewSummaryAcceptedBy::Lead,
+    });
+    task.summary.review = Some(TaskReviewSummary {
+        rounds_used,
+        max_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
+        verdict: close.verdict.map(|verdict| match verdict {
+            TaskVerdict::Approve => TaskReviewSummaryVerdict::Approve,
+            TaskVerdict::Changes => TaskReviewSummaryVerdict::Changes,
+        }),
+        accepted_by,
+        covers: accepted_by.is_some(),
+    });
 }

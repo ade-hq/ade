@@ -1,5 +1,6 @@
 use super::{Call, Caller, Fault, Service, internal, object, receipts};
 use crate::{
+    store::tasks::{TaskMutation, TaskRecord},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     supervisor::now,
     tasks::{
@@ -52,32 +53,7 @@ impl Service {
             return Err(tasks::denied(caller, op, "owner_only"));
         }
         if let Request::ReviewResolve(call) = request {
-            let _pass = self
-                .lan
-                .fence
-                .pass(principal)
-                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-            let mut store = store.lock().expect("store poisoned");
-            let mut task = chain::find(&store, caller, op, &call.args.task_id)?;
-            reviews::planning_holder(&store, caller, op, &task)?;
-            let checkout = returns::Checkout::load(&store, &task, None)?;
-            let mutation = reviews::resolve(
-                &store,
-                self,
-                caller,
-                &mut task,
-                &call.args,
-                checkout.as_ref(),
-                now(),
-            )?;
-            if !mutation.events.is_empty() {
-                let since = store.task_max_event().map_err(|_| internal())?;
-                store
-                    .apply(&[Change::MutateTask(&task, &mutation)])
-                    .map_err(|_| internal())?;
-                tasks::publish(self, &store, since);
-            }
-            return Ok(object(record::result(&task, None)));
+            return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);
         }
         if matches!(
             request,
@@ -182,6 +158,12 @@ impl Service {
                             .map_err(|_| internal())?
                             .ok_or_else(internal)?;
                         task.summary = summary.clone();
+                        if task.summary.state == TaskState::Closed {
+                            let policy = reviews::policy(&store, &task)?;
+                            reviews::summarize_closed(&mut task, &policy);
+                            *summary = task.summary;
+                            continue;
+                        }
                         let journal = store.task_reviews(&summary.id).map_err(|_| internal())?;
                         if let Some(inputs) = review_inputs(&store, &task, &journal)? {
                             observations.push((summary, task, journal, inputs));
@@ -203,7 +185,13 @@ impl Service {
                 let journal = store
                     .task_reviews(&task.summary.id)
                     .map_err(|_| internal())?;
-                let inputs = review_inputs(&store, &task, &journal)?;
+                let inputs = if task.summary.state == TaskState::Closed {
+                    let policy = reviews::policy(&store, &task)?;
+                    reviews::summarize_closed(&mut task, &policy);
+                    None
+                } else {
+                    review_inputs(&store, &task, &journal)?
+                };
                 let mut detail = record::detail(&store, task.clone())?;
                 drop(store);
                 if let Some(inputs) = inputs {
@@ -694,7 +682,60 @@ fn review_inputs(
     }))
 }
 
+enum ReviewObservation {
+    Submission(Option<TaskReviewReceiptFiles>, bool),
+    Verification(Box<(TaskRecord, TaskMutation, TaskResult)>),
+    SameMaker(Pool),
+}
+
 impl Service {
+    fn dispatch_review_resolve(
+        &self,
+        shared: &std::sync::Mutex<Store>,
+        caller: &Caller,
+        principal: &Principal,
+        op: &str,
+        args: &ReviewResolveArgs,
+    ) -> Result<JsonObject, TaskFault> {
+        let id = &args.task_id;
+        for _ in 0..3 {
+            let store = shared.lock().expect("store poisoned");
+            let task = chain::find(&store, caller, op, id)?;
+            reviews::planning_holder(&store, caller, op, &task)?;
+            let checkout = returns::Checkout::load(&store, &task, None)?;
+            let event = store.latest_task_event(id).map_err(|_| internal())?;
+            let mut updated = task.clone();
+            let mutation = reviews::resolve(&store, caller, &mut updated, args, now())?;
+            drop(store);
+            let observed = reviews::check_resolution(self, &task, args, checkout.as_ref());
+
+            let mut store = shared.lock().expect("store poisoned");
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            let fresh = chain::find(&store, caller, op, id)?;
+            if fresh.summary != task.summary
+                || store.latest_task_event(id).map_err(|_| internal())? != event
+                || returns::Checkout::load(&store, &fresh, None)? != checkout
+            {
+                continue;
+            }
+            reviews::planning_holder(&store, caller, op, &fresh)?;
+            observed?;
+            if !mutation.events.is_empty() {
+                let since = store.task_max_event().map_err(|_| internal())?;
+                store
+                    .apply(&[Change::MutateTask(&updated, &mutation)])
+                    .map_err(|_| internal())?;
+                tasks::publish(self, &store, since);
+            }
+            return Ok(object(record::result(&updated, None)));
+        }
+        Err(chain::conflict("changed"))
+    }
+
     fn dispatch_review(
         &self,
         shared: &std::sync::Mutex<Store>,
@@ -721,6 +762,7 @@ impl Service {
             let list = chain::assignments(&store, &task)?;
             let checkout = returns::Checkout::load(&store, &task, None)?;
             let event = store.latest_task_event(id).map_err(|_| internal())?;
+            let mut verification_evidence = None;
             let planned = match request {
                 Request::ReviewSubmit(call) => {
                     let (_, subject) = reviews::submitting(caller, &task, &list, &call.args.of)?;
@@ -749,7 +791,26 @@ impl Service {
                             .is_ok_and(|evidence| evidence != tasks::coverage::Coverage::Stale)
                     });
                     store = shared.lock().expect("store poisoned");
-                    (files.map(|files| (files, covers)), None)
+                    files.map(|files| ReviewObservation::Submission(files, covers))
+                }
+                Request::ReviewVerifyFix(call) => {
+                    let evidence = reviews::verify_evidence(&store, &task, &call.args)?;
+                    drop(store);
+                    let mut updated = task.clone();
+                    let observed = reviews::verify(
+                        self,
+                        caller,
+                        &mut updated,
+                        &call.args,
+                        checkout.as_ref(),
+                        &evidence,
+                        now(),
+                    );
+                    store = shared.lock().expect("store poisoned");
+                    verification_evidence = Some(evidence);
+                    observed.map(|(mutation, result)| {
+                        ReviewObservation::Verification(Box::new((updated, mutation, result)))
+                    })
                 }
                 Request::ReviewAllowSameMaker(call) => {
                     let journal = store.task_reviews(id).map_err(|_| internal())?;
@@ -764,9 +825,9 @@ impl Service {
                         &authors.vendors,
                     );
                     store = shared.lock().expect("store poisoned");
-                    (Ok((None, false)), Some(pool))
+                    pool.map(ReviewObservation::SameMaker)
                 }
-                _ => (Ok((None, false)), None),
+                _ => return Err(internal()),
             };
             let _pass = self
                 .lan
@@ -784,32 +845,43 @@ impl Service {
                 continue;
             }
             task = fresh;
-            let list = chain::assignments(&store, &task)?;
-            let (files, covers) = planned.0?;
-            let at = now();
-            let (mutation, result) = match request {
-                Request::ReviewSubmit(call) => reviews::submit(
-                    &store,
-                    caller,
-                    &mut task,
-                    &call.args,
-                    &list,
-                    (files, covers),
-                    at,
-                )?,
-                Request::ReviewVerifyFix(call) => reviews::verify(
-                    &store,
-                    self,
-                    caller,
-                    &mut task,
-                    &call.args,
-                    checkout.as_ref(),
-                    at,
-                )?,
-                Request::ReviewAllowSameMaker(call) => {
-                    let pool = planned.1.ok_or_else(internal)??;
+            if !matches!(request, Request::ReviewSubmit(_)) {
+                reviews::planning_holder(&store, caller, op, &task)?;
+            }
+            if let Request::ReviewVerifyFix(call) = request
+                && !reviews::verify_evidence(&store, &task, &call.args)
+                    .is_ok_and(|fresh| verification_evidence == Some(fresh))
+            {
+                continue;
+            }
+            let (mutation, result) = match (request, planned?) {
+                (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
+                    let list = chain::assignments(&store, &task)?;
+                    reviews::submit(
+                        &store,
+                        caller,
+                        &mut task,
+                        &call.args,
+                        &list,
+                        (files, covers),
+                        now(),
+                    )?
+                }
+                (_, ReviewObservation::Verification(verification)) => {
+                    let (updated, mutation, result) = *verification;
+                    task = updated;
+                    (mutation, result)
+                }
+                (Request::ReviewAllowSameMaker(call), ReviewObservation::SameMaker(pool)) => {
+                    let list = chain::assignments(&store, &task)?;
                     reviews::allow_same_maker(
-                        &store, caller, &mut task, &call.args, &list, &pool, at,
+                        &store,
+                        caller,
+                        &mut task,
+                        &call.args,
+                        &list,
+                        &pool,
+                        now(),
                     )?
                 }
                 _ => return Err(internal()),
