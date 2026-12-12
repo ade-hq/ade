@@ -12,6 +12,7 @@ import type { Args } from "../ipc/wire";
 import type { Common_account_model_options_result } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { modelName } from "./model-name";
 
 const text = strings.modelPicker;
 const other = "other";
@@ -154,13 +155,13 @@ export function ModelPicker(props: {
             {
               value: "",
               label: props.options?.default_model
-                ? text.namedDefault(props.options.default_model)
+                ? text.namedDefault(modelName(props.options.default_model))
                 : text.default,
               title: priceTitle(defaultPrice()),
             },
             ...models().map((model) => ({
               value: listed(model.id),
-              label: model.id,
+              label: modelName(model.id),
               hint: priceHint(model.id, model.output_micros_per_mtok),
               title: priceTitle(model.output_micros_per_mtok),
             })),
@@ -168,7 +169,7 @@ export function ModelPicker(props: {
               ? [
                   {
                     value: listed(props.model),
-                    label: props.model,
+                    label: modelName(props.model),
                     disabled: true,
                   },
                 ]

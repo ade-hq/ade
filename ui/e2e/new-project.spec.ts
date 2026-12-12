@@ -2111,7 +2111,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     .getByRole("combobox", { name: "Модель", exact: true })
     .first();
   await tabTo(page, model);
-  await expect(model).toHaveText("По умолчанию · claude-opus-5-5");
+  await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
   await page.keyboard.press("Enter");
   const opus = box.getByRole("option", { name: /^opus.*В 2 раза дороже/ });
   await expect(opus).toBeVisible();
@@ -2126,7 +2126,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     box.getByRole("option", { name: /^near-fixture.*Чуть дороже/ }),
   ).toBeVisible();
   await expect(
-    box.getByRole("option", { name: "claude-opus-5-5", exact: true }),
+    box.getByRole("option", { name: "Claude Opus 5.5", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");

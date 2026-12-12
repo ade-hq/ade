@@ -1084,7 +1084,7 @@ test.describe("account move", () => {
         .getByRole("button", { name: "Параметры перезапуска", exact: true })
         .click();
       await form.getByRole("combobox", { name: "Модель" }).click();
-      await form.getByRole("option", { name: /^claude-sonnet-5-5/ }).click();
+      await form.getByRole("option", { name: /^Claude Sonnet 5\.5/ }).click();
       await expect(form.getByRole("combobox", { name: "Усилие" })).toHaveCount(
         0,
       );
@@ -1195,7 +1195,7 @@ test.describe("account move", () => {
       });
       await restart.getByRole("combobox", { name: "Модель" }).click();
       await restart
-        .getByRole("option", { name: "По умолчанию · claude-opus-5-5" })
+        .getByRole("option", { name: "По умолчанию · Claude Opus 5.5" })
         .click();
       await restart.getByRole("combobox", { name: "Усилие" }).click();
       await restart.getByRole("option", { name: "По умолчанию" }).click();

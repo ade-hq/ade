@@ -16,6 +16,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { modelName } from "../clients/model-name";
 import { effortLabel } from "../clients/ModelPicker";
 import {
   ProjectsSourceContext,
@@ -223,7 +224,12 @@ function ApprovalFacts(props: {
       </Show>
       <Show when={"model" in terms()}>
         <Fact label={facts.model}>
-          <span translate="no">{terms().model ?? text.byClient}</span>
+          <span translate="no">
+            {(() => {
+              const model = terms().model;
+              return model ? modelName(model) : text.byClient;
+            })()}
+          </span>
         </Fact>
       </Show>
       <Show when={"effort" in terms()}>
