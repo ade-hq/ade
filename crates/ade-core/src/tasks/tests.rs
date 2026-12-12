@@ -54,6 +54,7 @@ impl Core {
         let (mut platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
         let mut env = platform.shells.base_environment(false).unwrap().env;
         if missing_checks {
+            std::fs::create_dir_all(platform.paths.home()).unwrap();
             env.set("PATH", canonical.as_os_str());
             machine.register_program(
                 canonical.join("gh"),
