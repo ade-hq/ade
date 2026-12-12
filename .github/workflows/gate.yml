@@ -368,8 +368,6 @@ jobs:
             required: false
           - name: macOS
             os: macos-15
-            # Report-only unit tests until ADE-48 lands (the store cannot open its file on macOS).
-            required: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -394,7 +392,7 @@ jobs:
         run: bun run lint:rust
       - name: Run unit tests
         id: unit-tests
-        # Only a row with required: false (ADE-48, ADE-49 above) lets its unit tests fail without
+        # Only a row with required: false (ADE-49 above) lets its unit tests fail without
         # failing the job; types, the web build and Clippy stay blocking. toJSON tells an explicit
         # false from a missing field, which `==` would count as false too.
         continue-on-error: ${{ toJSON(matrix.required) == 'false' }}
