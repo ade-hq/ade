@@ -649,7 +649,14 @@ mod tests {
         store
             .connection
             .execute_batch(
-                "ALTER TABLE accounts DROP COLUMN limit_ceiling_percent;
+                "DROP TRIGGER control_project_removed;
+             DROP TRIGGER control_account_changed;
+             DROP TABLE control_sessions;
+             DROP TABLE control_overage;
+             ALTER TABLE roles DROP COLUMN seat;
+             ALTER TABLE roles DROP COLUMN started_by;
+             ALTER TABLE roles DROP COLUMN keep;
+             ALTER TABLE accounts DROP COLUMN limit_ceiling_percent;
              ALTER TABLE project_account_settings DROP COLUMN limit_share_percent;
              DROP TABLE role_handovers;
              DROP TABLE project_creations;
