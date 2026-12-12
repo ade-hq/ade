@@ -53,11 +53,14 @@ impl Service {
                 tasks::require_planner(caller, op)?;
                 None
             }
+            Request::TaskPolicySet(request) => {
+                policy::validate_ci_origin(self, &store, caller, &request.args)?;
+                None
+            }
             Request::TaskList(_)
             | Request::TaskGet(_)
             | Request::TaskEvents(_)
-            | Request::TaskReport(_)
-            | Request::TaskPolicySet(_) => None,
+            | Request::TaskReport(_) => None,
             _ => return Err(tasks::unsupported()),
         };
         let receipt = call
@@ -92,13 +95,19 @@ impl Service {
         match request {
             Request::TaskList(request) => {
                 tasks::project(&store, caller, op, &request.args.project_id)?;
-                store
-                    .task_list(&request.args)
-                    .map(object)
-                    .map_err(|_| internal())
+                let mut result = store.task_list(&request.args).map_err(|_| internal())?;
+                for task in &mut result.tasks {
+                    self.ci_receipts
+                        .task_state(&store, task)
+                        .map_err(|_| internal())?;
+                }
+                Ok(object(result))
             }
             Request::TaskGet(request) => {
-                let task = record::find(&store, caller, op, &request.args.task)?;
+                let mut task = record::find(&store, caller, op, &request.args.task)?;
+                self.ci_receipts
+                    .task_state(&store, &mut task.summary)
+                    .map_err(|_| internal())?;
                 Ok(object(TaskGetResult {
                     task: record::detail(&store, task)?,
                 }))

@@ -56,13 +56,25 @@ pub(crate) fn source(
         }
         registered
     };
-    let origin = service.with_git_context(store, |context| {
+    let origin = read_origin(service, store, &registered)?;
+    Ok(Some(PolicySource {
+        project: registered,
+        origin,
+    }))
+}
+
+fn read_origin(
+    service: &Service,
+    store: &Mutex<Store>,
+    registered: &ProjectRecord,
+) -> Result<Origin, TaskFault> {
+    service.with_git_context(store, |context| {
         let turn = context
             .queue
             .enter(&registered.common_dir)
             .map_err(|_| unavailable())?;
         if !matches!(
-            verify_identity(context, &turn, &registered),
+            verify_identity(context, &turn, registered),
             Ok(RepositoryIdentity::Unchanged)
         ) {
             return Err(unavailable());
@@ -70,11 +82,37 @@ pub(crate) fn source(
         origin_url(context.runner, registered.canonical_path.as_path())
             .map(|url| Origin::from_url(url.as_deref()))
             .map_err(|()| unavailable())
-    })?;
-    Ok(Some(PolicySource {
-        project: registered,
-        origin,
-    }))
+    })
+}
+
+pub(crate) fn validate_ci_origin(
+    service: &Service,
+    store: &Mutex<Store>,
+    caller: &Caller,
+    args: &TaskPolicySetArgs,
+) -> Result<(), TaskFault> {
+    if !matches!(caller, Caller::Owner) {
+        return Err(denied(caller, "task.policy.set", "owner_only"));
+    }
+    if args.policy.ci == TaskCiChecks::None && args.policy.handin.ci == TaskCiChecks::None {
+        return Ok(());
+    }
+    let registered = project(
+        &store.lock().expect("store poisoned"),
+        caller,
+        "task.policy.set",
+        &args.project_id,
+    )?;
+    if read_origin(service, store, &registered)?.github {
+        Ok(())
+    } else {
+        Err(error(
+            ErrorCode::Conflict,
+            "Task CI requires a GitHub origin",
+            false,
+            json!({"reason": "not_github"}),
+        ))
+    }
 }
 
 /// Returns the policy and whether it still needs to be persisted.

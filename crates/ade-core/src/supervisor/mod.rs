@@ -133,6 +133,7 @@ pub(crate) struct Service {
     pub(crate) creation_lock: Mutex<()>,
     pub(crate) machine_load: Mutex<crate::wire::telemetry::MachineLoad>,
     pub(crate) ci: crate::ci::Cache,
+    pub(crate) ci_receipts: crate::tasks::ci_receipts::Reader,
     pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
@@ -264,6 +265,7 @@ impl Service {
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
             ci: crate::ci::Cache::default(),
+            ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             git,
             repositories: RepositoryQueue::default(),
             pty,
@@ -888,6 +890,9 @@ struct Acceptors {
 
 async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
+    let ci = tokio::spawn(crate::tasks::ci_receipts::poll_open_heads(Arc::downgrade(
+        &service,
+    )));
     let opener = service.clone();
     let mut init = tokio::task::spawn_blocking(move || opener.open());
     let mut initialized = false;
@@ -958,6 +963,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     };
 
     machine.abort();
+    ci.abort();
+    service.ci_receipts.stop();
     drop(stop);
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();

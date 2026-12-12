@@ -1,0 +1,28 @@
+{
+  "check": {
+    "id": 1,
+    "name": "gate",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "completed",
+    "conclusion": "success",
+    "app": { "slug": "github-actions" }
+  },
+  "job": {
+    "id": 1,
+    "run_id": 5,
+    "run_attempt": 1,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "labels": ["ubuntu-24.04"],
+    "runner_name": "GitHub Actions 7",
+    "runner_group_name": "GitHub Actions"
+  },
+  "run": {
+    "id": 5,
+    "run_attempt": 1,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_branch": "full/DXVSI/task",
+    "event": "push",
+    "path": ".github/workflows/gate.yml",
+    "head_repository": { "full_name": "ade-hq/ade" }
+  }
+}

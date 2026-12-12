@@ -1,5 +1,6 @@
 //! Authorization and persistence for the task journal (tasks.md 7.3).
 
+pub(crate) mod ci_receipts;
 pub(crate) mod policy;
 pub(crate) mod record;
 

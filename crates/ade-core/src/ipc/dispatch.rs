@@ -89,6 +89,7 @@ enum Execution {
     Reply(JsonObject),
     Replied,
     Input(InputCompletion),
+    CiWait(crate::tasks::ci_receipts::CiWait),
 }
 
 impl Call {
@@ -117,6 +118,8 @@ impl Call {
                 | Request::WorktreeList(_)
                 | Request::WorktreeCreate(_)
                 | Request::WorktreeRemove(_)
+                | Request::EventWait(_)
+                | Request::TaskPolicySet(_)
                 | Request::TaskPolicyGet(_)
                 | Request::TaskCreate(_)
                 | Request::ProjectRegister(_)
@@ -323,6 +326,21 @@ impl Service {
                 });
                 return;
             }
+            Ok(Execution::CiWait(wait)) => {
+                drop(active);
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let result = wait.finish(connection).await;
+                    service.finish_call(
+                        connection,
+                        id,
+                        trace,
+                        result.map(|result| Some(object(result))),
+                    );
+                });
+                return;
+            }
             Ok(Execution::Reply(mut result)) => {
                 if !call.control {
                     crate::wire::control::strip_result(&mut result);
@@ -460,6 +478,10 @@ impl Service {
         }
         if request.has_approval() {
             return Err(unsupported(op));
+        }
+        if let Request::EventWait(request) = request {
+            return crate::tasks::ci_receipts::prepare_wait(self, &Caller::Owner, &request.args)
+                .map(Execution::CiWait);
         }
         if crate::wire::tasks::OPS.contains(&op) {
             return self

@@ -1,5 +1,7 @@
 //! Task journal queries and the changes used by operation admission.
 
+mod ci;
+
 use rusqlite::{Connection, Row, params};
 use uuid::Uuid;
 
@@ -182,7 +184,7 @@ impl Store {
                 let close: Option<TaskClose> = optional_json(row, "close")?;
                 let outcome = close.as_ref().map(|close| close.outcome);
                 Ok(TaskRecord {
-                    summary: summary(row, outcome)?,
+                    summary: self.with_task_ci(summary(row, outcome)?)?,
                     body: row.get("body")?,
                     words: from_json(row, "words")?,
                     max_review_rounds: row
@@ -227,7 +229,12 @@ impl Store {
                 session,
                 integer(limit.saturating_add(1))?
             ],
-            |row| summary(row, super::entities::optional_text(row, "outcome")?),
+            |row| {
+                self.with_task_ci(summary(
+                    row,
+                    super::entities::optional_text(row, "outcome")?,
+                )?)
+            },
         )?;
         let next = if tasks.len() as u64 > limit {
             tasks.pop();
@@ -236,6 +243,13 @@ impl Store {
             None
         };
         Ok(TaskListResult { tasks, next })
+    }
+
+    fn with_task_ci(&self, mut summary: TaskSummary) -> Result<TaskSummary, StoreError> {
+        if let Some(head) = &summary.head {
+            summary.ci = self.ci_task_state(&summary.project_id, head)?;
+        }
+        Ok(summary)
     }
 
     pub(crate) fn task_events(

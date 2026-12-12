@@ -52,6 +52,14 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .task_policy(&task.summary.project_id)
         .map_err(|_| internal())?
         .ok_or_else(internal)?;
+    let checks = task
+        .summary
+        .head
+        .as_deref()
+        .map(|head| store.ci_history(&task.summary.project_id, head))
+        .transpose()
+        .map_err(|_| internal())?
+        .unwrap_or_default();
     Ok(TaskDetail {
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         assignments: store
@@ -67,7 +75,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         verifications: Vec::new(),
         findings: Vec::new(),
         same_maker: Vec::new(),
-        checks: Vec::new(),
+        checks,
         merge: None,
     })
 }

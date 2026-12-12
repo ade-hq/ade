@@ -4,13 +4,14 @@ use std::{
     ffi::OsStr,
     io::Read,
     path::Path,
+    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use ade_platform::{Environment, ExitStatus, LaunchSpec, PipedStdio, Platform, Signal};
 use chrono::{DateTime, SecondsFormat};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     git::{GitContext, GitRunner, RepositoryIdentity, run_git_read, verify_identity},
@@ -23,19 +24,21 @@ use crate::{
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
+pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<CacheState>);
+pub(crate) struct Cache {
+    projects: Mutex<CacheState>,
+    next_read: Mutex<Option<Instant>>,
+}
 
 #[derive(Default)]
 struct CacheState {
     projects: HashMap<String, CachedProject>,
     queue: VecDeque<String>,
     worker_running: bool,
-    last_refresh: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -46,7 +49,7 @@ struct CachedProject {
 
 impl Cache {
     fn request(&self, project_id: &str) -> (ProjectCi, bool) {
-        let mut cache = self.0.lock().expect("CI cache poisoned");
+        let mut cache = self.projects.lock().expect("CI cache poisoned");
         let project = cache.projects.entry(project_id.to_owned()).or_default();
         let result = project
             .result
@@ -68,15 +71,30 @@ impl Cache {
     }
 
     fn next(&self) -> Option<(String, Duration)> {
-        let mut cache = self.0.lock().expect("CI cache poisoned");
+        let mut cache = self.projects.lock().expect("CI cache poisoned");
         let Some(project) = cache.queue.pop_front() else {
             cache.worker_running = false;
             return None;
         };
-        let wait = cache.last_refresh.map_or(Duration::ZERO, |at| {
-            REFRESH_INTERVAL.saturating_sub(at.elapsed())
-        });
+        let wait = self
+            .next_read
+            .lock()
+            .expect("CI read spacing poisoned")
+            .map_or(Duration::ZERO, |at| {
+                at.saturating_duration_since(Instant::now())
+            });
         Some((project, wait))
+    }
+
+    /// Both readers share the same spacing between refreshes, including across projects.
+    pub(crate) fn wait_for_read(&self) {
+        let at = {
+            let mut next = self.next_read.lock().expect("CI read spacing poisoned");
+            let at = next.unwrap_or_else(Instant::now).max(Instant::now());
+            *next = Some(at + REFRESH_INTERVAL);
+            at
+        };
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
     }
 
     fn complete(
@@ -85,7 +103,7 @@ impl Cache {
         result: Option<ProjectCi>,
         publish: impl FnOnce(SubscriptionData),
     ) {
-        let mut cache = self.0.lock().expect("CI cache poisoned");
+        let mut cache = self.projects.lock().expect("CI cache poisoned");
         let Some(result) = result else {
             cache.projects.remove(&project_id);
             return;
@@ -122,7 +140,7 @@ async fn refresh_queue(service: Arc<Service>) {
         let worker = service.clone();
         let id = project_id.clone();
         if tokio::task::spawn_blocking(move || {
-            worker.ci.0.lock().expect("CI cache poisoned").last_refresh = Some(Instant::now());
+            worker.ci.wait_for_read();
             refresh_project(&worker, id);
         })
         .await
@@ -207,60 +225,32 @@ fn read(platform: &Platform, context: &GitContext<'_>, project: &ProjectRecord) 
     if branches.is_empty() {
         return ProjectCi::Ready { runs: Vec::new() };
     }
-    let Ok(base) = platform.shells.base_environment(false) else {
-        return ProjectCi::Unavailable;
+    let gh = match Gh::connect(platform) {
+        Ok(gh) => gh,
+        Err(status) => return status,
     };
-    let mut env = base.env;
-    let Ok(program) = platform.shells.resolve_program(OsStr::new("gh"), &env) else {
-        return ProjectCi::ConnectGithub;
-    };
-    env.remove(OsStr::new("GH_DEBUG"));
-    env.remove(OsStr::new("DEBUG"));
-    env.remove(OsStr::new("GH_FORCE_TTY"));
-    env.set("GH_PROMPT_DISABLED", "1");
-    env.set("GH_NO_UPDATE_NOTIFIER", "1");
-    env.set("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+    read_branches(&gh, repository, branches)
+}
 
-    let Some(token) = gh(
-        platform,
-        &program,
-        env.clone(),
-        &["auth", "token", "--hostname", "github.com"],
-        4096,
-    )
-    .and_then(|bytes| String::from_utf8(bytes).ok()) else {
-        return ProjectCi::ConnectGithub;
-    };
-    let token = token.trim();
-    if token.is_empty() {
-        return ProjectCi::ConnectGithub;
-    }
-    env.set("GH_TOKEN", token);
-
+fn read_branches(gh: &Gh<'_>, repository: &str, branches: Vec<&str>) -> ProjectCi {
     let endpoint = format!("repos/{repository}/actions/runs");
     let mut runs = Vec::new();
     for branch in branches {
         let filter = format!("branch={branch}");
-        let response = gh(
-            platform,
-            &program,
-            env.clone(),
-            &[
-                "api",
-                "--hostname",
-                "github.com",
-                "--method",
-                "GET",
-                &endpoint,
-                "-H",
-                "X-GitHub-Api-Version: 2022-11-28",
-                "-f",
-                &filter,
-                "-F",
-                "per_page=5",
-            ],
-            MAX_RESPONSE_BYTES,
-        );
+        let response = gh.read(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            &endpoint,
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+            "-f",
+            &filter,
+            "-F",
+            "per_page=5",
+        ]);
         let Some(latest) = response
             .as_deref()
             .and_then(|bytes| map_runs(bytes, branch).ok())
@@ -325,6 +315,92 @@ pub(crate) fn github_repo(remote: &str) -> Option<&str> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     };
     (valid(owner) && valid(name)).then_some(path)
+}
+
+pub(crate) struct Gh<'a> {
+    platform: &'a Platform,
+    program: PathBuf,
+    env: Environment,
+    token: String,
+}
+
+impl<'a> Gh<'a> {
+    pub(crate) fn connect(platform: &'a Platform) -> Result<Self, ProjectCi> {
+        let mut env = platform
+            .shells
+            .base_environment(false)
+            .map_err(|_| ProjectCi::Unavailable)?
+            .env;
+        let program = platform
+            .shells
+            .resolve_program(OsStr::new("gh"), &env)
+            .map_err(|_| ProjectCi::ConnectGithub)?;
+        env.remove(OsStr::new("GH_DEBUG"));
+        env.remove(OsStr::new("DEBUG"));
+        env.remove(OsStr::new("GH_FORCE_TTY"));
+        env.set("GH_PROMPT_DISABLED", "1");
+        env.set("GH_NO_UPDATE_NOTIFIER", "1");
+        env.set("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+        let token = gh(
+            platform,
+            &program,
+            env.clone(),
+            &["auth", "token", "--hostname", "github.com"],
+            4096,
+        )
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or(ProjectCi::ConnectGithub)?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(ProjectCi::ConnectGithub);
+        }
+        env.set("GH_TOKEN", token);
+        Ok(Self {
+            platform,
+            program,
+            env,
+            token: token.to_owned(),
+        })
+    }
+
+    fn read(&self, args: &[&str]) -> Option<Vec<u8>> {
+        gh(
+            self.platform,
+            &self.program,
+            self.env.clone(),
+            args,
+            MAX_RESPONSE_BYTES,
+        )
+    }
+
+    pub(crate) fn api<T: DeserializeOwned>(&self, endpoint: &str, flags: &[&str]) -> Result<T, ()> {
+        let mut args = vec![
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+        ];
+        args.extend_from_slice(flags);
+        args.push(endpoint);
+        let bytes = gh(
+            self.platform,
+            &self.program,
+            self.env.clone(),
+            &args,
+            8 * MAX_RESPONSE_BYTES,
+        )
+        .ok_or(())?;
+        if bytes
+            .windows(self.token.len())
+            .any(|bytes| bytes == self.token.as_bytes())
+        {
+            return Err(());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| ())
+    }
 }
 
 fn gh(
@@ -451,6 +527,25 @@ fn map_runs(bytes: &[u8], branch: &str) -> Result<Vec<CiRun>, serde_json::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_ci_overview_uses_the_same_branch_query_and_run_mapping() {
+        use crate::tasks::ci_receipts::tests::{FakeGh, REPOSITORY};
+
+        let fixture = FakeGh::new([(
+            format!("repos/{REPOSITORY}/actions/runs"),
+            include_str!("../tests/fixtures/ci_receipts/overview.json").into(),
+        )]);
+        let gh = Gh::connect(&fixture.platform).unwrap();
+        let ProjectCi::Ready { runs } = read_branches(&gh, REPOSITORY, vec!["main"]) else {
+            panic!("overview unavailable");
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].number, 9);
+        assert_eq!(runs[0].branch, "main");
+        assert_eq!(runs[0].status, CiStatus::Passed);
+        assert_eq!(runs[0].duration_seconds, Some(120));
+    }
 
     #[test]
     fn project_ci_pushes_only_changed_results_to_project_subscribers() {

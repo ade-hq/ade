@@ -1,0 +1,15 @@
+{
+  "workflow_runs": [
+    {
+      "run_number": 9,
+      "name": "Full gate",
+      "head_branch": "main",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-12T01:00:00Z",
+      "run_started_at": "2026-12-12T01:00:01Z",
+      "updated_at": "2026-12-12T01:02:01Z"
+    }
+  ]
+}
