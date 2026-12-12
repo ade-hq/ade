@@ -284,7 +284,7 @@ impl Run {
     }
 }
 
-fn includes(policy: &TaskCiChecks, name: &str) -> bool {
+pub(super) fn includes(policy: &TaskCiChecks, name: &str) -> bool {
     match policy {
         TaskCiChecks::None => false,
         TaskCiChecks::All => true,

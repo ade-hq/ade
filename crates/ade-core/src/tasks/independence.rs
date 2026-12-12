@@ -1,0 +1,346 @@
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{TaskFault, chain, invalid, record, vendors::vendor};
+use crate::{
+    ipc::{Caller, control::grants::account_approval, error, internal},
+    store::{Millis, Store, tasks::TaskRecord},
+    supervisor::{Service, now, timestamp},
+    wire::{
+        accounts::{AccountClient, ResolveArgs, parse_limit_timestamp},
+        common::{ErrorCode, Principal},
+        tasks::*,
+    },
+};
+
+pub(crate) fn makers<'a>(
+    generations: impl IntoIterator<Item = &'a TaskGeneration>,
+) -> Vec<TaskVendor> {
+    generations
+        .into_iter()
+        .flat_map(|generation| generation.vendors.iter().copied())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+pub(crate) struct Authors<'a> {
+    work: Vec<&'a TaskAssignment>,
+    pub(crate) vendors: Vec<TaskVendor>,
+}
+
+impl<'a> Authors<'a> {
+    pub(crate) fn new(assignments: &'a [TaskAssignment]) -> Self {
+        let work: Vec<_> = assignments
+            .iter()
+            .filter(|item| item.purpose == TaskPurpose::Work)
+            .collect();
+        let vendors = makers(work.iter().flat_map(|item| &item.generations));
+        Self { work, vendors }
+    }
+
+    pub(crate) fn reason(
+        &self,
+        policy: TaskIndependence,
+        reviewer: &TaskHolder,
+        vendors: &[TaskVendor],
+    ) -> Option<&'static str> {
+        if policy == TaskIndependence::None {
+            return None;
+        }
+        if self
+            .work
+            .iter()
+            .any(|assignment| &assignment.holder == reviewer)
+        {
+            return Some("same_role");
+        }
+        if policy == TaskIndependence::Role {
+            return None;
+        }
+        if vendors.is_empty()
+            || vendors.contains(&TaskVendor::Unknown)
+            || self.vendors.contains(&TaskVendor::Unknown)
+        {
+            return Some("unknown_vendor");
+        }
+        vendors
+            .iter()
+            .any(|vendor| self.vendors.contains(vendor))
+            .then_some("same_vendor")
+    }
+}
+
+pub(crate) fn refusal(
+    policy: TaskIndependence,
+    reviewer_vendors: &[TaskVendor],
+    author_vendors: &[TaskVendor],
+    available: &[TaskVendor],
+) -> TaskFault {
+    error(
+        TaskErrorCode::NotIndependent.into(),
+        "The reviewer does not meet the task's independence policy",
+        false,
+        json!({"independence": policy, "vendors": reviewer_vendors,
+               "author_vendors": author_vendors, "available": available}),
+    )
+}
+
+pub(crate) fn review_reason(
+    policy: TaskIndependence,
+    authors: &Authors<'_>,
+    review: &TaskReviewReceipt,
+) -> Option<&'static str> {
+    let TaskActor::Role { role_id, .. } = &review.by else {
+        return (policy != TaskIndependence::None).then_some("same_role");
+    };
+    authors
+        .reason(
+            policy,
+            &TaskHolder::Role {
+                role_id: role_id.clone(),
+            },
+            &review.vendors,
+        )
+        .filter(|reason| *reason != "same_vendor" || review.same_maker_id.is_none())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Candidate {
+    id: String,
+    client: AccountClient,
+    vendor: TaskVendor,
+    updated_at: Millis,
+}
+
+fn candidates(
+    store: &Store,
+    project: &str,
+    authors: &[TaskVendor],
+) -> Result<Vec<Candidate>, TaskFault> {
+    let allowed = store
+        .project_accounts(project)
+        .map_err(|_| internal())?
+        .allowed;
+    Ok(store
+        .accounts()
+        .map_err(|_| internal())?
+        .into_iter()
+        .filter_map(|row| {
+            let account = row.account;
+            let vendor = vendor(account.client, None);
+            (vendor != TaskVendor::Unknown
+                && !authors.contains(&vendor)
+                && (allowed.is_empty()
+                    || allowed.iter().any(|entry| entry.account_id == account.id)))
+            .then_some(Candidate {
+                id: account.id,
+                client: account.client,
+                vendor,
+                updated_at: row.updated_at,
+            })
+        })
+        .collect())
+}
+
+pub(crate) struct Pool {
+    candidates: Vec<Candidate>,
+    exclusions: Vec<TaskSameMakerPoolItem>,
+    available: Vec<TaskVendor>,
+    principal: Principal,
+}
+
+impl Pool {
+    /// Account resolution may refresh an unknown limit gate. Call without the store lock.
+    pub(crate) fn read(
+        service: &Service,
+        principal: &Principal,
+        project: &str,
+        authors: &[TaskVendor],
+    ) -> Result<Self, TaskFault> {
+        let shared = service.store_handle().ok_or_else(internal)?;
+        let mut observed = candidates(&shared.lock().expect("store poisoned"), project, authors)?;
+        let mut exclusions = Vec::new();
+        let mut available = Vec::new();
+        for candidate in &mut observed {
+            let args = ResolveArgs {
+                client: candidate.client,
+                account_id: Some(candidate.id.clone()),
+                role_id: None,
+                project_id: Some(project.into()),
+            };
+            let state = match service.resolve_account(&args) {
+                Ok(resolved) => {
+                    let store = shared.lock().expect("store poisoned");
+                    let row = store
+                        .account(&candidate.id)
+                        .map_err(|_| internal())?
+                        .ok_or_else(|| chain::conflict("changed"))?;
+                    let approval =
+                        account_approval(&store, principal, "agent.start", project, &row);
+                    if let Some(until) = active_limit(resolved.account.limits.as_ref(), now()) {
+                        Some((TaskSameMakerPoolItemReason::LimitReached, Some(until)))
+                    } else if let Err(refusal) = approval {
+                        if refusal.code != ErrorCode::Unsupported {
+                            return Err(refusal);
+                        }
+                        Some((TaskSameMakerPoolItemReason::NeedsApproval, None))
+                    } else {
+                        None
+                    }
+                }
+                Err(refusal) => Some(account_refusal(refusal)?),
+            };
+            // The admission check itself can store a fresh limit reading.
+            candidate.updated_at = shared
+                .lock()
+                .expect("store poisoned")
+                .account(&candidate.id)
+                .map_err(|_| internal())?
+                .ok_or_else(|| chain::conflict("changed"))?
+                .updated_at;
+            if let Some((reason, until)) = state {
+                exclusions.push(TaskSameMakerPoolItem {
+                    account_id: candidate.id.clone(),
+                    client: candidate.client,
+                    vendor: candidate.vendor,
+                    reason,
+                    until,
+                });
+            } else if !available.contains(&candidate.vendor) {
+                available.push(candidate.vendor);
+            }
+        }
+        if observed != candidates(&shared.lock().expect("store poisoned"), project, authors)? {
+            return Err(chain::conflict("changed"));
+        }
+        Ok(Self {
+            candidates: observed,
+            exclusions,
+            available,
+            principal: principal.clone(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn exception(
+        &self,
+        store: &Store,
+        caller: &Caller,
+        task: &TaskRecord,
+        authors: &Authors<'_>,
+        reviewer_vendors: Vec<TaskVendor>,
+        why: &str,
+        at: Millis,
+    ) -> Result<TaskSameMaker, TaskFault> {
+        if why.trim().is_empty() {
+            return Err(invalid(
+                "/args/why",
+                "Give a reason for using the same maker",
+            ));
+        }
+        let project = &task.summary.project_id;
+        if self.candidates != candidates(store, project, &authors.vendors)? {
+            return Err(chain::conflict("changed"));
+        }
+        if !self.available.is_empty() {
+            return Err(refusal(
+                TaskIndependence::Vendor,
+                &reviewer_vendors,
+                &authors.vendors,
+                &self.available,
+            ));
+        }
+        for exclusion in &self.exclusions {
+            let row = store
+                .account(&exclusion.account_id)
+                .map_err(|_| internal())?
+                .ok_or_else(|| chain::conflict("changed"))?;
+            let current = match exclusion.reason {
+                TaskSameMakerPoolItemReason::CeilingReached
+                | TaskSameMakerPoolItemReason::CeilingUnknown
+                | TaskSameMakerPoolItemReason::ShareReached
+                | TaskSameMakerPoolItemReason::ShareUnknown => {
+                    crate::accounts::gate::start_refusal(store, &row, Some(project), at)
+                        .map_err(|_| internal())?
+                        .map(account_refusal)
+                        .transpose()?
+                }
+                TaskSameMakerPoolItemReason::LimitReached => {
+                    active_limit(row.account.limits.as_ref(), at)
+                        .map(|until| (TaskSameMakerPoolItemReason::LimitReached, Some(until)))
+                }
+                TaskSameMakerPoolItemReason::NeedsApproval => {
+                    match account_approval(store, &self.principal, "agent.start", project, &row) {
+                        Ok(()) => None,
+                        Err(refusal) if refusal.code == ErrorCode::Unsupported => {
+                            Some((exclusion.reason, None))
+                        }
+                        Err(refusal) => return Err(refusal),
+                    }
+                }
+                _ => Some((exclusion.reason, exclusion.until.clone())),
+            };
+            if current.as_ref().is_none_or(|(reason, until)| {
+                *reason != exclusion.reason || until != &exclusion.until
+            }) {
+                return Err(chain::conflict("changed"));
+            }
+        }
+        Ok(TaskSameMaker {
+            id: Uuid::now_v7().to_string(),
+            task_id: task.summary.id.clone(),
+            reviewer_vendors,
+            author_vendors: authors.vendors.clone(),
+            pool: self.exclusions.clone(),
+            why: why.into(),
+            by: record::actor(caller)?,
+            at: timestamp(at),
+        })
+    }
+}
+
+fn active_limit(
+    reading: Option<&crate::wire::accounts::AccountLimitReading>,
+    at: i64,
+) -> Option<String> {
+    reading?
+        .windows
+        .iter()
+        .filter(|window| window.reached)
+        .filter_map(|window| window.resets_at.as_ref())
+        .filter_map(|reset| parse_limit_timestamp(reset).map(|stamp| (stamp, reset)))
+        .filter(|(stamp, _)| *stamp > at)
+        .max_by_key(|(stamp, _)| *stamp)
+        .map(|(_, reset)| reset.clone())
+}
+
+fn account_refusal(
+    refusal: TaskFault,
+) -> Result<(TaskSameMakerPoolItemReason, Option<String>), TaskFault> {
+    use TaskSameMakerPoolItemReason::*;
+    let reason = match refusal
+        .details
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("home_missing") => HomeMissing,
+        Some("signed_out") => SignedOut,
+        Some("expired") => Expired,
+        Some("client_not_installed") => ClientNotInstalled,
+        Some("runtime_unavailable") => RuntimeUnavailable,
+        Some("ceiling_reached") => CeilingReached,
+        Some("ceiling_unknown") => CeilingUnknown,
+        Some("share_reached") => ShareReached,
+        Some("share_unknown") => ShareUnknown,
+        _ => return Err(refusal),
+    };
+    Ok((
+        reason,
+        refusal
+            .details
+            .get("resets_at")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    ))
+}

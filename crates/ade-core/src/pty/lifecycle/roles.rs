@@ -51,6 +51,7 @@ struct TaskStart {
     args: crate::wire::tasks::TaskAssignArgs,
     subject: Option<crate::wire::tasks::TaskSubject>,
     prompt: String,
+    review_pool: Option<crate::tasks::independence::Pool>,
 }
 
 pub(super) struct LaunchOptions<'a> {
@@ -398,6 +399,38 @@ impl Manager {
                 } else {
                     None
                 };
+                let review_pool =
+                    if args.purpose == TaskDispatchPurpose::Review && args.same_maker.is_some() {
+                        let holder = crate::wire::tasks::TaskHolder::Role {
+                            role_id: role.id.clone(),
+                        };
+                        let authors = {
+                            use crate::tasks::{independence::Authors, reviews};
+                            let store = store.lock().expect("store poisoned");
+                            let list = chain::assignments(&store, &task)?;
+                            let policy = reviews::policy(&store, &task)?;
+                            (reviews::ReviewDispatch {
+                                to: &holder,
+                                role: Some(&role),
+                                same_maker: args.same_maker.as_ref(),
+                                pool: None,
+                            })
+                            .needs_pool(&policy, &list)
+                            .then(|| Authors::new(&list).vendors)
+                        };
+                        authors
+                            .map(|authors| {
+                                crate::tasks::independence::Pool::read(
+                                    service,
+                                    &receipt.request.principal,
+                                    &task.summary.project_id,
+                                    &authors,
+                                )
+                            })
+                            .transpose()?
+                    } else {
+                        None
+                    };
                 let mut proposed = row.clone();
                 proposed.worktree_id.clone_from(&location.worktree);
                 let store = store.lock().expect("store poisoned");
@@ -409,12 +442,14 @@ impl Manager {
                     &role,
                     &proposed,
                     subject.clone(),
+                    review_pool.as_ref(),
                 )?;
                 Ok::<_, Failure>(TaskStart {
                     caller: caller.clone(),
                     args: args.clone(),
                     subject,
                     prompt: planned.prompt,
+                    review_pool,
                 })
             })
             .transpose()?;
@@ -944,6 +979,7 @@ impl Manager {
                     &role,
                     &row,
                     start.subject.clone(),
+                    start.review_pool.as_ref(),
                 )?;
                 if planned.prompt != start.prompt {
                     return Err(crate::tasks::chain::conflict("changed"));
@@ -1763,6 +1799,7 @@ fn finish_role_failure(
     Err(failure)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn task_dispatch_for_start(
     store: &Store,
     caller: &crate::ipc::Caller,
@@ -1771,6 +1808,7 @@ fn task_dispatch_for_start(
     role: &AdapterRole,
     terminal: &TerminalRecord,
     subject: Option<crate::wire::tasks::TaskSubject>,
+    review_pool: Option<&crate::tasks::independence::Pool>,
 ) -> Result<crate::tasks::chain::DispatchPlan> {
     use crate::{tasks::chain, wire::tasks::TaskHolder};
     chain::dispatch(
@@ -1786,6 +1824,7 @@ fn task_dispatch_for_start(
             role: Some(role),
             launch: Some(terminal),
             subject,
+            review_pool,
             at: now(),
         },
     )

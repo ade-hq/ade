@@ -1,6 +1,8 @@
 //! Task journal queries and the changes used by operation admission.
 
 mod ci;
+mod reviews;
+pub(crate) use reviews::Reviews;
 
 use rusqlite::{Connection, Row, params};
 use uuid::Uuid;

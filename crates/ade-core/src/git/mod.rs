@@ -8,6 +8,7 @@ mod queue;
 mod recovery;
 mod registry;
 mod remove;
+mod review;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,7 @@ pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
 pub use remove::remove_worktree;
+pub(crate) use review::{ProjectedTree, commit_tree, review_diff, transplant_tree};
 pub(crate) use runner::{
     CommandResult, IsolatedReads, read_isolated, redact_url_userinfo, run_git_read_bounded,
     sandbox_git,

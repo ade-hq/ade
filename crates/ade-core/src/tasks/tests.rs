@@ -37,6 +37,7 @@ struct Core {
     root: tempfile::TempDir,
     service: Arc<Service>,
     lifetime: Arc<dyn CoreLifetime>,
+    machine: fake::FakeHandle,
     thread: Option<JoinHandle<Result<(), StartError>>>,
 }
 
@@ -143,6 +144,7 @@ impl Core {
             root,
             service,
             lifetime,
+            machine,
             thread: Some(thread),
         }
     }
@@ -2066,5 +2068,416 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
         .unwrap();
         let next = next + 300_010;
         assert!(tick(&adapter, episode(next, true, false), next).is_none());
+    });
+}
+
+#[test]
+fn review_rounds_keep_finding_identity_and_allow_a_lead_fix() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "lead", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let call_id = |caller: &Caller, op: &str, args: Value, op_id: Uuid| {
+            let mut request = json!({"t":"req","id":1,"op":op,"args":args});
+            if op != "review.resolve" {
+                request["op_id"] = json!(op_id);
+            }
+            core.service.dispatch_task_as(caller, &principal, request)
+        };
+        let call =
+            |caller: &Caller, op: &str, args: Value| call_id(caller, op, args, Uuid::now_v7());
+        let task = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Report"}),
+        )
+        .unwrap();
+        let id = &task["task"]["id"];
+        let dispatch = |from, to, purpose| {
+            call(
+                from,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(to),"purpose":purpose}),
+            )
+        };
+        dispatch(&pm, &lead, "lead").unwrap();
+        let hand_in = |text| {
+            dispatch(&lead, &worker, "work").unwrap();
+            call(
+                &worker,
+                "task.return",
+                json!({"task_id":id,"result":"ready","summary":"Done","report":text}),
+            )
+            .unwrap()
+        };
+        let report1 = hand_in("report one")["task"]["report_id"].clone();
+        assert_eq!(
+            dispatch(&lead, &worker, "review").unwrap_err().code,
+            ErrorCode::NotIndependent
+        );
+        dispatch(&lead, &reviewer, "review").unwrap();
+        let first = json!({"task_id":id,"of":{"kind":"report","report_id":report1},"verdict":"changes",
+            "findings":[{"severity":"blocking","trigger":"observed","text":"Fix the count"}],"report":"First review"});
+        let op = Uuid::now_v7();
+        let received = call_id(&reviewer, "review.submit", first.clone(), op).unwrap();
+        assert_eq!(
+            call_id(&reviewer, "review.submit", first, op).unwrap(),
+            received
+        );
+        assert_eq!(
+            received["task"]["holder"]["holder"],
+            json!(super::caller_holder(&lead))
+        );
+        let resolve = |report: &Value| {
+            call(
+                &lead,
+                "review.resolve",
+                json!({"task_id":id,"finding":"F1.1","action":"fixed","ref":report}),
+            )
+        };
+        assert_eq!(
+            resolve(&report1).unwrap_err().details["pointer"],
+            "/args/ref"
+        );
+        let report2 = hand_in("report two")["task"]["report_id"].clone();
+        resolve(&report2).unwrap();
+        dispatch(&lead, &reviewer, "review").unwrap();
+        let second = call(&reviewer, "review.submit", json!({"task_id":id,"of":{"kind":"report","report_id":report2},
+            "verdict":"changes","findings":[{"id":"F1.1","severity":"blocking","trigger":"constructed","text":"Count still wrong"}],
+            "report":"Second review"})).unwrap();
+        assert_eq!(
+            dispatch(&lead, &reviewer, "review").unwrap_err().code,
+            ErrorCode::RoundLimit
+        );
+        let report3 = hand_in("report three")["task"]["report_id"].clone();
+        let verify = || {
+            call(
+                &lead,
+                "review.verify_fix",
+                json!({"task_id":id,"review_id":second["receipt_id"],
+            "of":{"kind":"report","report_id":report3},"cause":"findings","report":"Verified the count"}),
+            )
+        };
+        assert_eq!(verify().unwrap_err().code, ErrorCode::InvalidArgument);
+        resolve(&report3).unwrap();
+        let verified = verify().unwrap();
+        assert_eq!(verified["task"]["review"]["rounds_used"], 2);
+        assert_eq!(verified["task"]["review"]["accepted_by"], "lead");
+        let update = |caller| {
+            call(
+                caller,
+                "task.update",
+                json!({"task_id":id,"max_review_rounds":3}),
+            )
+        };
+        assert_eq!(update(&lead).unwrap_err().code, ErrorCode::PermissionDenied);
+        update(&pm).unwrap();
+        dispatch(&lead, &reviewer, "review").unwrap();
+        let get = core
+            .service
+            .dispatch_task_as(
+                &pm,
+                &principal,
+                json!({"t":"req","id":1,"op":"task.get","args":{"task":{"task_id":id}}}),
+            )
+            .unwrap();
+        assert_eq!(get["task"]["reviews"][1]["round"], 2);
+        assert_eq!(get["task"]["findings"][0]["id"], "F1.1");
+        assert_eq!(
+            get["task"]["findings"][0]["reported"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            get["task"]["verifications"][0]["finding_ids"],
+            json!(["F1.1"])
+        );
+    });
+}
+
+#[test]
+fn review_dispatch_compares_model_makers_across_clients_and_generations() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let author = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let Caller::Role {
+            role_id: author_id, ..
+        } = &author
+        else {
+            unreachable!()
+        };
+        let Caller::Role {
+            role_id: reviewer_id,
+            ..
+        } = &reviewer
+        else {
+            unreachable!()
+        };
+        let call = |caller: &Caller, op: &str, args: Value| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            )
+        };
+        let task = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Report"}),
+        )
+        .unwrap();
+        let id = &task["task"]["id"];
+        let set_policy = |policy: &str| {
+            db.execute("UPDATE projects SET task_policy = json_set(task_policy, '$.independence', ?2) WHERE id = ?1", params![project,policy]).unwrap();
+        };
+        let set_model = |id, client, model| {
+            db.execute(
+                "UPDATE roles SET client = ?2, model = ?3 WHERE id = ?1",
+                params![id, client, model],
+            )
+            .unwrap();
+        };
+        set_policy("vendor");
+        set_model(author_id, "claude_code", "claude-sonnet");
+        let dispatch = |to, purpose| {
+            call(
+                &pm,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(to),"purpose":purpose}),
+            )
+        };
+        let work = dispatch(&author, "work").unwrap();
+        let hand_in = call(
+            &author,
+            "task.return",
+            json!({"task_id":id,"result":"ready","summary":"Done","report":"Text"}),
+        )
+        .unwrap();
+        set_model(reviewer_id, "antigravity", "vendor/claude-sonnet");
+        let blocked = || dispatch(&reviewer, "review").unwrap_err();
+        let same = blocked();
+        assert_eq!(same.code, ErrorCode::NotIndependent);
+        assert_eq!(same.details["vendors"], json!(["anthropic"]));
+        set_model(reviewer_id, "antigravity", "unmapped-model");
+        assert_eq!(blocked().details["vendors"], json!(["unknown"]));
+        set_model(reviewer_id, "codex", "gpt-5");
+        let Caller::Role { terminal_id, .. } = &author else {
+            unreachable!()
+        };
+        db.execute(
+            "INSERT INTO assignment_generations
+                 (assignment_id, terminal_id, generation, client, model, vendors, started_at, ended_at)
+             VALUES (?1, ?2, 2, 'codex', 'gpt-5', '[\"openai\"]', 2, 3)",
+            params![work["assignment_id"].as_str().unwrap(),terminal_id],
+        ).unwrap();
+        assert_eq!(
+            blocked().details["author_vendors"],
+            json!(["anthropic", "openai"])
+        );
+        set_policy("role");
+        dispatch(&reviewer, "review").unwrap();
+        call(
+            &reviewer,
+            "review.submit",
+            json!({"task_id":id,"of":{"kind":"report","report_id":hand_in["task"]["report_id"]},
+            "verdict":"approve","findings":[],"report":"Approved"}),
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn review_pins_commit_when_target_moves_and_verifies_bounded_fixes() {
+    use std::process::Command;
+
+    run(async {
+        let core = Core::start();
+        let root = core.root.path().canonicalize().unwrap();
+        let path = root.join("shop");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&path)
+                .env("GIT_CONFIG_GLOBAL", root.join("global.gitconfig"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.name", "ADE review fixture"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        let commit = |file: &str, text: &str| {
+            std::fs::write(path.join(file), text).unwrap();
+            git(&["add", "--", file]);
+            git(&["commit", "-m", file]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let old_base = commit("base.txt", "main\n");
+        git(&["switch", "-c", "topic"]);
+        let head = commit("feature.txt", "work\n");
+        let fixture_path = path.clone();
+        let config = root.join("global.gitconfig");
+        core.machine.register_program(
+            root.join("git-fixture"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                let output = Command::new("git")
+                    .args(args)
+                    .current_dir(&fixture_path)
+                    .env("GIT_CONFIG_GLOBAL", &config)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .output()
+                    .unwrap();
+                ctx.write_out(&output.stdout).unwrap();
+                ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
+            }),
+        );
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let call = |caller: &Caller, op: &str, args: Value| {
+            let mut request = json!({"t":"req","id":1,"op":op,"args":args});
+            if op != "task.get" && op != "review.resolve" {
+                request["op_id"] = json!(Uuid::now_v7());
+            }
+            core.service.dispatch_task_as(caller, &principal, request)
+        };
+        let task = call(
+            &pm,
+            "task.create",
+            json!({"project_id":project,"kind":"implementation","title":"Real history"}),
+        )
+        .unwrap();
+        let id = &task["task"]["id"];
+        let tree = Uuid::now_v7().to_string();
+        db.execute(
+            "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, location,
+                 origin, branch, state, created_at, updated_at)
+             SELECT ?1, id, path, canonical_path, file_id, 'sibling', 'ade', 'topic', 'ready', 1, 1
+             FROM projects WHERE id = ?2",
+            params![tree, project],
+        )
+        .unwrap();
+        let Caller::Role { terminal_id, .. } = &worker else {
+            unreachable!()
+        };
+        db.execute(
+            "UPDATE terminals SET worktree_id = ?1 WHERE id = ?2",
+            params![tree, terminal_id],
+        )
+        .unwrap();
+        let dispatch = |to, purpose| {
+            call(
+                &pm,
+                "task.dispatch",
+                json!({"task_id":id,"to":super::caller_holder(to),"purpose":purpose}),
+            )
+            .unwrap()
+        };
+        let hand_in = |head: &str| {
+            call(
+                &worker,
+                "task.return",
+                json!({"task_id":id,"result":"ready",
+            "summary":"Done","head":head}),
+            )
+            .unwrap()
+        };
+
+        dispatch(&worker, "work");
+        hand_in(&head);
+        let assignment = dispatch(&reviewer, "review")["assignment_id"].clone();
+        git(&["switch", "main"]);
+        let new_target = commit("main-only.txt", "target moved\n");
+        git(&["switch", "topic"]);
+        // Moving the task branch too must not invalidate the assigned submission.
+        git(&["merge", "--no-edit", "main"]);
+        let moved_head = git(&["rev-parse", "HEAD"]);
+        let submit = |of: &str| {
+            call(
+                &reviewer,
+                "review.submit",
+                json!({"task_id":id,"of":{"kind":"commit","head":of},
+            "verdict":"changes","findings":[{"severity":"blocking","trigger":"observed","text":"Fix the output"}],
+            "report":"Read feature.txt:1"}),
+            )
+        };
+        assert_eq!(submit(&moved_head).unwrap_err().code, ErrorCode::StaleHead);
+        let submitted = submit(&head).unwrap();
+        let get = || call(&pm, "task.get", json!({"task":{"task_id":id}})).unwrap();
+        let reviewed = get();
+        assert_eq!(
+            reviewed["task"]["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == assignment)
+                .unwrap()["subject"],
+            json!({"kind":"commit","base":old_base,"head":head})
+        );
+        assert_eq!(reviewed["task"]["reviews"][0]["subject"]["base"], old_base);
+        assert_eq!(
+            reviewed["task"]["reviews"][0]["files"],
+            json!({"changed":1,"unnamed_count":0,"unnamed":[]})
+        );
+
+        dispatch(&worker, "work");
+        commit("feature.txt", "work fixed\n");
+        let fix = commit("support.txt", "bounded helper\n");
+        hand_in(&fix);
+        call(
+            &pm,
+            "review.resolve",
+            json!({"task_id":id,"finding":"F1.1","action":"fixed","ref":fix}),
+        )
+        .unwrap();
+        let verify = |why: Option<&str>| {
+            let mut args = json!({"task_id":id,"review_id":submitted["receipt_id"],"of":{"kind":"commit","head":fix},
+                "cause":"findings","report":"Read the fix"});
+            if let Some(why) = why {
+                args["why_bounded"] = json!(why);
+            }
+            call(&pm, "review.verify_fix", args)
+        };
+        assert_eq!(
+            verify(None).unwrap_err().details["pointer"],
+            "/args/why_bounded"
+        );
+        verify(Some("The helper is used by the fixed output")).unwrap();
+        let detail = get();
+        let verification = &detail["task"]["verifications"][0];
+        assert_eq!(verification["outside"], json!(["support.txt"]));
+        assert_eq!(verification["subject"]["base"], new_target);
+        assert_eq!(
+            verification["size"],
+            json!({"files":2,"added":2,"deleted":1})
+        );
     });
 }

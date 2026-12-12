@@ -3,10 +3,13 @@
 pub(crate) mod chain;
 pub(crate) mod ci_receipts;
 pub(crate) mod close;
+pub(crate) mod coverage;
 pub(crate) mod ended;
+pub(crate) mod independence;
 pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod returns;
+pub(crate) mod reviews;
 pub(crate) mod vendors;
 
 use serde_json::json;

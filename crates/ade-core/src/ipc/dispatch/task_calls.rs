@@ -2,7 +2,11 @@ use super::{Call, Caller, Fault, Service, internal, object, receipts};
 use crate::{
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     supervisor::now,
-    tasks::{self, TaskFault, chain, close, policy, record, returns},
+    tasks::{
+        self, TaskFault, chain, close,
+        independence::{Authors, Pool},
+        policy, record, returns, reviews,
+    },
     wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
 };
 
@@ -46,6 +50,49 @@ impl Service {
             )
         {
             return Err(tasks::denied(caller, op, "owner_only"));
+        }
+        if let Request::ReviewResolve(call) = request {
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            let mut store = store.lock().expect("store poisoned");
+            let mut task = chain::find(&store, caller, op, &call.args.task_id)?;
+            reviews::planning_holder(&store, caller, op, &task)?;
+            let checkout = returns::Checkout::load(&store, &task, None)?;
+            let mutation = reviews::resolve(
+                &store,
+                self,
+                caller,
+                &mut task,
+                &call.args,
+                checkout.as_ref(),
+                now(),
+            )?;
+            if !mutation.events.is_empty() {
+                let since = store.task_max_event().map_err(|_| internal())?;
+                store
+                    .apply(&[Change::MutateTask(&task, &mutation)])
+                    .map_err(|_| internal())?;
+                tasks::publish(self, &store, since);
+            }
+            return Ok(object(record::result(&task, None)));
+        }
+        if matches!(
+            request,
+            Request::ReviewSubmit(_)
+                | Request::ReviewVerifyFix(_)
+                | Request::ReviewAllowSameMaker(_)
+        ) {
+            let receipt = receipts::request(
+                principal,
+                self.status_data().core.instance_id,
+                op,
+                call.trace.op_id.as_deref().ok_or_else(internal)?,
+                &call.args,
+            )?;
+            return self.dispatch_review(&store, caller, op, request, receipt);
         }
         if matches!(
             request,
@@ -119,10 +166,41 @@ impl Service {
             Request::TaskList(request) => {
                 tasks::project(&store, caller, op, &request.args.project_id)?;
                 let mut result = store.task_list(&request.args).map_err(|_| internal())?;
-                for task in &mut result.tasks {
+                let mut observations = Vec::new();
+                for summary in &mut result.tasks {
                     self.ci_receipts
-                        .task_state(&store, task)
+                        .task_state(&store, summary)
                         .map_err(|_| internal())?;
+                    if store
+                        .task_has_reviews(&summary.id)
+                        .map_err(|_| internal())?
+                    {
+                        let mut task = store
+                            .task(&TaskRef::Id {
+                                task_id: summary.id.clone(),
+                            })
+                            .map_err(|_| internal())?
+                            .ok_or_else(internal)?;
+                        task.summary = summary.clone();
+                        let journal = store.task_reviews(&summary.id).map_err(|_| internal())?;
+                        if let Some((policy, checkout, report)) =
+                            review_inputs(&store, &task, &journal)?
+                        {
+                            observations.push((summary, task, journal, policy, checkout, report));
+                        }
+                    }
+                }
+                drop(store);
+                for (summary, mut task, journal, policy, checkout, report) in observations {
+                    reviews::summarize(
+                        self,
+                        &mut task,
+                        &journal,
+                        checkout.as_ref(),
+                        report,
+                        &policy,
+                    );
+                    *summary = task.summary;
                 }
                 Ok(object(result))
             }
@@ -131,9 +209,28 @@ impl Service {
                 self.ci_receipts
                     .task_state(&store, &mut task.summary)
                     .map_err(|_| internal())?;
-                Ok(object(TaskGetResult {
-                    task: record::detail(&store, task)?,
-                }))
+                let journal = store
+                    .task_reviews(&task.summary.id)
+                    .map_err(|_| internal())?;
+                let inputs = review_inputs(&store, &task, &journal)?;
+                let mut detail = record::detail(&store, task.clone())?;
+                drop(store);
+                if let Some((policy, checkout, report)) = inputs {
+                    reviews::summarize(
+                        self,
+                        &mut task,
+                        &journal,
+                        checkout.as_ref(),
+                        report,
+                        &policy,
+                    );
+                    detail.summary = task.summary;
+                }
+                detail.reviews = journal.receipts;
+                detail.findings = journal.findings;
+                detail.verifications = journal.verifications;
+                detail.same_maker = journal.same_maker;
+                Ok(object(TaskGetResult { task: detail }))
             }
             Request::TaskEvents(request) => {
                 record::find(
@@ -423,6 +520,53 @@ impl Service {
                 ready_checkout = ready;
                 subject = reviewed.transpose()?;
             }
+            let mut review_pool = None;
+            if let Request::TaskDispatch(call) = request
+                && review
+                && call.args.same_maker.is_some()
+            {
+                let args = &call.args;
+                let role = if let TaskHolder::Role { role_id } = &args.to {
+                    Some(chain::role_receiver(
+                        &store,
+                        caller,
+                        op,
+                        &task.summary.project_id,
+                        role_id,
+                    )?)
+                } else {
+                    None
+                };
+                let list = chain::assignments(&store, &task)?;
+                let policy = reviews::policy(&store, &task)?;
+                let admission = reviews::ReviewDispatch {
+                    to: &args.to,
+                    role: role.as_ref(),
+                    same_maker: args.same_maker.as_ref(),
+                    pool: None,
+                };
+                if admission.needs_pool(&policy, &list) {
+                    let authors = Authors::new(&list);
+                    let event = store.latest_task_event(task_id).map_err(|_| internal())?;
+                    drop(store);
+                    let pool = Pool::read(
+                        self,
+                        &receipt.request.principal,
+                        &task.summary.project_id,
+                        &authors.vendors,
+                    )?;
+                    store = shared.lock().expect("store poisoned");
+                    if let Some(result) = receipt.check(&*store)? {
+                        return Ok(result);
+                    }
+                    if store.latest_task_event(task_id).map_err(|_| internal())? != event {
+                        continue;
+                    }
+                    task = chain::find(&store, caller, op, task_id)?;
+                    returns::check_subject(&task, subject.as_ref())?;
+                    review_pool = Some(pool);
+                }
+            }
             let at = now();
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
@@ -458,6 +602,7 @@ impl Service {
                             role: role.as_ref(),
                             launch: None,
                             subject,
+                            review_pool: review_pool.as_ref(),
                             at,
                         },
                     )?;
@@ -515,6 +660,157 @@ impl Service {
                 receipt,
                 &record::result(&task, assignment),
                 changes,
+            );
+        }
+        Err(chain::conflict("changed"))
+    }
+}
+
+fn review_inputs(
+    store: &Store,
+    task: &crate::store::tasks::TaskRecord,
+    journal: &crate::store::tasks::Reviews,
+) -> Result<Option<(TaskPolicy, Option<returns::Checkout>, Option<TaskSubject>)>, TaskFault> {
+    if journal.latest(task).is_none() {
+        return Ok(None);
+    }
+    let report = if task.summary.report_id.is_some() {
+        returns::report_subject(store, task)?
+    } else {
+        None
+    };
+    Ok(Some((
+        reviews::policy(store, task)?,
+        returns::Checkout::load(store, task, None)?,
+        report,
+    )))
+}
+
+impl Service {
+    fn dispatch_review(
+        &self,
+        shared: &std::sync::Mutex<Store>,
+        caller: &Caller,
+        op: &str,
+        request: &Request,
+        mut receipt: receipts::Receipt,
+    ) -> Result<JsonObject, TaskFault> {
+        let id = match request {
+            Request::ReviewSubmit(call) => &call.args.task_id,
+            Request::ReviewVerifyFix(call) => &call.args.task_id,
+            Request::ReviewAllowSameMaker(call) => &call.args.task_id,
+            _ => return Err(internal()),
+        };
+        for _ in 0..3 {
+            let mut store = shared.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let mut task = chain::find(&store, caller, op, id)?;
+            if !matches!(request, Request::ReviewSubmit(_)) {
+                reviews::planning_holder(&store, caller, op, &task)?;
+            }
+            let list = chain::assignments(&store, &task)?;
+            let checkout = returns::Checkout::load(&store, &task, None)?;
+            let event = store.latest_task_event(id).map_err(|_| internal())?;
+            let planned = match request {
+                Request::ReviewSubmit(call) => {
+                    let (_, subject) = reviews::submitting(caller, &task, &list, &call.args.of)?;
+                    let report = task
+                        .summary
+                        .report_id
+                        .as_ref()
+                        .map(|_| returns::report_subject(&store, &task))
+                        .transpose()?
+                        .flatten();
+                    drop(store);
+                    let files = reviews::files(self, checkout.as_ref(), subject, &call.args.report);
+                    let current = reviews::offered(
+                        self,
+                        checkout.as_ref(),
+                        report,
+                        task.summary.head.as_deref(),
+                    )
+                    .ok();
+                    let repo = checkout
+                        .as_ref()
+                        .and_then(|checkout| checkout.path(self).ok())
+                        .map(|path| (&self.git, path));
+                    let covers = current.as_ref().is_some_and(|current| {
+                        tasks::coverage::coverage(repo, subject, current)
+                            .is_ok_and(|evidence| evidence != tasks::coverage::Coverage::Stale)
+                    });
+                    store = shared.lock().expect("store poisoned");
+                    (files.map(|files| (files, covers)), None)
+                }
+                Request::ReviewAllowSameMaker(call) => {
+                    let journal = store.task_reviews(id).map_err(|_| internal())?;
+                    let policy = reviews::policy(&store, &task)?;
+                    let authors = Authors::new(&list);
+                    reviews::exception_review(&task, &journal, &authors, &policy, &call.args)?;
+                    drop(store);
+                    let pool = Pool::read(
+                        self,
+                        &receipt.request.principal,
+                        &task.summary.project_id,
+                        &authors.vendors,
+                    );
+                    store = shared.lock().expect("store poisoned");
+                    (Ok((None, false)), Some(pool))
+                }
+                _ => (Ok((None, false)), None),
+            };
+            let _pass = self
+                .lan
+                .fence
+                .pass(&receipt.request.principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let fresh = chain::find(&store, caller, op, id)?;
+            if fresh.summary != task.summary
+                || store.latest_task_event(id).map_err(|_| internal())? != event
+                || returns::Checkout::load(&store, &fresh, None)? != checkout
+            {
+                continue;
+            }
+            task = fresh;
+            let list = chain::assignments(&store, &task)?;
+            let (files, covers) = planned.0?;
+            let at = now();
+            let (mutation, result) = match request {
+                Request::ReviewSubmit(call) => reviews::submit(
+                    &store,
+                    caller,
+                    &mut task,
+                    &call.args,
+                    &list,
+                    (files, covers),
+                    at,
+                )?,
+                Request::ReviewVerifyFix(call) => reviews::verify(
+                    &store,
+                    self,
+                    caller,
+                    &mut task,
+                    &call.args,
+                    checkout.as_ref(),
+                    at,
+                )?,
+                Request::ReviewAllowSameMaker(call) => {
+                    let pool = planned.1.ok_or_else(internal)??;
+                    reviews::allow_same_maker(
+                        &store, caller, &mut task, &call.args, &list, &pool, at,
+                    )?
+                }
+                _ => return Err(internal()),
+            };
+            return self.complete_task(
+                &mut store,
+                receipt,
+                &result,
+                &[Change::MutateTask(&task, &mutation)],
             );
         }
         Err(chain::conflict("changed"))

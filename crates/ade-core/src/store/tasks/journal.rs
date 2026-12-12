@@ -2,7 +2,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::*;
-use crate::wire::tasks::{TaskAssignmentEnd, TaskGeneration, TaskReassignArgs, TaskWorkerEnded};
+use crate::wire::tasks::*;
 
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
@@ -12,6 +12,13 @@ pub(crate) enum TaskWrite {
     Reassign(String, TaskHolder, Millis),
     Report(TaskReportRef, String),
     WorkerEnded(String, Option<TaskWorkerEnded>),
+    Review(
+        Box<TaskReviewReceipt>,
+        Vec<(TaskFindingId, TaskFindingReportedItem)>,
+    ),
+    Resolve(TaskFindingId, TaskFindingAction),
+    Verify(Box<TaskFixVerification>),
+    SameMaker(Box<TaskSameMaker>, Option<String>),
 }
 
 #[derive(Debug, Default)]
@@ -42,8 +49,8 @@ pub(in crate::store) fn apply(
                 let at = millis(&assignment.started_at)?;
                 connection.execute(
                     "INSERT INTO task_assignments (id, task_id, parent_id, role_id, session,
-                         purpose, attempt, by_actor, note, subject, continues_id, cause, started_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                         purpose, attempt, by_actor, note, subject, continues_id, cause, started_at, same_maker_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         assignment.id,
                         assignment.task_id,
@@ -57,7 +64,8 @@ pub(in crate::store) fn apply(
                         assignment.subject.as_ref().map(to_json).transpose()?,
                         continues.map(|c| &c.assignment_id),
                         continues.map(|c| enum_text(c.cause)).transpose()?,
-                        at
+                        at,
+                        assignment.same_maker_id,
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
@@ -113,6 +121,21 @@ pub(in crate::store) fn apply(
                     "INSERT INTO task_reports (id, task_id, sha256, bytes, text) VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![report.report_id, task.summary.id, report.sha256, integer(report.bytes)?, body],
                 )?;
+            }
+            TaskWrite::Review(review, findings) => {
+                super::reviews::put_review(connection, review, findings)?
+            }
+            TaskWrite::Resolve(id, action) => {
+                connection.execute(
+                    "UPDATE review_findings SET action = ?3 WHERE task_id = ?1 AND id = ?2",
+                    params![task.summary.id, id, to_json(action)?],
+                )?;
+            }
+            TaskWrite::Verify(verification) => {
+                super::reviews::put_verification(connection, verification)?
+            }
+            TaskWrite::SameMaker(record, review_id) => {
+                super::reviews::put_same_maker(connection, record, review_id.as_deref())?;
             }
             TaskWrite::WorkerEnded(id, ended) => {
                 connection.execute(
