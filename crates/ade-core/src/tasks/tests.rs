@@ -21,6 +21,7 @@ use crate::{
     store::{Change, ProjectRecord},
     supervisor::{Options, Service, StartError, dispatch_tests::FixtureShells, now, run_service},
     wire::{
+        JsonObject,
         agents::AdapterAgentMode,
         common::ErrorCode,
         control::ControlSet,
@@ -1069,7 +1070,8 @@ fn journal_notices_are_unique_and_exclude_the_actor_and_owner() {
             )
             .unwrap()
         };
-        let assignment = |response: Value| response["assignment_id"].as_str().unwrap().to_owned();
+        let assignment =
+            |response: JsonObject| response["assignment_id"].as_str().unwrap().to_owned();
         let chain = |with_worker: bool| {
             let id = create()["task"]["id"].as_str().unwrap().to_owned();
             let lead_assignment = assignment(dispatch(&pm, &lead, &id, "lead"));
