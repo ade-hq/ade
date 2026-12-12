@@ -63,6 +63,13 @@
   padding-inline: 0.625rem;
 }
 
+/* Beside the title comes the project; the read time keeps the line's end. */
+@media (min-width: 44rem) {
+  .usage-updated {
+    order: 1;
+  }
+}
+
 @media (max-width: 43.99rem) {
   .section-page:is([data-section="limits"], [data-section="resources"]) {
     padding-block: var(--space-2) var(--space-4);
@@ -399,6 +406,11 @@
   container-type: inline-size;
   display: grid;
   gap: var(--space-4);
+}
+
+/* A meter without a bar keeps the line of the one beside it. */
+.usage-load .ov-meter {
+  align-content: start;
 }
 
 /* Tables */

@@ -35,13 +35,32 @@ async function open(page: Page, query: string) {
 }
 
 async function capture(page: Page, info: TestInfo, name: string) {
-  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    // In a full page shot the sticky bar covers rows unless it is at the top.
+    window.scrollTo(0, 0);
+  });
   const width = page.viewportSize()?.width ?? 0;
   await shot(page, {
     path: info.outputPath(
       `${info.project.name}-${String(width)}-usage-${name}.png`,
     ),
     fullPage: true,
+    animations: "disabled",
+  });
+}
+
+/** One screen of the page with `target` at its end; the wide page scrolls inside
+ * the shell, so a full page shot of it stops at the first screen. */
+async function captureAt(target: Locator, info: TestInfo, name: string) {
+  const page = target.page();
+  await page.evaluate(() => document.fonts.ready);
+  await target.evaluate((element) => element.scrollIntoView({ block: "end" }));
+  const width = page.viewportSize()?.width ?? 0;
+  await shot(page, {
+    path: info.outputPath(
+      `${info.project.name}-${String(width)}-usage-${name}.png`,
+    ),
     animations: "disabled",
   });
 }
@@ -137,7 +156,7 @@ test.describe("every fold opens all it names", () => {
 
   test("«Расход»: 1,000 rows and a rest that does not open", async ({
     page,
-  }) => {
+  }, info) => {
     await open(page, "section=resources&data=worst&by=role");
     await page.getByRole("button", { name: /^Остальные · 996$/ }).click();
     await expect(spendRows(page)).toHaveCount(1000, { timeout: 30_000 });
@@ -147,6 +166,7 @@ test.describe("every fold opens all it names", () => {
     await expect(rest).toContainText("Сузьте период или выберите проект");
     await expect(rest.getByRole("button")).toHaveCount(0);
     await expect(fold(page, "rest")).toHaveCount(0);
+    await captureAt(rest, info, "rest-1000");
   });
 
   test("«Расход»: the unallocated rows and the coverage", async ({
@@ -226,7 +246,9 @@ test.describe("tables at 1440x900", () => {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(1440);
-      if (rows !== 1000) await capture(page, info, `table-${name}`);
+      if (name === "role")
+        await captureAt(page.locator("tr[data-rest]"), info, "rest-1000");
+      else await capture(page, info, `table-${name}`);
     });
 });
 
@@ -459,6 +481,7 @@ for (const viewport of sizes) {
             "Списания: провайдер не даёт adehq их читать",
           );
         await capture(page, info, `spend-${by}`);
+        if (!phone) await captureAt(coverage, info, `spend-${by}-end`);
       }
       expect([...prices].sort()).toEqual(
         ["≈ ", "от ", "не меньше ", "нет цены"].sort(),
@@ -523,9 +546,11 @@ for (const viewport of sizes) {
     test("the overview's three cards and their links", async ({
       page,
     }, info) => {
+      // «Агенты», hidden beside it, has a limits card of its own.
+      const limits = page.getByRole("region", { name: "Лимиты проекта" });
       const overview = async () => {
         await page.goto("/?project=demo-lotos");
-        await expect(page.locator(".ov-limits")).toBeVisible();
+        await expect(limits).toBeVisible();
       };
       const toggle = async (area: string) => {
         const hit = page.locator(`.ov-${area} .ov-disclosure-hit`);
@@ -534,7 +559,6 @@ for (const viewport of sizes) {
         await expect(hit).toHaveAttribute("aria-expanded", "true");
       };
       await overview();
-      const limits = page.locator(".ov-limits");
       await expect(limits.locator("[data-account]")).toHaveCount(2);
       await expect(limits).toContainText("ещё 3");
       await limits.getByRole("button", { name: "Неделя" }).click();
@@ -551,6 +575,8 @@ for (const viewport of sizes) {
       await expect(models.locator(".ov-model")).toHaveCount(3);
       await expect(models).toContainText("Рейтинга пока нет");
       await capture(page, info, "overview-cards");
+      if (!phone)
+        await captureAt(page.locator(".ov-spend"), info, "overview-cards-end");
 
       await page.getByRole("link", { name: "Весь расход" }).click();
       await expect(page).toHaveURL(/section=resources/);
