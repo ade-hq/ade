@@ -291,7 +291,7 @@ ade event wait                      hand-in SHOP-12 work 2: ready, 2222222
 
 1. In the admission of the new assignment the old one ends with `taken_over`, if it is still open. It stays in the task with its generations, so its model's maker still counts as an author (5.1).
 2. `attempt` follows 2.5: taking over an open assignment keeps the number, since it is the same fix. `continues` may also name the last returned `work`, when the review asks for changes and the author is gone; that is the next attempt.
-3. The old role's generation must have ended, else `conflict` with `details.reason: "author_running"`. Event: the limit resets at night, the first agent wakes up and edits the same files.
+3. The old role's generation must have ended with `survivors` `none`, which is what exit 0 of `ade role stop` says (control 2.6); else `conflict` with `details.reason: "author_running"`. Event: the limit resets at night, the first agent or a build it started wakes up and edits the same files.
 4. It works in the task's worktree, with whatever the first agent left there, committed or not. The brief says what that is.
 
 A role that stays and only gets a new session, another account or another client (`agent.relaunch`, a move, a handover) keeps its assignment and needs none of this. A handover to another client is the owner's to start (control 6.1), so a lead that needs another client takes the path above.
@@ -995,7 +995,7 @@ Topic `tasks` (`TaskTopic`), added to `Topic` and to the topics that `events.sub
 
 | Event | `data` | When |
 | --- | --- | --- |
-| `task.updated` | `task_updated_data`: the `TaskSummary` and the journal row. A merge of several tasks sends one per task. The row is null when only a computed field changed (`status`, `ci`, the branch's tip) | after each commit that changes a task. Changes that come only from an agent's state are coalesced to at most one per second per task. |
+| `task.updated` | `task_updated_data`: the `TaskSummary` and the journal row, which is null when only a computed field changed (`status`, `ci`, the branch's tip). A merge of several tasks sends one per task. | after each commit that changes a task. Changes that come only from an agent's state are coalesced to at most one per second per task. |
 | `mail.updated` | `task_mail_updated_data`: the message as it is now | on sending and on each change of its delivery |
 
 Both carry whole entities (core-ipc 7.1). The topic has no snapshot, as `roles` has none: a view subscribes, then calls `task.list`. `events.subscribe` with `tasks` on a connection without the feature fails as for `roles`.
@@ -1363,7 +1363,7 @@ Each command is one operation unless the table says otherwise. The program, `--j
 | `ade task return <KEY> --ready\|--blocked\|--declined --summary [--head] [--report <file>]` | `task.return`. `--ready` without `--head` offers the report. |
 | `ade task reassign --from <role>\|session:<name> --to <role>\|session:<name> [<KEY>...]` | `task.reassign` |
 | `ade task recall <KEY> --why`, `ade task close <KEY> --as <outcome> [--by <KEY>] [--note] [--withdraw]`, `ade task reopen <KEY> --why [--regression]` | `task.recall`, `task.close`, `task.reopen`. For what the core cannot derive, `close` takes `--gate`, `--first-gate`, `--reviews`, `--verdict`, `--serious`, `--dropped`, `--rollback` and `--commit <id>...` (2.6). It prints the close record with `missing`. |
-| `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id>] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. |
+| `ade mail send [--to <role>\|session:<name>\|owner] [--task <KEY>] [--question] [--reply <id>] [--wait <seconds>] --text-file <file\|->` | `mail.send`, then `event.wait` with `delivered` for `--wait`: exit 0 when delivered, 5 (`unconfirmed`) when still queued at the deadline, 1 when failed. Without `--to` the recipient is the dispatcher. |
 | `ade mail inbox`, `ade mail ack <id>...` | `mail.inbox`, `mail.ack` |
 | `ade event wait [--task <KEY>...] [--ci <commit> [--handin] [--newer-than <receipt>] [--attempt <run>/<n>]] [--no-mail] [--timeout <seconds>]` | `event.wait`, repeated (4.2). One line per event, as in 2.7: what happened, the key, purpose and attempt, the result, the commit or receipt. |
 | `ade review submit <KEY> --approve\|--changes --head <commit>\|--of-report <id> --findings <file> --report <file>` | `review.submit`; the findings file is a JSON array as in the args |
@@ -1376,6 +1376,7 @@ A task from its creation to the merge, as a lead types it. The lead may be a rol
 
 ```text
 ade task create --title "Paging by id" --kind implementation --body brief.md          SHOP-12
+ade worktree create shop-12 --base origin/main
 ade role start dev-12 --worktree shop-12 --client claude_code --task SHOP-12 --for work
 ade event wait                         hand-in SHOP-12 work 1: ready, 1111111
 ade role start rev-12 --worktree shop-12 --client codex --task SHOP-12 --for review
@@ -1464,7 +1465,7 @@ These come from what our own team did in its last tasks. A card is done when its
 | F4 | GitHub does not answer at the moment of the approval, after an earlier pass. | `ci_passed` is pending with `unavailable`, and `merge.approve` refuses. | T4, T9 |
 | F5 | Four blocking findings, three dropped, one fixed; the lead verifies after round 1 and merges. | `reviews: 1`, `verdict: "changes"`, `accepted.by: "lead"`, `serious: 4`, one fixed, three dropped. | T5, T9 |
 | F6 | An approved task fails in CI, the author changes one line, the lead verifies with the failed receipt. | Accepted without a new round, and the chain names the review, both commits and the receipt. Without the receipt it is refused. | T5, T9 |
-| F7 | The author's subscription runs out in the middle of a fix. The lead starts another role on another client in the same worktree, with a brief. | `worker_stopped` with `at_limit` reaches the lead's open wait. The new assignment names the old one and the cause and has the same attempt. While the first agent still runs, `author_running`. Both makers are authors. | T2, T3, commands in T8 |
+| F7 | The author's subscription runs out in the middle of a fix. The lead starts another role on another client in the same worktree, with a brief. | `worker_stopped` with `at_limit` reaches the lead's open wait. The new assignment names the old one and the cause and has the same attempt. While the first agent or anything it started still runs, `author_running`. Both makers are authors. | T2, T3, commands in T8 |
 | F8 | After F7 both makers of the team are authors, and no third account has room. | `not_independent` without a reason given; with one, the review is dispatched and the merge check passes on the stored record, also after an account has reset. With a usable account of a third maker, refused with `available`. A reviewer who was an author is refused in every case. | T5, T9 |
 | F9 | One lead, three tasks, one open wait. A hand-in, a verdict, a withdrawal and a worker that stops arrive. | Each is printed once with its own word. A wait armed before the next dispatch answers with that dispatch's return and not with the last verdict. `ade mail send --wait` in between leaves the wait open. | T3, commands in T8 |
 | F10 | A merged task is reopened because it broke something, fixed, reviewed and merged again. | The first close is in `earlier_closes`, the old receipts stay and cover only their own subject, the rounds start from zero, `rollback` is 1. | T2, T5, T9 |
