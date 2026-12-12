@@ -575,7 +575,7 @@ fn retention_keeps_the_five_newest_and_all_backups_made_this_run() {
     fs::write(&unrelated, b"keep").unwrap();
     let mut expected = snapshots[1..].to_vec();
     let (_guard, _store) = fixture.open().unwrap();
-    for version_before in 1..=7 {
+    for version_before in 1..=8 {
         let backup = backup_made_this_run(&fixture.backup_files(), &snapshots, version_before)
             .unwrap_or_else(|| panic!("no backup made this run from version {version_before}"));
         assert_eq!(version(&backup), version_before);
@@ -624,7 +624,7 @@ fn restore_archives_the_committed_wal_and_migrates_the_restored_snapshot() {
     let (_guard, store) = fixture.open().unwrap();
     assert_eq!(store.status().unwrap().schema_version, Some(9));
     let mut migrated_counts = original_counts;
-    migrated_counts[5] += 7;
+    migrated_counts[5] += 8;
     assert_eq!(counts(&fixture.db()), migrated_counts);
     assert_eq!(store.project("p").unwrap().unwrap().name, "Example");
     let archived_name: String = read(&archive.join(FILES[0]))
