@@ -666,7 +666,7 @@ fn current_task(store: &crate::store::Store, role_id: &str) -> Result<Option<Tas
         .map_err(|_| Unavailable::Unreadable)?
         .ok_or(Unavailable::Unreadable)?;
     Ok(Some(Task {
-        id: row.summary.key,
+        id: row.summary.id,
         title: row.summary.title,
         body: row.body,
         other_open: ids.len() - 1,

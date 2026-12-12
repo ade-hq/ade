@@ -120,7 +120,7 @@ pub(crate) fn create(
     validate_body(&body)?;
     let (key, next) = allocate_key(store, policy, args)?;
     let by = actor(caller)?;
-    let holder = initial_assignment(store, caller, &args.project_id)?;
+    let holder = initial_assignment(store, caller, &args.project_id, at)?;
     let status = if let Some(TaskHolder::Role { role_id }) =
         holder.as_ref().map(|current| &current.holder)
         && store
@@ -189,12 +189,12 @@ fn initial_assignment(
     store: &Store,
     caller: &Caller,
     project_id: &str,
+    at: Millis,
 ) -> Result<Option<TaskCurrentHolder>, TaskFault> {
     let assignment = match caller {
         Caller::Owner => store
-            .task_planning_role(project_id)
-            .map_err(|_| internal())?
-            .map(|(role_id, purpose)| (TaskHolder::Role { role_id }, purpose)),
+            .task_planning_holder(project_id, at)
+            .map_err(|_| internal())?,
         _ => caller_holder(caller).zip(match caller.seat() {
             Some(ControlSet::Pm) => Some(TaskPurpose::Plan),
             Some(ControlSet::Lead) => Some(TaskPurpose::Lead),
@@ -406,7 +406,7 @@ pub(super) fn linked_task(
     Ok(task)
 }
 
-pub(super) fn require_open(task: &TaskRecord) -> Result<(), TaskFault> {
+pub(crate) fn require_open(task: &TaskRecord) -> Result<(), TaskFault> {
     if task.summary.state == TaskState::Open {
         return Ok(());
     }

@@ -120,35 +120,40 @@ impl Store {
         )
     }
 
-    pub(crate) fn task_planning_role(
+    pub(crate) fn task_planning_holder(
         &self,
         project_id: &str,
-    ) -> Result<Option<(String, TaskPurpose)>, StoreError> {
+        at: Millis,
+    ) -> Result<Option<(TaskHolder, TaskPurpose)>, StoreError> {
         read_one(
             &self.connection,
-            "SELECT id, seat = 'pm' AS plans FROM roles
-             WHERE project_id = ?1 AND removed_at IS NULL AND seat IN ('pm', 'lead')
-             ORDER BY plans DESC, created_at, id LIMIT 1",
-            [project_id],
+            "SELECT id, session, plans FROM (
+                SELECT id, NULL AS session, seat = 'pm' AS plans, created_at FROM roles
+                WHERE project_id = ?1 AND removed_at IS NULL AND seat IN ('pm','lead')
+                UNION ALL
+                SELECT NULL AS id, name, seat = 'pm', created_at FROM control_sessions
+                WHERE project_id = ?1 AND expires_at > ?2 AND seat IN ('pm','lead')
+             ) ORDER BY plans DESC, id IS NULL, created_at, coalesce(id, session) LIMIT 1",
+            params![project_id, at],
             |row| {
                 let purpose = if row.get::<_, bool>("plans")? {
                     TaskPurpose::Plan
                 } else {
                     TaskPurpose::Lead
                 };
-                Ok((row.get("id")?, purpose))
+                Ok((holder(row.get("id")?, row.get("session")?)?, purpose))
             },
         )
     }
 
-    pub(crate) fn task_notices(&self, n: u64) -> Result<Vec<TaskMail>, StoreError> {
+    pub(crate) fn task_notices(&self, task_id: &str, n: u64) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
             "SELECT m.*, EXISTS(SELECT 1 FROM terminals
                 WHERE role_id = m.to_role_id AND state IN ('starting', 'running')) AS active
-             FROM messages m WHERE m.kind = 'notice' AND json_extract(m.notice, '$.n') = ?1
+             FROM messages m WHERE m.task_id = ?1 AND m.kind = 'notice' AND json_extract(m.notice, '$.n') = ?2
              ORDER BY m.id",
-            [integer(n)?],
+            params![task_id, integer(n)?],
             |row| {
                 Ok(TaskMail {
                     id: row.get("id")?,
@@ -521,8 +526,8 @@ pub(super) fn insert(
     let n = append_event(connection, summary, entry)?;
     if let Some(assignment) = &summary.holder
         && let TaskActor::Owner = entry.by
-        && let TaskHolder::Role { role_id } = &assignment.holder
     {
+        let (role_id, session) = holder_columns(Some(&assignment.holder));
         let notice = TaskNotice {
             subject: None,
             event: TaskNoticeEvent::Dispatched,
@@ -533,15 +538,16 @@ pub(super) fn insert(
         };
         connection.execute(
             "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
-                                   to_role_id, kind, notice, text, sent_at, state)
+                                   to_role_id, to_session, kind, notice, text, sent_at, state)
              VALUES (?1, ?2, ?3, (SELECT id FROM installation WHERE singleton = 1), ?4,
-                     ?5, 'notice', ?6, ?7, ?8, 'queued')",
+                     ?5, ?6, 'notice', ?7, ?8, ?9, 'queued')",
             params![
                 Uuid::now_v7().to_string(),
                 summary.project_id,
                 summary.id,
                 to_json(&TaskActor::Core)?,
                 role_id,
+                session,
                 to_json(&notice)?,
                 format!(
                     "Assigned {}: {}. Read with ade task show {}.",
@@ -644,6 +650,8 @@ fn summary(
         step,
         status: if state == TaskState::Closed {
             TaskStatus::Closed
+        } else if row.get("owner_waiting")? {
+            TaskStatus::Owner
         } else if current
             .as_ref()
             .is_some_and(|holder| holder.purpose == TaskPurpose::Work)
@@ -751,12 +759,12 @@ impl Store {
         ids: Option<&Vec<String>>,
     ) -> Result<u64, StoreError> {
         let (role, session) = holder_columns(Some(holder));
-        Ok(self.connection.query_row(
+        unsigned(self.connection.query_row(
             "SELECT count(*) FROM messages WHERE project_id = ?1
              AND (to_role_id = ?2 OR to_session = ?3) AND state IN ('queued','delivered')
              AND (?4 IS NULL OR task_id IN (SELECT value FROM json_each(?4)))",
             params![project, role, session, ids.map(to_json).transpose()?],
-            |row| row.get(0),
+            |row| row.get::<_, i64>(0),
         )?)
     }
 
@@ -772,11 +780,11 @@ impl Store {
     }
 
     pub(crate) fn task_max_event(&self) -> Result<u64, StoreError> {
-        Ok(self
-            .connection
-            .query_row("SELECT coalesce(max(n), 0) FROM task_events", [], |row| {
-                row.get(0)
-            })?)
+        unsigned(self.connection.query_row(
+            "SELECT coalesce(max(n), 0) FROM task_events",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?)
     }
 
     pub(crate) fn task_events_after(&self, n: u64) -> Result<Vec<TaskEvent>, StoreError> {
@@ -805,8 +813,9 @@ impl Store {
         generation: u64,
     ) -> Result<Vec<String>, StoreError> {
         read_many(&self.connection,
-            "SELECT a.task_id FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
-             WHERE g.terminal_id = ?1 AND g.generation = ?2 AND a.ended_at IS NULL
+            "SELECT a.task_id FROM terminals term JOIN task_assignments a ON a.role_id = term.role_id
+             JOIN assignment_generations g ON g.assignment_id = a.id AND g.terminal_id = term.id
+             WHERE term.id = ?1 AND g.generation = ?2 AND g.ended_at IS NULL AND a.ended_at IS NULL
                AND a.purpose IN ('work','review')",
             params![terminal, integer(generation)?], |row| Ok(row.get(0)?))
     }
@@ -851,9 +860,9 @@ impl Store {
                  )) ORDER BY read_at, id",
                 params![task.summary.project_id, task.summary.id, task.opened_at, task.summary.head],
                 |row| from_json(row, "data"))?,
-            regressions: self.connection.query_row(
+            regressions: unsigned(self.connection.query_row(
                 "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'regression'",
-                [&task.summary.id], |row| row.get(0))?,
+                [&task.summary.id], |row| row.get::<_, i64>(0))?)?,
         })
     }
 }

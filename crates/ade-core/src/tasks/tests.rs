@@ -1197,7 +1197,7 @@ fn task_handover_prefers_the_active_work_and_counts_other_open_tasks() {
         assert_eq!(context.other_open, 0);
         assert_eq!(
             core.service.current_for(lead_id).unwrap().unwrap().id,
-            newest["task"]["key"]
+            newest["task"]["id"]
         );
         call(
             &worker,
@@ -1212,5 +1212,186 @@ fn task_handover_prefers_the_active_work_and_counts_other_open_tasks() {
             store.tasks_worked_by(worker_id).unwrap(),
             [first["task"]["id"].as_str().unwrap()]
         );
+    });
+}
+
+#[test]
+fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
+    use crate::{
+        agents::claude::Generation,
+        tasks::ended::{Activity, observe},
+        wire::{
+            agents::{
+                AccountClient, AdapterBinding, AdapterLimit, AdapterLimitKind, AdapterLimitSource,
+                AdapterSession, AdapterSessionMode, AdapterState, AdapterVerification,
+            },
+            tasks::{TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+        },
+    };
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let principal = serde_json::from_value(owner.welcome["principal"].clone()).unwrap();
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "planner", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let Caller::Role {
+            role_id,
+            terminal_id,
+            ..
+        } = &worker
+        else {
+            unreachable!()
+        };
+        let call = |caller: &Caller, op, args| {
+            core.service.dispatch_task_as(
+                caller,
+                &principal,
+                json!({"t":"req","id":1,"op":op,"op_id":Uuid::now_v7(),"args":args}),
+            )
+        };
+        let task = call(
+            &lead,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap();
+        let task_id = task["task"]["id"].as_str().unwrap();
+        let assigned = call(
+            &lead,
+            "task.dispatch",
+            json!({"task_id":task_id,"to":{"kind":"role","role_id":role_id},"purpose":"work"}),
+        )
+        .unwrap();
+        let assignment_id = assigned["assignment_id"].as_str().unwrap();
+        let clock = now() + 100;
+        let stamp = crate::supervisor::timestamp(clock);
+        let adapter = AdapterBinding {
+            role_id: role_id.clone(),
+            client: AccountClient::ClaudeCode,
+            session_mode: AdapterSessionMode::New,
+            model: None,
+            effort: None,
+            session: AdapterSession {
+                client: AccountClient::ClaudeCode,
+                id: None,
+                bound_by: None,
+                verification: AdapterVerification::Pending,
+                resumable: false,
+                bound_at: None,
+            },
+            state: AdapterState::WaitingInput,
+            state_since: stamp.clone(),
+            idle_confirmed_at: Some(stamp),
+            limit: None,
+            last_error: None,
+            usage: None,
+            notes: Vec::new(),
+            gate_stop: None,
+        };
+        let mut adapter = Generation::new_unbound(adapter, 1, core.root.path().into());
+        let shared = core.service.store_handle().unwrap();
+        let tick = |generation: &Generation, activity: Activity, at| {
+            let mut store = shared.lock().unwrap();
+            observe(
+                &core.service,
+                &mut store,
+                terminal_id,
+                generation,
+                &activity,
+                at,
+            )
+            .unwrap();
+            store
+                .task_assignments(task_id)
+                .unwrap()
+                .into_iter()
+                .find(|assignment| assignment.id == assignment_id)
+                .unwrap()
+                .worker_ended
+        };
+        let confirmed = |latest| Activity {
+            latest: Some(latest),
+            confirmed_idle: true,
+            turn_report: false,
+            waiting: false,
+        };
+        assert!(tick(&adapter, confirmed(clock), clock + 299_999).is_none());
+        let ended = tick(&adapter, confirmed(clock), clock + 300_000).unwrap();
+        assert_eq!(ended.evidence, TaskWorkerEndedEvidence::ConfirmedIdle);
+        assert_eq!(
+            tick(&adapter, confirmed(clock), clock + 300_010),
+            Some(ended)
+        );
+        let later = clock + 300_020;
+        assert!(tick(&adapter, confirmed(later), later).is_none());
+        assert_eq!(
+            tick(&adapter, confirmed(later), later + 300_000)
+                .unwrap()
+                .evidence,
+            TaskWorkerEndedEvidence::ConfirmedIdle
+        );
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'",
+                [task_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        adapter.binding.client = AccountClient::Codex;
+        let episode = |latest, turn_report, waiting| Activity {
+            latest: Some(latest),
+            confirmed_idle: false,
+            turn_report,
+            waiting,
+        };
+        let next = later + 300_010;
+        assert!(tick(&adapter, episode(next, true, true), next + 300_000).is_none());
+        assert_eq!(
+            tick(&adapter, episode(next, true, false), next + 300_000)
+                .unwrap()
+                .evidence,
+            TaskWorkerEndedEvidence::TurnReport
+        );
+        let next = next + 300_010;
+        assert_eq!(
+            tick(&adapter, episode(next, false, false), next + 300_000)
+                .unwrap()
+                .evidence,
+            TaskWorkerEndedEvidence::Quiet
+        );
+        let next = next + 300_010;
+        adapter.binding.state = AdapterState::WaitingApproval;
+        assert_eq!(
+            tick(&adapter, episode(next, false, false), next + 300_000)
+                .unwrap()
+                .reason,
+            TaskWorkerEndedReason::NeedsApproval
+        );
+        let next = next + 300_010;
+        adapter.binding.state = AdapterState::AtLimit;
+        adapter.binding.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: None,
+            source: AdapterLimitSource::Forwarder,
+        });
+        assert_eq!(
+            tick(&adapter, episode(next, false, false), next)
+                .unwrap()
+                .reason,
+            TaskWorkerEndedReason::AtLimit
+        );
+        call(
+            &worker,
+            "task.return",
+            json!({"task_id":task_id,"result":"blocked","summary":"Need a decision"}),
+        )
+        .unwrap();
+        let next = next + 300_010;
+        assert!(tick(&adapter, episode(next, true, false), next).is_none());
     });
 }

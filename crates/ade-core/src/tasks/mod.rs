@@ -157,7 +157,7 @@ pub(crate) fn publish_events(
                 event: Some(event.clone()),
             })));
         }
-        if let Ok(notices) = store.task_notices(event.n) {
+        if let Ok(notices) = store.task_notices(&event.task_id, event.n) {
             for message in notices {
                 publish(SubscriptionData::MailUpdated(Box::new(
                     TaskMailUpdatedData { message },

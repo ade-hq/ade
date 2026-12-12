@@ -1084,7 +1084,7 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             super::control::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentStart(call) => service.pty.start_role(
+        Request::AgentStart(call) => service.pty.start_role_as(
             service,
             store,
             receipt.ok_or_else(internal)?,

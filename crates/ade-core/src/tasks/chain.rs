@@ -317,7 +317,7 @@ pub(crate) fn dispatch(
         task_id: task.summary.id.clone(),
         parent_id: parent.map(|parent| parent.id.clone()),
         holder: to.clone(),
-        purpose: purpose,
+        purpose,
         attempt,
         by: by.clone(),
         note: args.note.clone(),

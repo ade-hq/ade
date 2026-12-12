@@ -189,6 +189,16 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         receipt: &Receipt,
+        args: &StartArgs,
+    ) -> Result<JsonObject> {
+        self.start_role_as(service, store, receipt, &crate::ipc::Caller::Owner, args)
+    }
+
+    pub(crate) fn start_role_as(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
         caller: &crate::ipc::Caller,
         args: &StartArgs,
     ) -> Result<JsonObject> {
@@ -1748,6 +1758,34 @@ fn finish_role_failure(
     Err(failure)
 }
 
+fn task_dispatch_for_start(
+    store: &Store,
+    caller: &crate::ipc::Caller,
+    args: &crate::wire::tasks::TaskAssignArgs,
+    task: &mut crate::store::tasks::TaskRecord,
+    role: &AdapterRole,
+    terminal: &TerminalRecord,
+    subject: Option<crate::wire::tasks::TaskSubject>,
+) -> Result<crate::tasks::chain::DispatchPlan> {
+    use crate::{tasks::chain, wire::tasks::TaskHolder};
+    chain::dispatch(
+        store,
+        task,
+        chain::Dispatch {
+            caller,
+            op: "agent.start",
+            args,
+            to: TaskHolder::Role {
+                role_id: role.id.clone(),
+            },
+            role: Some(role),
+            launch: Some(terminal),
+            subject,
+            at: now(),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1952,32 +1990,4 @@ mod tests {
             AdapterVerification::Unverified
         );
     }
-}
-
-fn task_dispatch_for_start(
-    store: &Store,
-    caller: &crate::ipc::Caller,
-    args: &crate::wire::tasks::TaskAssignArgs,
-    task: &mut crate::store::tasks::TaskRecord,
-    role: &AdapterRole,
-    terminal: &TerminalRecord,
-    subject: Option<crate::wire::tasks::TaskSubject>,
-) -> Result<crate::tasks::chain::DispatchPlan> {
-    use crate::{tasks::chain, wire::tasks::TaskHolder};
-    chain::dispatch(
-        store,
-        task,
-        chain::Dispatch {
-            caller,
-            op: "agent.start",
-            args,
-            to: TaskHolder::Role {
-                role_id: role.id.clone(),
-            },
-            role: Some(role),
-            launch: Some(terminal),
-            subject,
-            at: now(),
-        },
-    )
 }

@@ -9,7 +9,7 @@ use crate::{
         tasks::{TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::timestamp,
-    wire::{common::ErrorCode, tasks::*},
+    wire::tasks::*,
 };
 
 pub(crate) struct MergeEvidence {

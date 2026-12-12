@@ -1,7 +1,6 @@
 use std::{ffi::OsString, path::Path};
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, denied, invalid, record};
@@ -61,8 +60,17 @@ impl Checkout {
     }
 
     fn git(&self, service: &Service, args: &[&str]) -> Result<GitOutput, TaskFault> {
+        let path = Path::new(&self.tree.path);
+        let paths = service.platform.paths.as_ref();
+        let canonical = paths.canonicalize(path).map_err(|_| git_unavailable())?;
+        let file_id = paths.file_id(path).map_err(|_| git_unavailable())?;
+        if self.tree.canonical_path.as_ref() != Some(&canonical)
+            || self.tree.file_id.as_ref() != Some(&file_id)
+        {
+            return Err(git_unavailable());
+        }
         let args = args.iter().map(OsString::from).collect::<Vec<_>>();
-        run_git_read(&service.git, Path::new(&self.tree.path), &args).map_err(|_| git_unavailable())
+        run_git_read(&service.git, path, &args).map_err(|_| git_unavailable())
     }
 
     fn text(&self, service: &Service, args: &[&str]) -> Result<String, TaskFault> {
@@ -254,7 +262,7 @@ pub(crate) fn return_task(
             Ok(TaskReportRef {
                 report_id: Uuid::now_v7().to_string(),
                 bytes: text.len() as u64,
-                sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+                sha256: crate::homes::hashing::sha256_hex(text.as_bytes()),
                 kept: true,
             })
         })

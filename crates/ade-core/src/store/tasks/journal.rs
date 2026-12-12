@@ -29,7 +29,7 @@ pub(crate) struct Notice {
     pub(crate) event_index: usize,
 }
 
-pub(super) fn apply(
+pub(in crate::store) fn apply(
     connection: &Connection,
     task: &TaskRecord,
     mutation: &TaskMutation,
@@ -384,7 +384,7 @@ fn assignment_event(
         "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
         params![task, at],
     )?;
-    Ok(connection.query_row(
+    unsigned(connection.query_row(
         "INSERT INTO task_events (task_id, project_id, kind, by_actor, at, data)
          VALUES (?1, ?2, ?3, ?4, ?5, json_object('assignment_id', ?6)) RETURNING n",
         params![
@@ -395,7 +395,7 @@ fn assignment_event(
             at,
             assignment
         ],
-        |row| row.get(0),
+        |row| row.get::<_, i64>(0),
     )?)
 }
 
