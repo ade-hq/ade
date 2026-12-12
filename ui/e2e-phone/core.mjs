@@ -301,7 +301,7 @@ export async function startRealCore(
   binary,
   origin,
   relay,
-  { accounts = false, claudeAccount = false } = {},
+  { accounts = false, claudeAccount = false, control = false } = {},
 ) {
   const work = await mkdtemp(resolve(".tmp/phone-core-"));
   const root = resolve(work, "core");
@@ -312,12 +312,17 @@ export async function startRealCore(
   const portFile = resolve(root, "port.json");
   const notificationFile = resolve(root, "port.notification.json");
   const claude = resolve(work, "claude");
+  const instance = `phone${process.pid}`;
   let core;
   let exited;
   const sizeWatchers = new Map();
+  /** ADE-167: the `ade session open` runs that wait for the owner. */
+  const asked = new Map();
 
   async function close() {
     for (const socket of sizeWatchers.values()) socket.close();
+    for (const { child } of asked.values())
+      if (child.exitCode === null && child.signalCode === null) child.kill();
     if (core?.pid && core.exitCode === null && core.signalCode === null) {
       core.kill("SIGTERM");
       if (
@@ -392,21 +397,52 @@ process.stdin.resume();
       ].join("\n"),
       { mode: 0o600 },
     );
-    core = spawn(
-      binary,
-      [
-        "--service",
-        "--test-loopback",
-        portFile,
-        "--test-origin",
-        origin,
-        "--test-root",
-        root,
-        "--test-instance",
-        `phone${process.pid}`,
-      ],
-      { env, stdio: ["ignore", "ignore", "inherit"] },
-    );
+    const serve = [
+      "--service",
+      "--test-loopback",
+      portFile,
+      "--test-origin",
+      origin,
+      "--test-root",
+      root,
+      "--test-instance",
+      instance,
+    ];
+    // ADE-167: role control needs a cgroup the core may divide (control.md
+    // 3.3), so the control suite starts it in a delegated scope of the
+    // runner's systemd user manager, as the core's own tests do
+    // (crates/ade-core/tests/fixtures/cli_wait.rs). `systemd-run --scope`
+    // runs the command in its own process, so the pid stays the core's; the
+    // core keeps this run's scratch runtime folder and no session bus.
+    const userRuntime = `/run/user/${process.getuid()}`;
+    core = control
+      ? spawn(
+          "systemd-run",
+          [
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "-p",
+            "Delegate=yes",
+            "--",
+            "env",
+            "-u",
+            "DBUS_SESSION_BUS_ADDRESS",
+            `XDG_RUNTIME_DIR=${runtime}`,
+            binary,
+            ...serve,
+          ],
+          {
+            env: {
+              ...env,
+              XDG_RUNTIME_DIR: userRuntime,
+              DBUS_SESSION_BUS_ADDRESS: `unix:path=${userRuntime}/bus`,
+            },
+            stdio: ["ignore", "ignore", "inherit"],
+          },
+        )
+      : spawn(binary, serve, { env, stdio: ["ignore", "ignore", "inherit"] });
     exited = once(core, "exit");
     const owner = await Promise.race([
       readEndpoint(core, portFile),
@@ -414,7 +450,7 @@ process.stdin.resume();
         throw new Error(`Test core exited (${code ?? signal})`);
       }),
     ]);
-    const { offer, build, projectId } = await withOwner(
+    const { offer, build, projectId, projectKey } = await withOwner(
       owner,
       origin,
       async (request, build) => {
@@ -436,6 +472,13 @@ process.stdin.resume();
           throw new Error(
             `Test core did not become ready (last state: ${state})`,
           );
+        if (control) {
+          const { control: offered } = await request("core.status", {});
+          if (!offered?.available)
+            throw new Error(
+              `Test core offers no role control (${offered?.cause ?? "no cause"})`,
+            );
+        }
 
         const { project } = await request(
           "project.register",
@@ -465,7 +508,12 @@ process.stdin.resume();
         while (Date.now() < deadline) {
           const status = await request("remote.status", {});
           if (status.state === "online")
-            return { offer, build, projectId: project.id };
+            return {
+              offer,
+              build,
+              projectId: project.id,
+              projectKey: project.key,
+            };
           if (status.state === "failed") break;
           await wait(100);
         }
@@ -643,6 +691,79 @@ process.stdin.resume();
       sizeMarks = await watchSizes(id);
     };
     const readSizeMarks = () => sizeMarks();
+    /**
+     * ADE-167: `ade session open <name>` from outside a role tab, which always
+     * waits for the owner (control.md 5.1, `cli_session`). Resolves once the
+     * core lists its approval as pending; the run goes on waiting.
+     */
+    const askSession = async (name) => {
+      if (!control || asked.has(name))
+        throw new Error("Not a new session of the control suite");
+      const child = spawn(
+        binary,
+        [
+          "--ade-cli",
+          "--project",
+          projectKey,
+          "--timeout",
+          "120",
+          "session",
+          "open",
+          name,
+          "--set",
+          "lead",
+        ],
+        {
+          env: {
+            ...env,
+            ADE_TEST_HOOK_ROOT: root,
+            ADE_TEST_HOOK_INSTANCE: instance,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      const done = once(child, "exit").then(([code, signal]) => ({
+        code,
+        signal,
+        output,
+      }));
+      asked.set(name, { child, done });
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        if (child.exitCode !== null)
+          throw new Error(`ade session open ${name} ended early: ${output}`);
+        const { approvals } = await withOwner(
+          owner,
+          origin,
+          (request) => request("control.approval.list", {}),
+          ["control"],
+        );
+        if (
+          approvals.some(
+            (approval) =>
+              approval.state === "pending" &&
+              approval.subject.terms.session_name === name,
+          )
+        )
+          return;
+        await wait(100);
+      }
+      throw new Error(`No pending approval for session ${name}`);
+    };
+    /** ADE-167: how `ade session open <name>` ended, once it has. */
+    const sessionOutcome = async (name) => {
+      const run = asked.get(name);
+      if (!run) throw new Error(`No session ${name} was asked for`);
+      return Promise.race([
+        run.done,
+        wait(30_000, undefined, { ref: false }).then(() => {
+          throw new Error(`ade session open ${name} did not end`);
+        }),
+      ]);
+    };
     /** Closes every terminal, so a test of the size owner starts with one. */
     const closeTerminals = () =>
       withOwner(owner, origin, async (request) => {
@@ -800,6 +921,8 @@ process.stdin.resume();
       newOffer,
       startSizeWatch,
       readSizeMarks,
+      askSession,
+      sessionOutcome,
       closeTerminals,
       resetAccounts,
       removeClient,

@@ -10,8 +10,9 @@ import { startRealCore } from "./core.mjs";
 
 const [fixtureBinary, project, build, coreBinary, suite] =
   process.argv.slice(2);
-// ADE-57 accounts; ADE-65 single-agent; ADE-72 size-owner: each on a real core of its own.
-const suites = ["accounts", "single-agent", "size-owner"];
+// ADE-57 accounts; ADE-65 single-agent; ADE-72 size-owner; ADE-167 control: each on a real core
+// of its own.
+const suites = ["accounts", "single-agent", "size-owner", "control"];
 if (
   !fixtureBinary ||
   !build ||
@@ -19,7 +20,7 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control]]",
   );
 
 const site = resolve(".tmp/phone-site");
@@ -117,6 +118,27 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify(result));
       return;
     }
+    // ADE-167: an outside `ade session open` that waits for the owner, and
+    // how it ended.
+    if (
+      request.method === "POST" &&
+      (pathname === "/_phone-e2e/control/ask" ||
+        pathname === "/_phone-e2e/control/outcome") &&
+      core &&
+      suite === "control"
+    ) {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { name } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (pathname === "/_phone-e2e/control/ask") {
+        await core.askSession(name);
+        response.writeHead(204).end();
+      } else {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(await core.sessionOutcome(name)));
+      }
+      return;
+    }
     // ADE-72: the core's trace of the sizes it gave a terminal's PTY.
     if (
       request.method === "POST" &&
@@ -207,6 +229,7 @@ try {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts: suite === "accounts" || suite === "single-agent",
       claudeAccount: suite === "single-agent",
+      control: suite === "control",
     });
     if (core.build !== build)
       throw new Error("Browser build differs from the core's welcome");

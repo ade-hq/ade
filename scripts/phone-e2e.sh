@@ -37,4 +37,6 @@ for project in "${projects[@]}"; do
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" size-owner
   # ADE-65: single-agent mode, the same homes and one Claude Code account.
   node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" single-agent
+  # ADE-167: approvals on a core with role control, in a delegated scope of the user manager.
+  node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "$core" control
 done
