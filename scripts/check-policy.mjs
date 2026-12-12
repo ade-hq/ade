@@ -266,6 +266,51 @@ function checkProduct() {
   }
 }
 
+function checkMacosBundle() {
+  const overlayPath = "app/src-tauri/tauri.macos.conf.json";
+  let overlay;
+  try {
+    overlay = JSON.parse(read(overlayPath));
+  } catch {
+    fail(overlayPath, "the macOS overlay must be valid JSON");
+  }
+
+  // Cargo checks auto-merge this overlay before any sidecar is staged.
+  const bundle = overlay?.bundle ?? {};
+  if (
+    Object.hasOwn(bundle, "externalBin") ||
+    Object.hasOwn(bundle, "external-bin")
+  ) {
+    fail(
+      overlayPath,
+      "declare the macOS sidecar only in scripts/bundle-macos.sh",
+    );
+  }
+
+  const script = "scripts/bundle-macos.sh";
+  const sidecar = read(script).match(
+    /^\s*--config '[^'\n]*"externalBin"\s*:\s*\[\s*"binaries\/([\w.-]+)"\s*\]/m,
+  )?.[1];
+  if (!sidecar) {
+    fail(script, "the macOS bundle config must declare one sidecar");
+    return;
+  }
+
+  const plist = "app/src-tauri/platform/macos/io.github.dxvsi.ade.core.plist";
+  const programs = [
+    ...read(plist)
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .matchAll(/<key>BundleProgram<\/key>\s*(?:<string>([^<]*)<\/string>)?/g),
+  ];
+  const expectedProgram = `Contents/MacOS/${sidecar}`;
+  if (programs.length !== 1 || programs[0][1] !== expectedProgram) {
+    fail(
+      plist,
+      `BundleProgram must match the bundled sidecar at ${expectedProgram}`,
+    );
+  }
+}
+
 // ADE-93: a spec under ui/e2e fakes the desktop bridge and takes its
 // screenshots through ui/e2e/support/core-build.ts, so the window and the fake
 // core report one build and a build banner cannot reach a screenshot unseen.
@@ -899,6 +944,7 @@ function checkWorkflows() {
 
 if (!policy || policy === "product") {
   checkProduct();
+  checkMacosBundle();
   checkE2e();
   checkColours();
 }
