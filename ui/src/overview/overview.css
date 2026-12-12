@@ -803,8 +803,28 @@
   white-space: nowrap;
 }
 
+.ov-grid .ov-limit:has(> .ov-limit-text) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 0;
+}
+
+.ov-grid .ov-limit-text {
+  grid-column: 1 / -1;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .ov-limit-more {
   display: block;
+}
+
+.ov-limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 /* Worktree */

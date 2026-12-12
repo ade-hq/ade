@@ -398,6 +398,9 @@ test.describe("CI block at 1440x900", () => {
     await expect(headline()).toContainText("упал на unit");
     await expect(headline()).toContainText("ещё 7 идут");
     await opener(page, "CI").click();
+    await expect(
+      ci().locator('.ov-stage[data-status="failed"] .ov-stage-detail'),
+    ).toHaveText("1 287/1 290");
     await expect(live()).toHaveCount(5);
     await ci().getByRole("button", { name: "Показать все (7)" }).click();
     await expect(live()).toHaveCount(7);
@@ -841,6 +844,20 @@ for (const { width, height } of [
         .getByRole("button", { name: "Свернуть", exact: true })
         .click();
       await expect(accounts).toHaveCount(2);
+
+      await openOverview(page, payments);
+      const messages = limits.locator(".ov-limit-text");
+      await expect(messages.first()).toContainText("Без запущенной сессии");
+      const clipped = await messages.evaluateAll((items) =>
+        items
+          .filter(
+            (item) =>
+              item.scrollWidth > item.clientWidth ||
+              item.scrollHeight > item.clientHeight,
+          )
+          .map((item) => item.textContent),
+      );
+      expect(clipped).toEqual([]);
     });
 
     test("Код, Worktree, CI and Настройки show their panels", async ({
