@@ -627,6 +627,13 @@ for (const width of widths) {
     await expect(group.locator(".control-item")).toHaveCount(2);
     await expect(group).toContainText("Claude, ночной");
     await expect(group).toContainText("Не действует");
+    // ADE-167: a phone has no hover, so the badge's reason shows as a line.
+    const why = group.getByText(
+      "Оказалось, что подписка может тратить сверх плана.",
+      { exact: true },
+    );
+    if (width < 600) await expect(why).toBeVisible();
+    else await expect(why).toBeHidden();
     const mode = page.getByRole("combobox", { name: "Режим проекта" });
     await expect(mode).toContainText("Команда");
     await noSideScroll(page, width);
