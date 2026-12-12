@@ -10,6 +10,7 @@ pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod returns;
 pub(crate) mod reviews;
+pub(crate) mod status;
 pub(crate) mod vendors;
 
 use serde_json::json;

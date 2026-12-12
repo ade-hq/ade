@@ -1398,6 +1398,7 @@ fn update_adapter(
     process: &Running,
 ) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
+    crate::tasks::status::flush(service, &store);
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?

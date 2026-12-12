@@ -18,7 +18,7 @@ use crate::{
     wire::{
         events::SubscriptionData,
         projects::{ProjectOrigin, ProjectState},
-        tasks::{TaskRef, TaskSubjectRef},
+        tasks::{TaskRef, TaskStatus, TaskSubjectRef},
     },
 };
 use rusqlite::params;
@@ -1124,4 +1124,187 @@ fn read_fresh_uses_the_handin_policy_and_fails_closed_on_an_unreadable_answer() 
         store.lock().unwrap().ci_history(PROJECT, HEAD).unwrap(),
         passed.receipts
     );
+}
+
+// --- Status `failed` (tasks.md 2.5, the third rule) ---
+
+fn checks_endpoint_head(head: &str) -> String {
+    format!("repos/{REPOSITORY}/commits/{head}/check-runs?filter=all&per_page=100")
+}
+
+fn api_fixture_head(rows: &[Value], head: &str) -> Vec<(String, String)> {
+    let pages = if rows.is_empty() {
+        vec![json!({"check_runs":[]})]
+    } else {
+        rows.iter()
+            .map(|row| json!({"check_runs":[row["check"]]}))
+            .collect()
+    };
+    let mut answers = vec![(checks_endpoint_head(head), json!(pages).to_string())];
+    for row in rows {
+        if !row["job"].is_null() {
+            answers.push((
+                format!("repos/{REPOSITORY}/actions/jobs/{}", row["check"]["id"]),
+                row["job"].to_string(),
+            ));
+        }
+        if !row["run"].is_null() {
+            answers.push((
+                format!("repos/{REPOSITORY}/actions/runs/{}", row["run"]["id"]),
+                row["run"].to_string(),
+            ));
+        }
+    }
+    answers
+}
+
+fn save_receipts(store: &mut Store, checks: &TaskCiChecks, head: &str, rows: &[Value]) {
+    let fixture = FakeGh::new(api_fixture_head(rows, head));
+    let gh = Gh::connect(&fixture.platform).unwrap();
+    let mut receipts = read(&gh, REPOSITORY, PROJECT, head, checks, now(), &[]).unwrap();
+    store
+        .save_ci(PROJECT, head, checks, &mut receipts, now(), None)
+        .unwrap();
+}
+
+fn gate_head(head: &str) -> Value {
+    let mut row = gate();
+    row["check"]["head_sha"] = json!(head);
+    row["job"]["head_sha"] = json!(head);
+    row["run"]["head_sha"] = json!(head);
+    row
+}
+
+fn failing_gate() -> Value {
+    change("/check/conclusion", json!("failure"))
+}
+
+fn task_status(store: &Store, task_id: &str) -> TaskStatus {
+    store
+        .task(&TaskRef::Id {
+            task_id: task_id.to_owned(),
+        })
+        .unwrap()
+        .unwrap()
+        .summary
+        .status
+}
+
+fn open_db(paths: &dyn Paths) -> rusqlite::Connection {
+    rusqlite::Connection::open(paths.dirs().state.join("ade.sqlite3")).unwrap()
+}
+
+/// A lead-held task is `failed` while a required check of its head is red, and
+/// the status returns to `waiting` when a rerun of the check passes.
+#[test]
+fn failed_status_wins_over_waiting_and_clears_when_a_rerun_passes() {
+    let checks = required();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let task_id = seed_task(&mut store, paths, &task_policy(checks.clone()));
+
+    // No receipts yet: the check is missing, not failed.
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
+    save_receipts(&mut store, &checks, HEAD, &[failing_gate()]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Failed);
+    // A rerun of the same check passes: `failed` clears.
+    save_receipts(
+        &mut store,
+        &checks,
+        HEAD,
+        &[failing_gate(), rerun(2, 5, 2, "push")],
+    );
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
+}
+
+/// `failed` clears when the task moves to a new head whose check passes.
+#[test]
+fn failed_status_clears_when_a_new_head_passes() {
+    let checks = required();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let task_id = seed_task(&mut store, paths, &task_policy(checks.clone()));
+    save_receipts(&mut store, &checks, HEAD, &[failing_gate()]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Failed);
+
+    open_db(paths)
+        .execute(
+            "UPDATE tasks SET head = ?2 WHERE id = ?1",
+            params![task_id, OTHER],
+        )
+        .unwrap();
+    save_receipts(&mut store, &checks, OTHER, &[gate_head(OTHER)]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
+}
+
+/// An unanswered owner question and a closed task both outrank `failed`.
+#[test]
+fn failed_status_loses_to_owner_and_closed() {
+    let checks = required();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let task_id = seed_task(&mut store, paths, &task_policy(checks.clone()));
+    save_receipts(&mut store, &checks, HEAD, &[failing_gate()]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Failed);
+
+    let db = open_db(paths);
+    db.execute(
+        "INSERT INTO messages (id, project_id, task_id, origin_installation_id, from_actor,
+             to_role_id, to_session, kind, text, sent_at, state)
+         VALUES ('q1', ?1, ?2, (SELECT id FROM installation WHERE singleton = 1),
+             '{\"kind\":\"core\"}', NULL, NULL, 'question', 'A decision is needed', 1, 'queued')",
+        params![PROJECT, task_id],
+    )
+    .unwrap();
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Owner);
+
+    db.execute(
+        "UPDATE tasks SET state = 'closed', closed_at = 2 WHERE id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Closed);
+}
+
+/// Only a `plan` or `lead` holder can be `failed`; a `work` holder is `waiting`
+/// or `returned` even while the head's check is red.
+#[test]
+fn failed_status_needs_a_planning_holder() {
+    let checks = required();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let task_id = seed_task(&mut store, paths, &task_policy(checks.clone()));
+    save_receipts(&mut store, &checks, HEAD, &[failing_gate()]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Failed);
+
+    let db = open_db(paths);
+    db.execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at, seat)
+         VALUES ('worker-role', ?1, 'worker', 'Worker', 'codex', 'never_started', 1, 1, 'worker')",
+        [PROJECT],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE task_assignments SET session = NULL, role_id = 'worker-role', purpose = 'work'
+         WHERE task_id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+    // attempt 1: a work holder is not `failed`.
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
+    // attempt above 1: `returned`, still not `failed`.
+    db.execute(
+        "UPDATE task_assignments SET attempt = 2 WHERE task_id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Returned);
 }

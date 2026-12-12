@@ -125,13 +125,16 @@ impl Store {
         head: &str,
         ci: TaskCiState,
     ) -> Result<Vec<SubscriptionData>, StoreError> {
-        Ok(open_tasks(&self.connection, project, head)?
-            .into_iter()
-            .map(|mut task| {
-                task.ci = ci;
-                SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData { task, event: None }))
-            })
-            .collect())
+        let mut updates = Vec::new();
+        for mut task in open_tasks(&self.connection, project, head)? {
+            task.ci = ci;
+            super::settle_ci_status(&self.connection, &mut task)?;
+            updates.push(SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
+                task,
+                event: None,
+            })));
+        }
+        Ok(updates)
     }
 
     pub(crate) fn ci_task_state(
@@ -230,6 +233,7 @@ fn publishable_ci(
                 .transpose()?
                 .flatten();
             task.ci = result.state;
+            super::settle_ci_status(tx, &mut task)?;
             updates.push(SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
                 task,
                 event,

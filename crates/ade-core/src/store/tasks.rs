@@ -279,7 +279,18 @@ impl Store {
         if let Some(head) = &summary.head {
             summary.ci = self.ci_task_state(&summary.project_id, head)?;
         }
+        settle_ci_status(&self.connection, summary)?;
         Ok(())
+    }
+
+    /// Apply the `failed` rule of tasks.md 2.5 once the CI state is known.
+    pub(crate) fn settle_task_status(&self, summary: &mut TaskSummary) -> Result<(), StoreError> {
+        settle_ci_status(&self.connection, summary)
+    }
+
+    /// Whether the role's agent is starting or running (tasks.md 2.5 rule 5).
+    pub(crate) fn holder_role_working(&self, role_id: &str) -> Result<bool, StoreError> {
+        role_working(&self.connection, role_id)
     }
 
     pub(crate) fn task_events(
@@ -691,6 +702,58 @@ pub(crate) fn step(purpose: TaskPurpose) -> crate::wire::tasks::TaskStep {
         TaskPurpose::Work => TaskStep::Worker,
         TaskPurpose::Review => TaskStep::Review,
     }
+}
+
+/// The `failed` rule of tasks.md 2.5, applied after the CI state is known: a
+/// required check of `head` failed while a `plan` or `lead` holder holds the
+/// task. It sits below `closed` and `owner` and above `working`/`waiting`; a
+/// `work` holder (the only one `returned` applies to) can never be `failed`.
+/// When the CI state stops being `Failed`, the status returns to the holder's
+/// working/waiting state.
+fn settle_ci_status(connection: &Connection, summary: &mut TaskSummary) -> Result<(), StoreError> {
+    let planning = summary
+        .holder
+        .as_ref()
+        .is_some_and(|holder| matches!(holder.purpose, TaskPurpose::Plan | TaskPurpose::Lead));
+    let failed = summary.state == TaskState::Open
+        && planning
+        && summary.ci == TaskCiState::Failed
+        && matches!(
+            summary.status,
+            TaskStatus::Working | TaskStatus::Waiting | TaskStatus::Failed
+        );
+    if failed {
+        summary.status = TaskStatus::Failed;
+    } else if summary.status == TaskStatus::Failed {
+        summary.status = if holder_working(connection, summary)? {
+            TaskStatus::Working
+        } else {
+            TaskStatus::Waiting
+        };
+    }
+    Ok(())
+}
+
+/// The holder's agent is starting or running, as HOLDER_COLUMNS computes it.
+/// A session holder has no process ADE can see, so it is never working.
+fn holder_working(connection: &Connection, summary: &TaskSummary) -> Result<bool, StoreError> {
+    let Some(current) = &summary.holder else {
+        return Ok(false);
+    };
+    let TaskHolder::Role { role_id } = &current.holder else {
+        return Ok(false);
+    };
+    role_working(connection, role_id)
+}
+
+fn role_working(connection: &Connection, role_id: &str) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM terminals tm JOIN roles r ON r.id = tm.role_id
+            WHERE tm.role_id = ?1
+              AND (tm.state = 'starting' OR (tm.state = 'running' AND r.state IN ('starting','running'))))",
+        [role_id],
+        |row| row.get(0),
+    )?)
 }
 
 fn event(row: &Row<'_>) -> Result<TaskEvent, StoreError> {

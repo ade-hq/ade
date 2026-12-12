@@ -665,6 +665,7 @@ impl Reader {
                 .filter(|o| o.checks == policy.ci)
         {
             task.ci = observed.summary();
+            store.settle_task_status(task)?;
         }
         Ok(())
     }

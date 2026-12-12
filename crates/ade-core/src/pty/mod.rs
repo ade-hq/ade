@@ -1136,11 +1136,12 @@ impl Manager {
     }
 
     fn publish_updated(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<()> {
-        let terminal = self.load_view(service, store, row)?;
+        let terminal = self.load_view(service, store, row.clone())?;
         let project = terminal.project_id.clone();
         service
             .hub
             .publish(SubscriptionData::TerminalUpdated { terminal }, project);
+        crate::tasks::status::terminal_changed(service, store, &row);
         self.wait_changed.notify_waiters();
         Ok(())
     }
