@@ -19,6 +19,8 @@ pub(crate) struct MergeEvidence {
 }
 
 pub(crate) struct ReceiptClose<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) commit: Option<&'a str>,
     pub(crate) integration_head: Option<&'a str>,
     pub(crate) accepted: Option<TaskCloseAccepted>,
 }
@@ -431,17 +433,24 @@ pub(crate) fn close_with_receipt(
     if args.outcome == TaskOutcome::Merged {
         task.summary.step = TaskStep::Merge;
     }
-    chain::event(
-        task,
-        &mut mutation,
-        TaskEventKind::Closed,
-        by,
-        at,
-        TaskEventData {
-            note: args.note.clone(),
-            ..Default::default()
-        },
-    );
+    let (kind, data) = match receipt {
+        Some(receipt) => (
+            TaskEventKind::Merged,
+            TaskEventData {
+                receipt_id: Some(receipt.id.into()),
+                head: receipt.commit.map(str::to_owned),
+                ..Default::default()
+            },
+        ),
+        None => (
+            TaskEventKind::Closed,
+            TaskEventData {
+                note: args.note.clone(),
+                ..Default::default()
+            },
+        ),
+    };
+    chain::event(task, &mut mutation, kind, by, at, data);
     for assignment in open {
         chain::notice(
             &mut mutation,

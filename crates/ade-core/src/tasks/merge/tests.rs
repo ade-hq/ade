@@ -574,7 +574,8 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
             .record(&replacement["receipt"]["id"], &squash, false)
             .unwrap_err();
         assert_eq!(refusal.details["reason"], "not_this_head");
-        assert_eq!(repo.detail(&first)["summary"]["state"], "open");
+        assert_eq!(repo.detail(&first)["state"], "open");
+        assert_eq!(repo.detail(&second)["state"], "open");
         repo.git(&["switch", "upper"]);
         repo.git(&["update-ref", "refs/heads/main", &second_head]);
         repo.git(&["push", "--force-with-lease", "origin", "main"]);
@@ -594,9 +595,24 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
         assert_eq!(result["tasks"][1]["id"], second);
         for id in [&first, &second] {
             let detail = repo.detail(id);
-            assert_eq!(detail["summary"]["outcome"], "merged");
+            assert_eq!(detail["outcome"], "merged");
             assert_eq!(detail["close"]["gate"]["head"], second_head);
             assert_eq!(detail["close"]["first_gate"], "pass");
+            let result = repo
+                .call(&repo.pm, "task.events", json!({"task_id":id}))
+                .unwrap();
+            let closes = result["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event["kind"].as_str(), Some("merged" | "closed")))
+                .collect::<Vec<_>>();
+            assert_eq!(closes.len(), 1);
+            assert_eq!(closes[0]["kind"], "merged");
+            assert_eq!(
+                closes[0]["data"]["receipt_id"],
+                replacement["receipt"]["id"]
+            );
         }
     });
 }
@@ -834,5 +850,30 @@ fn merge_guard_agrees_on_five_historical_heads() {
             );
             assert!(legacy.status.success(), "{}: {err}", sample["card"]);
         }
+    });
+}
+
+#[test]
+fn merge_records_a_fast_forward_from_an_intervening_local_target() {
+    run(async {
+        let repo = Repo::new().await;
+        let intervening = repo.commit("feature.txt", "first", "first");
+        let head = repo.commit("feature.txt", "second", "second");
+        let (id, _) = repo.task(None);
+        repo.policy("$.target", json!({"branch":"main","remote":null}));
+        repo.no_ci();
+        repo.review(&id, &head, "approve", "Read feature.txt");
+        let approval = repo.approve(&[(&id, &head)]).unwrap();
+        repo.git(&["update-ref", "refs/heads/main", &intervening]);
+        repo.git(&["update-ref", "refs/heads/main", &head]);
+        let recorded = repo
+            .record(&approval["receipt"]["id"], &head, false)
+            .unwrap();
+        assert_eq!(recorded["receipt"]["method"], "ff");
+        assert_eq!(recorded["receipt"]["items"][0]["reason"], "behind");
+        assert_eq!(
+            recorded["receipt"]["items"][0]["evidence"]["commits"],
+            json!([intervening])
+        );
     });
 }
