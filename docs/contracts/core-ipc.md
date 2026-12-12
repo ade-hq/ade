@@ -97,7 +97,7 @@ Git-dependent recovery runs in step 5 with the list it needs; nothing settles wo
 
 | Carrier | Used by | Stage | Message boundary |
 | --- | --- | --- | --- |
-| Local endpoint (`LocalIpc`: a Unix socket, a named pipe on Windows) | Desktop bridge; later the CLI (S12) | S1 | Length-prefixed frames (2.2) |
+| Local endpoint (`LocalIpc`: a Unix socket, a named pipe on Windows) | Desktop bridge; the `ade` CLI (S12, control.md) | S1 | Length-prefixed frames (2.2) |
 | WebSocket on the LAN listener, plain HTTP in the first cut (4.7) | A browser on the home network, the phone's included | S7 first cut (ADE-26) | One WebSocket message per frame (2.3) |
 | One QUIC stream of the remote endpoint, through our relay (4.8) | The owner's phone away from the home network | S7 remote, step A (ADE-43) | Length-prefixed frames as 2.2 |
 | WebSocket on 127.0.0.1, test builds only | Playwright e2e of the built UI | S1 | As 2.3 |
@@ -256,7 +256,7 @@ Unless the table says otherwise, `admitted` is false.
 | `unauthenticated` | no | `hello.auth` not accepted. |
 | `permission_denied` | no | Grants do not cover `op` on this target. `op`. |
 | `capability_revoked` | no | In `bye`: the owner disconnected this browser's device (4.7); the connection closes with 1008. A request of the device that reaches admission or takes effect after the revoke ends with it in `res` and leaves no receipt; the connection has closed by then, so no client receives that response. |
-| `approval_required`, `approval_invalid`, `session_expired` | no | Reserved for S12 and S7 (section 3); never sent in S1. |
+| `approval_required`, `approval_invalid`, `session_expired` | no | Sent only with the feature `control` (section 18, control.md 6.3); `session_expired` is also reserved for S7 (section 3). |
 | `pairing_code_invalid` | no | `device.pair` with a code that does not pair (4.7). `reason`: `wrong`, `expired`, `none` (no code in force: none was shown, it was used, or its attempts ran out); with `wrong` also `attempts_left`. |
 | `op_id_conflict` | no | `op`. |
 | `op_in_progress` | yes | The `op_id` is running; ask again or call `operation.get`. |
@@ -370,11 +370,11 @@ R4, R6 and R11 need session containment, which on Linux is the platform's fallba
 - `hello.auth` is absent or `{"scheme": "peer"}`. `welcome.principal` is `{"kind": "owner", "via": "peer"}` and `welcome.grants` is `[{"ops": ["*"], "scope": {"kind": "all"}}]`. Any other scheme gives `unauthenticated`, except `loopback-token` in test builds (2.1). The LAN listener's schemes are 3.3.
 - Limit: every process of the same user is the owner on the endpoint, including anything typed into an ADE terminal. ADE launches no agents in S1.
 - Cutoff: the peer-to-owner mapping is S1's only. Before any ADE-launched role process can reach the endpoint (S2 starts launching roles), the core must refuse it: the runtime directory stays outside role sandboxes until S12 replaces `peer` with its schemes, and a core build that launches roles on an OS without a role sandbox (Windows and macOS before S9) maps `peer` to no grants and requires `owner-credential`. Superseded for S2 by decision 45 (no sandboxes): section 13.6.
-- What S12 needs beyond the S1 check: proof that the peer belongs to an active role generation (on Linux, `SO_PEERPIDFD` and generation cgroup membership, refusing ambiguous identity) and a capability passed on an explicitly inherited descriptor. platform.md keeps `PeerIdentity` non-exhaustive so S12 can add a stable peer handle (2.2) and lets S12 add an inherited capability descriptor as a new `LaunchSpec` field (1.3); S1 relies on neither.
+- What S12 needs beyond the S1 check: proof that the peer belongs to an active role generation (on Linux, `SO_PEERPIDFD` and generation cgroup membership, refusing ambiguous identity) and a capability passed on an explicitly inherited descriptor. platform.md keeps `PeerIdentity` non-exhaustive so S12 can add a stable peer handle (2.2) and lets S12 add an inherited capability descriptor as a new `LaunchSpec` field (1.3); S1 relies on neither. Superseded by control.md 3: the capability is a file in the generation's private folder, and the cgroup check only takes rights away.
 
 ### 3.2 Reserved for S12: role capabilities and operation sets
 
-These fields exist in the schemas now. S1 accepts only the values of 3.1 and refuses the rest, so S12 enables them without changing the envelope.
+These fields exist in the schemas now. S1 accepts only the values of 3.1 and refuses the rest, so S12 enables them without changing the envelope. `docs/contracts/control.md` (ADE-138) is the S12 contract: section 18 lists where it fills in this section and where it replaces it.
 
 | Field | Where | S12 meaning |
 | --- | --- | --- |
@@ -1691,3 +1691,49 @@ The owner's paired devices negotiate `usage` as the desktop window does (3.3, 3.
 - The schema registry of the request decoder and both family lists of `ui/src/ipc/generate-wire.mjs` gain `usage` (usage.md 5.10).
 - 6.1: `config.toml` gains `usage_event_ms` (10,000).
 - 6.3 and 13.4: no new table and no migration. The operations read the tables usage.md 5.3 to 5.5 name, and the rate table compiled into the core from `crates/ade-core/src/usage/rates.json` (usage.md 5.11).
+
+## 18. S12 additions: feature `control` (ADE-138)
+
+Task ADE-138, 2026-12-12. `docs/contracts/control.md` gives the meaning of everything below: the `ade` program, the callers other than the owner's window and phone, their operation sets, and the owner's approvals. This section names what changes in this contract. The definitions go into `common.schema.json` with card CT-1 (control.md 12), with the family file `control.schema.json`, its conformance examples and the Rust types.
+
+### 18.1 Feature and operations
+
+The feature name is `control` (2.7). A core enables it only on a connection that also negotiated `agents` and `accounts`; without it the operations below stay `unknown_op` (2.6 step 2). Columns as in 4.1; who may call each one is control.md 4.
+
+| Operation | Family | Class | Target | Idempotency | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `control.context` | control | read | none | none needed | control.md 6.2 |
+| `control.approval.wait` | control | read | approval | none needed | control.md 5.2 |
+| `control.approval.list` | control | read | none | none needed | control.md 6.2 |
+| `control.approval.decide` | control | write | approval | by value | control.md 5.2 |
+| `control.session.open` | control | write | project | by value | control.md 3.4 |
+| `control.session.list` | control | read | none | none needed | control.md 6.2 |
+| `control.session.end` | control | write | session | by value | control.md 3.4 |
+| `role.set_control` | control | write | role | by value | control.md 4.1 |
+| `role.keep` | control | write | role | by value | control.md 8 |
+| `role.reap` | control | write | project | by value | control.md 8 |
+| `project.set_agent_mode` | control | write | project | by value | control.md 6.2 |
+| `terminal.read` | control | read | terminal | none needed | control.md 6.2 |
+| `terminal.send` | control | input | terminal (role tab) | `op_id` | control.md 7.2 |
+| `terminal.wait` | control | read | terminals | none needed | control.md 7.3 |
+
+With the feature, `agent.start` takes `control` and `AdapterRole` carries it (control.md 4.1).
+
+### 18.2 Changes to earlier rules
+
+- 2.6: steps 5 and 7 compute the grants of `role` and `cli` principals from the store for each request. Step 6 answers a stored receipt to the requester that admitted it and to the owner. The owner's approval is checked last, right before admission (control.md 5.2).
+- 2.9: no new code. `permission_denied`, `unauthenticated` and `not_idle` gain an optional `reason`; `approval_required`, `approval_invalid` and `session_expired` get their details (control.md 6.3).
+- 3.1: a connection on the local endpoint whose process runs inside a live role generation's cgroup is no longer the owner through `peer`; it can only send `adapter.report` (control.md 3.3). The window's `peer` stays. This replaces, for roles, the rule of 13.6 that they reach the endpoint as the owner.
+- 3.2, hand-over: the capability is a 0600 file in the generation's private folder (13.5), and the environment names only its path. An inherited descriptor does not survive the agent CLIs' launchers (control.md 3.2).
+- 3.2, principals and scopes: `Principal` gains `set` and `session`, `role` may come via `peer`, and `Scope` gains the kinds `team`, `role`, `leads` and `requester`. `owner-credential` and the kind `duty` stay reserved, and `participant` stays a later kind.
+- 3.2, default grants: control.md 4.3 replaces the table. Reads of the caller's own project are open to every role, and reads by the CLI need no approved session.
+- 3.2, CLI: one approval can open a named session with the operation set of a lead, a PM or a duty role in one project; without a session every write needs its own `req.approval` (control.md 3.4).
+- 3.2, filtering: roles and the CLI cannot subscribe in this version, so only responses and `bye` reach them.
+- 4.3: `project.set_agent_mode` changes `Project.agent_mode` after registration and publishes `project.updated`.
+- 4.5.5: `terminal.send` types into a role tab without an attachment, so it claims no size. Its line, pause and carriage return are one item of the writer's queue (5.4), and other input waits behind it.
+- 7.1: the topic `control` joins the table, for the owner and paired devices only, with `control.approval.updated` and `control.session.updated`. It has no snapshot.
+- 13.5: `<state>/agents/<terminal id>/<generation>/` is created for every client's role tab and holds `control`; `<state>/cli/` holds the proofs of CLI sessions.
+
+### 18.3 Store and configuration
+
+One migration step to the next schema version (6.4) adds `seat`, `started_by` and `keep` to `roles` and the table `control_sessions`; control.md 9 gives the SQL. `config.toml` (6.1) gains `cli_session_ms` (604,800,000) and `approval_pending_ms` (43,200,000). Approvals and capabilities are kept in memory only.
