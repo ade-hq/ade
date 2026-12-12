@@ -41,10 +41,10 @@ impl Generation {
     /// A Qwen session the CLI keeps elsewhere (a runtime directory ADE cannot see, adapters.md
     /// 4.4) is still read for usage, but is not marked resumable.
     pub fn resumes_from(&self, transcript: &Transcript) -> bool {
-        let folder = if self.binding.client == AccountClient::Antigravity {
-            "brain"
-        } else {
-            "projects"
+        let folder = match self.binding.client {
+            AccountClient::Antigravity => "brain",
+            AccountClient::Codex => "sessions",
+            _ => "projects",
         };
         transcript.path.starts_with(self.home.join(folder))
     }
@@ -57,6 +57,9 @@ impl Generation {
         let Some(id) = &session.id else {
             return Ok(None);
         };
+        if self.binding.client == AccountClient::Codex {
+            return Transcript::find_for(AccountClient::Codex, &self.home, id);
+        }
         if self.binding.client == AccountClient::Antigravity {
             return self.antigravity_transcript(id);
         }

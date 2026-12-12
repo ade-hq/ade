@@ -8,9 +8,9 @@ use std::{
 
 use serde_json::Value;
 
-use super::claude::Generation;
+use super::claude::{Confirmation, Generation, SessionStartEvidence, StartSource};
 use crate::wire::{
-    accounts::AccountClient,
+    accounts::{AccountClient, parse_limit_timestamp},
     agents::{
         AdapterBoundBy, AdapterReportSource, AdapterSessionMode, AdapterState, AdapterVerification,
         ReportArgs,
@@ -47,14 +47,30 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
         (AdapterReportSource::CodexHook, Some("SessionStart"))
             if state.binding.session_mode == AdapterSessionMode::Resume
                 && state.binding.session.verification == AdapterVerification::Pending
-                && same_session
-                && text("source") == Some("resume") =>
+                && text("session_id").is_some_and(|id| !id.is_empty()) =>
         {
-            if let Some(id) = bound_id.as_deref() {
+            let id = text("session_id").unwrap_or_default();
+            let source = match text("source") {
+                Some("resume") => StartSource::Resume,
+                Some("startup") => StartSource::Startup,
+                _ => StartSource::Other,
+            };
+            let confirmed = same_session && source == StartSource::Resume;
+            let evidence = SessionStartEvidence {
+                generation: state.generation,
+                source,
+                session_id: id.into(),
+                transcript_path: None,
+            };
+            if confirmed {
+                state.confirmation = Some(Confirmation::Confirmed(evidence));
                 state.bind(id, AdapterBoundBy::Launch, at);
                 if state.binding.state == AdapterState::Starting {
                     state.state(AdapterState::WaitingInput, at);
                 }
+            } else {
+                state.confirmation = Some(Confirmation::Mismatch(evidence));
+                state.unverify(at);
             }
         }
         // adapters.md 5.2: the admitted process reports another session, so the binding no longer
@@ -75,9 +91,14 @@ pub(crate) fn observe(state: &mut Generation, report: &ReportArgs, at: i64) -> b
     state.binding != before
 }
 
-/// The display state the bound session's rollout shows (adapters.md 6.3), with the timestamp of
-/// the record that set it.
-fn rollout_state(path: &Path) -> Option<(AdapterState, String)> {
+struct RolloutState {
+    shown: AdapterState,
+    recorded: String,
+    usage_limit_completion: bool,
+}
+
+/// The display state and whether its record ended a turn at a subscription limit.
+fn rollout_state(path: &Path) -> Option<RolloutState> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(TAIL);
@@ -103,17 +124,30 @@ fn rollout_state(path: &Path) -> Option<(AdapterState, String)> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let payload = record.get("payload");
-        let next = match payload.and_then(|payload| payload.get("type")?.as_str()) {
+        let payload = &record["payload"];
+        let usage_limit_completion = matches!(
+            payload["type"].as_str(),
+            Some("task_complete" | "turn_complete")
+        ) && payload
+            .pointer("/error/codex_error_info")
+            .and_then(Value::as_str)
+            == Some("usage_limit_exceeded");
+        let next = match payload["type"].as_str() {
             Some("task_started" | "turn_started") => {
                 limited = false;
                 AdapterState::Running
             }
-            Some("task_complete" | "turn_complete") if limited => AdapterState::AtLimit,
-            Some("task_complete" | "turn_complete" | "turn_aborted") => AdapterState::WaitingInput,
+            Some("task_complete" | "turn_complete") if limited || usage_limit_completion => {
+                limited = false;
+                AdapterState::AtLimit
+            }
+            Some("task_complete" | "turn_complete" | "turn_aborted") => {
+                limited = false;
+                AdapterState::WaitingInput
+            }
             Some("token_count")
                 if payload
-                    .and_then(|payload| payload.pointer("/rate_limits/rate_limit_reached_type"))
+                    .pointer("/rate_limits/rate_limit_reached_type")
                     .is_some_and(|reached| !reached.is_null()) =>
             {
                 limited = true;
@@ -121,27 +155,69 @@ fn rollout_state(path: &Path) -> Option<(AdapterState, String)> {
             }
             _ => continue,
         };
-        shown = Some((next, at));
+        shown = Some(RolloutState {
+            shown: next,
+            recorded: at,
+            usage_limit_completion,
+        });
     }
     shown
+}
+
+fn bound_rollout(state: &Generation) -> Option<RolloutState> {
+    if state.binding.session.verification != AdapterVerification::Verified {
+        return None;
+    }
+    let id = state.binding.session.id.as_deref()?;
+    let path = crate::dialogue::codex::find(&state.home.join("sessions"), id).ok()??;
+    rollout_state(&path)
+}
+
+/// The move reads the latest bound record again, even if the display has yet to catch up.
+/// A resumed generation cannot use the completion of an earlier generation.
+pub(crate) fn idle_at_limit(
+    state: &Generation,
+    last_write: Option<i64>,
+    at: i64,
+) -> Result<(), &'static str> {
+    if state.binding.session.verification != AdapterVerification::Verified {
+        return Err("no_session_id");
+    }
+    let rollout = bound_rollout(state).ok_or("not_at_limit")?;
+    let recorded = parse_limit_timestamp(&rollout.recorded).ok_or("not_at_limit")?;
+    if rollout.shown == AdapterState::Running
+        || (state.binding.state == AdapterState::WaitingApproval
+            && rollout.recorded <= state.binding.state_since)
+    {
+        return Err("not_idle");
+    }
+    let bound_at = state
+        .binding
+        .session
+        .bound_at
+        .as_ref()
+        .and_then(Option::as_deref)
+        .and_then(parse_limit_timestamp)
+        .ok_or("no_session_id")?;
+    if !rollout.usage_limit_completion || recorded < bound_at || recorded > at {
+        return Err("not_at_limit");
+    }
+    if last_write.is_some_and(|write| write >= recorded) {
+        return Err("not_idle");
+    }
+    Ok(())
 }
 
 /// The display state of a verified Codex binding from its bound session's rollout (adapters.md
 /// 6.3). An approval shown by the bound session's hook stays until a later record of that rollout.
 pub(crate) fn follow_rollout(state: &mut Generation, at: i64) {
-    if state.binding.client != AccountClient::Codex
-        || state.binding.session.verification != AdapterVerification::Verified
-        || state.binding.state == AdapterState::Ended
-    {
+    if state.binding.client != AccountClient::Codex || state.binding.state == AdapterState::Ended {
         return;
     }
-    let Some(id) = state.binding.session.id.clone() else {
-        return;
-    };
-    let Ok(Some(path)) = crate::dialogue::codex::find(&state.home.join("sessions"), &id) else {
-        return;
-    };
-    let Some((shown, recorded)) = rollout_state(&path) else {
+    let Some(RolloutState {
+        shown, recorded, ..
+    }) = bound_rollout(state)
+    else {
         return;
     };
     if shown == state.binding.state
@@ -328,6 +404,86 @@ mod tests {
         std::fs::write(&rollout, text).unwrap();
         follow_rollout(&mut state, 3);
         assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    }
+
+    #[test]
+    fn limit_completion_has_to_belong_to_this_generation_and_follow_its_last_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = generation();
+        state.home = dir.path().to_path_buf();
+        let start = report(
+            AdapterReportSource::CodexHook,
+            Some("SessionStart"),
+            json!({"session_id": "s-1", "source": "startup"}),
+        );
+        let bound = parse_limit_timestamp("2026-12-11T00:00:01.000Z").unwrap();
+        assert!(observe(&mut state, &start, bound));
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let rollout = sessions.join("rollout-2026-12-11T00-00-00-s-1.jsonl");
+        let completion = |at: &str| {
+            let meta = json!({"type":"session_meta","payload":{"id":"s-1"}});
+            let limit = json!({
+                "type":"event_msg","timestamp":at,"payload":{
+                    "type":"task_complete","error":{"codex_error_info":"usage_limit_exceeded"},
+                },
+            });
+            std::fs::write(&rollout, format!("{meta}\n{limit}\n")).unwrap();
+        };
+        completion("2026-12-11T00:00:00.000Z");
+        assert_eq!(
+            idle_at_limit(&state, None, bound + 2000),
+            Err("not_at_limit")
+        );
+        completion("2026-12-11T00:00:02.000Z");
+        assert_eq!(
+            idle_at_limit(&state, Some(bound + 500), bound + 2000),
+            Ok(())
+        );
+        assert_eq!(
+            idle_at_limit(&state, Some(bound + 1500), bound + 2000),
+            Err("not_idle")
+        );
+        let approval = report(
+            AdapterReportSource::CodexHook,
+            Some("PermissionRequest"),
+            json!({"session_id":"s-1"}),
+        );
+        assert!(observe(&mut state, &approval, bound + 1500));
+        assert_eq!(idle_at_limit(&state, None, bound + 2000), Err("not_idle"));
+    }
+
+    #[test]
+    fn only_the_expected_resume_hook_confirms_the_target() {
+        let session = |id: &str| {
+            report(
+                AdapterReportSource::CodexHook,
+                Some("SessionStart"),
+                json!({"session_id":id,"source":"resume"}),
+            )
+        };
+        let resumed = || {
+            let mut state = generation();
+            state.binding.session_mode = AdapterSessionMode::Resume;
+            state.binding.session.id = Some("s-1".into());
+            state
+        };
+        let mut expected = resumed();
+        assert!(observe(&mut expected, &session("s-1"), 1));
+        assert!(matches!(
+            expected.confirmation,
+            Some(Confirmation::Confirmed(evidence)) if evidence.source == StartSource::Resume
+        ));
+        let mut unexpected = resumed();
+        assert!(observe(&mut unexpected, &session("s-2"), 1));
+        assert!(matches!(
+            unexpected.confirmation,
+            Some(Confirmation::Mismatch(_))
+        ));
+        assert_eq!(
+            unexpected.binding.session.verification,
+            AdapterVerification::Unverified
+        );
     }
 
     #[test]

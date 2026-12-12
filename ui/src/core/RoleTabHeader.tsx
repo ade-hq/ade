@@ -255,7 +255,11 @@ export function RoleTabHeader(props: {
     const busy = busyReason();
     if (busy) return busy;
     const client = agent().client;
-    if (client !== "claude_code" && client !== "qwen_code")
+    if (
+      client !== "claude_code" &&
+      client !== "qwen_code" &&
+      client !== "codex"
+    )
       return text.moveClient;
     if (props.terminal.state !== "running" || agent().state !== "at_limit")
       return text.moveNotAtLimit;

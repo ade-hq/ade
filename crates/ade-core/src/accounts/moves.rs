@@ -101,6 +101,14 @@ pub(crate) fn metered_refusal(
 }
 
 impl Service {
+    /// The launch applies the shared SQLite directory only for enrolled, intact Codex homes.
+    pub(crate) fn check_codex_move_home(&self, row: &AccountRecord) -> Result<()> {
+        if row.account.client == AccountClient::Codex && self.codex_sqlite(row)?.is_none() {
+            return Err(plain_refusal());
+        }
+        Ok(())
+    }
+
     /// The owner's target against the four checks of accounts.md 5.3, then the
     /// gates of 4.4. Check 4 comes before check 3, so a metered target says so
     /// whatever its reading. The returned row is the target as it stood after
@@ -126,8 +134,18 @@ impl Service {
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
         }
-        if plain_home(&row.account) || source.is_some_and(|source| plain_home(&source.account)) {
+        if plain_home(&row.account)
+            || source
+                .as_ref()
+                .is_some_and(|source| plain_home(&source.account))
+        {
             return Err(plain_refusal());
+        }
+        if request.client == AccountClient::Codex {
+            self.check_codex_move_home(&row)?;
+            if let Some(source) = &source {
+                self.check_codex_move_home(source)?;
+            }
         }
         // 1. A live account whose home and stored sign-in can start a session.
         let view = self.account_view(row.clone());
@@ -163,6 +181,20 @@ impl Service {
         if request.client == AccountClient::ClaudeCode {
             let live = self.live_claude_sign_in(&row, request.cwd);
             if live.state != SignInState::SignedIn || live.method.as_deref() != Some("claude.ai") {
+                return Err(metered(id, request.confirm_spend));
+            }
+        }
+        if request.client == AccountClient::Codex {
+            let live = super::codex::sign_in_at(
+                &self.platform,
+                &row,
+                request.cwd,
+                self.accounts.vendor_timeout,
+                now(),
+            );
+            if !live.is_some_and(|live| {
+                live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt")
+            }) {
                 return Err(metered(id, request.confirm_spend));
             }
         }

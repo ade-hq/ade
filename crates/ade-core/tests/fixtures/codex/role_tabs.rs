@@ -7,6 +7,9 @@ use ade_platform::{Environment, LaunchSpec, PipedStdio, Signal, Stage, TraceEven
 
 use super::*;
 
+#[path = "move_by_hand.rs"]
+mod moves;
+
 const ROLLOUT: &str = include_str!("rollout.jsonl");
 const NOTIFY: &str = include_str!("notify.json");
 
@@ -440,10 +443,8 @@ fn codex_notify_chains_with_missing_generation_and_invalid_payload() {
     }
 }
 
-/// ADE-95: a Codex role has no verified session id to resume and no limit signal (adapters.md
-/// 5.2, 6.3), so its move stays refused until its sessions are bound (accounts.md 5.1).
 #[test]
-fn a_codex_move_is_refused_until_its_sessions_are_bound() {
+fn a_codex_move_is_refused_without_a_verified_binding() {
     let (mut fixture, _home, account, result, _recv) = start_fixture(Arc::default());
     let reply = fixture.write(
         "account.move",
@@ -454,7 +455,7 @@ fn a_codex_move_is_refused_until_its_sessions_are_bound() {
         }),
     );
     let details = failed(reply, "move_not_supported", false);
-    assert_eq!(details["reason"], "client_not_yet");
+    assert_eq!(details["reason"], "no_session_id");
     // The tab still runs on its account and nothing was recorded.
     let listed = fixture.listed();
     assert_eq!(listed[0]["state"], "running");

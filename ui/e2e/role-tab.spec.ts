@@ -1341,7 +1341,9 @@ test.describe("account move", () => {
     );
   });
 
-  test("a Codex session cannot be moved yet, and says so", async ({ page }) => {
+  test("a Codex session stopped at its limit can open the move dialog", async ({
+    page,
+  }) => {
     await addCoreBridge(page, coreBridge, {
       project,
       terminal: {
@@ -1350,11 +1352,18 @@ test.describe("account move", () => {
         accounts: [
           { client: "codex", account_id: accountId, resolved_by: "role" },
         ],
-        agent: { ...qwenStopped.agent!, client: "codex" },
+        agent: {
+          ...qwenStopped.agent!,
+          client: "codex",
+          session: { ...qwenStopped.agent!.session, client: "codex" },
+        },
       },
       epoch,
       at,
-      accounts: [subscription, second],
+      accounts: [
+        { ...subscription, client: "codex" },
+        { ...second, client: "codex" },
+      ],
     });
     await page.goto(
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
@@ -1364,10 +1373,11 @@ test.describe("account move", () => {
     const action = header.getByRole("button", {
       name: "Перенести на другой аккаунт",
     });
-    await expect(action).toBeDisabled();
-    await expect(action).toHaveAccessibleDescription(
-      "Перенос пока доступен только для Claude Code и Qwen Code.",
-    );
+    await expect(action).toBeEnabled();
+    await action.click();
+    await expect(
+      header.getByRole("combobox", { name: "Аккаунт" }),
+    ).toBeVisible();
   });
 
   test("one failed read of the move does not stop the line following it", async ({

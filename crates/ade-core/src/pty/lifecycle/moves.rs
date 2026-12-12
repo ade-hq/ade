@@ -1,4 +1,4 @@
-//! Moving a Claude Code or Qwen Code session to another account by hand (accounts.md section 5).
+//! Moving a session to another account by hand (accounts.md section 5).
 //!
 //! Admission runs in the caller's request and records the move. The steps run
 //! on a thread of their own, each under the project's role operations lock and
@@ -12,12 +12,14 @@ use uuid::Uuid;
 
 use crate::{
     accounts::moves::TargetRequest,
+    agents::codex_binding,
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     store::{CarriedFile, Departure, MoveRecord},
     wire::{
         accounts::{
-            AccountBinding, AccountMoveEvidence, MoveArgs, MoveLoss, MoveOutcome, MoveResult,
-            MoveSignal, MoveState, MoveTrigger, parse_limit_timestamp,
+            AccountBinding, AccountLimitReading, AccountMoveEvidence, LimitSource, MoveArgs,
+            MoveLoss, MoveOutcome, MoveResult, MoveSignal, MoveState, MoveTrigger,
+            parse_limit_timestamp,
         },
         agents::{AdapterLimitKind, AdapterState, AdapterVerification},
         projects::ProjectOrigin,
@@ -78,9 +80,48 @@ fn idle_at_limit(
     at: i64,
 ) -> std::result::Result<Option<String>, &'static str> {
     match adapter.binding.client {
+        AccountClient::Codex if running => {
+            codex_binding::idle_at_limit(adapter, last_write, at).map(|()| None)
+        }
+        AccountClient::Codex => Err("not_at_limit"),
         AccountClient::QwenCode => qwen_idle_at_limit(adapter, running, last_write),
         _ => claude_idle_at_limit(adapter, running, last_write, at).map(Some),
     }
+}
+
+/// Corroborate Codex's completed turn with the source account's own reached window.
+fn codex_limit_reset(
+    reading: Option<&AccountLimitReading>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<i64>, &'static str> {
+    let reading = reading
+        .filter(|reading| {
+            reading.source == LimitSource::CodexAppServer
+                && reading
+                    .age_ms(at)
+                    .is_some_and(|age| (0..=fresh_ms).contains(&age))
+        })
+        .ok_or("not_at_limit")?;
+    reading
+        .windows
+        .iter()
+        .filter(|window| {
+            window.reached
+                || window
+                    .used_percent
+                    .as_ref()
+                    .and_then(serde_json::Number::as_f64)
+                    .is_some_and(|used| used >= 100.0)
+        })
+        .filter_map(|window| match window.resets_at.as_deref() {
+            Some(reset) => parse_limit_timestamp(reset)
+                .filter(|reset| *reset > at)
+                .map(Some),
+            None => Some(None),
+        })
+        .max()
+        .ok_or("not_at_limit")
 }
 
 /// A Qwen Code session idle at the limit (accounts.md 5.2): the subscription's 402 stopped it
@@ -209,10 +250,8 @@ impl Manager {
             super::handovers::refuse(&store, &role.id)?;
             let project = role_project_record(&store, &role.project_id)?;
             match role.client {
-                AccountClient::ClaudeCode | AccountClient::QwenCode => {}
+                AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::QwenCode => {}
                 AccountClient::Antigravity => return Err(unsupported("single_account")),
-                // A Codex role has no verified session to resume (accounts.md 5.1).
-                _ => return Err(unsupported("client_not_yet")),
             }
             if project.origin == ProjectOrigin::Sandbox {
                 return Err(unsupported("no_resume"));
@@ -241,6 +280,15 @@ impl Manager {
             let Some(adapter) = adapter else {
                 return Err(unsupported("no_session_id"));
             };
+            let source = store
+                .claude_account(&row.id, row.generation)
+                .map_err(store_failure)?
+                .ok_or_else(|| unsupported("no_resume"))?;
+            if role.client == AccountClient::Codex
+                && let Some(row) = store.account(&source.account_id).map_err(store_failure)?
+            {
+                service.check_codex_move_home(&row)?;
+            }
             let running = process
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
@@ -251,10 +299,6 @@ impl Manager {
                 now(),
             )
             .map_err(unsupported)?;
-            let source = store
-                .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
-                .ok_or_else(|| unsupported("no_resume"))?;
             (row, role, adapter, source, project, session, resume)
         };
         if args.to_account_id == source.account_id {
@@ -269,17 +313,19 @@ impl Manager {
             project: Some(&role.project_id),
             confirm_spend: args.confirm_spend.unwrap_or(false),
         })?;
+        if role.client == AccountClient::Codex {
+            service.read_account_limits(&source.account_id)?;
+        }
         let id = resume.id.clone().ok_or_else(internal)?;
-        if role.client == AccountClient::QwenCode {
-            // Nothing to carry: the session's record is in the shared runtime directory.
-            shared_session(service, &id)?;
-        } else {
-            let target_home = service.account_home(&target).ok_or_else(internal)?;
-            carry::route(&adapter.home, &target_home, &id).map_err(|cause| match cause {
-                carry::CarryError::Missing => not_resumable("missing"),
-                carry::CarryError::Conflict => unsupported("history_conflict"),
-                carry::CarryError::Io(_) => internal(),
-            })?;
+        match role.client {
+            AccountClient::Codex => codex_shared_session(service, &id)?,
+            AccountClient::QwenCode => {
+                shared_session(service, &id)?;
+            }
+            _ => {
+                let target_home = service.account_home(&target).ok_or_else(internal)?;
+                carry::route(&adapter.home, &target_home, &id).map_err(carry_failure)?;
+            }
         }
         let operations = self.project_role_operations(&project.id);
         let _order = operations.lock().expect("role operations poisoned");
@@ -306,22 +352,46 @@ impl Manager {
                 .claude_generation(&row.id, row.generation)
                 .map_err(store_failure)?
                 .ok_or_else(internal)?;
+            if client == AccountClient::Codex && adapter.binding.session.id.as_deref() != Some(&id)
+            {
+                return Err(unsupported("no_session_id"));
+            }
             let running = process
                 .as_ref()
                 .is_some_and(|process| process.generation == row.generation);
+            let at = now();
             let resets = idle_at_limit(
                 &adapter,
                 running,
                 process.and_then(|process| process.writer.last_write()),
-                now(),
+                at,
             )
             .map_err(unsupported)?;
-            limit_until = resets.as_deref().and_then(parse_limit_timestamp);
             let reading = store
                 .account(&source.account_id)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            let at = now();
+            let (signal, detail) = match client {
+                AccountClient::Codex => {
+                    limit_until =
+                        codex_limit_reset(reading.as_ref(), at, service.accounts.limits.fresh_ms)
+                            .map_err(unsupported)?;
+                    (MoveSignal::CodexUsageLimitExceeded, "Codex ended the turn at a usage limit; the account reading corroborates it".into())
+                }
+                _ => {
+                    limit_until = resets.as_deref().and_then(parse_limit_timestamp);
+                    match resets {
+                        Some(resets) => (
+                            MoveSignal::ClaudeStopFailureRateLimit,
+                            format!("status line: a usage limit window at 100%, resets {resets}"),
+                        ),
+                        None => (
+                            MoveSignal::QwenQuotaExhausted,
+                            "the subscription's quota error (402); no input since".into(),
+                        ),
+                    }
+                }
+            };
             let record = MoveRecord {
                 move_id: Uuid::now_v7().to_string(),
                 op_id: Some(receipt.request.op_id),
@@ -333,19 +403,10 @@ impl Manager {
                 from_account_id: source.account_id.clone(),
                 to_account_id: target.account.id.clone(),
                 trigger: MoveTrigger::Manual,
-                evidence: Some(match resets {
-                    Some(resets) => AccountMoveEvidence {
-                        signal: MoveSignal::ClaudeStopFailureRateLimit,
-                        detail: format!(
-                            "status line: a usage limit window at 100%, resets {resets}"
-                        ),
-                        reading,
-                    },
-                    None => AccountMoveEvidence {
-                        signal: MoveSignal::QwenQuotaExhausted,
-                        detail: "the subscription's quota error (402); no input since".into(),
-                        reading,
-                    },
+                evidence: Some(AccountMoveEvidence {
+                    signal,
+                    detail,
+                    reading,
                 }),
                 vendor_session_id: id,
                 state: MoveState::WaitingTurnEnd,
@@ -467,6 +528,7 @@ struct Expected {
 enum Verify {
     File(Expected),
     Shared { runtime: PathBuf, id: String },
+    CodexShared,
 }
 
 impl Run {
@@ -573,6 +635,22 @@ impl Run {
                     return Err(Exit::Failed(unsupported("not_at_limit")));
                 };
                 let adapter = self.adapter(self.record.generation)?;
+                if self.record.client == AccountClient::Codex {
+                    if adapter.binding.session.id.as_deref()
+                        != Some(self.record.vendor_session_id.as_str())
+                    {
+                        return Err(Exit::Failed(unsupported("no_session_id")));
+                    }
+                    codex_limit_reset(
+                        self.record
+                            .evidence
+                            .as_ref()
+                            .and_then(|evidence| evidence.reading.as_ref()),
+                        now(),
+                        self.service.accounts.limits.fresh_ms,
+                    )
+                    .map_err(|reason| Exit::Failed(unsupported(reason)))?;
+                }
                 let last_write = process.writer.last_write();
                 if idle_at_limit(&adapter, true, last_write, now()).is_ok()
                     && process.writer.stop_if_unchanged(last_write)
@@ -629,11 +707,15 @@ impl Run {
         Ok(())
     }
 
-    /// `preparing`: carry the transcript into the target home and record what
-    /// was carried.
+    /// `preparing`: check shared history or carry it into the target home.
     fn prepare(&mut self) -> Step<Verify> {
         self.begin_step()?;
         self.enter(MoveState::Preparing)?;
+        if self.record.client == AccountClient::Codex {
+            codex_shared_session(&self.service, &self.record.vendor_session_id)
+                .map_err(Exit::Failed)?;
+            return Ok(Verify::CodexShared);
+        }
         if self.record.client == AccountClient::QwenCode {
             let id = self.record.vendor_session_id.clone();
             let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
@@ -796,6 +878,9 @@ impl Run {
                     return match expected {
                         Verify::File(expected) => check_transcript(reported, expected),
                         Verify::Shared { runtime, id } => check_shared(reported, runtime, id),
+                        Verify::CodexShared => {
+                            codex_shared_session(&self.service, &self.record.vendor_session_id)
+                        }
                     }
                     .map_err(Exit::Failed);
                 }
@@ -863,11 +948,14 @@ impl Run {
                 .map_err(|_| Exit::Failed(internal()))?;
             bindings.retain(|existing| existing.client != binding.client);
             bindings.push(binding.clone());
-            let until = self
-                .record
-                .evidence
-                .as_ref()
-                .and_then(|evidence| departure_until(self.limit_until, evidence));
+            let until = if self.record.client == AccountClient::Codex {
+                self.limit_until
+            } else {
+                self.record
+                    .evidence
+                    .as_ref()
+                    .and_then(|evidence| departure_until(self.limit_until, evidence))
+            };
             let at = now();
             self.record.state = MoveState::Done;
             self.record.outcome = Some(MoveOutcome::Moved);
@@ -969,7 +1057,9 @@ impl Run {
             self.ended(generation).map_err(Exit::Failed)?;
         }
         self.begin_step()?;
-        let expected = if self.record.client == AccountClient::QwenCode {
+        let expected = if self.record.client == AccountClient::Codex {
+            Verify::CodexShared
+        } else if self.record.client == AccountClient::QwenCode {
             let id = self.record.vendor_session_id.clone();
             let runtime = shared_session(&self.service, &id).map_err(Exit::Failed)?;
             Verify::Shared { runtime, id }
@@ -1061,6 +1151,15 @@ fn shared_session(service: &Service, id: &str) -> std::result::Result<PathBuf, F
     let runtime = service.ensure_qwen_runtime().map_err(|_| internal())?;
     match Transcript::find_for(AccountClient::QwenCode, &runtime, id) {
         Ok(Some(_)) => Ok(runtime),
+        Ok(None) => Err(not_resumable("missing")),
+        Err(_) => Err(internal()),
+    }
+}
+
+fn codex_shared_session(service: &Service, id: &str) -> Result<()> {
+    let shared = service.ensure_codex_store().map_err(|_| internal())?;
+    match crate::dialogue::codex::find(&shared.join("sessions"), id) {
+        Ok(Some(_)) => Ok(()),
         Ok(None) => Err(not_resumable("missing")),
         Err(_) => Err(internal()),
     }

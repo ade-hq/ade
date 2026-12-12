@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
+    path::Path,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -88,8 +89,18 @@ pub(super) fn sign_in(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
+    sign_in_at(platform, row, row.canonical.as_path(), timeout, at)
+}
+
+pub(super) fn sign_in_at(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    timeout: Duration,
+    at: i64,
+) -> Option<AccountSignIn> {
     let status: AccountStatus =
-        serde_json::from_value(probe(platform, row, timeout, ACCOUNT_READ)?).ok()?;
+        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
         return status.requires_openai_auth.then_some(AccountSignIn {
@@ -117,8 +128,14 @@ pub fn read_limits(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    let result: RateLimits =
-        serde_json::from_value(probe(platform, row, timeout, LIMITS_READ)?).ok()?;
+    let result: RateLimits = serde_json::from_value(probe(
+        platform,
+        row,
+        row.canonical.as_path(),
+        timeout,
+        LIMITS_READ,
+    )?)
+    .ok()?;
     let mut buckets = result.rate_limits_by_limit_id.unwrap_or_default();
     buckets
         .entry(result.rate_limits.limit_id.clone())
@@ -156,6 +173,7 @@ pub fn read_limits(
 fn probe(
     platform: &Platform,
     row: &AccountRecord,
+    cwd: &Path,
     timeout: Duration,
     request: &'static str,
 ) -> Option<Value> {
@@ -169,7 +187,7 @@ fn probe(
     let spec = LaunchSpec {
         program,
         args: vec!["app-server".into()],
-        cwd: home.to_owned(),
+        cwd: cwd.to_owned(),
         env,
         tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
         sandbox: None,
