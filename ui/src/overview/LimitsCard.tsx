@@ -75,6 +75,8 @@ export function LimitsCard(props: {
   open: boolean;
   /** «Лимиты проекта» unless named otherwise, as under the roster. */
   title?: string;
+  /** Offer the full account list on «Обзор». */
+  showAll?: boolean;
 }) {
   const source = useContext(UsageSourceContext);
   const watch = source.watchLimits(() =>
@@ -134,7 +136,10 @@ export function LimitsCard(props: {
             when={accounts().length > 0}
             fallback={<NoData title={text.none} text={text.noneText} />}
           >
-            <ListPreview count={accounts().length} initial={previewSize()}>
+            <ListPreview
+              count={props.showAll ? accounts().length : previewSize()}
+              initial={previewSize()}
+            >
               {(limit, id) => (
                 <ul class="ov-limit-list" id={id}>
                   <For

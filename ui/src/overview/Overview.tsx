@@ -184,7 +184,9 @@ function Blocks(props: {
     limits: () => (
       <Show
         when={props.teamless}
-        fallback={<LimitsCard projectId={props.project.id} open={props.open} />}
+        fallback={
+          <LimitsCard projectId={props.project.id} open={props.open} showAll />
+        }
       >
         {props.agentLimits}
       </Show>
