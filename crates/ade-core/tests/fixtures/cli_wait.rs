@@ -14,40 +14,43 @@ fn project(owner: &mut Owner, root: &Root) -> String {
         .into()
 }
 
-#[test]
-fn terminal_wait_cli_deadline_and_ended_result() {
+fn in_delegated_scope(test: &str) -> bool {
     if host_os() != HostOs::Linux {
-        return;
+        return false;
     }
     const IN_SCOPE: &str = "ADE_CLI_WAIT_TEST_SCOPE";
-    if std::env::var_os(IN_SCOPE).is_none() {
-        let uid = result(Command::new("id").arg("-u"), 0);
-        let runtime = format!("/run/user/{}", String::from_utf8_lossy(&uid.stdout).trim());
-        let status = Command::new("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "-p",
-                "Delegate=yes",
-                "--",
-            ])
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "waiting::terminal_wait_cli_deadline_and_ended_result",
-                "--nocapture",
-            ])
-            .env("XDG_RUNTIME_DIR", &runtime)
-            .env(
-                "DBUS_SESSION_BUS_ADDRESS",
-                format!("unix:path={runtime}/bus"),
-            )
-            .env(IN_SCOPE, "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "delegated CLI test: {status}");
+    if std::env::var_os(IN_SCOPE).is_some() {
+        return true;
+    }
+    let uid = result(Command::new("id").arg("-u"), 0);
+    let runtime = format!("/run/user/{}", String::from_utf8_lossy(&uid.stdout).trim());
+    let status = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "-p",
+            "Delegate=yes",
+            "--",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={runtime}/bus"),
+        )
+        .env(IN_SCOPE, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "delegated CLI test: {status}");
+    false
+}
+
+#[test]
+fn terminal_wait_cli_deadline_and_ended_result() {
+    if !in_delegated_scope("waiting::terminal_wait_cli_deadline_and_ended_result") {
         return;
     }
     let root = Root::new();
@@ -97,7 +100,8 @@ fn terminal_wait_cli_deadline_and_ended_result() {
 
 #[test]
 fn all_256_waits_release_the_dispatcher_and_receive_ordered_stop() {
-    if host_os() != HostOs::Linux {
+    if !in_delegated_scope("waiting::all_256_waits_release_the_dispatcher_and_receive_ordered_stop")
+    {
         return;
     }
     let root = Root::new();
@@ -105,6 +109,13 @@ fn all_256_waits_release_the_dispatcher_and_receive_ordered_stop() {
     let mut owner = core.owner();
     let project = project(&mut owner, &root);
     let tab = shell(&mut owner, &project, "read -r line", 80, 24);
+    let probe = owner.call(
+        "terminal.wait",
+        json!({"watch":[{"terminal_id":tab}], "until":["ended"], "wait_ms":0}),
+        None,
+    );
+    assert_eq!(probe["met"], json!([]));
+    assert_eq!(probe["tabs"][0]["state"], "running");
     let mut waiters: Vec<_> = [63_u32, 63, 63, 63, 4]
         .into_iter()
         .map(|count| (core.owner(), count))
@@ -121,10 +132,10 @@ fn all_256_waits_release_the_dispatcher_and_receive_ordered_stop() {
             waiter.send(&json!({"t":"req","id":id,"op":"terminal.wait","args":input}));
         }
         // A request on the same sequential lane can pass every pending wait.
-        assert_eq!(
-            waiter.call("core.status", json!({}), None)["core"]["state"],
-            "ready"
-        );
+        waiter.send(&json!({"t":"req","id":99,"op":"core.status","args":{}}));
+        let status = waiter.receive();
+        assert_eq!(status["id"], 99, "{status}");
+        assert_eq!(status["result"]["core"]["state"], "ready", "{status}");
     }
     owner.send(&json!({"t":"req","id":99,"op":"terminal.wait","args":input}));
     let overflow = owner.receive();
