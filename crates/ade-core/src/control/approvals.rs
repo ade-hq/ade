@@ -132,10 +132,6 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
-    pub(crate) fn card_id(&self) -> Option<&str> {
-        self.id.as_deref()
-    }
-
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
         let changed = self.terms.changed(current);
         if changed.is_empty() {

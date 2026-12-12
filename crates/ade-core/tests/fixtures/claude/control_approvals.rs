@@ -164,7 +164,7 @@ fn launch_gate_and_consent_precede_the_owner_card() {
             .unwrap()
             .contains(&json!("overage_account"))
     );
-    let owner_start = ok(fixture.write("agent.start", args));
+    let owner_start = ok(send(&fixture, &mut *owner, "agent.start", &args, None));
     assert_eq!(owner_start["terminal"]["generation"], 3);
 }
 
@@ -181,7 +181,7 @@ fn every_account_resolution_input_is_bound_to_the_launch_approval() {
         let mut args = fixture.start_args();
         args["control"] = json!({"set":"agent"});
         let saved = if changed == "saved" {
-            let mut explicit = args.clone();
+            let mut explicit = fixture.start_args();
             explicit["account_id"] = initial.clone();
             let started = ok(fixture.write("agent.start", explicit));
             ok(fixture.write("agent.stop", target(&started)));
@@ -326,8 +326,12 @@ fn a_new_standing_role_and_api_account_ask_but_a_metered_resume_move_is_refused(
     let mut resume = target(&first);
     resume["session"] = json!("resume");
     resume["account_id"] = metered.clone();
-    let refused = send(&fixture, &mut *outside, "agent.relaunch", &resume, None);
-    assert_eq!(refused["error"]["details"]["reason"], "metered_target");
+    let refused = failed(
+        send(&fixture, &mut *outside, "agent.relaunch", &resume, None),
+        "metered_target",
+        false,
+    );
+    assert_eq!(refused["account_id"], metered);
     assert_eq!(
         ok(fixture
             .core

@@ -5,7 +5,7 @@ use std::sync::MutexGuard;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
 mod roles_approval;
-use roles_approval::LaunchApproval;
+use roles_approval::{LaunchApproval, resume_source};
 
 use crate::{
     claude::{LaunchAccount, LaunchRequest, Transcript},
@@ -583,10 +583,7 @@ impl Manager {
                     return Err(invalid("/args/client"));
                 }
                 check_lease(&store, &role, &row, binding, true)?;
-                if let Some(source) = store
-                    .claude_account(&row.id, row.generation)
-                    .map_err(store_failure)?
-                {
+                if let Some(source) = resume_source(&store, &row, binding)? {
                     let (target, _) = crate::accounts::select(
                         &store,
                         &ResolveArgs {
@@ -596,7 +593,7 @@ impl Manager {
                             project_id: Some(role.project_id.clone()),
                         },
                     )?;
-                    if target != source.account_id {
+                    if target != source {
                         let account = store
                             .account(&target)
                             .map_err(store_failure)?

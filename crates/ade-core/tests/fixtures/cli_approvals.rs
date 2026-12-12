@@ -200,9 +200,9 @@ fn session_approval_reuses_the_card_and_persists_only_a_private_proof() {
     assert_eq!(bye["code"], "capability_revoked");
     let current = fs::read_to_string(&proof_path).unwrap();
     assert!(current != proof, "replacement must rotate the proof");
-    fs::write(&proof_path, proof).unwrap();
+    fs::write(&proof_path, &proof).unwrap();
     result(&mut root.cli(cli, context), 3);
-    fs::write(&proof_path, current).unwrap();
+    fs::write(&proof_path, &current).unwrap();
 
     let db =
         rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();

@@ -10,9 +10,39 @@ use crate::{
 };
 
 use super::{
-    AccountBinding, AdapterRole, ErrorCode, Result, Service, Store, TerminalRecord, error,
-    internal, json, not_found, store_failure,
+    AccountBinding, AdapterRole, AdapterSession, ErrorCode, Result, Service, State, Store,
+    TerminalRecord, error, internal, json, not_found, store_failure,
 };
+
+pub(super) fn resume_source(
+    store: &Store,
+    row: &TerminalRecord,
+    binding: &AdapterSession,
+) -> Result<Option<String>> {
+    // A crash after the target spawned can leave that generation on the tab's
+    // row. The interrupted move kept the session on its source account.
+    if row.state == State::Lost
+        && let Some(moved) = store
+            .moves_of(&row.id)
+            .map_err(store_failure)?
+            .pop()
+            .filter(|moved| {
+                moved.generation.checked_add(1) == Some(row.generation)
+                    && moved.client == binding.client
+                    && binding.id.as_deref() == Some(moved.vendor_session_id.as_str())
+                    && moved
+                        .failure
+                        .as_ref()
+                        .is_some_and(|error| error.code == "interrupted")
+            })
+    {
+        return Ok(Some(moved.from_account_id));
+    }
+    Ok(store
+        .claude_account(&row.id, row.generation)
+        .map_err(store_failure)?
+        .map(|binding| binding.account_id))
+}
 
 /// The selection read by the planner is checked again under the store lock at admission.
 pub(super) struct LaunchApproval {
