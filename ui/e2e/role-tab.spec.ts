@@ -558,7 +558,7 @@ for (const width of [390, 1440]) {
   });
 }
 
-/** Viewport positions of the panel and every button, in menu order. */
+/** Panel and row geometry, with each button's layout before its press transform. */
 async function actionMenuLayout(menu: Locator) {
   return menu.evaluate((panel) => {
     const bounds = (element: Element) => {
@@ -569,7 +569,13 @@ async function actionMenuLayout(menu: Locator) {
       panel: bounds(panel),
       rows: Array.from(panel.querySelectorAll("button"), (button) => ({
         label: button.textContent,
-        ...bounds(button),
+        row: bounds(button.parentElement!),
+        button: {
+          x: button.offsetLeft,
+          y: button.offsetTop,
+          width: button.offsetWidth,
+          height: button.offsetHeight,
+        },
       })),
     };
   });
