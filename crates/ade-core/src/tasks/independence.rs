@@ -3,12 +3,13 @@ use uuid::Uuid;
 
 use super::{TaskFault, chain, invalid, record, vendors::vendor};
 use crate::{
-    ipc::{Caller, control::grants::account_approval, error, internal},
-    store::{Millis, Store, tasks::TaskRecord},
+    control::consent,
+    ipc::{Caller, error, internal},
+    store::{AccountRecord, Millis, Store, tasks::TaskRecord},
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{AccountClient, ResolveArgs, parse_limit_timestamp},
-        common::{ErrorCode, Principal},
+        common::{ErrorCode, Principal, PrincipalKind},
         tasks::*,
     },
 };
@@ -176,14 +177,9 @@ impl Pool {
                         .account(&candidate.id)
                         .map_err(|_| internal())?
                         .ok_or_else(|| chain::conflict("changed"))?;
-                    let approval =
-                        account_approval(&store, principal, "agent.start", project, &row);
                     if let Some(until) = active_limit(resolved.account.limits.as_ref(), now()) {
                         Some((TaskSameMakerPoolItemReason::LimitReached, Some(until)))
-                    } else if let Err(refusal) = approval {
-                        if refusal.code != ErrorCode::Unsupported {
-                            return Err(refusal);
-                        }
+                    } else if needs_approval(&store, principal, project, &row)? {
                         Some((TaskSameMakerPoolItemReason::NeedsApproval, None))
                     } else {
                         None
@@ -271,13 +267,8 @@ impl Pool {
                         .map(|until| (TaskSameMakerPoolItemReason::LimitReached, Some(until)))
                 }
                 TaskSameMakerPoolItemReason::NeedsApproval => {
-                    match account_approval(store, &self.principal, "agent.start", project, &row) {
-                        Ok(()) => None,
-                        Err(refusal) if refusal.code == ErrorCode::Unsupported => {
-                            Some((exclusion.reason, None))
-                        }
-                        Err(refusal) => return Err(refusal),
-                    }
+                    needs_approval(store, &self.principal, project, &row)?
+                        .then_some((exclusion.reason, None))
                 }
                 _ => Some((exclusion.reason, exclusion.until.clone())),
             };
@@ -298,6 +289,18 @@ impl Pool {
             at: timestamp(at),
         })
     }
+}
+
+fn needs_approval(
+    store: &Store,
+    principal: &Principal,
+    project: &str,
+    account: &AccountRecord,
+) -> Result<bool, TaskFault> {
+    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+        return Ok(false);
+    }
+    Ok(consent::launch_reason(store, project, account)?.is_some())
 }
 
 fn active_limit(
