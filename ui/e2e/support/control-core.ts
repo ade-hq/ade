@@ -512,6 +512,12 @@ export type ControlSetup = {
    * stays.
    */
   expireOnDecide?: boolean;
+  /**
+   * `control.approval.decide` decides, and the connection drops before its
+   * event and its reply reach the window, as a relay that drops after the
+   * core commits. The core stays out of reach until `controlOnline`.
+   */
+  loseDecideReply?: boolean;
   /** Accounts whose spending past the plan changed after the requests came. */
   overage?: Partial<Record<string, Common_Account["overage"]>>;
 };
@@ -568,6 +574,8 @@ function controlBridge(setup: BridgeSetup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let ev = 1;
+  // While true the window's reconnects fail.
+  let offline = false;
   const requests: { op: string; args: unknown }[] = [];
   const approvals = setup.approvals.map((item) => ({ ...item }));
   let sessions = [...setup.sessions];
@@ -605,6 +613,17 @@ function controlBridge(setup: BridgeSetup) {
     });
   const publish = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  /** The connection ends as a dropped socket would. */
+  const drop = () => {
+    const end = encoder.encode(
+      JSON.stringify({ reason: "io", detail: "dropped by the test" }),
+    );
+    const message = new Uint8Array(end.length + 1);
+    message[0] = 0xff;
+    message.set(end, 1);
+    channel?.({ index: index++, message });
+    channel = undefined;
+  };
   const features = setup.available
     ? ["agents", "accounts", "control"]
     : ["agents", "accounts"];
@@ -668,6 +687,10 @@ function controlBridge(setup: BridgeSetup) {
         }
         found.state = args.decision === "approve" ? "approved" : "denied";
         found.decided_at = new Date().toISOString();
+        if (setup.loseDecideReply) {
+          offline = true;
+          return drop();
+        }
         publish("control.approval.updated", { approval: found });
         return reply(id, { approval: found });
       }
@@ -717,6 +740,9 @@ function controlBridge(setup: BridgeSetup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CONTROL_REQUESTS: requests,
+    ADE_CONTROL_ONLINE: () => {
+      offline = false;
+    },
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
@@ -729,6 +755,7 @@ function controlBridge(setup: BridgeSetup) {
       async invoke(command: string, args: unknown) {
         switch (command) {
           case "core_open":
+            if (offline) throw new Error("the core is not reachable");
             channel = callbacks.get(
               (args as { channel: { id: number } }).channel.id,
             );
@@ -781,6 +808,15 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
       return overage ? { ...item, overage } : item;
     }),
   });
+}
+
+/** The core is reachable again after `loseDecideReply` dropped the line. */
+export async function controlOnline(page: Page) {
+  await page.evaluate(() =>
+    (
+      window as unknown as { ADE_CONTROL_ONLINE: () => void }
+    ).ADE_CONTROL_ONLINE(),
+  );
 }
 
 /** The control requests the page sent, in order. */

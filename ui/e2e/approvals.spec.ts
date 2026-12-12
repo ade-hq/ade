@@ -11,6 +11,7 @@ import { shot } from "./support/core-build";
 import {
   addControlCore,
   consents,
+  controlOnline,
   controlRequests,
   eachReason,
   mainAccount,
@@ -286,6 +287,48 @@ test("a consent saved before its approval failed stays said", async ({
   await page.keyboard.press("Enter");
   await expect(kept).toHaveCount(0);
   await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
+});
+
+test("a consent whose approval reply was lost waits for the core's word", async ({
+  page,
+}) => {
+  const { overage_account: overage } = eachReason();
+  // The core saves the consent and approves; the line drops before the
+  // approval's event and reply reach the window.
+  await open(page, 1440, `/?project=${teamId}`, {
+    approvals: [overage],
+    loseDecideReply: true,
+  });
+  const card = waitingCard(page);
+  await approvalRow(card, overage.id).click();
+  await approvalItem(card, overage.id)
+    .getByRole("button", { name: "Разрешать в этом проекте" })
+    .click();
+  const kept = card.locator(".approval-kept");
+  await expect(kept).toContainText(
+    "Согласие на траты сверх плана для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
+  );
+  await expect(kept).not.toContainText("не разрешён");
+  await expect(kept).toContainText(
+    "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+  );
+  // Back in reach, the window reads the approval from the core and says
+  // what became of it.
+  await controlOnline(page);
+  await expect(kept).toContainText(
+    "Согласие на траты сверх плана для «Claude, основной» сохранено, и сам запрос разрешён.",
+    // The window retries the core after 1, 2, 4 and 8 s while it is away.
+    { timeout: 15_000 },
+  );
+  await expect(approvalItem(card, overage.id)).toHaveCount(0);
+  const requests = await controlRequests(page);
+  expect(
+    requests.filter(({ op }) => !op.endsWith(".list")).map(({ op }) => op),
+  ).toEqual(["control.overage.set", "control.approval.decide"]);
+  expect(requests).toContainEqual({
+    op: "control.approval.list",
+    args: { project_id: teamId },
+  });
 });
 
 test("a card gives no consent once its account's terms changed", async ({
