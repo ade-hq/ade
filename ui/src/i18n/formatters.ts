@@ -40,6 +40,24 @@ export function createFormatters(locale: string, justNow: string) {
       : cents.format(micros / 1_000_000);
   }
 
+  const compactDollars = new Intl.NumberFormat(locale, {
+    notation: "compact",
+    style: "currency",
+    currency: "USD",
+    maximumSignificantDigits: 3,
+  });
+
+  /**
+   * An amount where a row has little room: «0,66 $», «1,23 тыс. $» from a
+   * thousand. The long ones round down, so «≥» stays true.
+   */
+  function moneyShort(micros: number): string {
+    const amount = micros / 1_000_000;
+    if (amount < 1_000) return money(micros);
+    const step = 10 ** (Math.floor(Math.log10(amount)) - 2);
+    return compactDollars.format(Math.floor(amount / step) * step);
+  }
+
   /** A part of a whole; a trace of it is not «0%», nor almost all «100%». */
   function portion(part: number, whole: number): string {
     const share = whole > 0 ? part / whole : 0;
@@ -127,6 +145,7 @@ export function createFormatters(locale: string, justNow: string) {
     dollars,
     percentOf,
     money,
+    moneyShort,
     portion,
     calendarDay,
     clock,

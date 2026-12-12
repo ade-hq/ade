@@ -1175,6 +1175,11 @@
 
 /* Расход */
 
+/* A price never loses «по ценам API»: a long summary takes a second line. */
+.ov-spend .ov-row-summary {
+  white-space: normal;
+}
+
 .ov-spend-body {
   display: grid;
   gap: var(--space-2);

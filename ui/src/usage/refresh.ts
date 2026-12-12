@@ -13,6 +13,9 @@ export const LEDGER_MS = 1_000;
 /** `account.read_limits` calls at a time. */
 export const READS_AT_ONCE = 4;
 
+/** The pause before a request the clock started and that failed runs again. */
+export const RETRY_MS = 30_000;
+
 /** Browsers fire a longer timer at once. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
@@ -64,6 +67,32 @@ export function createPacer(minMs: number, ask: () => Promise<void>) {
     stop() {
       stopped = true;
       clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Asks again when an answer changes by the clock alone. A request pauses it;
+ * a failed one leaves the last answer's time standing, and a time that has
+ * passed meanwhile is tried after a pause.
+ */
+export function createDeadline(poke: () => void) {
+  let due: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    pause() {
+      clearTimeout(timer);
+    },
+    set(delay: number | null) {
+      clearTimeout(timer);
+      due = delay === null ? null : performance.now() + delay;
+      if (delay !== null) timer = setTimeout(poke, delay);
+    },
+    restore() {
+      clearTimeout(timer);
+      if (due === null) return;
+      const left = due - performance.now();
+      timer = setTimeout(poke, left > 0 ? left : RETRY_MS);
     },
   };
 }
@@ -175,17 +204,22 @@ export function readsOnOpen(account: LimitsAccount): boolean {
   }
 }
 
+type ReadBar =
+  "quota_only" | "signed_out" | "probe_blocked" | "probe_not_eligible";
+
 /**
- * A call can bring something for this account, so its detail offers
- * «Обновить». Qwen Code's only reader is the quota error, and for a signed
- * out account or a probe that may not run the reader reads nothing.
+ * Why «Обновить» would bring nothing for this account, or null where it can.
+ * Qwen Code's only reader is the quota error, and for a signed out account or
+ * a probe that may not run the reader reads nothing.
  */
-export function canRead(account: LimitsAccount): boolean {
-  if (account.client === "qwen_code") return false;
+export function readBar(account: LimitsAccount): ReadBar | null {
+  if (account.client === "qwen_code") return "quota_only";
   const { reading } = account;
-  return (
+  if (
     reading.state !== "none" ||
     reading.why === "agy_no_windows" ||
     reading.why === "no_reading"
-  );
+  )
+    return null;
+  return reading.why;
 }

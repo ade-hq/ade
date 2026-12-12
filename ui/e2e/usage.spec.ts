@@ -77,6 +77,70 @@ const pressed = (page: Page, group: string) =>
     .getByRole("group", { name: group, exact: true })
     .locator('[aria-pressed="true"]');
 
+/** The part of each closed row's name that is on screen, without its «…». */
+const visibleNames = (page: Page) =>
+  page.locator(".usage-item > .usage-row .usage-name").evaluateAll((names) =>
+    names.map((name) => {
+      const { right } = name.getBoundingClientRect();
+      const cut = name.scrollWidth > name.clientWidth;
+      // «…» is no wider than the letters are high.
+      const edge =
+        right - (cut ? Number.parseFloat(getComputedStyle(name).fontSize) : 0);
+      const text = document.createTreeWalker(
+        name.querySelector(".usage-cut") ?? name,
+        NodeFilter.SHOW_TEXT,
+      );
+      let said = "";
+      for (let node = text.nextNode(); node; node = text.nextNode())
+        for (let at = 0; at < (node as Text).data.length; at++) {
+          const letter = document.createRange();
+          letter.setStart(node, at);
+          letter.setEnd(node, at + 1);
+          if (letter.getBoundingClientRect().right <= edge + 0.5)
+            said += (node as Text).data[at] ?? "";
+        }
+      return said;
+    }),
+  );
+
+/** Every price on screen that is cut or leaves the page, by its text. */
+const cutPrices = (page: Page) =>
+  page.locator("[data-price]").evaluateAll((prices) =>
+    prices
+      .filter((price) => price.getClientRects().length > 0)
+      .filter((price) => {
+        const { left, right } = price.getBoundingClientRect();
+        return (
+          price.scrollWidth > price.clientWidth ||
+          left < 0 ||
+          right > document.documentElement.clientWidth
+        );
+      })
+      .map((price) => price.textContent),
+  );
+
+/** A phone's row is one line and its price names the API's prices. */
+async function expectPriceLines(page: Page) {
+  const rows = await page.locator(".usage-spend").evaluateAll((items) =>
+    items.map((item) => {
+      const price = item.querySelector("[data-price]");
+      const middles = [".usage-name", "[data-price]"].map((part) => {
+        const box = item.querySelector(part)?.getBoundingClientRect();
+        return box ? (box.top + box.bottom) / 2 : Number.NaN;
+      });
+      return {
+        price: price?.querySelector("[aria-hidden]")?.textContent ?? "",
+        apart: Math.abs((middles[0] ?? 0) - (middles[1] ?? 0)),
+      };
+    }),
+  );
+  expect(rows.length).toBeGreaterThan(0);
+  for (const { price, apart } of rows) {
+    expect(price).toMatch(/^((≈|от|≥) .*\$ API|нет цены)$/);
+    expect(apart).toBeLessThan(4);
+  }
+}
+
 test.describe("the phone's first screen with the worst case set", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -112,6 +176,11 @@ test.describe("the phone's first screen with the worst case set", () => {
       await open(page, `${query}&data=worst`);
       await expect(page.locator(rows)).toHaveCount(5);
       await capture(page, info, `first-${name}`);
+      const names = await visibleNames(page);
+      expect(names).toHaveLength(5);
+      expect(new Set(names).size, names.join(" | ")).toBe(5);
+      expect(await cutPrices(page)).toEqual([]);
+      if (!name.startsWith("limits")) await expectPriceLines(page);
       const size = await page.evaluate(() => {
         const element = document.scrollingElement as Element;
         return {
@@ -311,7 +380,10 @@ const readings: {
   {
     label: "claude-7",
     row: /окно сброшено .+, новых данных нет/,
-    detail: [/Доля проекта 50\s%: окна сброшены, новых данных нет/],
+    detail: [
+      // The limit that was set, not what was used of it.
+      /Доля проекта, заданный предел 50\s%: окна сброшены, новых данных нет/,
+    ],
     bars: "none",
   },
   { label: "codex-1", row: /сброс /, bars: "some" },
@@ -366,6 +438,15 @@ const readings: {
   },
 ];
 
+/** Why «Обновить» would read nothing, beside the button that stays off. */
+const readBars: Record<string, string> = {
+  "claude-3": "Сначала войдите в этот аккаунт",
+  "claude-4": "Сначала запустите сессию на этом аккаунте",
+  "claude-5": "Сначала запустите сессию на этом аккаунте",
+  "qwen-1": "Qwen Code не отдаёт лимит по запросу",
+  "qwen-2": "Qwen Code не отдаёт лимит по запросу",
+};
+
 for (const viewport of sizes) {
   const at = `${String(viewport.width)}x${String(viewport.height)}`;
   const phone = viewport.width === 390;
@@ -390,6 +471,15 @@ for (const viewport of sizes) {
         await expect(opened).toHaveCount(1);
         for (const said of detail ?? [])
           await expect(opened, label).toContainText(said);
+        const read = opened.getByRole("button", {
+          name: `Обновить лимиты: ${label}`,
+        });
+        const bar = readBars[label];
+        if (bar === undefined) await expect(read, label).toBeEnabled();
+        else {
+          await expect(read, label).toBeDisabled();
+          await expect(read, label).toHaveAccessibleDescription(bar);
+        }
         // No bar and no percent of use where the vendor gave none.
         if (bars === "none") {
           await expect(line.locator(".ov-bar"), label).toHaveCount(0);
@@ -481,6 +571,8 @@ for (const viewport of sizes) {
             "Списания: провайдер не даёт adehq их читать",
           );
         await capture(page, info, `spend-${by}`);
+        expect(await cutPrices(page)).toEqual([]);
+        if (phone) await expectPriceLines(page);
         if (!phone) await captureAt(coverage, info, `spend-${by}-end`);
       }
       expect([...prices].sort()).toEqual(
@@ -525,8 +617,31 @@ for (const viewport of sizes) {
         "часы, в которые записан хоть один запрос; это не время работы",
       );
       await expect(detail).toContainText("По ролям");
-      expect(await detail.locator(".usage-part").count()).toBeGreaterThan(1);
+      // Each role has the model's own measures: the four token kinds, and the
+      // site and date of the prices behind its equivalent.
+      const roles = detail.locator(".usage-part");
+      expect(await roles.count()).toBeGreaterThan(1);
+      for (const role of await roles.all()) {
+        await expect(role.locator(".usage-kinds dt")).toHaveText([
+          "Вход",
+          "Запись в кэш",
+          "Чтение кэша",
+          "Выход",
+        ]);
+        await expect(role).toContainText(/\d сесси/);
+        await expect(role).toContainText(
+          /Часов с расходом: \d+ · Ролей: \d+ · Проектов: \d+/,
+        );
+        await expect(role.locator(".usage-price")).toContainText(
+          /\$ по ценам API/,
+        );
+        await expect(role.locator(".usage-price")).toContainText(
+          /цены API: \S+, с \d/,
+        );
+      }
       await capture(page, info, "models-open");
+      expect(await cutPrices(page)).toEqual([]);
+      if (phone) await expectPriceLines(page);
     });
 
     test("«Нагрузка» is the third part", async ({ page }, info) => {
@@ -568,6 +683,11 @@ for (const viewport of sizes) {
       await expect(page.locator(".ov-spend")).toContainText(
         /7 д: .+ токенов · от .+ по ценам API/,
       );
+      // The closed card keeps the whole price too.
+      const summary = page.locator(".ov-spend .ov-row-summary");
+      expect(
+        await summary.evaluate((line) => line.scrollWidth - line.clientWidth),
+      ).toBeLessThanOrEqual(0);
       await toggle("spend");
       await toggle("models");
       await expect(page.locator(".ov-spend .ov-model")).toHaveCount(3);
@@ -776,6 +896,8 @@ type Setup = {
   features: string[];
   /** The error code `usage.spend` answers with instead of a result. */
   spendError: string | null;
+  /** What `usage.spend` answers for 24 hours instead. */
+  day: Partial<typeof spend>;
   epoch: string;
   now: string;
 } & FixtureBuild;
@@ -783,6 +905,11 @@ type Setup = {
 type Asked = { op: string; args: Record<string, unknown> };
 type Bridge = {
   asked: Asked[];
+  /** While true, the answers to `usage.*` wait for `release`. */
+  holding: boolean;
+  release: () => void;
+  /** The next `usage.spend` fails, once. */
+  failing: boolean;
   emit: (topic: string, name: string, data: object) => void;
 };
 
@@ -850,8 +977,17 @@ function coreBridge(setup: Setup) {
         details: {},
       },
     });
+  let held: (() => void)[] = [];
   const bridge: Bridge = {
     asked: [],
+    holding: false,
+    release() {
+      bridge.holding = false;
+      const answers = held;
+      held = [];
+      for (const give of answers) give();
+    },
+    failing: false,
     emit(topic, name, data) {
       ev += 1;
       for (const [sub, topics] of subscriptions)
@@ -859,9 +995,17 @@ function coreBridge(setup: Setup) {
     },
   };
   type Frame = { t: string; id: number; op: string } & Pick<Asked, "args">;
-  const answer = ({ id, op, args }: Frame) => {
+  const receive = (frame: Frame) => {
+    const { op, args } = frame;
     if (op.startsWith("usage.") || op === "account.read_limits")
       bridge.asked.push({ op, args });
+    if (bridge.holding && op.startsWith("usage."))
+      held.push(() => {
+        answer(frame);
+      });
+    else answer(frame);
+  };
+  const answer = ({ id, op, args }: Frame) => {
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits: frames });
@@ -912,10 +1056,18 @@ function coreBridge(setup: Setup) {
       }
       case "usage.limits":
         return reply(id, setup.limits);
-      case "usage.spend":
-        return setup.spendError
-          ? refuse(id, setup.spendError)
-          : reply(id, { ...setup.spend, by: args.by, period: args.period });
+      case "usage.spend": {
+        const error = bridge.failing ? "internal" : setup.spendError;
+        bridge.failing = false;
+        return error
+          ? refuse(id, error)
+          : reply(id, {
+              ...setup.spend,
+              ...(args.period === "24h" ? setup.day : {}),
+              by: args.by,
+              period: args.period,
+            });
+      }
       case "usage.models":
         return reply(id, { ...setup.models, period: args.period });
       default:
@@ -960,7 +1112,7 @@ function coreBridge(setup: Setup) {
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
-            else if (frame.t === "req") answer(frame);
+            else if (frame.t === "req") receive(frame);
             return null;
           }
           default:
@@ -987,6 +1139,7 @@ async function openCore(
     models,
     features: ["agents", "accounts", "usage"],
     spendError: null,
+    day: {},
     epoch,
     now,
     ...setup,
@@ -1002,6 +1155,12 @@ const asked = (page: Page, op: string) =>
         .map((request) => request.args),
     op,
   );
+const setHeld = (page: Page, on: boolean) =>
+  page.evaluate((value) => {
+    const bridge = (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE;
+    if (value) bridge.holding = true;
+    else bridge.release();
+  }, on);
 const emit = (page: Page, topic: string, name: string, data: object) =>
   page.evaluate(
     ([where, what, body]) => {
@@ -1053,8 +1212,149 @@ for (const viewport of sizes) {
       await expect(page.locator(".usage-account-detail")).toContainText(
         "Qwen рабочий",
       );
-      await expect(page.locator(".usage-read")).toHaveCount(0);
+      const read = page.getByRole("button", {
+        name: "Обновить лимиты: Qwen рабочий",
+      });
+      await expect(read).toBeDisabled();
+      await expect(read).toHaveAccessibleDescription(
+        "Qwen Code не отдаёт лимит по запросу",
+      );
     });
+
+    test("another period, dimension or project never shows the last one's numbers", async ({
+      page,
+    }, info) => {
+      const choose = (group: string, name: string) =>
+        page
+          .getByRole("group", { name: group, exact: true })
+          .getByRole("button", { name, exact: true })
+          .click();
+      const total = page.locator(".usage-total");
+      const row = page.locator("[data-row]");
+      const loading = page
+        .locator(".usage")
+        .getByText("Загружаем…", { exact: true });
+      await openCore(page, `section=resources&scope=${projectId}&by=model`, {
+        day: {
+          total: { ...measures, counted_tokens: 56 },
+          rows: spend.rows.map((item) => ({ ...item, counted_tokens: 56 })),
+        },
+      });
+      await expect(total).toContainText(/1,2\sтыс\. токенов/);
+      await expect(row).toHaveCount(1);
+
+      // The same question asked again: its numbers stay, and so does the row.
+      await setHeld(page, true);
+      const hour = `${now.slice(0, 13)}:00:00.000Z`;
+      await emit(page, "usage", "usage.changed", {
+        first_hour: hour,
+        last_hour: hour,
+        account_ids: [],
+      });
+      await expect
+        .poll(async () => (await asked(page, "usage.spend")).length)
+        .toBe(2);
+      await expect(total).toContainText(/1,2\sтыс\. токенов/);
+      await expect(row).toHaveCount(1);
+
+      // Another one: nothing of the last is left to read or to open.
+      await choose("Период", "24 ч");
+      await expect(pressed(page, "Период")).toHaveText("24 ч");
+      await expect(total).toHaveCount(0);
+      await expect(row).toHaveCount(0);
+      await expect(loading).toBeVisible();
+      await capture(page, info, "switching");
+      await setHeld(page, false);
+      // Both answers came; the one for seven days is not shown any more.
+      await expect(total).toContainText("56 токенов");
+      await expect(row).toHaveCount(1);
+      await expect(loading).toHaveCount(0);
+
+      await setHeld(page, true);
+      await choose("Разбивка", "Аккаунты");
+      await expect(row).toHaveCount(0);
+      await expect(total).toHaveCount(0);
+      await setHeld(page, false);
+      await expect(row).toHaveCount(1);
+
+      await setHeld(page, true);
+      await page.getByRole("link", { name: "Все проекты" }).click();
+      await expect(page.locator(".usage-scope")).toHaveCount(0);
+      await expect(row).toHaveCount(0);
+      await expect(total).toHaveCount(0);
+      await setHeld(page, false);
+      await expect(total).toBeVisible();
+
+      // «Модели» and «Лимиты» are no different.
+      await choose("Что показать", "Модели");
+      await expect(page.locator(".section-empty")).toContainText("Моделей нет");
+      await setHeld(page, true);
+      await choose("Период", "30 д");
+      await expect(page.locator(".section-empty")).toHaveCount(0);
+      await expect(loading).toBeVisible();
+      await page.goto(`/?section=limits&scope=${projectId}`);
+      await expect(page.locator("[data-account]")).toHaveCount(2);
+      await setHeld(page, true);
+      await page.getByRole("link", { name: "Все проекты" }).click();
+      await expect(page.locator("[data-account]")).toHaveCount(0);
+      await setHeld(page, false);
+      await expect(page.locator("[data-account]")).toHaveCount(2);
+    });
+
+    if (phone) {
+      test("the rows stay while «Остальные» asks for the rest", async ({
+        page,
+      }) => {
+        await openCore(page, "section=resources&by=model", {
+          spend: {
+            ...spend,
+            rows: [
+              ...spend.rows,
+              { ...measures, key: { kind: "rest", rows: 3 }, rate_ids: [] },
+            ],
+          },
+        });
+        await setHeld(page, true);
+        await fold(page, "rest").click();
+        await expect
+          .poll(async () => (await asked(page, "usage.spend")).slice(1))
+          .toEqual([{ period: "7d", by: "model", limit: 1000 }]);
+        await expect(page.locator("[data-row]")).toHaveCount(1);
+        await expect(page.locator(".usage-total")).toBeVisible();
+      });
+
+      test("a failed request does not stop the refresh by the clock", async ({
+        page,
+      }) => {
+        // The answer changes by the clock six seconds after it was given.
+        await openCore(page, "section=resources&by=model", {
+          spend: {
+            ...spend,
+            to: new Date(Date.parse(now) + 6_000).toISOString(),
+          },
+        });
+        await expect(page.locator("[data-row]")).toHaveCount(1);
+        await page.evaluate(
+          (hour) => {
+            const bridge = (window as unknown as { ADE_BRIDGE: Bridge })
+              .ADE_BRIDGE;
+            bridge.failing = true;
+            bridge.emit("usage", "usage.changed", {
+              first_hour: hour,
+              last_hour: hour,
+              account_ids: [],
+            });
+          },
+          `${now.slice(0, 13)}:00:00.000Z`,
+        );
+        await expect(page.locator(".usage-problem")).toContainText(
+          "Не удалось получить эти данные от ядра adehq.",
+        );
+        await expect(page.locator("[data-row]")).toHaveCount(1, {
+          timeout: 15_000,
+        });
+      });
+    }
 
     test("a switch, an opened row and a reload ask for what they show", async ({
       page,

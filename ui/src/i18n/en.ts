@@ -34,6 +34,7 @@ const {
   dollars,
   percentOf,
   money,
+  moneyShort,
   portion,
   calendarDay,
   isToday,
@@ -68,6 +69,7 @@ export const en = {
   number: (value: number) => numbers.format(value),
   percentOf,
   money,
+  moneyShort,
   portion,
   calendarDay,
 
@@ -1827,6 +1829,13 @@ export const en = {
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
       readFailed: "Could not read this account's limits.",
+      /** Beside "Refresh" that can bring nothing. */
+      readBar: {
+        quota_only: "Qwen Code does not report its limit on request",
+        signed_out: "Sign in to this account first",
+        probe_blocked: "Start a session on this account first",
+        probe_not_eligible: "Start a session on this account first",
+      },
       source: (name: string) => `Source: ${name}`,
       sources: {
         claude_statusline: "Claude Code status line",
@@ -1890,6 +1899,9 @@ export const en = {
         limit === null
           ? `Project share: ${state}`
           : `Project share ${limit}: ${state}`,
+      /** The limit alone, where nothing was observed against it. */
+      shareLimit: (limit: string, state: string) =>
+        `Project share, limit set to ${limit}: ${state}`,
       shareZero: `Project share ${percentOf(0)}: the project's roles do not start on this account`,
       now: (value: string) => `now ${value}`,
       noLimit: (value: string) => `${value}, no limit set`,
@@ -1934,6 +1946,13 @@ export const en = {
       pricedFrom: (amount: string) => `from ${amount} at API prices`,
       partial: (amount: string, share: string) =>
         `at least ${amount} at API prices, ${share} of tokens without a price`,
+      /** A phone's row; its legend and its detail say the whole. */
+      short: {
+        priced: (amount: string) => `≈ ${amount} API`,
+        pricedFrom: (amount: string) => `from ${amount} API`,
+        partial: (amount: string) => `≥ ${amount} API`,
+      },
+      legend: "tokens · at API prices",
       unpriced: "no price",
       unpricedDetail:
         "Only models with one public price from their maker have a price",
@@ -1982,6 +2001,7 @@ export const en = {
     },
     models: {
       listLabel: "Models by number of sessions",
+      legend: "sessions · tokens · at API prices",
       noRating:
         "No rating yet: adehq does not track tasks and does not know which ones a model completed.",
       columns: {

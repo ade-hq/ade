@@ -188,7 +188,9 @@ export function shareText(
   const of = limit === null ? null : strings.percentOf(limit);
   return kind === "ceiling"
     ? limits.ceiling(of ?? limits.unknown, said)
-    : limits.share(of, said);
+    : of !== null && share.basis !== "observed" && share.basis !== "reached"
+      ? limits.shareLimit(of, said)
+      : limits.share(of, said);
 }
 
 // ------------------------------------------------------ «Расход», «Модели»
@@ -219,6 +221,22 @@ export function priceText(row: {
         amount,
         strings.portion(equivalent.unpriced_tokens, allTokens(row.tokens)),
       );
+    case "none":
+      return spend.unpriced;
+  }
+}
+
+/** The same in a phone's row: «≈ 0,66 $ API», «от…», «≥…» or «нет цены». */
+export function priceShort(row: { equivalent: Equivalent }): string {
+  const { equivalent } = row;
+  const amount = strings.moneyShort(equivalent.amount_micros);
+  switch (equivalent.state) {
+    case "priced":
+      return equivalent.lower_bound
+        ? spend.short.pricedFrom(amount)
+        : spend.short.priced(amount);
+    case "partial":
+      return spend.short.partial(amount);
     case "none":
       return spend.unpriced;
   }
@@ -273,6 +291,42 @@ export function keyLabel(key: SpendKey): string {
     case "rest":
       return spend.rest(key.rows);
   }
+}
+
+/** How many first characters each name has in common with another one. */
+export function sharedStarts(
+  names: readonly string[],
+): ReadonlyMap<string, number> {
+  const shared = new Map<string, number>();
+  // Sorted, the name with the longest common start is a neighbour.
+  const sorted = [...new Set(names)].sort();
+  for (const [index, name] of sorted.entries()) {
+    const before = sorted[index - 1];
+    if (before === undefined) {
+      shared.set(name, 0);
+      continue;
+    }
+    let length = 0;
+    while (length < before.length && before[length] === name[length]) length++;
+    shared.set(name, length);
+    shared.set(before, Math.max(length, shared.get(before) ?? 0));
+  }
+  return shared;
+}
+
+/**
+ * Where a row with room for `room` characters starts a name: at 0 when its
+ * beginning tells it from the others, else at a word close enough to the
+ * first character that does.
+ */
+export function nameCut(name: string, shared: number, room: number): number {
+  // The last character of the room is «…».
+  if (name.length <= room || shared < room - 1) return 0;
+  // «…» at both ends now, and the telling character between them.
+  const first = shared + 3 - room;
+  for (let at = first - 1; at < shared && at + 1 < name.length; at++)
+    if (/[\s/\-._@:]/.test(name[at] ?? "")) return at + 1;
+  return first;
 }
 
 /** What opening a row asks (3.2); null for a row with nothing behind it. */

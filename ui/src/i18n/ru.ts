@@ -34,6 +34,7 @@ const {
   dollars,
   percentOf,
   money,
+  moneyShort,
   portion,
   calendarDay,
   isToday,
@@ -69,6 +70,7 @@ export const ru = {
   number: (value: number) => numbers.format(value),
   percentOf,
   money,
+  moneyShort,
   portion,
   calendarDay,
 
@@ -1825,6 +1827,13 @@ export const ru = {
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
+      /** Beside «Обновить» that can bring nothing. */
+      readBar: {
+        quota_only: "Qwen Code не отдаёт лимит по запросу",
+        signed_out: "Сначала войдите в этот аккаунт",
+        probe_blocked: "Сначала запустите сессию на этом аккаунте",
+        probe_not_eligible: "Сначала запустите сессию на этом аккаунте",
+      },
       source: (name: string) => `Источник: ${name}`,
       sources: {
         claude_statusline: "строка состояния Claude Code",
@@ -1889,6 +1898,9 @@ export const ru = {
         limit === null
           ? `Доля проекта: ${state}`
           : `Доля проекта ${limit}: ${state}`,
+      /** The limit alone, where nothing was observed against it. */
+      shareLimit: (limit: string, state: string) =>
+        `Доля проекта, заданный предел ${limit}: ${state}`,
       shareZero: `Доля проекта ${percentOf(0)}: роли проекта на этом аккаунте не запускаются`,
       now: (value: string) => `сейчас ${value}`,
       noLimit: (value: string) => `${value}, предел не задан`,
@@ -1933,6 +1945,13 @@ export const ru = {
       pricedFrom: (amount: string) => `от ${amount} по ценам API`,
       partial: (amount: string, share: string) =>
         `не меньше ${amount} по ценам API, без цены ${share} токенов`,
+      /** A phone's row; its legend and its detail say the whole. */
+      short: {
+        priced: (amount: string) => `≈ ${amount} API`,
+        pricedFrom: (amount: string) => `от ${amount} API`,
+        partial: (amount: string) => `≥ ${amount} API`,
+      },
+      legend: "токены · по ценам API",
       unpriced: "нет цены",
       unpricedDetail:
         "Цена есть только у моделей с одной публичной ценой у создателя модели",
@@ -1981,6 +2000,7 @@ export const ru = {
     },
     models: {
       listLabel: "Модели по числу сессий",
+      legend: "сессии · токены · по ценам API",
       noRating:
         "Рейтинга пока нет: adehq ещё не ведёт задачи и не знает, какие из них закрыла модель.",
       columns: {

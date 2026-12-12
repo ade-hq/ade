@@ -8,11 +8,16 @@ import { strings } from "../strings";
 import type { Period } from "./address";
 import {
   Answer,
+  Brief,
   Coverage,
+  CutName,
   Fold,
+  Legend,
   More,
   Price,
+  PriceBrief,
   TokenKinds,
+  createCuts,
   firstRows,
   focusRow,
 } from "./parts";
@@ -24,22 +29,33 @@ const spend = strings.usage.spend;
 
 type Kind = ModelRow["kinds"][number];
 
-const modelId = (model: ModelRow) => `${model.client}:${model.model ?? ""}`;
+/** Characters of a name a phone's row shows beside its three numbers. */
+const nameRoom = 13;
 
-export function ModelName(props: { model: ModelRow }) {
+const modelId = (model: ModelRow) => `${model.client}:${model.model ?? ""}`;
+const modelName = (model: ModelRow) => model.model ?? text.unknown;
+
+function ModelName(props: {
+  model: ModelRow;
+  /** Where a phone's row starts the name. */
+  cut?: number;
+}) {
   return (
     <span
       class={["usage-name", { "usage-model": props.model.model !== null }]}
       translate={props.model.model === null ? undefined : "no"}
-      title={props.model.model ?? text.unknown}
+      title={modelName(props.model)}
     >
-      {props.model.model ?? text.unknown}
+      <CutName name={modelName(props.model)} cut={props.cut} />
     </span>
   );
 }
 
-/** Every role key the model ran under, five before «Ещё N». */
-function Kinds(props: { kinds: readonly Kind[] }) {
+/**
+ * Every role key the model ran under with the model's own measures, five
+ * before «Ещё N».
+ */
+function Kinds(props: { kinds: readonly Kind[]; rates: readonly Rate[] }) {
   const [all, setAll] = createSignal(false);
   let list: HTMLUListElement | undefined;
   const shown = () => (all() ? props.kinds : props.kinds.slice(0, firstRows));
@@ -56,17 +72,18 @@ function Kinds(props: { kinds: readonly Kind[] }) {
               </span>
               <span class="usage-count">{spend.sessions(kind().sessions)}</span>
               <span class="usage-sub muted">
-                {strings.overview.spend.tokens(kind().counted_tokens)}
-                {" · "}
-                {priceText(kind())}
-              </span>
-              <span class="usage-sub muted">
                 {[
                   text.hours(kind().usage_hours),
                   text.roles(kind().roles),
                   text.projects(kind().projects),
                 ].join(" · ")}
               </span>
+              <span class="usage-sub">
+                {strings.overview.spend.tokens(kind().counted_tokens)}{" "}
+                <span class="muted">{spend.noCache}</span>
+              </span>
+              <TokenKinds tokens={kind().tokens} />
+              <Price row={kind()} rates={props.rates} part />
             </li>
           )}
         </For>
@@ -92,7 +109,7 @@ function ModelDetail(props: { model: ModelRow; rates: readonly Rate[] }) {
         class="usage-detail-name"
         translate={props.model.model === null ? undefined : "no"}
       >
-        {props.model.model ?? text.unknown}
+        {modelName(props.model)}
       </p>
       <p>{spend.sessionsWith(props.model.sessions)}</p>
       <div>
@@ -106,7 +123,7 @@ function ModelDetail(props: { model: ModelRow; rates: readonly Rate[] }) {
       </p>
       <TokenKinds tokens={props.model.tokens} />
       <Price row={props.model} rates={props.rates} />
-      <Kinds kinds={props.model.kinds} />
+      <Kinds kinds={props.model.kinds} rates={props.rates} />
     </div>
   );
 }
@@ -123,9 +140,16 @@ function ModelList(props: ModelsProps) {
   let list: HTMLUListElement | undefined;
   const shown = () => (all() ? props.models : props.models.slice(0, firstRows));
   const hidden = () => props.models.length - shown().length;
+  const cut = createCuts(() => props.models.map(modelName));
   return (
     <div class="usage-list">
-      <ul aria-label={text.listLabel} ref={(element) => (list = element)}>
+      <Legend text={text.legend} />
+      <ul
+        class="usage-rows"
+        data-numbers="3"
+        aria-label={text.listLabel}
+        ref={(element) => (list = element)}
+      >
         <For each={shown()} keyed={modelId}>
           {(model) => (
             <li class="usage-item" data-model={modelId(model())}>
@@ -140,19 +164,23 @@ function ModelList(props: ModelsProps) {
               >
                 <span class="usage-key">
                   <ClientMark client={model().client} />
-                  <ModelName model={model()} />
+                  <ModelName
+                    model={model()}
+                    cut={cut(modelName(model()), nameRoom)}
+                  />
                   <span class="visually-hidden">
                     {clientName(model().client)}
                   </span>
                 </span>
-                <span class="usage-count">
-                  {spend.sessions(model().sessions)}
-                </span>
-                <span class="usage-sub muted">
-                  {strings.overview.spend.tokens(model().counted_tokens)}
-                  {" · "}
-                  {priceText(model())}
-                </span>
+                <Brief
+                  short={strings.number(model().sessions)}
+                  full={spend.sessions(model().sessions)}
+                />
+                <Brief
+                  short={spend.amount(model().counted_tokens)}
+                  full={strings.overview.spend.tokens(model().counted_tokens)}
+                />
+                <PriceBrief row={model()} />
               </button>
               <Show when={props.open === modelId(model())}>
                 <ModelDetail model={model()} rates={props.rates} />
@@ -252,7 +280,7 @@ function ModelTable(props: ModelsProps) {
                   <td class="usage-number">
                     {spend.amount(model().counted_tokens)}
                   </td>
-                  <td>{priceText(model())}</td>
+                  <td data-price>{priceText(model())}</td>
                 </tr>
                 <Show when={open()}>
                   <tr class="usage-detail-line">
@@ -299,9 +327,18 @@ export function ModelsView(props: {
     period: props.period,
     ...(props.scope === null ? {} : { filter: { project_id: props.scope } }),
   }));
-  const [open, setOpen] = createSignal<string | null>(null);
+  // Another period or project starts with nothing open, as in «Расход».
+  const question = () => [props.scope ?? "", props.period].join();
+  const [opened, setOpened] = createSignal<{
+    question: string;
+    model: string;
+  } | null>(null);
+  const open = () => {
+    const current = opened();
+    return current?.question === question() ? current.model : null;
+  };
   const toggle = (id: string) =>
-    setOpen((current) => (current === id ? null : id));
+    setOpened(open() === id ? null : { question: question(), model: id });
   return (
     <>
       <NoRating wide={props.wide} />

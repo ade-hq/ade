@@ -16,6 +16,7 @@ import {
   LEDGER_MS,
   LIMITS_MS,
   READS_AT_ONCE,
+  createDeadline,
   createLedgerRule,
   createLimitsRule,
   createPacer,
@@ -122,6 +123,13 @@ interface Plan<A, T> {
   ) => void;
 }
 
+/**
+ * What a result is about. A longer list of it is the same question, so its
+ * first rows stay until the rest is there.
+ */
+const selectionOf = (args: object) =>
+  JSON.stringify({ ...args, limit: undefined });
+
 export function createCoreUsageSource(core: CoreSource): UsageSource {
   function watch<A extends object, T>(plan: Plan<A, T>): UsageWatch<T> {
     // The arguments as text: an equal object is no change.
@@ -129,7 +137,20 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
       const args = plan.args();
       return args === null ? null : JSON.stringify(args);
     });
-    const [answer, setAnswer] = createSignal<{ key: string; result: T }>();
+    const selection = createMemo(() => {
+      const args = plan.args();
+      return args === null ? null : selectionOf(args);
+    });
+    const [answer, setAnswer] = createSignal<{
+      key: string;
+      selection: string;
+      result: T;
+    }>();
+    /** The answer to what is asked now, never another selection's. */
+    const current = () => {
+      const given = answer();
+      return given?.selection === selection() ? given : undefined;
+    };
     const [problem, setProblem] = createSignal<UsageProblem | null>(null);
     const [attempt, setAttempt] = createSignal(0);
 
@@ -144,24 +165,26 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
           return;
         }
         let active = true;
-        let current: T | undefined;
-        let clock: ReturnType<typeof setTimeout> | undefined;
+        let last: T | undefined;
+        const clock = createDeadline(() => pacer.poke());
         const rule = plan.rule();
         const pacer = createPacer(plan.minMs, async () => {
-          clearTimeout(clock);
+          clock.pause();
           try {
             const result = await plan.ask(client, args);
             if (!active) return;
-            const first = current === undefined;
-            current = result;
-            setAnswer({ key: asked, result });
+            const first = last === undefined;
+            last = result;
+            setAnswer({ key: asked, selection: selectionOf(args), result });
             setProblem(null);
-            const delay = plan.next(result);
-            if (delay !== null) clock = setTimeout(pacer.poke, delay);
+            clock.set(plan.next(result));
             if (first) plan.opened?.(client, args, result, () => active);
           } catch (error) {
             if (!active) return;
-            setProblem(problemOf(error));
+            const failed = problemOf(error);
+            setProblem(failed);
+            // The other problems have the same answer an hour later.
+            if (failed === "failed") clock.restore();
           }
         });
         // Subscribed first, so no change falls between the answer and the
@@ -169,7 +192,7 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
         const feed = follow(client, plan.subscribe(args), {
           terminals: rule.seed,
           event: (event) => {
-            if (rule.matters(event, current)) pacer.poke();
+            if (rule.matters(event, last)) pacer.poke();
           },
           gap: pacer.poke,
         });
@@ -180,7 +203,7 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
           if (!active) return;
           active = false;
           pacer.stop();
-          clearTimeout(clock);
+          clock.pause();
           feed.stop();
         };
         // The requests of a closed connection fail; the next client asks anew.
@@ -193,11 +216,11 @@ export function createCoreUsageSource(core: CoreSource): UsageSource {
     );
 
     return {
-      result: () => answer()?.result,
-      pending: () => key() !== null && answer()?.key !== key(),
+      result: () => current()?.result,
+      pending: () => key() !== null && current()?.key !== key(),
       problem: () =>
         problem() ??
-        (answer() === undefined && core.core.connection().state === "failed"
+        (current() === undefined && core.core.connection().state === "failed"
           ? "offline"
           : null),
       retry: () => setAttempt((count) => count + 1),

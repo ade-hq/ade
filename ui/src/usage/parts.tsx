@@ -1,7 +1,14 @@
 // Pieces «Лимиты», «Расход» and «Модели» share: the switches, a window's bar,
 // the token kinds, the price with its source, and what stands in for a result
 // that is not there.
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Bar, usageTone } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
@@ -11,8 +18,11 @@ import { usageHref, type ResourcePart } from "./address";
 import {
   coverageTexts,
   missingLaunches,
+  nameCut,
+  priceShort,
   priceText,
   rateTexts,
+  sharedStarts,
   windowView,
   type Equivalent,
   type LimitWindow,
@@ -202,6 +212,63 @@ export function More(props: {
   );
 }
 
+/**
+ * Where each name of a phone's list starts: long ones that begin alike give
+ * their common start to «…», so closed rows still differ. The whole name is
+ * in the title and in the opened row.
+ */
+export function createCuts(
+  names: () => readonly string[],
+): (name: string, room: number) => number {
+  const starts = createMemo(() => sharedStarts(names()));
+  return (name, room) => nameCut(name, starts().get(name) ?? 0, room);
+}
+
+/** A name from `cut` on; what is left out stays for a screen reader. */
+export function CutName(props: { name: string; cut?: number }) {
+  return (
+    <Show when={props.cut} fallback={props.name}>
+      {(cut) => (
+        <>
+          <span class="visually-hidden">{props.name.slice(0, cut())}</span>
+          <span class="usage-cut">{props.name.slice(cut())}</span>
+        </>
+      )}
+    </Show>
+  );
+}
+
+/** A row's number without its unit, which the legend above the list names. */
+export function Brief(props: { short: string; full: string }) {
+  return (
+    <span class="usage-brief" title={props.full}>
+      <span aria-hidden="true">{props.short}</span>
+      <span class="visually-hidden">{props.full}</span>
+    </span>
+  );
+}
+
+/** The equivalent in a phone's row, never cut; its detail has the full form. */
+export function PriceBrief(props: {
+  row: { equivalent: Equivalent; tokens: Tokens };
+}) {
+  return (
+    <span class="usage-brief muted" data-price title={priceText(props.row)}>
+      <span aria-hidden="true">{priceShort(props.row)}</span>
+      <span class="visually-hidden">{priceText(props.row)}</span>
+    </span>
+  );
+}
+
+/** What the numbers of a phone's rows are, in their order. */
+export function Legend(props: { text: string }) {
+  return (
+    <p class="usage-legend muted" aria-hidden="true">
+      {props.text}
+    </p>
+  );
+}
+
 /** One window: a bar only with the vendor's percent, else what is known. */
 export function WindowValue(props: { window: LimitWindow; muted?: boolean }) {
   const view = () => windowView(props.window);
@@ -252,11 +319,13 @@ export function TokenKinds(props: { tokens: Tokens }) {
 export function Price(props: {
   row: { equivalent: Equivalent; tokens: Tokens; rate_ids: readonly string[] };
   rates: readonly Rate[];
+  /** Why a price may be missing is said once, for the row these are part of. */
+  part?: boolean;
 }) {
   return (
     <div class="usage-price">
-      <p>{priceText(props.row)}</p>
-      <Show when={props.row.equivalent.state !== "priced"}>
+      <p data-price>{priceText(props.row)}</p>
+      <Show when={!props.part && props.row.equivalent.state !== "priced"}>
         <p class="muted">{text.spend.unpricedDetail}</p>
       </Show>
       <For each={rateTexts(props.row.rate_ids, props.rates)}>

@@ -3,11 +3,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Common_Terminal, Wire } from "../ipc/wire.generated";
 import {
-  canRead,
+  RETRY_MS,
+  createDeadline,
   createLedgerRule,
   createLimitsRule,
   createPacer,
   delayUntil,
+  readBar,
   readsOnOpen,
 } from "./refresh";
 import type { LimitsAccount, LimitsResult } from "./usage-source";
@@ -54,6 +56,56 @@ describe("the wait for a change by the clock", () => {
   test("stays within a browser's longest timer", () => {
     // A `used` relation lapses after 30 days; a longer timer fires at once.
     expect(delayUntil(at, "2027-01-11T05:00:00.000Z")).toBe(2 ** 31 - 1);
+  });
+});
+
+describe("the deadline of an answer", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("stands after a failed request that came before it", async () => {
+    const ask = vi.fn();
+    const clock = createDeadline(ask);
+    clock.set(60_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    // An event asked again, and that request failed.
+    clock.pause();
+    await vi.advanceTimersByTimeAsync(1_000);
+    clock.restore();
+    await vi.advanceTimersByTimeAsync(38_999);
+    expect(ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  test("is tried after a pause when its own request failed", async () => {
+    const ask = vi.fn(() => {
+      clock.pause();
+      clock.restore();
+    });
+    const clock = createDeadline(ask);
+    clock.set(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  test("an answer that no clock changes sets none", async () => {
+    const ask = vi.fn();
+    const clock = createDeadline(ask);
+    clock.restore();
+    clock.set(1_000);
+    clock.set(null);
+    clock.restore();
+    await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
+    expect(ask).not.toHaveBeenCalled();
   });
 });
 
@@ -218,12 +270,23 @@ describe("the reads", () => {
       expect(readsOnOpen(account(none(why))), why).toBe(false);
   });
 
-  test("«Обновить» is offered only where a reader can bring something", () => {
-    expect(canRead(account({ state: "fresh", ...windows }))).toBe(true);
-    expect(canRead(account(none("no_reading")))).toBe(true);
-    expect(canRead(account(none("signed_out")))).toBe(false);
-    expect(canRead(account({ state: "fresh", ...windows }, "qwen_code"))).toBe(
-      false,
+  test("«Обновить» names why it would bring nothing", () => {
+    expect(readBar(account({ state: "fresh", ...windows }))).toBeNull();
+    expect(readBar(account({ state: "stale", ...windows }))).toBeNull();
+    expect(readBar(account(none("no_reading")))).toBeNull();
+    expect(readBar(account(none("agy_no_windows"), "antigravity"))).toBeNull();
+    for (const why of [
+      "signed_out",
+      "probe_blocked",
+      "probe_not_eligible",
+    ] as const)
+      expect(readBar(account(none(why))), why).toBe(why);
+    // Also with the quota error's reading: only the next error brings another.
+    expect(readBar(account({ state: "fresh", ...windows }, "qwen_code"))).toBe(
+      "quota_only",
+    );
+    expect(readBar(account(none("quota_only"), "qwen_code"))).toBe(
+      "quota_only",
     );
   });
 });

@@ -11,10 +11,13 @@ import {
   coverageTexts,
   detailOf,
   missingLaunches,
+  nameCut,
+  priceShort,
   priceText,
   rateTexts,
   rowWindow,
   shareText,
+  sharedStarts,
   windowName,
   windowView,
   type Reading,
@@ -178,14 +181,14 @@ describe("a ceiling and a share", () => {
     ).toBe(limits.share(strings.percentOf(50), limits.windowReachedShare(now)));
   });
 
-  test("a share of windows that were reset has no percent of its own", () => {
+  test("a share of windows that were reset has its limit's percent alone, named so", () => {
     const said = shareText(
       "share",
       share({ basis: "no_current_window" }, { percent: 0 }),
       codex,
     );
     expect(said).toBe(
-      limits.share(strings.percentOf(50), limits.noCurrentWindow),
+      limits.shareLimit(strings.percentOf(50), limits.noCurrentWindow),
     );
   });
 
@@ -212,11 +215,18 @@ describe("a ceiling and a share", () => {
       shareText("ceiling", share({ basis: "reached" }, { state: "at" }), qwen),
     ).toBe(limits.ceiling(strings.percentOf(50), limits.quotaReachedCeiling));
     expect(shareText("share", share({ basis: "unknown" }), qwen)).toBe(
-      limits.share(strings.percentOf(50), limits.qwenShare),
+      limits.shareLimit(strings.percentOf(50), limits.qwenShare),
     );
     expect(shareText("share", share({ basis: "unknown" }), codex)).toBe(
-      limits.share(strings.percentOf(50), limits.unknown),
+      limits.shareLimit(strings.percentOf(50), limits.unknown),
     );
+    expect(
+      shareText(
+        "share",
+        share({ basis: "unknown", limit_percent: null }),
+        codex,
+      ),
+    ).toBe(limits.share(null, limits.unknown));
   });
 });
 
@@ -255,6 +265,23 @@ describe("the equivalent", () => {
     expect(priceText(row("none"))).not.toMatch(/\d/);
   });
 
+  test("keeps its form in a phone's row", () => {
+    const { short } = spend;
+    expect(priceShort(row("priced"))).toBe(short.priced(amount));
+    expect(priceShort(row("priced", true))).toBe(short.pricedFrom(amount));
+    expect(priceShort(row("partial", false, 25))).toBe(short.partial(amount));
+    expect(priceShort(row("none"))).toBe(spend.unpriced);
+  });
+
+  test("a long amount is short and never rounded up", () => {
+    const usd = (value: number) => strings.moneyShort(value * 1_000_000);
+    expect(usd(999.5)).toBe(strings.money(999_500_000));
+    expect(usd(1_239)).toBe(usd(1_230));
+    expect(usd(1_239)).not.toBe(usd(1_240));
+    expect(usd(5_559_999)).toBe(usd(5_550_000));
+    expect(usd(5_559_999).length).toBeLessThanOrEqual("5,55 млн $".length);
+  });
+
   test("names each price behind it once, by site and date", () => {
     const rate = (id: string, from: string): Rate => ({
       id,
@@ -277,6 +304,55 @@ describe("the equivalent", () => {
       spend.rate("prices.example.com", strings.calendarDay("2026-12-01")),
     ]);
     expect(rateTexts(["a", "c"], rates)).toHaveLength(2);
+  });
+});
+
+describe("a name in a phone's row", () => {
+  /** The characters a row with this much room shows, its last one being «…». */
+  const shown = (names: readonly string[], room: number) => {
+    const starts = sharedStarts(names);
+    return names.map((name) => {
+      const cut = nameCut(name, starts.get(name) ?? 0, room);
+      const text = (cut > 0 ? "…" : "") + name.slice(cut);
+      return text.length > room ? `${text.slice(0, room - 1)}…` : text;
+    });
+  };
+
+  test("starts at its beginning when that tells it from the others", () => {
+    expect(shown(["Личный аккаунт", "Рабочий аккаунт"], 10)).toEqual([
+      "Личный ак…",
+      "Рабочий а…",
+    ]);
+    expect(shown(["claude-opus-5-5", "claude-opus-5-1"], 15)).toEqual([
+      "claude-opus-5-5",
+      "claude-opus-5-1",
+    ]);
+  });
+
+  test("gives up the start it shares, from a word on", () => {
+    const models = ["01", "02", "10"].map(
+      (number) => `internal-router/model-${number}-long-context-preview`,
+    );
+    expect(shown(models, 14)).toEqual([
+      "…model-01-lon…",
+      "…model-02-lon…",
+      "…model-10-lon…",
+    ]);
+    // One name is the start of the other.
+    expect(shown(["claude-sonnet-5", "claude-sonnet-5-5"], 13)).toEqual([
+      "…sonnet-5",
+      "…sonnet-5-5",
+    ]);
+  });
+
+  test("stays different with no word to start from", () => {
+    const start = "ж".repeat(30);
+    const names = [`${start}1${start}`, `${start}2${start}`];
+    expect(new Set(shown(names, 10)).size).toBe(2);
+  });
+
+  test("two rows of one name are not told apart by it", () => {
+    expect(sharedStarts(["dev", "dev"]).get("dev")).toBe(0);
   });
 });
 

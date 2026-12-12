@@ -16,15 +16,17 @@ import { Bar, usageTone } from "../overview/parts";
 import { strings } from "../strings";
 import {
   Answer,
+  CutName,
   More,
   ScopeBar,
   WindowValue,
+  createCuts,
   createTableWidth,
   firstRows,
   focusRow,
 } from "./parts";
 import type { UsagePlace } from "./address";
-import { canRead } from "./refresh";
+import { readBar } from "./refresh";
 import {
   classWindow,
   clientName,
@@ -46,6 +48,11 @@ const text = strings.usage.limits;
 /** Projects a table's cell names, and the detail lists, before «ещё N». */
 const cellProjects = 3;
 const detailProjects = 5;
+
+/** Characters of a label a phone's row shows beside a bar, or a reason. */
+const labelRoom = { bar: 10, reason: 17 };
+/** The same beside the chip of an outdated reading. */
+const staleRoom = { bar: 8, reason: 13 };
 
 function StaleChip(props: { account: LimitsAccount }) {
   return (
@@ -70,6 +77,7 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       : props.account.projects.slice(0, detailProjects);
   const hidden = () => props.account.projects.length - shown().length;
   const busy = () => props.watch.reading(props.account.account_id);
+  const bar = () => readBar(props.account);
   return (
     <div class="usage-detail usage-account-detail">
       <p class="usage-detail-name" translate="no">
@@ -169,19 +177,28 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
       <Show when={props.watch.readFailed(props.account.account_id)}>
         <p role="alert">{text.readFailed}</p>
       </Show>
-      <Show when={canRead(props.account)}>
+      <div class="usage-read">
         <button
           type="button"
-          class="ov-button usage-read"
+          class="ov-button"
           aria-label={busy() ? undefined : text.readLabel(props.account.label)}
+          aria-describedby={bar() ? "usage-read-bar" : undefined}
           aria-disabled={busy() ? "true" : undefined}
+          disabled={bar() !== null}
           onClick={() => {
             if (!busy()) props.watch.read(props.account.account_id);
           }}
         >
           {busy() ? text.reading : text.read}
         </button>
-      </Show>
+        <Show when={bar()}>
+          {(why) => (
+            <span class="muted" id="usage-read-bar">
+              {text.readBar[why()]}
+            </span>
+          )}
+        </Show>
+      </div>
     </div>
   );
 }
@@ -193,14 +210,21 @@ interface RowProps {
   onToggle: () => void;
 }
 
+type Cut = ReturnType<typeof createCuts>;
+
 /** One line: mark, label, the headline window, then its end or the reason. */
-function AccountLine(props: RowProps) {
+function AccountLine(props: RowProps & { cut: Cut }) {
   const window = () => rowWindow(props.account.reading);
   const view = () => {
     const current = window();
     return current ? windowView(current) : null;
   };
   const busy = () => props.watch.reading(props.account.account_id);
+  const valued = () => !busy() && view()?.percent !== null && view();
+  const room = () =>
+    (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
+      valued() ? "bar" : "reason"
+    ];
   const said = () => {
     const current = view();
     return (
@@ -224,10 +248,13 @@ function AccountLine(props: RowProps) {
       >
         <ClientMark client={props.account.client} />
         <span class="usage-name" translate="no" title={props.account.label}>
-          {props.account.label}
+          <CutName
+            name={props.account.label}
+            cut={props.cut(props.account.label, room())}
+          />
         </span>
         <span class="visually-hidden">{clientName(props.account.client)}</span>
-        <Show when={!busy() && view()?.percent !== null && view()}>
+        <Show when={valued()}>
           {(current) => (
             <span class="usage-limit-value">
               <Bar
@@ -255,6 +282,7 @@ function AccountLine(props: RowProps) {
 function AccountLines(props: {
   accounts: readonly LimitsAccount[];
   watch: LimitsWatch;
+  cut: Cut;
   open: string | null;
   onToggle: (id: string) => void;
 }) {
@@ -264,6 +292,7 @@ function AccountLines(props: {
         <AccountLine
           account={account()}
           watch={props.watch}
+          cut={props.cut}
           open={props.open === account().account_id}
           onToggle={() => props.onToggle(account().account_id)}
         />
@@ -286,6 +315,7 @@ function AccountList(props: {
     props.accounts.filter((account) => account.place !== "other");
   const rest = () =>
     props.accounts.filter((account) => account.place === "other");
+  const cut = createCuts(() => props.accounts.map((account) => account.label));
   const shown = () => (all() ? own() : own().slice(0, firstRows));
   const hidden = () => own().length - shown().length;
   return (
@@ -297,6 +327,7 @@ function AccountList(props: {
         <AccountLines
           accounts={shown()}
           watch={props.watch}
+          cut={cut}
           open={props.open}
           onToggle={props.onToggle}
         />
@@ -330,6 +361,7 @@ function AccountList(props: {
           <AccountLines
             accounts={rest()}
             watch={props.watch}
+            cut={cut}
             open={props.open}
             onToggle={props.onToggle}
           />

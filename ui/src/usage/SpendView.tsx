@@ -7,12 +7,17 @@ import { ClientMark } from "../clients/ClientMark";
 import { strings } from "../strings";
 import {
   Answer,
+  Brief,
   Choice,
   Coverage,
+  CutName,
   Fold,
+  Legend,
   More,
   Price,
+  PriceBrief,
   TokenKinds,
+  createCuts,
   createLanding,
   firstRows,
 } from "./parts";
@@ -37,8 +42,16 @@ const text = strings.usage.spend;
 /** The most rows the core gives; the rest are one row that does not open. */
 const allRows = 1_000;
 
+/** Characters of a name a phone's row shows beside its numbers. */
+const nameRoom = 15;
+
 /** Client mark, name, project of a role and «удалён». */
-export function KeyName(props: { row: SpendRow; scoped: boolean }) {
+function KeyName(props: {
+  row: SpendRow;
+  scoped: boolean;
+  /** Where a phone's row starts the name. */
+  cut?: number;
+}) {
   const key = () => props.row.key;
   const client = () => {
     const current = key();
@@ -63,7 +76,7 @@ export function KeyName(props: { row: SpendRow; scoped: boolean }) {
         translate={literal() ? "no" : undefined}
         title={keyLabel(key())}
       >
-        {keyLabel(key())}
+        <CutName name={keyLabel(key())} cut={props.cut} />
       </span>
       <Show when={key().kind === "account" || key().kind === "model"}>
         <span class="visually-hidden">
@@ -104,7 +117,9 @@ function PartRows(props: { rows: readonly SpendRow[]; by: Dimension }) {
           <span class="usage-count">
             {strings.overview.spend.tokens(row().counted_tokens)}
           </span>
-          <span class="usage-sub muted">{priceText(row())}</span>
+          <span class="usage-sub muted" data-price>
+            {priceText(row())}
+          </span>
         </li>
       )}
     </For>
@@ -240,8 +255,9 @@ interface RowsProps {
   onToggle: (id: string) => void;
 }
 
-/** A phone's rows: name and tokens, then the price at full width. */
+/** A phone's rows, one line each: name, tokens and the price in short. */
 function SpendLines(props: RowsProps) {
+  const cut = createCuts(() => props.rows.map((row) => keyLabel(row.key)));
   return (
     <For each={props.rows} keyed={(row) => keyId(row.key)}>
       {(row) => {
@@ -255,13 +271,16 @@ function SpendLines(props: RowsProps) {
               aria-expanded={props.open === id() ? "true" : "false"}
               onClick={() => props.onToggle(id())}
             >
-              <KeyName row={row()} scoped={props.scope !== null} />
-              <span class="usage-count">
-                {strings.overview.spend.tokens(row().counted_tokens)}
-              </span>
-              <span class="usage-sub muted" title={priceText(row())}>
-                {priceText(row())}
-              </span>
+              <KeyName
+                row={row()}
+                scoped={props.scope !== null}
+                cut={cut(keyLabel(row().key), nameRoom)}
+              />
+              <Brief
+                short={text.amount(row().counted_tokens)}
+                full={strings.overview.spend.tokens(row().counted_tokens)}
+              />
+              <PriceBrief row={row()} />
             </button>
             <Show when={props.open === id()}>
               <RowDetail
@@ -323,7 +342,7 @@ function SpendCells(props: RowsProps) {
               <td class="usage-number">
                 {text.amount(tokens().output_tokens)}
               </td>
-              <td>{priceText(row())}</td>
+              <td data-price>{priceText(row())}</td>
               <td class="usage-number">{strings.number(row().sessions)}</td>
             </tr>
             <Show when={open()}>
@@ -400,7 +419,7 @@ function Total(props: { result: SpendResult }) {
         onToggle={() => setOpen((shown) => !shown)}
         label={
           <>
-            <span class="usage-total-value">
+            <span class="usage-total-value" data-price>
               {strings.overview.spend.tokens(total().counted_tokens)}
               {" · "}
               {priceText(total())}
@@ -448,7 +467,7 @@ function Unallocated(props: RowsProps & { wide: boolean }) {
             onToggle={() => setOpen((shown) => !shown)}
           />
           <Show when={open()}>
-            <ul class="usage-list">
+            <ul class="usage-rows">
               <SpendLines {...props} />
             </ul>
           </Show>
@@ -503,7 +522,17 @@ export function SpendView(props: {
   };
   return (
     <>
-      <Show when={spent()}>{(result) => <Total result={result()} />}</Show>
+      <Show
+        when={spent()}
+        fallback={
+          // The switch below keeps its place while the answer is on its way.
+          <Show when={!watch.problem() && !watch.result()}>
+            <div class="usage-total-wait" />
+          </Show>
+        }
+      >
+        {(result) => <Total result={result()} />}
+      </Show>
       {/* Outside the answer: another dimension may fit where one does not. */}
       <Choice
         label={strings.usage.byLabel}
@@ -540,7 +569,11 @@ export function SpendView(props: {
                   when={props.wide}
                   fallback={
                     <div class="usage-list">
+                      <Show when={parts().named.length > 0}>
+                        <Legend text={text.legend} />
+                      </Show>
                       <ul
+                        class="usage-rows"
                         aria-label={text.listLabel}
                         ref={(element) => (list = element)}
                       >

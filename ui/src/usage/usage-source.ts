@@ -27,9 +27,13 @@ export type UsageProblem =
   | "failed";
 
 export interface UsageWatch<T> {
-  /** The last answer; it stays while the next one is on its way. */
+  /**
+   * The last answer to the period, scope and dimension asked now. It stays
+   * while the same question is asked again or for more rows; under another
+   * one there is no result until its own answer.
+   */
   result: Accessor<T | undefined>;
-  /** The answer on screen is for other arguments than those asked now. */
+  /** No answer yet, or the one on screen has fewer rows than asked now. */
   pending: Accessor<boolean>;
   problem: Accessor<UsageProblem | null>;
   retry: () => void;

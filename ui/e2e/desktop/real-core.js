@@ -417,6 +417,7 @@
    * reload starts this file again; `usageMark` tells that second run apart.
    */
   const usageMark = "ade-e2e-usage";
+  const usageModel = "claude-fake";
   const usageAccounts = [
     ["codex", "Codex", "Codex e2e"],
     ["qwen_code", "Qwen Code", "Qwen e2e"],
@@ -441,7 +442,6 @@
     });
 
   async function usageViews() {
-    const model = "claude-fake";
     await check(
       "a Codex and a Qwen Code account without a sign-in",
       async () => {
@@ -496,8 +496,8 @@
         await until("beta in «Расход»", () => usageRow("row", "beta"));
         await press("30 д", usageChoice("Период"));
         await press("Модели", usageChoice("Разбивка"));
-        const row = await until(`${model} in «Расход»`, () =>
-          usageRow("row", model),
+        const row = await until(`${usageModel} in «Расход»`, () =>
+          usageRow("row", usageModel),
         );
         if (!text(row).includes("нет цены"))
           throw new Error(`a model without a price says «${text(row)}»`);
@@ -514,7 +514,9 @@
     );
     await check("«Модели» and «Нагрузка» open", async () => {
       await press("Модели", usageChoice("Что показать"));
-      await until(`${model} in «Модели»`, () => usageRow("model", model));
+      await until(`${usageModel} in «Модели»`, () =>
+        usageRow("model", usageModel),
+      );
       await shot("usage-models-1440");
       await press("Нагрузка", usageChoice("Что показать"));
       await until(
@@ -548,7 +550,12 @@
         usageView()?.querySelector('tr[data-row^="role:"]'),
       );
     });
-    // The page goes away here; its next ready starts this file again.
+    await check("«Модели» keeps the scope and the period", async () => {
+      await press("Модели", usageChoice("Что показать"));
+      await until(`${usageModel} of beta`, () => usageRow("model", usageModel));
+    });
+    // The page goes away here; its next ready starts this file again, and
+    // `usageResumed` takes the scenario up.
     sessionStorage.setItem(
       usageMark,
       JSON.stringify({ failures, search: location.search }),
@@ -557,22 +564,48 @@
     await new Promise(() => {});
   }
 
-  async function usageAfterReload(mark) {
-    failures = mark.failures;
-    await check("a reload finds the same view of «Ресурсы»", async () => {
-      await until("a role of beta again", () =>
-        usageView()?.querySelector('tr[data-row^="role:"]'),
+  /**
+   * The end of `usageViews`, after its reload. True when this start of the
+   * file was that reload; the mark is good for one.
+   */
+  async function usageResumed() {
+    const mark = globalThis.ADE_E2E_SINGLE && sessionStorage.getItem(usageMark);
+    if (!mark) return false;
+    sessionStorage.removeItem(usageMark);
+    const before = JSON.parse(mark);
+    failures = before.failures;
+    try {
+      await usageAfterReload(before.search);
+    } catch (error) {
+      if (!(error instanceof Stop)) {
+        failures += 1;
+        await log(`fail scenario: ${error?.message ?? error}`);
+      }
+      await shot("failed-usage-reload");
+    }
+    return true;
+  }
+
+  async function usageAfterReload(search) {
+    await check("a reload finds the same view of «Модели»", async () => {
+      await until(`${usageModel} of beta again`, () =>
+        usageRow("model", usageModel),
       );
       const found = [
         location.search,
         usageChosen("Что показать"),
         usageChosen("Период"),
-        usageChosen("Разбивка"),
         text(document.querySelector(".usage-scope-name")),
       ];
-      const wanted = [mark.search, "Расход", "24 ч", "Роли", "beta"];
+      const wanted = [search, "Модели", "24 ч", "beta"];
       if (found.join() !== wanted.join())
         throw new Error(`after the reload: ${found.join(", ")}`);
+      await press("Расход", usageChoice("Что показать"));
+      await until("a role of beta again", () =>
+        usageView()?.querySelector('tr[data-row^="role:"]'),
+      );
+      if (usageChosen("Разбивка") !== "Роли")
+        throw new Error(`«Расход» is split by ${usageChosen("Разбивка")}`);
     });
     await check("the two accounts leave", async () => {
       // The later runs choose among the accounts they know.
@@ -2539,12 +2572,16 @@
     );
   }
 
+  if (await usageResumed()) {
+    await call("e2e_finish", { failures });
+    return;
+  }
+
   try {
     await log(
       `window ${window.innerWidth}x${window.innerHeight} navigator.language=${navigator.language}`,
     );
-    // After the reload of `usageViews` the project list is not on screen.
-    if (!sessionStorage.getItem(usageMark)) await live();
+    await live();
     if (messagesRun)
       await check("WebKit's own language is English (LC_CTYPE)", () => {
         if (!navigator.language.startsWith("en"))
@@ -2568,12 +2605,8 @@
     else if (globalThis.ADE_E2E_NEW_PROJECT)
       await newProject(window.innerWidth);
     else if (globalThis.ADE_E2E_SINGLE) {
-      const mark = sessionStorage.getItem(usageMark);
-      if (mark) await usageAfterReload(JSON.parse(mark));
-      else {
-        await singleAgent(window.innerWidth);
-        await usageViews();
-      }
+      await singleAgent(window.innerWidth);
+      await usageViews();
     } else if (globalThis.ADE_E2E_SANDBOX)
       await sandboxProject(window.innerWidth);
     else if (messagesRun) await messages();
