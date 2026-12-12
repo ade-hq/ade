@@ -338,6 +338,10 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{
+        common::{AuthScheme, CoreInfo, CoreState, Principal, PrincipalKind},
+        session::WelcomeTag,
+    };
     use serde_json::json;
 
     #[test]
@@ -411,13 +415,36 @@ mod tests {
                 let mut wire = Local::new(listener.accept().await.unwrap().stream);
                 let greeting = receive(&mut wire, HELLO_BYTES).await.unwrap();
                 assert_eq!(greeting["auth"]["scheme"], "cli-approval");
-                let welcome = json!({
-                    "t":"welcome","protocol":1,
-                    "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture"},
-                    "features":["control"],"limits": crate::ipc::default_limits(),
-                    "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
-                });
-                wire.send(&welcome.to_string()).await.unwrap();
+                let welcome = Welcome {
+                    t: WelcomeTag::Welcome,
+                    protocol: 1,
+                    core: CoreInfo {
+                        version: "1".into(),
+                        instance_id: Uuid::now_v7().to_string(),
+                        installation_id: None,
+                        build: None,
+                        boot: "fixture".into(),
+                        state: CoreState::Ready,
+                        started_at: "2026-01-01T00:00:00Z".into(),
+                    },
+                    features: vec!["control".into()],
+                    limits: crate::ipc::default_limits(),
+                    principal: Principal {
+                        kind: PrincipalKind::Cli,
+                        via: AuthScheme::CliApproval,
+                        role_id: None,
+                        project_id: None,
+                        generation: None,
+                        device_id: None,
+                        set: None,
+                        session: None,
+                    },
+                    grants: Vec::new(),
+                    session: None,
+                };
+                wire.send(&serde_json::to_string(&welcome).unwrap())
+                    .await
+                    .unwrap();
                 let Receive::Text(request) = wire.receive(HELLO_BYTES).await else {
                     panic!("missing write");
                 };
