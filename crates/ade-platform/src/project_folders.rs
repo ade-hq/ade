@@ -1,4 +1,4 @@
-//! First-run projects folder setup and read-only repository discovery.
+//! Read-only discovery of Git repositories directly under the projects folder.
 
 use std::fs;
 use std::io;
@@ -6,21 +6,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-/// Create the default folder with the current user's permissions. Leave existing entries alone.
-pub fn create_default(root: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    let created = {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(root)
-    };
-    #[cfg(not(unix))]
-    let created = fs::create_dir(root);
-
-    match created {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        result => result,
-    }
-}
+use crate::Paths;
 
 /// The hint lists at most this many folders.
 const LIMIT: usize = 200;
@@ -29,6 +15,21 @@ const LIMIT: usize = 200;
 pub struct Repository {
     pub name: String,
     pub path: String,
+}
+
+/// A missing default folder is an empty scan. Creating the first project will create the folder.
+pub fn scan_configured(root: &Path, paths: &dyn Paths) -> io::Result<Vec<Repository>> {
+    match scan(root) {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && paths
+                    .canonicalize(&paths.projects_root_default())
+                    .is_ok_and(|default| default.as_path() == root) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
 }
 
 /// Folders under `root` whose `.git` is a directory: main worktrees. A `.git` file marks a linked

@@ -18,8 +18,8 @@ use ade_core::{
 };
 use ade_platform::{
     InstancePhase, Stage, TraceEvent, TraceSink,
-    fake::{FakeConfig, platform, unix_mode},
-    project_folders::scan,
+    fake::{FakeConfig, platform},
+    project_folders::scan_configured,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -115,7 +115,7 @@ fn welcome_and_status_report_the_build_id() {
 }
 
 #[test]
-fn a_fresh_core_creates_the_default_projects_folder_before_discovery() {
+fn discovery_with_a_fresh_core_treats_a_missing_default_projects_folder_as_empty() {
     let scratch = tempfile::tempdir().unwrap();
     let (platform, machine) = platform(FakeConfig::new(scratch.path())).unwrap();
     std::fs::create_dir(platform.paths.home()).unwrap();
@@ -132,14 +132,14 @@ fn a_fresh_core_creates_the_default_projects_folder_before_discovery() {
     let projects_root = status["result"]["projects_root"].as_str().unwrap();
     assert_eq!(projects_root, default.as_str());
     assert!(
-        scan(std::path::Path::new(projects_root))
-            .unwrap()
-            .is_empty()
+        scan_configured(
+            std::path::Path::new(projects_root),
+            core.client.paths.as_ref()
+        )
+        .unwrap()
+        .is_empty()
     );
-    assert!(default.as_path().is_dir());
-    if let Some(mode) = unix_mode(default.as_path()) {
-        assert_eq!(mode & 0o077, 0);
-    }
+    assert!(!default.as_path().exists());
     assert_eq!(core.stop(&mut *control)["code"], "shutting_down");
 }
 
@@ -167,7 +167,9 @@ fn a_saved_missing_projects_folder_stays_missing() {
     let status = core.wait_initialized(&mut *control);
     assert_eq!(status["result"]["projects_root"], json!(chosen));
     assert_eq!(
-        scan(chosen.as_path()).unwrap_err().kind(),
+        scan_configured(chosen.as_path(), core.client.paths.as_ref())
+            .unwrap_err()
+            .kind(),
         std::io::ErrorKind::NotFound
     );
     assert!(!default.exists());

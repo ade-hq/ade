@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
-use ade_platform::project_folders::{Repository, scan};
+use ade_platform::project_folders::{Repository, scan_configured};
 use serde::Serialize;
+
+use crate::bridge::Bridge;
 
 #[derive(Debug, Serialize)]
 pub struct ScanError {
@@ -12,7 +14,10 @@ pub struct ScanError {
 }
 
 #[tauri::command]
-pub async fn list_repositories(root: String) -> Result<Vec<Repository>, ScanError> {
+pub async fn list_repositories(
+    root: String,
+    bridge: tauri::State<'_, Bridge>,
+) -> Result<Vec<Repository>, ScanError> {
     let root = Path::new(&root).to_path_buf();
     if !root.is_absolute() {
         return Err(ScanError {
@@ -20,7 +25,11 @@ pub async fn list_repositories(root: String) -> Result<Vec<Repository>, ScanErro
             detail: "the projects folder must be an absolute path".into(),
         });
     }
-    tauri::async_runtime::spawn_blocking(move || scan(&root))
+    let platform = bridge.platform().map_err(|_| ScanError {
+        code: "scan_failed",
+        detail: "could not resolve the default projects folder".into(),
+    })?;
+    tauri::async_runtime::spawn_blocking(move || scan_configured(&root, platform.paths.as_ref()))
         .await
         .map_err(|error| ScanError {
             code: "scan_failed",
@@ -35,6 +44,7 @@ pub async fn list_repositories(root: String) -> Result<Vec<Repository>, ScanErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ade_platform::project_folders::scan;
     use std::fs;
 
     fn scratch(name: &str) -> std::path::PathBuf {

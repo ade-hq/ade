@@ -857,7 +857,6 @@ pub(crate) fn run_service(
     let user = platform.processes.current_user();
     let pty = Manager::new(config.ring_bytes, config.snapshot_lines, config.stop_grace);
     let mut service = Service::new(platform, guard, config.projects_root, limits, pty)?;
-    service.prepare_default_projects_root();
     if crate::cli::install(&service.platform.paths.dirs().data).is_err() {
         service.trace("cli.install_failed");
     }
