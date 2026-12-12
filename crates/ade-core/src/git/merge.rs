@@ -87,6 +87,27 @@ impl MergeRead<'_> {
             .collect()
     }
 
+    pub(crate) fn previous_local_target(
+        &self,
+        target: &TaskTarget,
+        commit: &str,
+    ) -> Result<Option<String>, Error> {
+        if target.remote.is_some() {
+            return Ok(None);
+        }
+        let reference = format!("refs/heads/{}", target.branch);
+        let bytes = self
+            .read(&["reflog", "show", "--format=%H", "-100", &reference, "--"])?
+            .checked()?;
+        bytes
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+            .skip_while(|part| *part != commit.as_bytes())
+            .nth(1)
+            .map(oid)
+            .transpose()
+    }
+
     pub(crate) fn tree(&self, commit: &str) -> Result<String, Error> {
         super::commit_tree(self.runner, self.path, commit)
     }
@@ -116,8 +137,9 @@ impl MergeRead<'_> {
     pub(crate) fn attribution(&self, commit: &str) -> Result<bool, Error> {
         let bytes = self
             .read(&[
-                "show",
-                "-s",
+                "log",
+                "-1",
+                "--no-walk",
                 "--format=%B%x00%(trailers:only)",
                 commit,
                 "--",

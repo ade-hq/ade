@@ -263,11 +263,12 @@ impl Input {
             .as_ref()
             .and_then(|receipt| receipt.target_before.as_deref());
         let before = if args.commit == head {
-            approved_base
+            repo.previous_local_target(&target, &args.commit)
+                .map_err(|_| git_unavailable())?
+                .or_else(|| approved_base.map(str::to_owned))
         } else {
-            parent
-        }
-        .map(str::to_owned);
+            parent.map(str::to_owned)
+        };
         let method = match parents.as_slice() {
             _ if args.commit == head => Ff,
             [first, second]
@@ -290,6 +291,17 @@ impl Input {
             _ if args.accept_unverified == Some(true) => Other,
             _ => return Err(chain::conflict("not_this_head")),
         };
+        if matches!(method, Ff | Merge) {
+            for member in &self.members[..self.members.len() - 1] {
+                let member_head = member.task.summary.head.as_deref().ok_or_else(internal)?;
+                if !repo
+                    .is_ancestor(member_head, head)
+                    .map_err(|_| git_unavailable())?
+                {
+                    return Err(chain::conflict("not_this_head"));
+                }
+            }
+        }
         let behind = approved_base
             .zip(before.as_deref())
             .is_some_and(|(approved, actual)| approved != actual);
@@ -302,18 +314,18 @@ impl Input {
                     GitCheck {
                         repo: &repo,
                         target: Some(target_tip.as_str()),
-                        previous_target: if method == Ff { None } else { parent },
+                        previous_target: before.as_deref(),
                     },
                     ci.ok_or_else(internal)?,
                 )?;
                 let mut receipt = new_receipt(check.wire);
-                receipt.target_before = before;
+                receipt.target_before = before.clone();
                 receipt
             }
         };
         if behind {
             receipt.items[0] = CheckItem::fail(TaskMergeCheckItemName::BaseContained, "behind")
-                .commits(parent.into_iter().map(str::to_owned).collect())
+                .commits(before.into_iter().collect())
                 .0;
         }
         let mut sizes = Vec::with_capacity(receipt.members.len());
@@ -423,7 +435,7 @@ impl Input {
                 withdraw: None,
                 typed: None,
             };
-            let mut mutation = close::close_with_receipt(
+            let mutation = close::close_with_receipt(
                 store,
                 caller,
                 &mut task,
@@ -434,20 +446,14 @@ impl Input {
                     size: Some(size),
                 }),
                 Some(close::ReceiptClose {
+                    id: &receipt.id,
+                    commit: receipt.commit.as_deref(),
                     integration_head: receipt.integration_head.as_deref(),
                     accepted,
                 }),
                 at,
             )?;
             reviews::summarize_closed(&mut task, &self.policy);
-            chain::event(
-                &mut task,
-                &mut mutation,
-                TaskEventKind::Merged,
-                by.clone(),
-                at,
-                event_data(&receipt.id, receipt.commit.clone()),
-            );
             tasks.push((task, mutation));
         }
         Ok(Write {
