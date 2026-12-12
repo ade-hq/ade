@@ -1,10 +1,6 @@
 //! Manual Codex moves through account.move with a fake interactive client and app-server.
 
-use ade_core::homes::{
-    Approval, Owner, Scope, TargetKind,
-    hashing::value_hash,
-    manifest::{Manifest, ManifestEntry, ManifestStore},
-};
+use ade_core::homes::manifest::ManifestStore;
 use ade_platform::fake::{Event, ProcCtx};
 use chrono::{SecondsFormat, Utc};
 
@@ -115,7 +111,6 @@ impl MoveFixture {
         );
         let source = create(&mut fixture, "Codex source", old_source);
         let target = create(&mut fixture, "Codex target", old_target);
-        record_hook_approval(&fixture, &target, true);
         *source_home.lock().unwrap() = Some(home(&source));
         let mut args = fixture.start_args();
         args["client"] = json!("codex");
@@ -222,6 +217,25 @@ impl MoveFixture {
         }));
     }
 
+    fn write_hook_approval(&self, enabled: Option<bool>) {
+        let home = home(&self.target);
+        let key = format!("{}:session_start:0:0", home.join("hooks.json").display());
+        let mut config = toml_edit::DocumentMut::new();
+        let trust = &mut config["hooks"]["state"][&key];
+        trust["trusted_hash"] = toml_edit::value("fixture approval");
+        if let Some(enabled) = enabled {
+            trust["enabled"] = toml_edit::value(enabled);
+        }
+        fs::write(home.join("config.toml"), config.to_string()).unwrap();
+    }
+
+    fn assert_no_manifest(&self) {
+        let paths = &self.fixture.core.client.paths;
+        let manifests = ManifestStore::new(paths.dirs().data.join("projection"), paths.clone());
+        let account_id = self.target["id"].as_str().unwrap();
+        assert!(manifests.active(account_id).unwrap().is_none());
+    }
+
     #[cfg(feature = "test-loopback")]
     fn settled(&mut self, started: &Value) -> Value {
         poll("settled Codex move", || {
@@ -232,40 +246,6 @@ impl MoveFixture {
             matches!(row["state"].as_str(), Some("done" | "failed")).then_some(row)
         })
     }
-}
-
-fn record_hook_approval(fixture: &Fixture, account: &Value, approved: bool) {
-    let paths = &fixture.core.client.paths;
-    let manifests = ManifestStore::new(paths.dirs().data.join("projection"), paths.clone());
-    let trust = ManifestEntry {
-        path: home(account).join("config.toml").to_string_lossy().into(),
-        kind: TargetKind::Key,
-        key_path: Some(
-            ["hooks", "state", "fixture", "trusted_hash"]
-                .map(str::to_owned)
-                .into(),
-        ),
-        hash: value_hash(&json!("fixture hook approval")),
-        mode: None,
-        scope: Scope::CodexTrustKeys,
-        approval: Approval::HookDialog,
-        revision: "fixture".into(),
-        owner: Owner::Ade,
-    };
-    let account_id = account["id"].as_str().unwrap();
-    let n = manifests
-        .active(account_id)
-        .unwrap()
-        .map_or(1, |active| active.n + 1);
-    manifests
-        .write(&Manifest {
-            account_id: account_id.into(),
-            n,
-            revision: "fixture".into(),
-            generator: "fixture".into(),
-            entries: approved.then_some(trust).into_iter().collect(),
-        })
-        .unwrap();
 }
 
 fn create(fixture: &mut Fixture, label: &str, old: bool) -> Value {
@@ -354,6 +334,7 @@ fn poll<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 fn a_codex_move_completes_before_the_first_turn_on_the_target() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.at_limit();
+    setup.write_hook_approval(None);
     poll("resumable Codex rollout", || {
         let tab = &setup.fixture.listed()[0];
         (tab["agent"]["session"]["resumable"] == true).then_some(())
@@ -396,6 +377,7 @@ fn a_codex_move_completes_before_the_first_turn_on_the_target() {
 fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_turn() {
     let mut setup = MoveFixture::with_native_target(100, false, false, false);
     setup.at_limit();
+    setup.write_hook_approval(None);
     let started = ok(setup.request())["move"].clone();
     let done = setup.settled(&started);
     assert_eq!(done["state"], "failed", "{done}");
@@ -409,10 +391,22 @@ fn a_codex_move_without_a_native_target_restores_the_source_before_its_first_tur
 }
 
 #[test]
-fn a_codex_target_without_approved_hooks_leaves_the_source_running() {
+fn a_codex_target_is_admitted_after_approval_in_codex_config_without_a_manifest() {
     let mut setup = MoveFixture::new(100, false, false);
     setup.at_limit();
-    record_hook_approval(&setup.fixture, &setup.target, false);
+    setup.assert_no_manifest();
+    setup.refused("codex_trust_pending");
+    setup.write_hook_approval(None);
+    let started = ok(setup.request());
+    assert_eq!(started["move"]["to_account_id"], setup.target["id"]);
+    setup.assert_no_manifest();
+}
+
+#[test]
+fn a_codex_target_with_a_disabled_session_start_hook_is_refused() {
+    let mut setup = MoveFixture::new(100, false, false);
+    setup.at_limit();
+    setup.write_hook_approval(Some(false));
     setup.refused("codex_trust_pending");
 }
 
@@ -460,6 +454,7 @@ fn a_codex_target_without_live_chatgpt_sign_in_is_refused_as_metered() {
     for method in [Some("apiKey"), None] {
         let mut setup = MoveFixture::new(100, false, false);
         setup.at_limit();
+        setup.write_hook_approval(None);
         *setup.target_method.lock().unwrap() = method;
         failed(setup.request(), "metered_target", false);
         setup.still_running();
