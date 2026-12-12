@@ -1124,15 +1124,10 @@
   }
 }
 
-/* Below this a long summary in full could lose its end, «по ценам API»: the
-   short one is shown, and the full one is still read out. */
+/* Below this a long summary in full could lose its end, «по ценам API». */
 @container (max-width: 50rem) {
-  .shortened .ov-row-full {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+  .ov-row-full {
+    display: none;
   }
 
   .ov-row-brief {

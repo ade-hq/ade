@@ -63,7 +63,7 @@ export function RowBlock(props: {
   qualifier?: string;
   /** One line; `noValue` when there is nothing to show. */
   summary: string;
-  /** The same in short, for a row too narrow for the summary in full. */
+  /** Shown where the row is too narrow for the summary, which is read out. */
   brief?: string;
   /** The summary is a name, such as a server's: not translated, in mono. */
   literal?: boolean;
@@ -112,17 +112,22 @@ export function RowBlock(props: {
           class={[
             "ov-row-summary",
             `ov-${props.area}-summary`,
-            { literal: props.literal, shortened: props.brief !== undefined },
+            { literal: props.literal },
           ]}
           translate={props.literal ? "no" : undefined}
           title={props.summary}
         >
-          <span class="ov-row-full">{props.summary}</span>
-          <Show when={props.brief}>
+          <Show when={props.brief} fallback={props.summary}>
             {(brief) => (
-              <span class="ov-row-brief" aria-hidden="true">
-                {brief()}
-              </span>
+              <>
+                <span class="visually-hidden">{props.summary}</span>
+                <span class="ov-row-full" aria-hidden="true">
+                  {props.summary}
+                </span>
+                <span class="ov-row-brief" aria-hidden="true">
+                  {brief()}
+                </span>
+              </>
             )}
           </Show>
         </span>
