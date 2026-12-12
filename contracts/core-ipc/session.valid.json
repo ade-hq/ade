@@ -1,6 +1,14 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family session. Each case must validate against its ref and the base envelope (section 2.10).",
   "cases": [
+    {"name":"set_close_behavior request","ref":"session.schema.json#/$defs/set_close_behavior_request","message":{"t":"req","id":15,"op":"core.set_close_behavior","args":{"behavior":"ask"}}},
+    {"name":"set_close_behavior response","ref":"session.schema.json#/$defs/set_close_behavior_response","message":{"t":"res","id":15,"ok":true,"ev":10,"result":{"behavior":"ask"}}},
+    {"name":"prepare_window_close request","ref":"session.schema.json#/$defs/prepare_window_close_request","message":{"t":"req","id":15,"op":"core.prepare_window_close","op_id":"01a254bc-f780-7000-8000-5eed00000000","args":{}}},
+    {"name":"prepare_window_close response","ref":"session.schema.json#/$defs/prepare_window_close_response","message":{"t":"res","id":15,"ok":true,"ev":10,"result":{"stopped":[],"failures":[]}}},
+    {"name":"cancel_window_close request","ref":"session.schema.json#/$defs/cancel_window_close_request","message":{"t":"req","id":15,"op":"core.cancel_window_close","args":{}}},
+    {"name":"cancel_window_close response","ref":"session.schema.json#/$defs/cancel_window_close_response","message":{"t":"res","id":15,"ok":true,"ev":10,"result":{}}},
+    {"name":"dismiss_restore_summary request","ref":"session.schema.json#/$defs/dismiss_restore_summary_request","message":{"t":"req","id":15,"op":"core.dismiss_restore_summary","args":{}}},
+    {"name":"dismiss_restore_summary response","ref":"session.schema.json#/$defs/dismiss_restore_summary_response","message":{"t":"res","id":15,"ok":true,"ev":10,"result":{}}},
     {"name": "subscribe to machine load", "ref": "session.schema.json#/$defs/subscribe_request",
      "message": { "t": "req", "id": 4, "op": "events.subscribe", "args": { "topics": ["machine"], "snapshot": true } }},
     {"name": "machine snapshot before the second CPU sample", "ref": "session.schema.json#/$defs/subscribe_response",

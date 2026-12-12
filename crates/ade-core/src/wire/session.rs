@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     JsonObject,
+    agents::AccountClient,
     common::{AuthScheme, CoreInfo, Cursor, EnvInfo, Grant, Operation, Principal, Topic, Uuid7},
     envelope::Success,
     events::CoreData,
@@ -134,6 +135,10 @@ pub struct Limits {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_behavior: Option<CloseBehavior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_summary: Option<Vec<RestoreEntry>>,
     #[serde(flatten)]
     pub state: CoreData,
     pub limits: Limits,
@@ -223,3 +228,66 @@ pub type ReloadEnvironmentResponse = Success<ReloadEnvironmentResult>;
 pub type SubscribeResponse = Success<SubscribeResult>;
 pub type UnsubscribeResponse = Success<UnsubscribeResult>;
 pub type OperationGetResponse = Success<OperationGetResult>;
+
+pub(crate) const WINDOW_CLOSE_FEATURE: &str = "window_close";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    #[default]
+    Keep,
+    Stop,
+    Ask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetCloseBehaviorArgs {
+    pub behavior: CloseBehavior,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RestoreOutcome {
+    Continued,
+    Interrupted,
+    WaitingLimit { resets_at: Option<String> },
+    StartedNew,
+    Removed,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreEntry {
+    pub role_id: Uuid7,
+    pub project_id: Uuid7,
+    pub terminal_id: Uuid7,
+    pub generation: u64,
+    pub title: String,
+    pub client: AccountClient,
+    pub account_label: Option<String>,
+    #[serde(flatten)]
+    pub outcome: RestoreOutcome,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WindowCloseResult {
+    pub stopped: Vec<WindowCloseRole>,
+    pub failures: Vec<WindowCloseFailure>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WindowCloseRole {
+    pub role_id: Uuid7,
+    pub project_id: Uuid7,
+    pub title: String,
+    pub interrupted: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WindowCloseFailure {
+    pub role_id: Uuid7,
+    pub project_id: Uuid7,
+    pub title: String,
+    pub reason: String,
+}

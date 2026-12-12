@@ -108,6 +108,234 @@
       "allOf": [{ "$ref": "common.schema.json#/$defs/DetailsByCode" }]
     },
     "Empty": { "type": "object", "maxProperties": 0 },
+    "CloseBehavior": {
+      "enum": [
+        "keep",
+        "stop",
+        "ask"
+      ]
+    },
+    "RestoreEntry": {
+      "type": "object",
+      "required": [
+        "role_id",
+        "project_id",
+        "title",
+        "terminal_id",
+        "generation",
+        "client",
+        "account_label",
+        "state"
+      ],
+      "properties": {
+        "role_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "title": {
+          "type": "string"
+        },
+        "terminal_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "generation": { "type": "integer", "minimum": 1 },
+        "client": {
+          "$ref": "common.schema.json#/$defs/AccountClient"
+        },
+        "account_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "continued",
+            "interrupted",
+            "waiting_limit",
+            "started_new",
+            "removed",
+            "unavailable"
+          ]
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "window_close_result": {
+      "type": "object",
+      "required": [
+        "stopped",
+        "failures"
+      ],
+      "properties": {
+        "stopped": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role_id",
+              "project_id",
+              "title",
+              "interrupted"
+            ],
+            "properties": {
+              "role_id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "project_id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "title": {
+                "type": "string"
+              },
+              "interrupted": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role_id",
+              "project_id",
+              "title",
+              "reason"
+            ],
+            "properties": {
+              "role_id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "project_id": {
+                "$ref": "common.schema.json#/$defs/Uuid7"
+              },
+              "title": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "set_close_behavior_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "core.set_close_behavior"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "behavior"
+          ],
+          "properties": {
+            "behavior": {
+              "$ref": "#/$defs/CloseBehavior"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "set_close_behavior_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": [
+            "behavior"
+          ],
+          "properties": {
+            "behavior": {
+              "$ref": "#/$defs/CloseBehavior"
+            }
+          }
+        }
+      }
+    },
+    "prepare_window_close_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": [
+        "op_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "core.prepare_window_close"
+        },
+        "args": {
+          "$ref": "#/$defs/Empty"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "prepare_window_close_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/window_close_result"
+        }
+      }
+    },
+    "cancel_window_close_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "core.cancel_window_close"
+        },
+        "args": {
+          "$ref": "#/$defs/Empty"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "cancel_window_close_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
+    "dismiss_restore_summary_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "core.dismiss_restore_summary"
+        },
+        "args": {
+          "$ref": "#/$defs/Empty"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "dismiss_restore_summary_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/Empty"
+        }
+      }
+    },
     "status_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": { "op": { "const": "core.status" }, "args": { "$ref": "#/$defs/Empty" }, "op_id": false },
@@ -123,6 +351,8 @@
         "environment": { "$ref": "common.schema.json#/$defs/EnvInfo" },
         "projects_root": { "$ref": "common.schema.json#/$defs/AbsPath" },
         "limits": { "$ref": "#/$defs/Limits" },
+        "close_behavior": { "$ref": "#/$defs/CloseBehavior" },
+        "restore_summary": { "type": "array", "items": { "$ref": "#/$defs/RestoreEntry" } },
         "control": { "$ref": "common.schema.json#/$defs/ControlAvailability" }
       }
     },

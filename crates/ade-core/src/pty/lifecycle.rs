@@ -6,6 +6,7 @@ mod handovers;
 mod moves;
 mod reap;
 mod roles;
+pub(crate) use roles::window_close;
 
 pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{

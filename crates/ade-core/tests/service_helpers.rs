@@ -66,7 +66,14 @@ impl Core {
     }
 
     pub fn read(&self, stream: &mut dyn IpcStream) -> Value {
-        self.runtime.block_on(timeout_on(read_frame(stream)))
+        self.read_with_timeout(stream, IO_BOUND)
+    }
+
+    pub fn read_with_timeout(&self, stream: &mut dyn IpcStream, bound: Duration) -> Value {
+        self.runtime
+            .block_on(timeout(bound, read_frame(stream)))
+            .expect("bounded local I/O")
+            .expect("local I/O")
     }
 
     pub fn greet(&self, stream: &mut dyn IpcStream) -> Value {

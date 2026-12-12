@@ -59,6 +59,23 @@ test("pairs with the real core, receives terminal output, and returns to pairing
     page.getByRole("switch", { name: "Developer section" }),
   ).toHaveCount(0);
   await expect(page.getByRole("link", { name: /^Developer/ })).toHaveCount(0);
+  const closeBehavior = page.getByRole("group", {
+    name: "When closing the window",
+  });
+  const keep = closeBehavior.getByRole("radio", {
+    name: "Keep agents running",
+  });
+  const stop = closeBehavior.getByRole("radio", { name: "Stop all agents" });
+  await expect(keep).toBeChecked();
+  await expect(stop).toHaveAccessibleDescription(
+    "The phone reconnects when you open ADE on the computer.",
+  );
+  await stop.check();
+  await expect(stop).toBeEnabled();
+  await page.reload();
+  await expect(stop).toBeChecked({ timeout: 20_000 });
+  await keep.check();
+  await expect(keep).toBeEnabled();
   await page.getByRole("switch", { name: "Terminal screen reader" }).check();
   await menu.click();
   await page.getByRole("link", { name: "Projects", exact: true }).click();

@@ -16,6 +16,8 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { CliSessions } from "../core/CliSessions";
 import { NotificationSettings } from "../core/NotificationSettings";
+import { useCore } from "../core/parts";
+import { WindowCloseSetting } from "../core/WindowClose";
 import { ProjectsRootSettings } from "../core/ProjectsRootSettings";
 import { ProjectsSourceContext } from "../data/projects-source";
 import { isRendered } from "../format";
@@ -146,6 +148,7 @@ function Switch(props: {
 }
 
 function General(props: { offerDeveloper: boolean }) {
+  const core = useCore();
   return (
     <>
       <h3>{text.settings.sections.general}</h3>
@@ -181,6 +184,17 @@ function General(props: { offerDeveloper: boolean }) {
           />
         </Show>
       </div>
+      <Show
+        when={core && core.closeBehavior() !== undefined ? core : undefined}
+      >
+        {(actions) => (
+          <WindowCloseSetting
+            behavior={actions().closeBehavior() ?? "keep"}
+            disabled={actions().connection().state !== "live"}
+            save={(behavior) => actions().setCloseBehavior(behavior)}
+          />
+        )}
+      </Show>
     </>
   );
 }

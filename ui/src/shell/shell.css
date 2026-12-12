@@ -1225,3 +1225,62 @@ article.project-page > .back {
     color: var(--text);
   }
 }
+
+.window-close-setting {
+  min-inline-size: 0;
+  padding: var(--space-2) 0 0;
+  margin: 0;
+}
+
+.window-close-setting legend {
+  padding-inline: var(--space-3);
+  font-weight: 600;
+}
+
+.window-close-setting .settings-row {
+  justify-content: flex-start;
+  align-items: start;
+}
+
+.window-close-setting input,
+.window-close-remember input {
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.window-close-remember {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.restore-summary {
+  padding: var(--space-4);
+}
+
+.restore-summary h3,
+.restore-summary p,
+.restore-summary ul {
+  margin-block: 0 var(--space-3);
+}
+
+.restore-summary ul {
+  padding-inline-start: var(--space-4);
+}
+
+.restore-summary li {
+  padding-block: var(--space-1);
+}
+
+.restore-summary li span {
+  display: block;
+  font-size: var(--text-sm);
+}
+
+.restore-notices .restore-summary {
+  margin-block-end: var(--space-3);
+}
+
+.restore-tab-note {
+  padding-inline: var(--space-3);
+}

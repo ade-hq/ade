@@ -2,8 +2,10 @@
 // empty state for the sections that have no data yet.
 import { Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ApprovalsOverview } from "../core/ApprovalsOverview";
 import { useControlActions } from "../core/ApprovalRows";
+import { ApprovalsOverview } from "../core/ApprovalsOverview";
+import { CurrentRestoreSummary } from "../core/RestoreSummary";
+import { useCore } from "../core/parts";
 import { strings } from "../strings";
 import { UsagePage } from "../usage/UsagePages";
 import type { RailEntry } from "./section-list";
@@ -27,6 +29,9 @@ export function SectionPage(props: {
   developer?: JSX.Element;
   developerShown?: boolean;
 }) {
+  const core = useCore();
+  const hasRestore = () =>
+    props.entry.id === "overview" && Boolean(core?.restoreSummary().length);
   const title = () => text.sections[props.entry.titleKey];
   // control.md section 10: «Обзор» lists what waits in every project.
   const control = useControlActions();
@@ -38,7 +43,7 @@ export function SectionPage(props: {
   /** What a section without data yet will show. */
   const later = () => {
     const { id } = props.entry;
-    return id === "agents" || (id === "overview" && !waiting())
+    return id === "agents" || (id === "overview" && !waiting() && !hasRestore())
       ? text.sectionText[id]
       : null;
   };
@@ -55,8 +60,11 @@ export function SectionPage(props: {
         </Match>
         <Match when={!usage()}>
           <h2 id="section-title" tabindex="-1">
-            {title()}
+            {hasRestore() ? strings.windowClose.attention : title()}
           </h2>
+          <Show when={hasRestore()}>
+            <CurrentRestoreSummary />
+          </Show>
           <Show when={props.entry.id === "settings"}>
             <SettingsPage
               developer={props.developer}
@@ -67,7 +75,11 @@ export function SectionPage(props: {
             {(actions) => (
               <ApprovalsOverview
                 actions={actions()}
-                empty={<LaterNote said={text.sectionText.overview} />}
+                empty={
+                  <Show when={!hasRestore()}>
+                    <LaterNote said={text.sectionText.overview} />
+                  </Show>
+                }
               />
             )}
           </Show>
