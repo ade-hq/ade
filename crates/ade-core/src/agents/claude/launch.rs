@@ -407,6 +407,7 @@ impl LaunchPlan {
                 reports_enabled: settings.is_some(),
                 clear_pending: false,
                 last_input: None,
+                first_prompt_submit: None,
                 last_prompt_submit: None,
                 last_status: None,
                 quota_reset: None,
