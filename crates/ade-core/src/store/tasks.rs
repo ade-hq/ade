@@ -135,7 +135,7 @@ impl Store {
                 Ok(TaskMail {
                     id: row.get("id")?,
                     project_id: row.get("project_id")?,
-                    task_id: Some(task_id.into()),
+                    task_id: row.get("task_id")?,
                     origin: TaskMailOrigin {
                         installation_id: row.get("origin_installation_id")?,
                     },

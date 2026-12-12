@@ -471,7 +471,7 @@ fn owner_creation_dispatches_to_a_live_pm_then_lead_with_a_queued_notice() {
 
         let created = owner.create(&project, None).await;
         assert!(result(&created)["task"]["holder"].is_null());
-        let messages: u64 = db
+        let messages: i64 = db
             .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
             .unwrap();
         assert_eq!(messages, 2);
