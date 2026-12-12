@@ -25,8 +25,12 @@ impl ExitWatch {
     }
 
     pub(super) fn register(&self, child: &Child) -> io::Result<()> {
+        self.register_pid(child.id())
+    }
+
+    pub(super) fn register_pid(&self, pid: u32) -> io::Result<()> {
         let event = libc::kevent {
-            ident: child.id() as libc::uintptr_t,
+            ident: pid as libc::uintptr_t,
             filter: libc::EVFILT_PROC,
             flags: libc::EV_ADD | libc::EV_ONESHOT,
             fflags: libc::NOTE_EXIT,

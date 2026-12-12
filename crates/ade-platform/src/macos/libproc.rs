@@ -9,6 +9,7 @@ use crate::{BootId, ProcessIdentity};
 #[derive(Clone, Copy)]
 pub(super) struct ProcInfo {
     pub(super) pid: u32,
+    pub(super) uid: u32,
     pub(super) parent: u32,
     pub(super) group: u32,
     pub(super) tty: Option<u64>,
@@ -43,6 +44,7 @@ impl ProcInfo {
         let info = unsafe { info.assume_init() };
         Ok(Self {
             pid: info.pbi_pid,
+            uid: info.pbi_uid,
             parent: info.pbi_ppid,
             group: info.pbi_pgid,
             tty: (info.e_tdev != u32::MAX).then_some(u64::from(info.e_tdev)),
