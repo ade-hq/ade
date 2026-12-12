@@ -179,10 +179,9 @@ fn create(fixture: &mut Fixture, label: &str, old: bool) -> Value {
     if old {
         for folder in ["sessions", "archived_sessions"] {
             let link = home(&row).join(folder);
-            #[cfg(windows)]
-            fs::remove_dir(&link).unwrap();
-            #[cfg(not(windows))]
-            fs::remove_file(&link).unwrap();
+            fs::remove_dir(&link)
+                .or_else(|_| fs::remove_file(&link))
+                .unwrap();
             fs::create_dir(&link).unwrap();
         }
         let shared = fixture
