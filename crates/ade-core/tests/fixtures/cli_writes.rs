@@ -24,7 +24,7 @@ fn start_core<'a>(root: &'a Root, fault: Option<&str>) -> Core<'a> {
             ),
         )
         .unwrap();
-        fs::set_permissions(client, fs::Permissions::from_mode(0o700)).unwrap();
+        ade_platform::fixture_fs::set_file_mode(&client, 0o700).unwrap();
     }
     let profile = "export PATH=\"$HOME/bin:$PATH\"\n";
     for name in [".bash_profile", ".bashrc", ".profile"] {
