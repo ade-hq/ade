@@ -470,6 +470,20 @@
 
 /* A question to the owner opens in place with its answer field (tasks.md 9.2). */
 
+.ov-question .chevron {
+  display: inline-flex;
+  transition: transform var(--press);
+}
+
+.ov-question .chevron .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.ov-question .ov-row[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
 .ov-question-body {
   display: grid;
   gap: var(--space-2);
@@ -1726,10 +1740,22 @@
   min-inline-size: 0;
 }
 
+/* As the other text fields of the window (core.css, .core-form input). */
 .project-settings .settings-field-control > input {
   flex: 1 1 10rem;
   min-inline-size: 0;
   min-block-size: var(--touch-target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-terminal);
+}
+
+.project-settings .settings-field-control > input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* The confirmation takes the row's width once it opens. */

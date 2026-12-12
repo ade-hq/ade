@@ -7,6 +7,7 @@ import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   ArrowRight,
+  ChevronDown,
   InboxIcon,
   QuestionIcon,
   ReviewIcon,
@@ -96,6 +97,9 @@ function QuestionRow(props: {
         </span>
         <span class="ov-row-meta">
           {strings.overview.ago(props.question.minutes)}
+        </span>
+        <span class="chevron" aria-hidden="true">
+          <ChevronDown />
         </span>
       </button>
       <div id={panelId} class="ov-question-body" hidden={!open()}>

@@ -1061,6 +1061,23 @@
   min-inline-size: 0;
 }
 
+/* The reason field reads as the window's other fields (.composer textarea). */
+.task-action-form textarea {
+  min-block-size: calc(var(--touch-target) * 2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  resize: vertical;
+}
+
+.task-action-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* A role's task in the core's «Агенты». */
 
 .roster-task {
