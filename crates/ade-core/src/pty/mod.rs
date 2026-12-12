@@ -2,11 +2,15 @@
 
 mod handover_note;
 mod input;
+mod launch_state;
 mod lifecycle;
 pub(crate) use lifecycle::{cleanup_handover, recovered_handover_failure};
 mod output;
 mod read;
+mod rest;
 mod screen;
+mod wait;
+pub(crate) use wait::TerminalWait;
 
 pub(crate) use lifecycle::GateScope;
 
@@ -71,6 +75,8 @@ pub(crate) struct Manager {
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
+    wait_changed: Arc<tokio::sync::Notify>,
+    wait_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 struct Session {
@@ -83,6 +89,7 @@ struct Session {
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
     move_cancelled: AtomicBool,
+    wait_changed: Arc<tokio::sync::Notify>,
 }
 
 struct Running {
@@ -104,7 +111,8 @@ struct Running {
     dialogue: Mutex<crate::dialogue::Watch>,
     /// Codex: the tab's last input when the latest turn completion came,
     /// `None` before any (accounts.md 4.4).
-    turn_end: Mutex<Option<Option<i64>>>,
+    turn_end: Mutex<Option<(Option<i64>, i64)>>,
+    launch: Mutex<Option<launch_state::Launch>>,
     last_task_report: std::sync::atomic::AtomicI64,
     handover_note: Mutex<Option<handover_note::NoteTurn>>,
 }
@@ -112,13 +120,33 @@ struct Running {
 impl Running {
     /// A Codex `agent-turn-complete`: the turn ends after the tab's latest
     /// input so far.
-    fn end_turn(&self) {
-        *self.turn_end.lock().expect("PTY turn poisoned") = Some(self.writer.last_write());
+    fn end_turn(&self, at: i64) {
+        *self.turn_end.lock().expect("PTY turn poisoned") = Some((self.writer.last_write(), at));
     }
 
     /// The turn ended and no input reached the tab since.
     fn turn_ended(&self, last_write: Option<i64>) -> bool {
-        *self.turn_end.lock().expect("PTY turn poisoned") == Some(last_write)
+        self.turn_ended_at(last_write).is_some()
+    }
+
+    fn turn_ended_at(&self, last_write: Option<i64>) -> Option<i64> {
+        self.turn_end
+            .lock()
+            .expect("PTY turn poisoned")
+            .filter(|(input, _)| *input == last_write)
+            .map(|(_, at)| at)
+    }
+
+    fn launch_evidence(&self, report: &ReportArgs, at: i64) {
+        if self
+            .launch
+            .lock()
+            .expect("PTY launch poisoned")
+            .as_mut()
+            .is_some_and(|launch| launch.observe(report, at))
+        {
+            self.adapter_dirty.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -136,6 +164,7 @@ impl Session {
     fn end_move(&self) {
         *self.moving.lock().expect("PTY move poisoned") = None;
         self.move_cancelled.store(false, Ordering::Release);
+        self.wait_changed.notify_waiters();
     }
 
     /// A request that would change the tab, or type into it, while a move owns
@@ -268,8 +297,7 @@ impl Manager {
                     Err(_) => return ReportOutcome::StoreUnavailable,
                 }
             }
-            // Codex completion reports reach only the notification episode
-            // below and the gates of accounts.md 4.4.
+            // Reuse the completion report already used by the account gates.
             if let Some(process) = &running {
                 process.last_task_report.store(now(), Ordering::Release);
             }
@@ -283,7 +311,23 @@ impl Manager {
                     == Some("agent-turn-complete")
                 && let Some(process) = &running
             {
-                process.end_turn();
+                let at = now();
+                process.end_turn(at);
+                if let Ok(Some(adapter)) = store.claude_generation(id, report.generation) {
+                    let thread = report
+                        .payload
+                        .get("thread-id")
+                        .and_then(serde_json::Value::as_str);
+                    let binding = &adapter.binding.session;
+                    // A new launch can run with the legacy notifier alone. If
+                    // a session has been bound, require the report to name it.
+                    if thread.is_some()
+                        && binding.verification != AdapterVerification::Unverified
+                        && binding.id.as_deref().is_none_or(|id| thread == Some(id))
+                    {
+                        process.launch_evidence(report, at);
+                    }
+                }
                 gates = Some(GateScope::Turn(id.clone()));
             }
             if role_client.is_some()
@@ -305,6 +349,9 @@ impl Manager {
             }
             role_client.is_some()
         };
+        if role_report {
+            self.wait_changed.notify_waiters();
+        }
         if let Some(scope) = gates {
             self.check_gates(service, scope);
         }
@@ -406,6 +453,7 @@ impl Manager {
             *gates = Some(GateScope::Account(account));
         }
         Ok(if accepted && verified {
+            process.launch_evidence(report, at);
             ClaudeReport::Admitted
         } else if accepted || report.truncated {
             ClaudeReport::DisplayOnly
@@ -425,10 +473,45 @@ impl Manager {
             role_operations: Mutex::default(),
             move_threads: Mutex::default(),
             gate_clock: Arc::default(),
+            wait_changed: Arc::default(),
+            wait_count: Arc::default(),
         }
     }
 
-    pub(crate) fn live_handover(&self, role: &mut crate::wire::agents::AdapterRole) {
+    pub(crate) fn live_role_view(
+        &self,
+        store: &Store,
+        role: &mut crate::wire::agents::AdapterRole,
+    ) {
+        self.live_handover(role);
+        let (Some(control), Some(id)) = (&mut role.control, &role.terminal_id) else {
+            return;
+        };
+        let Ok(Some(row)) = store.terminal(id) else {
+            return;
+        };
+        let process = self
+            .get(id)
+            .and_then(|session| session.running())
+            .filter(|process| row.state == State::Running && process.generation == row.generation);
+        control.launch = if let Some(process) = process {
+            process
+                .launch
+                .lock()
+                .expect("PTY launch poisoned")
+                .as_ref()
+                .map(|launch| launch.view(std::time::Instant::now()))
+        } else {
+            store
+                .generation(id, row.generation)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(launch_state::exited)
+        };
+    }
+
+    fn live_handover(&self, role: &mut crate::wire::agents::AdapterRole) {
         use crate::wire::agents::AdapterHandoverRunning;
         let (Some(view), Some(id)) = (&mut role.handover, &role.terminal_id) else {
             return;
@@ -498,6 +581,7 @@ impl Manager {
             running: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
+            wait_changed: self.wait_changed.clone(),
         })
     }
 
@@ -530,6 +614,7 @@ impl Manager {
 
     pub(crate) fn begin_stop(&self) {
         self.stopping.store(true, Ordering::Release);
+        self.wait_changed.notify_waiters();
     }
 
     pub(crate) fn list(
@@ -717,6 +802,7 @@ impl Manager {
     }
 
     pub(crate) fn disconnect(&self, service: &Service, connection: ConnectionId) {
+        self.wait_changed.notify_waiters();
         let Some(store_handle) = service.store_handle() else {
             return;
         };
@@ -1054,6 +1140,7 @@ impl Manager {
         service
             .hub
             .publish(SubscriptionData::TerminalUpdated { terminal }, project);
+        self.wait_changed.notify_waiters();
         Ok(())
     }
 

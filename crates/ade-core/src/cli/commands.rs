@@ -1,8 +1,10 @@
+use std::process::ExitCode;
+
 use serde_json::{Value, json};
 
-use super::{Args, Client, Command, Failure, output};
+use super::{Args, Client, Command, Failure, output, terminals};
 
-pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<(), Failure> {
+pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitCode, Failure> {
     let project = project(client, args.project.as_deref()).await?;
     let scope = project
         .as_ref()
@@ -50,6 +52,9 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<(), F
             }
             client.call("terminal.read", input).await?
         }
+        Command::TerminalWait(wait) => {
+            return terminals::wait(client, scope, wait, args.json).await;
+        }
         Command::Dialogue(key, limit) => {
             let role = role(client, &scope, key).await?;
             tab_label = role["key"].as_str().map(str::to_owned);
@@ -87,7 +92,7 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<(), F
     } else {
         output::text(&args.command, &result, tab_label.as_deref());
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn project(client: &mut Client<'_>, key: Option<&str>) -> Result<Option<String>, Failure> {
@@ -113,7 +118,7 @@ async fn role(client: &mut Client<'_>, scope: &Value, name: &str) -> Result<Valu
     lookup_role(&roles, name).cloned()
 }
 
-fn lookup_role<'a>(roles: &'a Value, name: &str) -> Result<&'a Value, Failure> {
+pub(super) fn lookup_role<'a>(roles: &'a Value, name: &str) -> Result<&'a Value, Failure> {
     find(
         &roles["roles"],
         if is_uuid(name) { "id" } else { "key" },
@@ -122,17 +127,17 @@ fn lookup_role<'a>(roles: &'a Value, name: &str) -> Result<&'a Value, Failure> {
     .ok_or_else(|| Failure::not_found("Role was not found in this project"))
 }
 
-fn role_terminal(role: &Value) -> Result<&str, Failure> {
+pub(super) fn role_terminal(role: &Value) -> Result<&str, Failure> {
     role["terminal_id"]
         .as_str()
         .ok_or_else(|| Failure::not_found("Role has no terminal"))
 }
 
-fn is_uuid(value: &str) -> bool {
+pub(super) fn is_uuid(value: &str) -> bool {
     uuid::Uuid::try_parse(value)
         .is_ok_and(|uuid| uuid.get_version_num() == 7 && uuid.to_string() == value)
 }
 
-fn find<'a>(values: &'a Value, field: &str, name: &str) -> Option<&'a Value> {
+pub(super) fn find<'a>(values: &'a Value, field: &str, name: &str) -> Option<&'a Value> {
     values.as_array()?.iter().find(|value| value[field] == name)
 }

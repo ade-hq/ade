@@ -19,7 +19,7 @@ use super::{
 use crate::{
     events::{ConnectionId, response_failure},
     git,
-    pty::InputCompletion,
+    pty::{InputCompletion, TerminalWait},
     store::Store,
     supervisor::{Service, snapshot},
     wire::{
@@ -89,6 +89,7 @@ enum Execution {
     Reply(JsonObject),
     Replied,
     Input(InputCompletion),
+    TerminalWait(TerminalWait),
     CiWait(crate::tasks::ci_receipts::CiWait),
 }
 
@@ -322,6 +323,22 @@ impl Service {
                         id,
                         trace,
                         result.map(|written| Some(object(InputResult { written }))),
+                    );
+                });
+                return;
+            }
+            Ok(Execution::TerminalWait(wait)) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    // Keep the drain guard until ordered shutdown's response is queued.
+                    let _active = active;
+                    let result = wait.finish(connection).await;
+                    service.finish_call(
+                        connection,
+                        id,
+                        trace,
+                        result.map(|result| Some(object(result))),
                     );
                 });
                 return;
@@ -688,7 +705,7 @@ impl Service {
                     )
                     .map_err(|_| internal())?;
                 for role in &mut roles {
-                    self.pty.live_handover(role);
+                    self.pty.live_role_view(&store, role);
                 }
                 object(RoleListResult { roles })
             }
@@ -727,7 +744,11 @@ impl Service {
             Request::ControlContext(_) => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 let store = store.lock().expect("store poisoned");
-                object(grants::context(&store, principal, call.features)?)
+                let mut result = grants::context(&store, principal, call.features)?;
+                if let Some(role) = result.role.as_mut() {
+                    self.pty.live_role_view(&store, role);
+                }
+                object(result)
             }
             Request::AgentStart(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -756,6 +777,9 @@ impl Service {
                 agents,
                 accounts,
             )?),
+            Request::TerminalWait(call) => {
+                return TerminalWait::prepare(self, &call.args).map(Execution::TerminalWait);
+            }
             Request::ControlApprovalWait(_)
             | Request::ControlApprovalList(_)
             | Request::ControlApprovalDecide(_)
@@ -763,8 +787,7 @@ impl Service {
             | Request::ControlSessionList(_)
             | Request::ControlSessionEnd(_)
             | Request::RoleReap(_)
-            | Request::TerminalSend(_)
-            | Request::TerminalWait(_) => return Err(unsupported(op)),
+            | Request::TerminalSend(_) => return Err(unsupported(op)),
             request => {
                 let store = self.store_handle().ok_or_else(internal)?;
                 dispatch_module(

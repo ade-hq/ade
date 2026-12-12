@@ -3,6 +3,7 @@
 mod args;
 mod commands;
 mod output;
+mod terminals;
 mod wire;
 
 use std::{
@@ -48,7 +49,7 @@ pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
     let raw: Vec<_> = raw.collect();
     let json = raw.iter().any(|arg| arg == "--json");
     match run(raw, json) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => exit,
         Err(failure) => {
             failure.print(json);
             ExitCode::from(failure.exit)
@@ -56,12 +57,12 @@ pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-fn run(raw: Vec<OsString>, json: bool) -> Result<(), Failure> {
+fn run(raw: Vec<OsString>, json: bool) -> Result<ExitCode, Failure> {
     let args = Args::parse(raw, json)?;
     match args.command {
         Command::Help => {
             println!("{HELP}");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Version => {
             let build = ade_platform::build_id();
@@ -70,7 +71,7 @@ fn run(raw: Vec<OsString>, json: bool) -> Result<(), Failure> {
             } else {
                 println!("{build}");
             }
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         _ => {}
     }

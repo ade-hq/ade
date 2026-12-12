@@ -836,3 +836,6 @@ fn reboot_recovers_the_role_tab_and_releases_the_lease() {
         "a lost tail belongs to the generation that lost it"
     );
 }
+
+#[path = "wait.rs"]
+mod wait;

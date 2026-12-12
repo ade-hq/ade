@@ -174,13 +174,13 @@ impl Manager {
                 .map_err(store_failure)?;
             role.control = Some(control);
             role.updated_at = timestamp(at);
-            self.live_handover(&mut role);
+            self.live_role_view(&store, &mut role);
             service.hub.publish(
                 SubscriptionData::RoleUpdated { role: role.clone() },
                 Some(project),
             );
         } else {
-            self.live_handover(&mut role);
+            self.live_role_view(&store, &mut role);
         }
         Ok(RoleResult { role })
     }
@@ -686,7 +686,7 @@ impl Manager {
             if stop.is_some() {
                 let terminal = self.load_view(service, &store, row)?;
                 let mut role = role;
-                self.live_handover(&mut role);
+                self.live_role_view(&store, &mut role);
                 if let Some(agent) = &terminal.agent {
                     role.session = Some(agent.session.clone());
                 }
@@ -977,7 +977,7 @@ impl Manager {
             crate::tasks::publish(service, &store, since);
             let view = self.load_view(service, &store, row.clone())?;
             let mut updated = live_role(&store, &role.id)?;
-            self.live_handover(&mut updated);
+            self.live_role_view(&store, &mut updated);
             if row.generation == 1 {
                 service.hub.publish(
                     SubscriptionData::TerminalAdded { terminal: view },
@@ -997,6 +997,7 @@ impl Manager {
                     row.project_id.clone(),
                 );
             }
+            self.wait_changed.notify_waiters();
             if let Some(receipt) = &receipt {
                 publish_receipt(service, &store, receipt)?;
             }

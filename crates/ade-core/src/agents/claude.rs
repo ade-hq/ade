@@ -201,6 +201,10 @@ impl Generation {
                 .is_some_and(|(prompt, duration)| prompt.is_some() || duration.is_some())
     }
 
+    pub(crate) fn prompt_passed(&self) -> bool {
+        self.prompt_passed
+    }
+
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
         self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))

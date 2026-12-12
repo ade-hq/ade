@@ -658,6 +658,18 @@ impl Manager {
             }
         }
         generation.state = GenerationState::Running;
+        let spawned_at = now();
+        let launch = role.as_ref().map(|plan| {
+            generation.started_at = spawned_at;
+            super::launch_state::Launch::new(
+                generation.n,
+                plan.generation.binding.client,
+                plan.generation.prompt_passed(),
+                spawned_at,
+                Instant::now(),
+            )
+        });
+        let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
         let process = Arc::new(Running {
             codex_role: codex_account.is_some(),
             codex_native: std::sync::OnceLock::new(),
@@ -670,6 +682,7 @@ impl Manager {
                 service.limits.input_queue_bytes as usize,
                 spec.tag,
                 service.platform.trace.clone(),
+                self.wait_changed.clone(),
             ),
             resize: Mutex::new(()),
             resize_unsettled: false.into(),
@@ -677,17 +690,21 @@ impl Manager {
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             turn_end: Mutex::new(None),
+            launch: Mutex::new(launch),
             last_task_report: std::sync::atomic::AtomicI64::new(0),
             handover_note: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
-        row.updated_at = now();
+        row.updated_at = spawned_at;
         let result = {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
             let settled = if let Some(commit) = &mut handover {
+                if let Some(control) = &mut commit.role.control {
+                    control.launch = launch_view;
+                }
                 self.record_handover(service, &store, receipt, &row, &generation, commit)
             } else {
                 let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
@@ -696,10 +713,13 @@ impl Manager {
                         terminal_id: row.id.clone(),
                     })
                 } else if let Some(agent) = &view.agent {
-                    let role = store
+                    let mut role = store
                         .role(&agent.role_id)
                         .map_err(store_failure)?
                         .ok_or_else(internal)?;
+                    if let Some(control) = &mut role.control {
+                        control.launch = launch_view;
+                    }
                     object(LaunchResult {
                         role,
                         terminal: view,
@@ -754,12 +774,12 @@ impl Manager {
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
-            if let Some(commit) = &handover {
+            if let Some(plan) = &role {
                 publish_role(
                     service,
                     &store,
                     row.project_id.as_deref(),
-                    &commit.row.role_id,
+                    &plan.generation.binding.role_id,
                 );
             }
             publish_project(service, &store, row.project_id.as_deref());
@@ -808,9 +828,14 @@ impl Manager {
                 now(),
                 &changes,
                 |store| {
-                    let role = store.role(&commit.role.id)?.ok_or(
+                    let mut role = store.role(&commit.role.id)?.ok_or(
                         crate::store::StoreError::InvalidData("handover role is missing"),
                     )?;
+                    if let (Some(control), Some(committed)) =
+                        (&mut role.control, &commit.role.control)
+                    {
+                        control.launch = committed.launch.clone();
+                    }
                     let handover = commit.row.stored_view();
                     if commit.row.confirm_op_id.is_some() {
                         return Ok(object(HandoverConfirmResult { role, handover }));
@@ -953,6 +978,7 @@ impl Manager {
             .lock()
             .expect("PTY manager poisoned")
             .remove(&row.id);
+        self.wait_changed.notify_waiters();
         drop(store);
         drop(_fence);
         if let Some(id) = sign_in_account {
@@ -1080,6 +1106,9 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(internal)?;
             role.session = Some(agent.session.clone());
+            if let Some(control) = &mut role.control {
+                control.launch = super::launch_state::exited(&generation);
+            }
             if let Some(handover) = &mut role.handover {
                 handover.input_held = false;
                 handover.running = crate::wire::agents::AdapterHandoverRunning::None;
@@ -1123,6 +1152,7 @@ impl Manager {
             view.project_id.clone(),
         );
         publish_exit(service, &view, final_seq);
+        self.wait_changed.notify_waiters();
         if let Some(agent) = &view.agent {
             publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
         }
@@ -1244,7 +1274,7 @@ fn generation_directory(service: &Service, row: &TerminalRecord) -> PathBuf {
 
 fn publish_role(service: &Service, store: &Store, project: Option<&str>, role_id: &str) {
     if let Ok(Some(mut role)) = store.role(role_id) {
-        service.pty.live_handover(&mut role);
+        service.pty.live_role_view(store, &mut role);
         service.hub.publish(
             SubscriptionData::RoleUpdated { role },
             project.map(str::to_owned),
@@ -1391,10 +1421,17 @@ fn update_adapter(
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
     }
+    let launch_expired = process
+        .launch
+        .lock()
+        .expect("PTY launch poisoned")
+        .as_mut()
+        .is_some_and(|launch| launch.expire(Instant::now()));
     if process
         .adapter_dirty
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || adapter.binding != before.binding
+        || launch_expired
     {
         let row = terminal(&store, &session.id)?;
         publish_role(
