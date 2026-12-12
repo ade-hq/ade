@@ -1167,14 +1167,6 @@ fn save_receipts(store: &mut Store, checks: &TaskCiChecks, head: &str, rows: &[V
         .unwrap();
 }
 
-fn gate_head(head: &str) -> Value {
-    let mut row = gate();
-    row["check"]["head_sha"] = json!(head);
-    row["job"]["head_sha"] = json!(head);
-    row["run"]["head_sha"] = json!(head);
-    row
-}
-
 fn failing_gate() -> Value {
     change("/check/conclusion", json!("failure"))
 }
@@ -1219,7 +1211,9 @@ fn failed_status_wins_over_waiting_and_clears_when_a_rerun_passes() {
     assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
 }
 
-/// `failed` clears when the task moves to a new head whose check passes.
+/// `failed` clears when the task moves to a new head whose check passes. The
+/// new head's receipt is stored directly: the shared gh fixture only answers
+/// for HEAD.
 #[test]
 fn failed_status_clears_when_a_new_head_passes() {
     let checks = required();
@@ -1237,7 +1231,40 @@ fn failed_status_clears_when_a_new_head_passes() {
             params![task_id, OTHER],
         )
         .unwrap();
-    save_receipts(&mut store, &checks, OTHER, &[gate_head(OTHER)]);
+    let mut passing: CiEvidence = serde_json::from_value(json!({
+        "id": Uuid::now_v7().to_string(),
+        "project_id": PROJECT,
+        "head": OTHER,
+        "check": "gate",
+        "check_id": 1,
+        "app": "github-actions",
+        "status": "completed",
+        "conclusion": "success",
+        "run": {
+            "id": 5, "attempt": 1, "head": OTHER, "repository": REPOSITORY,
+            "workflow": ".github/workflows/gate.yml", "event": "push",
+            "ref": "full/DXVSI/task",
+            "url": format!("https://github.com/{REPOSITORY}/actions/runs/5")
+        },
+        "runner": {
+            "labels": ["ubuntu-24.04"], "group": "GitHub Actions", "name": "GitHub Actions 7"
+        },
+        "accepted": false,
+        "refused": null,
+        "superseded_by": null,
+        "read_at": timestamp(now())
+    }))
+    .unwrap();
+    store
+        .save_ci(
+            PROJECT,
+            OTHER,
+            &checks,
+            std::slice::from_mut(&mut passing),
+            now(),
+            None,
+        )
+        .unwrap();
     assert_eq!(task_status(&store, &task_id), TaskStatus::Waiting);
 }
 
