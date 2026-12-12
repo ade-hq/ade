@@ -8,7 +8,7 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, LaunchSpec, ProcessSupervisor, ProcessTree, PtyChild, PtyControl, PtyInput,
+    Environment, LaunchSpec, ProcessTree, PtyChild, PtyControl, PtyInput, PtySystem,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -78,8 +78,8 @@ pub(in crate::ipc) struct Binding {
     starting_peer: Option<u32>,
 }
 
-pub(crate) fn availability(processes: &dyn ProcessSupervisor) -> ControlAvailability {
-    let available = processes.has_cgroup_containment();
+pub(crate) fn availability(pty: &dyn PtySystem) -> ControlAvailability {
+    let available = pty.has_cgroup_containment();
     let cause = if available {
         None
     } else if ade_platform::host_os() == ade_platform::HostOs::Linux {

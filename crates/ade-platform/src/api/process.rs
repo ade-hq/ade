@@ -93,11 +93,6 @@ pub const fn can_kill_recovery_survivors() -> bool {
 }
 
 pub trait ProcessSupervisor: Send + Sync {
-    /// Whether role launches on this platform can be distinguished from other local callers.
-    fn has_cgroup_containment(&self) -> bool {
-        false
-    }
-
     /// Compare a peer with a cgroup that may have survived an earlier core instance.
     fn recorded_cgroup_contains(&self, _path: &str, _pid: u32) -> Option<bool> {
         None

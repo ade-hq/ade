@@ -238,7 +238,7 @@ impl Service {
                 .join(crate::accounts::icons::FOLDER),
         );
         let control_availability =
-            crate::ipc::control::callers::availability(platform.processes.as_ref());
+            crate::ipc::control::callers::availability(platform.pty.as_ref());
         platform.trace.emit(
             "ade-core",
             None,

@@ -27,6 +27,10 @@ pub(crate) fn pty_system(ctx: &Arc<NativeContext>) -> Result<Arc<dyn PtySystem>,
 struct LinuxPty(Host);
 
 impl PtySystem for LinuxPty {
+    fn has_cgroup_containment(&self) -> bool {
+        self.0.has_cgroup_containment()
+    }
+
     fn spawn(
         &self,
         spec: &LaunchSpec,

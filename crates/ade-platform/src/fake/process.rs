@@ -405,10 +405,6 @@ impl FakeSupervisor {
 }
 
 impl ProcessSupervisor for FakeSupervisor {
-    fn has_cgroup_containment(&self) -> bool {
-        self.inst.world.lock().containment == FakeContainment::Cgroup
-    }
-
     fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
         let state = self.inst.world.lock();
         let Some(process) = state.procs.get(&pid) else {

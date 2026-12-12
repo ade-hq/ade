@@ -19,6 +19,11 @@ pub const INPUT_CLOSE_BOUND: Duration = Duration::from_millis(100);
 pub const HELD_OUTPUT_LIMIT: usize = 64 * 1024;
 
 pub trait PtySystem: Send + Sync {
+    /// Whether this backend starts every PTY in a cgroup that can identify local peers.
+    fn has_cgroup_containment(&self) -> bool {
+        false
+    }
+
     /// Blocking, bounded by 5 s; 1.4.3 says what a spawn past its bound may still do. Opens a PTY of
     /// `size`, starts `spec` as its first process inside a new containment unit, starts the reader and
     /// control threads, and returns once the child exists and is contained. `output` belongs to this

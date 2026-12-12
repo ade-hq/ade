@@ -37,6 +37,10 @@ pub(super) struct Host {
 }
 
 impl Host {
+    pub(super) fn has_cgroup_containment(&self) -> bool {
+        self.delegated.is_some()
+    }
+
     pub(super) fn new(ctx: &NativeContext) -> Result<Self, PlatformError> {
         let boot = fs::read_to_string(BOOT_ID).map_err(|e| PlatformError::io("read boot id", e))?;
         Ok(Self {
@@ -780,10 +784,6 @@ fn stdio(enabled: bool) -> Stdio {
 }
 
 impl ProcessSupervisor for Host {
-    fn has_cgroup_containment(&self) -> bool {
-        self.delegated.is_some()
-    }
-
     fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
         cgroup::membership(&Cgroup::path_for_record(path)?, pid)
     }

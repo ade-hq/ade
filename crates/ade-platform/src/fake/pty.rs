@@ -82,6 +82,10 @@ pub(crate) fn resolve(
 }
 
 impl PtySystem for FakePty {
+    fn has_cgroup_containment(&self) -> bool {
+        self.inst.world.lock().containment == super::FakeContainment::Cgroup
+    }
+
     fn spawn(
         &self,
         spec: &LaunchSpec,
