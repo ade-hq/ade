@@ -428,6 +428,7 @@ fn a_codex_completion_needs_both_a_usage_limit_and_a_full_account_reading() {
 
     let mut room = MoveFixture::new(30, false, false);
     room.at_limit();
+    room.write_hook_approval(None);
     room.refused("not_at_limit");
 }
 
