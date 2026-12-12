@@ -14,6 +14,7 @@ use crate::{
     wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
 };
 
+mod merge_calls;
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(
@@ -100,6 +101,26 @@ impl Service {
             )
         {
             return Err(tasks::denied(caller, op, "owner_only"));
+        }
+        if matches!(
+            request,
+            Request::MergeCheck(_) | Request::MergeApprove(_) | Request::MergeRecord(_)
+        ) {
+            let receipt = call
+                .trace
+                .op_id
+                .as_deref()
+                .map(|id| {
+                    receipts::request(
+                        principal,
+                        self.status_data().core.instance_id,
+                        op,
+                        id,
+                        &call.args,
+                    )
+                })
+                .transpose()?;
+            return self.dispatch_merge(caller, principal, request, receipt);
         }
         if let Request::ReviewResolve(call) = request {
             return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);

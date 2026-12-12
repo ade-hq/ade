@@ -394,6 +394,7 @@ pub enum Change<'a> {
     InsertTask(&'a tasks::TaskRecord, u64, &'a tasks::TaskJournalEntry),
     UpdateTask(&'a tasks::TaskRecord, &'a tasks::TaskJournalEntry),
     MutateTask(&'a tasks::TaskRecord, &'a tasks::TaskMutation),
+    PutTaskMerge(&'a crate::wire::tasks::TaskMergeReceipt, Millis),
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),

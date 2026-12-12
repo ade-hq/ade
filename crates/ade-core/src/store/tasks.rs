@@ -2,6 +2,7 @@
 
 mod ci;
 mod mail;
+pub(super) mod merge;
 mod reviews;
 pub(crate) use reviews::Reviews;
 
@@ -873,6 +874,7 @@ impl Store {
     pub(crate) fn task_close_evidence(
         &self,
         task: &TaskRecord,
+        integration_head: Option<&str>,
     ) -> Result<CloseEvidence, StoreError> {
         let since = params![task.summary.id, task.opened_at];
         Ok(CloseEvidence {
@@ -890,11 +892,15 @@ impl Store {
                  ORDER BY at DESC, id DESC LIMIT 1", since, |row| from_json(row, "data"))?,
             checks: read_many(&self.connection,
                 "SELECT data FROM ci_receipts WHERE project_id = ?1 AND read_at >= ?3
-                 AND (head = ?4 OR head IN (
+                 AND (head = ?4 OR head = ?5 OR head IN (
                     SELECT json_extract(data, '$.head') FROM task_events
                     WHERE task_id = ?2 AND at >= ?3 AND kind IN ('returned','updated')
+                    UNION
+                    SELECT json_extract(r.data, '$.integration_head')
+                    FROM merge_receipts r JOIN merge_members m ON m.receipt_id = r.id
+                    WHERE m.task_id = ?2 AND r.at >= ?3
                  )) ORDER BY read_at, id",
-                params![task.summary.project_id, task.summary.id, task.opened_at, task.summary.head],
+                params![task.summary.project_id, task.summary.id, task.opened_at, task.summary.head, integration_head],
                 |row| from_json(row, "data"))?,
             regressions: unsigned(self.connection.query_row(
                 "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'regression'",

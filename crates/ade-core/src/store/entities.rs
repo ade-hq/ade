@@ -276,6 +276,9 @@ pub(super) fn apply_changes(
             Change::MutateTask(task, mutation) => {
                 super::tasks::apply_mutation(connection, task, mutation)?
             }
+            Change::PutTaskMerge(receipt, at) => {
+                super::tasks::merge::put(connection, receipt, *at)?
+            }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
             Change::RemoveProjectRoles { project_id, at } => {

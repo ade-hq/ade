@@ -3,7 +3,7 @@ use std::{ffi::OsString, path::Path};
 use super::{GitRunner, run_git_read, runner::git_failure};
 use crate::wire::common::Error;
 
-fn oid(bytes: &[u8]) -> Result<String, Error> {
+pub(super) fn oid(bytes: &[u8]) -> Result<String, Error> {
     let value = String::from_utf8_lossy(bytes);
     let value = value.trim_end();
     if matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
