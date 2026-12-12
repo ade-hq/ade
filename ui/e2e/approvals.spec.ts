@@ -501,20 +501,31 @@ for (const width of widths) {
 
     await mode.click();
     await page.getByRole("option", { name: /^Один агент/ }).click();
-    expect(await writes(page)).toEqual([
-      {
-        op: "control.overage.set",
-        args: { project_id: teamId, account_id: nightAccount, allowed: false },
-      },
-      {
-        op: "control.overage.set",
-        args: { project_id: teamId, account_id: spareAccount, allowed: false },
-      },
-      {
-        op: "project.set_agent_mode",
-        args: { project_id: teamId, mode: "single" },
-      },
-    ]);
+    // Nothing on the page waits for the reply, so wait for the request.
+    await expect
+      .poll(() => writes(page))
+      .toEqual([
+        {
+          op: "control.overage.set",
+          args: {
+            project_id: teamId,
+            account_id: nightAccount,
+            allowed: false,
+          },
+        },
+        {
+          op: "control.overage.set",
+          args: {
+            project_id: teamId,
+            account_id: spareAccount,
+            allowed: false,
+          },
+        },
+        {
+          op: "project.set_agent_mode",
+          args: { project_id: teamId, mode: "single" },
+        },
+      ]);
   });
 
   test(`without role control none of it shows at ${width}px`, async ({
