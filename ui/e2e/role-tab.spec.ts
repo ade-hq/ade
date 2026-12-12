@@ -965,7 +965,13 @@ test.describe("account move", () => {
     }) => {
       const running: Common_Terminal = {
         ...stopped,
-        agent: { ...stopped.agent!, state: "running", effort: null },
+        agent: {
+          ...stopped.agent!,
+          state: "running",
+          effort: null,
+          idle_confirmed_at: null,
+          limit: null,
+        },
       };
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await addCoreBridge(page, coreBridge, {

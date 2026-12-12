@@ -375,7 +375,6 @@ export function RoleTabHeader(props: {
   // Keep the action strip and the menu's rows in the same places until close.
   const shownLead = () => menu()?.lead ?? lead();
   const menuId = createUniqueId();
-  const optionsId = createUniqueId();
   let actionsBox: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
   let menuPanel: HTMLDivElement | undefined;
@@ -590,8 +589,8 @@ export function RoleTabHeader(props: {
             class="icon-button role-tab-more"
             ref={(element) => (menuButton = element)}
             aria-label={text.more}
-            aria-expanded={menuOpen() || panel() ? "true" : "false"}
-            aria-controls={panel() ? optionsId : menuId}
+            aria-expanded={menuOpen() ? "true" : "false"}
+            aria-controls={menuId}
             onClick={toggleMenu}
           >
             <MoreIcon />
@@ -652,7 +651,6 @@ export function RoleTabHeader(props: {
       </div>
       <Show when={panel()}>
         <form
-          id={optionsId}
           class="core-form role-tab-settings"
           aria-label={settings() ? text.restart : text.moveAction}
           ref={(element) => (optionsForm = element)}
