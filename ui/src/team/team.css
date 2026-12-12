@@ -795,6 +795,27 @@
   min-inline-size: 0;
 }
 
+/* The thread is as wide as its part: a field's own width (its columns) or an
+   unbroken line never widens it on a phone. */
+.thread {
+  min-inline-size: 0;
+}
+
+.thread .message {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.answer-form textarea,
+.task-messages .composer textarea {
+  inline-size: 0;
+}
+
+/* A link among the facts starts where its column starts, inside the head. */
+.team-facts .team-link {
+  margin-inline-start: 0;
+  padding-inline-start: 0;
+}
+
 /* Review rounds and the lead's checks of a fix. */
 
 .review-entries {

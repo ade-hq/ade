@@ -812,7 +812,7 @@ async function connect() {
   if (welcome?.t !== "welcome")
     throw new Error(`the task core did not welcome: ${welcome?.t}`);
   let next = 1;
-  const request = (op, args, write = false) =>
+  const once = (op, args, write) =>
     new Promise((resolve, reject) => {
       const id = next++;
       const timer = setTimeout(() => {
@@ -825,7 +825,10 @@ async function connect() {
         if (reply.ok) resolve(reply.result);
         else
           reject(
-            new Error(`${op}: ${reply.error?.code} ${reply.error?.message}`),
+            Object.assign(
+              new Error(`${op}: ${reply.error?.code} ${reply.error?.message}`),
+              { code: reply.error?.code },
+            ),
           );
       });
       socket.send(
@@ -838,6 +841,18 @@ async function connect() {
         }),
       );
     });
+  // A core that has just served its port may still be starting (not_ready).
+  const request = async (op, args, write = false) => {
+    const end = Date.now() + 60_000;
+    for (;;) {
+      try {
+        return await once(op, args, write);
+      } catch (error) {
+        if (error.code !== "not_ready" || Date.now() > end) throw error;
+        await sleep(500);
+      }
+    }
+  };
   return { request, close: () => socket.close() };
 }
 
