@@ -1,5 +1,8 @@
 //! CT-1 upgrades the previous store while preserving each role's identity.
 
+#[path = "fixtures/task_store.rs"]
+mod task_store;
+
 use ade_core::store::Store;
 use ade_platform::fake::{self, FakeConfig};
 use rusqlite::{Connection, params};
@@ -11,19 +14,12 @@ fn migrating_v8_assigns_owner_sets_and_keeps_the_v8_backup() {
     let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
     let paths = platform.paths.as_ref();
     let guard = platform.lifetime.acquire_instance().unwrap();
+    paths.ensure_private_dir(&paths.dirs().state).unwrap();
     let database = paths.dirs().state.join("ade.sqlite3");
-    drop(Store::open(paths, &guard).unwrap());
     let db = Connection::open(&database).unwrap();
+    task_store::legacy_schema(&db, 8);
     db.execute_batch(
-        "DROP TRIGGER control_project_removed;
-         DROP TRIGGER control_account_changed;
-         DROP TABLE control_sessions;
-         DROP TABLE control_overage;
-         ALTER TABLE roles DROP COLUMN seat;
-         ALTER TABLE roles DROP COLUMN started_by;
-         ALTER TABLE roles DROP COLUMN keep;
-         PRAGMA user_version = 8;
-         INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+        "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
          VALUES ('project','project','Project','/fixture','/fixture','1:2','/fixture/.git','1:3','ok',1,1);",
     ).unwrap();
     for key in ["pm", "lead", "agent", "design"] {
