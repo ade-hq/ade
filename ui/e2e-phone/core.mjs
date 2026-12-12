@@ -126,7 +126,7 @@ async function writeClientHomes(home) {
       `[ "$1" = --version ] && { echo 'codex-cli 0.175.0'; exit 0; }`,
       'if [ "$1" = "app-server" ]; then',
       '  home="$CODEX_HOME"',
-      '  while [ -e "$home/hold-sign-in-check" ]; do sleep 0.05; done',
+      "  while [ -e hold-sign-in-check ]; do sleep 0.05; done",
       '  [ -e "$home/signed-out" ] || [ -e "$home/identity" ] || exit 0',
       "  while IFS= read -r message; do",
       '    case "$message" in',
@@ -688,6 +688,7 @@ process.stdin.resume();
      * Updates a home inside this run's work tree. The sign-in marker stands in
      * for the vendor's browser callback. The Codex restore fixture holds the
      * sign-in check between the account event and the registration reply.
+     * The probe starts in the account home, even when CODEX_HOME is unset.
      */
     async function changeHome(path, change) {
       const target = resolve(path);
