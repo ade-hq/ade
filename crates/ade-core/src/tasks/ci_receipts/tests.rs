@@ -848,6 +848,98 @@ fn attempt_wait_checks_the_named_workflow_only() {
 }
 
 #[test]
+fn required_attempt_wait_stays_pending_without_receipts_for_the_run() {
+    let checks = required();
+    let fixture = FakeGh::new(api_fixture(&[gate()]));
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    seed_project(&mut store, paths, &task_policy(checks.clone()));
+    let reader = Reader::default();
+    let condition = Condition {
+        index: 0,
+        target: Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge),
+        newer: None,
+        attempt: Some(TaskWaitForAttempt {
+            run_id: 6,
+            attempt: 1,
+        }),
+    };
+
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+    let mut receipts = fetch(&fixture, &checks).unwrap();
+    store
+        .save_ci(PROJECT, HEAD, &checks, &mut receipts, now(), None)
+        .unwrap();
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+    assert_eq!(
+        assess(
+            HEAD,
+            &TaskCiChecks::Required { required: vec![] },
+            &receipts
+        )
+        .state,
+        State::Missing
+    );
+}
+
+#[test]
+fn attempt_wait_keeps_name_only_requirements_until_their_checks_appear() {
+    let checks: TaskCiChecks = serde_json::from_value(json!({
+        "mode": "required",
+        "required": [{"check": "unit"}, {"check": "gate"}, {"check": "lint"}]
+    }))
+    .unwrap();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    seed_project(&mut store, paths, &task_policy(checks.clone()));
+    let reader = Reader::default();
+    let condition = Condition {
+        index: 0,
+        target: Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge),
+        newer: None,
+        attempt: Some(TaskWaitForAttempt {
+            run_id: 6,
+            attempt: 1,
+        }),
+    };
+    let save = |store: &mut Store, rows: &[Value]| {
+        let fixture = FakeGh::new(api_fixture(rows));
+        let mut receipts = fetch(&fixture, &checks).unwrap();
+        store
+            .save_ci(PROJECT, HEAD, &checks, &mut receipts, now(), None)
+            .unwrap();
+    };
+    let mut lint = workflow_job(2, 4, 1, "lint", "failure");
+    lint["run"]["path"] = json!(".github/workflows/lint.yml");
+    let mut rows = vec![lint, workflow_job(3, 6, 1, "unit", "success")];
+    save(&mut store, &rows);
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+
+    // A gate from an earlier run of the same workflow confirms the requirement
+    // belongs here. Only this run's gate can satisfy it.
+    rows.push(gate());
+    save(&mut store, &rows);
+    assert!(condition.result(&store, &reader).unwrap().is_none());
+
+    rows.push(workflow_job(4, 6, 1, "gate", "success"));
+    save(&mut store, &rows);
+    let ci = condition
+        .result(&store, &reader)
+        .unwrap()
+        .unwrap()
+        .ci
+        .unwrap();
+    assert_eq!(ci.state, EventWaitResultMetItemCiState::Passed);
+    assert_eq!(
+        ci.receipts.iter().map(|r| r.check_id).collect::<Vec<_>>(),
+        [4, 3]
+    );
+}
+
+#[test]
 fn due_respects_the_failure_window_and_retries_read_errors() {
     let failure = 1000;
     let expires = failure + FAILED_WINDOW.as_millis() as i64;
@@ -884,8 +976,39 @@ fn due_respects_the_failure_window_and_retries_read_errors() {
 }
 
 struct RunningCore {
+    service: Arc<Service>,
+    answers: Arc<Mutex<HashMap<String, String>>>,
     controller: Arc<dyn CoreLifetime>,
     thread: Option<JoinHandle<Result<(), StartError>>>,
+    _root: tempfile::TempDir,
+}
+
+impl RunningCore {
+    fn start(fixture: FakeGh) -> Self {
+        let (send, receive) = sync_channel(1);
+        let thread = thread::spawn(move || {
+            run_service(
+                fixture.platform,
+                Options::default(),
+                crate::ipc::default_limits(),
+                Some(vec![Ipv4Addr::LOCALHOST]),
+                |service| send.send(service.clone()).unwrap(),
+            )
+        });
+        let core = Self {
+            service: receive.recv_timeout(BOUND).unwrap(),
+            answers: fixture.answers,
+            controller: fixture.controller,
+            thread: Some(thread),
+            _root: fixture._root,
+        };
+        let deadline = Instant::now() + BOUND;
+        while core.service.store_handle().is_none() {
+            assert!(Instant::now() < deadline, "service store never opened");
+            thread::sleep(Duration::from_millis(10));
+        }
+        core
+    }
 }
 
 impl Drop for RunningCore {
@@ -898,30 +1021,85 @@ impl Drop for RunningCore {
 }
 
 #[test]
+fn background_newer_than_wait_uses_fresh_run_evidence_with_cached_jobs() {
+    let mut rows = vec![
+        workflow_job(1, 5, 1, "unit", "failure"),
+        workflow_job(2, 5, 1, "gate", "failure"),
+    ];
+    let core = RunningCore::start(FakeGh::new(api_fixture(&rows)));
+    let service = core.service.as_ref();
+    let store = service.store_handle().unwrap();
+    seed_project(
+        &mut store.lock().unwrap(),
+        service.platform.paths.as_ref(),
+        &task_policy(TaskCiChecks::All),
+    );
+    let target = Target::new(PROJECT, HEAD, TaskWaitForChecks::Merge);
+    let initial = refresh(service, &target, true).unwrap();
+    assert_eq!(initial.state, State::Failed);
+    let condition = Condition {
+        index: 0,
+        target: target.clone(),
+        newer: initial.receipts.into_iter().find(|r| r.check == "unit"),
+        attempt: None,
+    };
+    assert!(condition.newer.is_some());
+    let waited = || {
+        condition
+            .result(&store.lock().unwrap(), &service.ci_receipts)
+            .unwrap()
+    };
+
+    let mut unit = workflow_job(3, 5, 2, "unit", "success");
+    unit["run"]["status"] = json!("in_progress");
+    let mut running = unit.clone();
+    running["check"]["status"] = json!("in_progress");
+    running["check"]["conclusion"] = Value::Null;
+    rows.push(running);
+    // This poll can read only the check list. The old jobs still carry the
+    // workflow's completed attempt 1, and the running job has no run evidence.
+    let listed = checks_endpoint();
+    *core.answers.lock().unwrap() = api_fixture(&rows)
+        .into_iter()
+        .filter(|(endpoint, _)| endpoint == &listed)
+        .collect();
+    assert_eq!(
+        refresh(service, &target, true).unwrap().state,
+        State::Failed
+    );
+    assert!(waited().is_none());
+
+    let poll_with_new_job = |rows: &[Value], new_job| {
+        let job_endpoint = format!("repos/{REPOSITORY}/actions/jobs/{new_job}");
+        *core.answers.lock().unwrap() = api_fixture(rows)
+            .into_iter()
+            .filter(|(endpoint, _)| !endpoint.contains("/jobs/") || endpoint == &job_endpoint)
+            .collect();
+        refresh(service, &target, true).unwrap()
+    };
+    rows[2] = unit;
+    assert_eq!(poll_with_new_job(&rows, 3).state, State::Failed);
+    assert!(waited().is_none());
+    let saved = store.lock().unwrap().ci_evidence(PROJECT, HEAD).unwrap();
+    let old_gate = saved.iter().find(|r| r.check_id == 2).unwrap();
+    let workflow = old_gate.workflow.unwrap();
+    assert_eq!(old_gate.run.as_ref().unwrap().attempt, 1);
+    assert_eq!(workflow.latest_attempt, 2);
+    assert!(!workflow.completed);
+
+    rows.push(workflow_job(4, 5, 2, "gate", "success"));
+    assert_eq!(poll_with_new_job(&rows, 4).state, State::Passed);
+    assert_eq!(
+        waited().unwrap().ci.unwrap().state,
+        EventWaitResultMetItemCiState::Passed
+    );
+}
+
+#[test]
 fn read_fresh_uses_the_handin_policy_and_fails_closed_on_an_unreadable_answer() {
-    let fixture = FakeGh::new(api_fixture(&[gate()]));
-    let (send, receive) = sync_channel(1);
-    let _core = RunningCore {
-        controller: fixture.controller,
-        thread: Some(thread::spawn(move || {
-            run_service(
-                fixture.platform,
-                Options::default(),
-                crate::ipc::default_limits(),
-                Some(vec![Ipv4Addr::LOCALHOST]),
-                |service| send.send(service.clone()).unwrap(),
-            )
-        })),
-    };
-    let service = receive.recv_timeout(BOUND).unwrap();
-    let deadline = Instant::now() + BOUND;
-    let store = loop {
-        if let Some(store) = service.store_handle() {
-            break store;
-        }
-        assert!(Instant::now() < deadline, "service store never opened");
-        thread::sleep(Duration::from_millis(10));
-    };
+    let core = RunningCore::start(FakeGh::new(api_fixture(&[gate()])));
+    let service = core.service.as_ref();
+    let store = service.store_handle().unwrap();
     let mut policy = task_policy(TaskCiChecks::None);
     policy.handin.ci = required();
     seed_project(
@@ -931,15 +1109,15 @@ fn read_fresh_uses_the_handin_policy_and_fails_closed_on_an_unreadable_answer() 
     );
 
     assert_eq!(
-        read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Merge).state,
+        read_fresh(service, PROJECT, HEAD, TaskWaitForChecks::Merge).state,
         State::None
     );
-    let passed = read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Handin);
+    let passed = read_fresh(service, PROJECT, HEAD, TaskWaitForChecks::Handin);
     assert_eq!(passed.state, State::Passed);
     assert_eq!(passed.receipts[0].head, HEAD);
 
-    fixture.answers.lock().unwrap().remove(&checks_endpoint());
-    let unreadable = read_fresh(&service, PROJECT, HEAD, TaskWaitForChecks::Handin);
+    core.answers.lock().unwrap().remove(&checks_endpoint());
+    let unreadable = read_fresh(service, PROJECT, HEAD, TaskWaitForChecks::Handin);
     assert_eq!(unreadable.state, State::Unavailable);
     assert!(unreadable.receipts.is_empty());
     assert_eq!(

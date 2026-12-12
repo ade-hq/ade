@@ -491,12 +491,13 @@ fn assess_checks(
             receipt
         })
         .collect::<Vec<_>>();
-    let missing = match checks {
-        TaskCiChecks::Required { required } => required
-            .iter()
-            .any(|rule| !deciding.contains_key(&rule.check)),
-        _ => receipts.is_empty(),
-    };
+    let missing = receipts.is_empty()
+        || match checks {
+            TaskCiChecks::Required { required } => required
+                .iter()
+                .any(|rule| !deciding.contains_key(&rule.check)),
+            _ => false,
+        };
     let state = if failing_check.is_some() {
         State::Failed
     } else if missing {
@@ -901,21 +902,45 @@ fn later_than(earlier: &TaskCiReceipt, candidate: &TaskCiReceipt) -> bool {
 }
 
 fn attempt_checks(
+    head: &str,
     checks: TaskCiChecks,
     receipts: &[CiEvidence],
     attempt: &TaskWaitForAttempt,
 ) -> TaskCiChecks {
-    let TaskCiChecks::Required { mut required } = checks else {
+    let TaskCiChecks::Required { required } = &checks else {
         return checks;
     };
-    required.retain(|rule| {
-        receipts.iter().any(|r| {
-            r.run.as_ref().is_some_and(|run| {
-                run.id == attempt.run_id
-                    && (r.check == rule.check || rule.workflow.as_ref() == Some(&run.workflow))
-            })
+    let receipts = receipts
+        .iter()
+        .filter(|r| r.head == head && eligible(&checks, r));
+    let Some(run) = receipts
+        .clone()
+        .filter_map(|r| r.run.as_ref())
+        .find(|run| run.id == attempt.run_id)
+    else {
+        return checks;
+    };
+    let required = required
+        .iter()
+        .filter(|rule| {
+            let mut named = receipts
+                .clone()
+                .filter(|r| r.check == rule.check)
+                .peekable();
+            if let Some(workflow) = &rule.workflow {
+                return workflow == &run.workflow
+                    || named.any(|r| r.run.as_ref().is_some_and(|job| job.id == run.id));
+            }
+            // A name without evidence may still appear later in this workflow.
+            named.peek().is_none()
+                || named.any(|r| {
+                    r.run
+                        .as_ref()
+                        .is_none_or(|job| job.id == run.id || job.workflow == run.workflow)
+                })
         })
-    });
+        .cloned()
+        .collect();
     TaskCiChecks::Required { required }
 }
 
@@ -963,7 +988,7 @@ impl Condition {
             .ci_evidence(&self.target.project, &self.target.head)
             .map_err(|_| internal())?;
         if let Some(attempt) = &self.attempt {
-            checks = attempt_checks(checks, &receipts, attempt);
+            checks = attempt_checks(&self.target.head, checks, &receipts, attempt);
             receipts.retain(|r| {
                 r.run
                     .as_ref()
