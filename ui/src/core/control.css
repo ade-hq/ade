@@ -49,12 +49,18 @@
   font-weight: 400;
 }
 
+/* Why the core asks is what the owner decides on: it wraps, never cut. */
 .approval-why {
-  overflow: hidden;
   color: var(--text-muted);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* An open row shows its whole line too. */
+.approval[data-open] .approval-line {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .approval-row .ov-row-meta {
@@ -118,12 +124,16 @@
   font-size: var(--text-sm);
 }
 
-.approval-text-body {
-  margin: 0;
+/* The box holds the padding, so a clamped text shows no part of a fifth line. */
+.approval-text-box {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--surface);
+}
+
+.approval-text-body {
+  margin: 0;
   font-size: var(--text-sm);
   line-height: 1.45;
   white-space: pre-wrap;
@@ -233,6 +243,8 @@
 }
 
 .roster-launch {
+  /* Under the row, also beside the ⋯ column of the wide roster. */
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -243,6 +255,12 @@
 
 .roster-launch > button {
   margin-inline-start: auto;
+}
+
+@container (min-width: 52rem) {
+  .roster-table .roster-launch {
+    padding-inline: var(--space-3);
+  }
 }
 
 .role-set-form {

@@ -17,6 +17,7 @@ import {
   nightAccount,
   sessions,
   singleId,
+  spareAccount,
   teamId,
   tenPending,
   withLongBrief,
@@ -338,7 +339,7 @@ for (const width of widths) {
       width,
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(".project-terminals .role-tab-header");
     const notice = header.locator('[data-launch="unverified"]');
     await expect(notice).toContainText("Запуск не подтверждён");
     await expect(notice).toContainText("За 30 секунд клиент не сообщил");
@@ -405,7 +406,10 @@ for (const width of widths) {
     });
     const card = page.getByRole("region", { name: "Ждёт вас" });
     await expect(card.locator(".count").first()).toHaveText("1");
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(
+      // The terminals panel, hidden here, has the same header.
+      ".project-panel-overview .role-tab-header",
+    );
     await expect(header.locator('[data-launch="unverified"]')).toBeVisible();
     await approvalRow(card, approval.id).click();
     await noSideScroll(page, width);
@@ -485,7 +489,9 @@ for (const width of widths) {
     await page.keyboard.press("Enter");
     await expect(group.locator(".control-item")).toHaveCount(1);
     await group
-      .getByRole("button", { name: "Отозвать согласие для «Claude, основной»" })
+      .getByRole("button", {
+        name: "Отозвать согласие для «Claude, резервный»",
+      })
       .click();
     await expect(group).toContainText("Согласий нет.");
     await shot(group, {
@@ -502,7 +508,7 @@ for (const width of widths) {
       },
       {
         op: "control.overage.set",
-        args: { project_id: teamId, account_id: mainAccount, allowed: false },
+        args: { project_id: teamId, account_id: spareAccount, allowed: false },
       },
       {
         op: "project.set_agent_mode",
@@ -562,7 +568,7 @@ for (const width of widths) {
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
-    const header = page.locator(".role-tab-header");
+    const header = page.locator(".project-terminals .role-tab-header");
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await expect(
       header.getByRole("group", { name: "Ещё действия" }),

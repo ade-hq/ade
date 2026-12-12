@@ -14,6 +14,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ClientName } from "../clients/ClientMark";
+import { effortLabel } from "../clients/ModelPicker";
 import {
   ProjectsSourceContext,
   type ControlActions,
@@ -121,7 +122,12 @@ function ApprovalFacts(props: {
         </Fact>
       </Show>
       <Show when={"effort" in terms()}>
-        <Fact label={facts.effort}>{terms().effort ?? text.byClient}</Fact>
+        <Fact label={facts.effort}>
+          {(() => {
+            const effort = terms().effort;
+            return effort ? effortLabel(effort) : text.byClient;
+          })()}
+        </Fact>
       </Show>
       <Show when={subject().worktree_path}>
         {(path) => (
@@ -181,13 +187,15 @@ function ApprovalText(props: { text: string; truncated: boolean }) {
   return (
     <div class="approval-text">
       <p class="approval-text-title">{text.text}</p>
-      <p
-        id={id}
-        class="approval-text-body"
-        data-clamped={long() && !whole() ? "" : undefined}
-      >
-        {props.text}
-      </p>
+      <div class="approval-text-box">
+        <p
+          id={id}
+          class="approval-text-body"
+          data-clamped={long() && !whole() ? "" : undefined}
+        >
+          {props.text}
+        </p>
+      </div>
       <Show when={props.truncated && (whole() || !long())}>
         <p class="muted approval-text-note">{text.truncated}</p>
       </Show>

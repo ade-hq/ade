@@ -27,6 +27,7 @@ export const leadRole = "01a254bc-f780-7003-8003-5eed00000007";
 export const mainAccount = "01a254bc-f780-7004-8004-5eed00000008";
 export const nightAccount = "01a254bc-f780-7004-8004-5eed00000009";
 export const keyAccount = "01a254bc-f780-7004-8004-5eed0000000a";
+export const spareAccount = "01a254bc-f780-7004-8004-5eed0000000b";
 
 const minute = 60_000;
 const started = Date.now();
@@ -126,6 +127,14 @@ export const accounts: Common_Account[] = [
     "possible",
   ),
   account(keyAccount, "Codex по ключу", "codex", "api_key", "none"),
+  // Consented while its overage was unknown; now it is known to be possible.
+  account(
+    spareAccount,
+    "Claude, резервный",
+    "claude_code",
+    "subscription",
+    "possible",
+  ),
 ];
 
 function terminal(
@@ -206,7 +215,8 @@ function role(
     terminal_id: terminalId,
     session: null,
     history: [],
-    state: terminalId ? "starting" : "ended",
+    // The roster lists a role without a tab only before its first start.
+    state: terminalId ? "starting" : "never_started",
     created_at: ago(60),
     updated_at: ago(2),
     removed_at: null,
@@ -481,7 +491,7 @@ export const consents: Common_ControlConsent[] = [
     in_force: true,
   },
   {
-    account_id: mainAccount,
+    account_id: spareAccount,
     overage: "unknown",
     consented_at: ago(3 * 24 * 60),
     in_force: false,
