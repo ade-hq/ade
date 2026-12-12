@@ -340,7 +340,14 @@ fn merge_checks_git_failures_in_isolation_and_records_a_moved_tip_once() {
         repo.git(&["branch", "topic", &head]);
 
         repo.policy("$.target.branch", json!("absent"));
-        failure(&repo.check(&[&id]), "base_contained", "target_unknown");
+        let unknown = repo.check(&[&id]);
+        failure(&unknown, "base_contained", "target_unknown");
+        assert_eq!(
+            unknown["items"][0]["evidence"]["detail"],
+            "Fetch the target branch and retry"
+        );
+        let refusal = repo.approve(&[(&id, &head)]).unwrap_err();
+        assert_eq!(refusal.message, "Fetch the target branch and retry");
         repo.policy("$.target.branch", json!("main"));
         repo.git(&["switch", "main"]);
         let advanced = repo.commit("target.txt", "target advanced", "target advanced");
@@ -618,16 +625,47 @@ fn merge_stack_uses_the_last_head_and_closes_members_in_order() {
 }
 
 #[test]
+fn merge_checks_the_upper_task_after_the_lower_merges_alone() {
+    run(async {
+        let repo = Repo::new().await;
+        repo.no_ci();
+        repo.commit("first.txt", "first", "first");
+        let (first, first_head) = repo.task(None);
+        repo.review(&first, &first_head, "approve", "Read first.txt");
+        repo.git(&["switch", "-c", "upper"]);
+        repo.commit("second.txt", "second", "second");
+        let (second, second_head) = repo.task(Some(&first));
+        repo.review(&second, &second_head, "approve", "Read second.txt");
+        failure(&repo.check(&[&second]), "base_contained", "stack_order");
+
+        let approval = repo.approve(&[(&first, &first_head)]).unwrap();
+        repo.move_target(&first_head);
+        repo.record(&approval["receipt"]["id"], &first_head, false)
+            .unwrap();
+        assert_eq!(repo.detail(&second)["stacked_on"], first);
+        let check = repo.check(&[&second]);
+        assert_eq!(check["ready"], true, "{check}");
+        assert_eq!(check["members"][0]["subject"]["base"], first_head);
+    });
+}
+
+#[test]
 fn merge_records_merge_and_squash_checks_remote_membership_and_handles_unapproved_work() {
     run(async {
-        for method in ["merge", "squash", "unapproved"] {
+        for (method, approved) in [
+            ("merge", true),
+            ("squash", true),
+            ("ff", false),
+            ("merge", false),
+            ("squash", false),
+        ] {
             let repo = Repo::new().await;
             repo.commit("feature.txt", "one", "first commit");
             let second_commit = repo.commit("feature.txt", "two", "second commit");
             let (id, head) = repo.task(None);
             repo.no_ci();
             repo.review(&id, &head, "approve", "Read feature.txt");
-            let approval = (method != "unapproved").then(|| repo.approve(&[(&id, &head)]).unwrap());
+            let approval = approved.then(|| repo.approve(&[(&id, &head)]).unwrap());
             let record = |commit: &str| {
                 if let Some(approval) = &approval {
                     repo.record(&approval["receipt"]["id"], commit, false)
@@ -650,22 +688,22 @@ fn merge_records_merge_and_squash_checks_remote_membership_and_handles_unapprove
             );
 
             repo.git(&["switch", "main"]);
-            let expected = match method {
+            match method {
                 "merge" => {
-                    repo.commit("target.txt", "intervening work", "advance target");
+                    if approved {
+                        repo.commit("target.txt", "intervening work", "advance target");
+                    }
                     repo.git(&["merge", "--no-ff", "--no-edit", "topic"]);
-                    "merge"
                 }
                 "squash" => {
                     repo.git(&["merge", "--squash", "topic"]);
                     repo.git(&["commit", "-m", "Squash feature"]);
-                    "squash"
                 }
-                _ => {
+                "ff" => {
                     repo.git(&["merge", "--ff-only", "topic"]);
-                    "ff"
                 }
-            };
+                _ => unreachable!(),
+            }
             let commit = repo.git(&["rev-parse", "HEAD"]);
             assert_eq!(
                 record(&commit).unwrap_err().details["reason"],
@@ -673,12 +711,15 @@ fn merge_records_merge_and_squash_checks_remote_membership_and_handles_unapprove
             );
             repo.git(&["push", "origin", "main"]);
             let result = record(&commit).unwrap();
-            assert_eq!(result["receipt"]["method"], expected);
-            assert_eq!(
-                result["receipt"]["approved_by"].is_null(),
-                method == "unapproved"
-            );
-            if method == "merge" {
+            assert_eq!(result["receipt"]["method"], method);
+            assert_eq!(result["receipt"]["approved_by"].is_null(), !approved);
+            if !approved {
+                let item = &result["receipt"]["items"][0];
+                assert_eq!(item["state"], "pass", "{method}: {item}");
+                assert_eq!(item["reason"], Value::Null);
+                assert_eq!(item["evidence"]["commits"], json!([repo.base]));
+                assert_eq!(result["receipt"]["target_before"], repo.base);
+            } else if method == "merge" {
                 assert_eq!(result["receipt"]["items"][0]["reason"], "behind");
             }
             let commits = result["receipt"]["members"][0]["commits"]
@@ -756,7 +797,7 @@ fn merge_requires_explicit_recording_of_a_conflict_resolution_and_supports_reope
 }
 
 #[test]
-fn merge_guard_agrees_on_five_historical_heads() {
+fn merge_guard_agrees_on_five_historical_merges_and_an_ungated_head() {
     use std::{io::Write, process::Stdio};
 
     // Only the original commit objects are needed for the ancestry and guard checks.
@@ -848,7 +889,12 @@ fn merge_guard_agrees_on_five_historical_heads() {
                 "{}: {check}, {err}",
                 sample["card"]
             );
-            assert!(legacy.status.success(), "{}: {err}", sample["card"]);
+            let ready = sample["ready"].as_bool().unwrap();
+            assert_eq!(legacy.status.success(), ready, "{}: {err}", sample["card"]);
+            if !ready {
+                assert!(err.contains("no gate check run on exact head"), "{err}");
+                failure(&check, "ci_passed", "missing");
+            }
         }
     });
 }
