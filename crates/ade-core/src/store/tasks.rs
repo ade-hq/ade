@@ -522,6 +522,7 @@ pub(super) fn insert(
             params![assignment.assignment_id, summary.id, role, session,
                 enum_text(assignment.purpose)?, to_json(&entry.by)?, entry.at],
         )?;
+        journal::attach_active_generation(connection, &assignment.assignment_id, role, entry.at)?;
     }
     let n = append_event(connection, summary, entry)?;
     if let Some(assignment) = &summary.holder

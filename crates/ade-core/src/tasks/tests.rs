@@ -66,6 +66,13 @@ impl Core {
                 };
                 if let Some(response) = response {
                     let output = std::fs::read(fixture.join(response)).unwrap_or_default();
+                    if response == "status"
+                        && output == b"? .adehq/scratch\0"
+                        && args.iter().any(|arg| arg == ":(top,exclude).adehq")
+                    {
+                        ctx.exit(0);
+                        return;
+                    }
                     let _ = ctx.write_out(&output);
                     ctx.exit(0);
                     return;
@@ -861,6 +868,19 @@ fn journal_round_trip_with_role_and_cli_leads() {
             )
             .unwrap()
         };
+        call(
+            &Caller::Owner,
+            "task.policy.get",
+            json!({"project_id":project}),
+        )
+        .unwrap();
+        {
+            let shared = core.service.store_handle().unwrap();
+            let mut store = shared.lock().unwrap();
+            let mut policy = store.task_policy(&project).unwrap().unwrap();
+            policy.prefix = "OTHER".into();
+            store.put_task_policy(&other_project, &policy).unwrap();
+        }
         let other = create(&Caller::Owner, &other_project);
         let read = core.service.dispatch_task_as(&outside, &principal,
             json!({"t":"req","id":1,"op":"task.get","args":{"task":{"task_id":other["task"]["id"]}}})).unwrap();
@@ -868,6 +888,16 @@ fn journal_round_trip_with_role_and_cli_leads() {
         for lead in [&lead_role, &lead_session] {
             let created = create(&pm, &project);
             let id = &created["task"]["id"];
+            let initial_generations: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM assignment_generations g
+                 JOIN task_assignments a ON a.id = g.assignment_id
+                 WHERE a.task_id = ?1 AND a.purpose = 'plan' AND g.ended_at IS NULL",
+                    [id.as_str().unwrap()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(initial_generations, 1);
             let dispatch = |from, to, purpose| {
                 call(
                     from,
@@ -1063,6 +1093,7 @@ fn handin_requires_the_tip_a_clean_checkout_and_the_remote_branch() {
         }
         write("status", b"! ignored.log\0");
         assert_eq!(handin(tip).unwrap_err().details["reason"], "not_pushed");
+        write("status", b"? .adehq/scratch\0");
         write("remote", format!("{tip}\trefs/heads/topic\n").as_bytes());
         assert_eq!(handin(tip).unwrap()["task"]["head"], tip);
     });
@@ -1219,13 +1250,15 @@ fn task_handover_prefers_the_active_work_and_counts_other_open_tasks() {
 fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
     use crate::{
         agents::claude::Generation,
-        tasks::ended::{Activity, observe},
+        store::{EndReason, GenerationRecord, GenerationState, UnitKind},
+        tasks::ended::{Activity, generation_changes, observe},
         wire::{
             agents::{
                 AccountClient, AdapterBinding, AdapterLimit, AdapterLimitKind, AdapterLimitSource,
                 AdapterSession, AdapterSessionMode, AdapterState, AdapterVerification,
             },
-            tasks::{TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+            tasks::{TaskEventDataCause, TaskWorkerEndedEvidence, TaskWorkerEndedReason},
+            terminals::Survivors,
         },
     };
 
@@ -1385,6 +1418,101 @@ fn worker_stops_use_generation_evidence_and_activity_rearms_the_notice() {
                 .reason,
             TaskWorkerEndedReason::AtLimit
         );
+        let next = next + 10;
+        {
+            let mut store = shared.lock().unwrap();
+            let role = store.role(role_id).unwrap().unwrap();
+            let mut terminal = store.terminal(terminal_id).unwrap().unwrap();
+            for (cause, label) in [
+                (TaskEventDataCause::Restart, "restart"),
+                (TaskEventDataCause::Resume, "resume"),
+                (TaskEventDataCause::Move, "move"),
+                (TaskEventDataCause::Handover, "handover"),
+            ] {
+                terminal.generation += 1;
+                terminal.updated_at = next + terminal.generation as i64;
+                let changes = generation_changes(&store, &role, &terminal, cause).unwrap();
+                let (task, mutation) = &changes[0];
+                assert_eq!(
+                    task.summary.holder.as_ref().unwrap().assignment_id,
+                    assignment_id
+                );
+                assert_eq!(
+                    serde_json::to_value(mutation.events.last().unwrap().data.cause).unwrap(),
+                    label
+                );
+                store
+                    .apply(&[
+                        Change::PutTerminal(&terminal),
+                        Change::MutateTask(task, mutation),
+                    ])
+                    .unwrap();
+            }
+            let end = |n, end_reason| GenerationRecord {
+                terminal_id: terminal.id.clone(),
+                n,
+                op_id: None,
+                state: GenerationState::Ended,
+                boot: ade_platform::BootId::Known("boot-1".into()),
+                process: None,
+                tree: None,
+                unit_kind: UnitKind::Unknown,
+                cwd_canonical: terminal.cwd_canonical.clone(),
+                core_instance: "fixture".into(),
+                started_at: next,
+                ended_at: Some(next + 10),
+                end_reason: Some(end_reason),
+                exit_status: None,
+                forced: None,
+                final_seq: None,
+                survivors: Survivors::None,
+            };
+            let assignment = |store: &crate::store::Store| {
+                store
+                    .task_assignments(task_id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|assignment| assignment.id == assignment_id)
+                    .unwrap()
+            };
+            let held = assignment(&store);
+            assert_eq!(held.generations.len(), 5);
+            assert!(held.generations[..4].iter().all(|g| g.ended_at.is_some()));
+            store
+                .apply(&[Change::PutGeneration(&end(
+                    terminal.generation,
+                    EndReason::Closed,
+                ))])
+                .unwrap();
+            assert!(assignment(&store).worker_ended.is_none());
+            for (offset, reason) in [EndReason::Exited, EndReason::CoreCrash]
+                .into_iter()
+                .enumerate()
+            {
+                terminal.generation += 1;
+                terminal.updated_at = next + 20 + i64::try_from(offset).unwrap() * 20;
+                let changes =
+                    generation_changes(&store, &role, &terminal, TaskEventDataCause::Restart)
+                        .unwrap();
+                let (task, mutation) = &changes[0];
+                let mut ended = end(terminal.generation, reason);
+                ended.started_at = terminal.updated_at;
+                ended.ended_at = Some(terminal.updated_at + 10);
+                store
+                    .apply(&[
+                        Change::PutTerminal(&terminal),
+                        Change::MutateTask(task, mutation),
+                        Change::PutGeneration(&ended),
+                    ])
+                    .unwrap();
+                assert_eq!(
+                    assignment(&store).worker_ended.unwrap().evidence,
+                    TaskWorkerEndedEvidence::ProcessExit
+                );
+            }
+            terminal.generation = 1;
+            store.apply(&[Change::PutTerminal(&terminal)]).unwrap();
+        }
         call(
             &worker,
             "task.return",

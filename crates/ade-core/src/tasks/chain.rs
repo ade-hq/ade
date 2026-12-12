@@ -400,12 +400,6 @@ pub(crate) fn dispatch(
             format!("{} was handed to a replacement.", task.summary.key),
         );
     }
-    if let Some((role, terminal)) = role.zip(terminal.as_ref()) {
-        mutation.writes.push(TaskWrite::Generation(
-            id.clone(),
-            generation(role, terminal, at),
-        ));
-    }
     let working = launch.is_some()
         || role.is_some_and(|role| {
             matches!(
@@ -801,9 +795,11 @@ pub(crate) fn reassign(
                 ));
             }
             assignment.holder.clone_from(&args.to);
-            mutation
-                .writes
-                .push(TaskWrite::Reassign(assignment.id.clone(), args.to.clone()));
+            mutation.writes.push(TaskWrite::Reassign(
+                assignment.id.clone(),
+                args.to.clone(),
+                at,
+            ));
             event(
                 &mut task,
                 &mut mutation,

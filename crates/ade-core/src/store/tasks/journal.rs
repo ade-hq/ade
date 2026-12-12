@@ -9,7 +9,7 @@ pub(crate) enum TaskWrite {
     Assign(Box<TaskAssignment>),
     End(String, TaskAssignmentEnd),
     Generation(String, TaskGeneration),
-    Reassign(String, TaskHolder),
+    Reassign(String, TaskHolder, Millis),
     Report(TaskReportRef, String),
     WorkerEnded(String, Option<TaskWorkerEnded>),
 }
@@ -39,6 +39,7 @@ pub(in crate::store) fn apply(
             TaskWrite::Assign(assignment) => {
                 let (role, session) = holder_columns(Some(&assignment.holder));
                 let continues = assignment.continues.as_ref();
+                let at = millis(&assignment.started_at)?;
                 connection.execute(
                     "INSERT INTO task_assignments (id, task_id, parent_id, role_id, session,
                          purpose, attempt, by_actor, note, subject, continues_id, cause, started_at)
@@ -56,9 +57,10 @@ pub(in crate::store) fn apply(
                         assignment.subject.as_ref().map(to_json).transpose()?,
                         continues.map(|c| &c.assignment_id),
                         continues.map(|c| enum_text(c.cause)).transpose()?,
-                        millis(&assignment.started_at)?
+                        at
                     ],
                 )?;
+                attach_active_generation(connection, &assignment.id, role, at)?;
             }
             TaskWrite::End(id, end) => finish_assignment(connection, id, end)?,
             TaskWrite::Generation(id, generation) => {
@@ -93,12 +95,18 @@ pub(in crate::store) fn apply(
                     [id],
                 )?;
             }
-            TaskWrite::Reassign(id, to) => {
+            TaskWrite::Reassign(id, to, at) => {
                 let (role, session) = holder_columns(Some(to));
                 connection.execute(
                     "UPDATE task_assignments SET role_id = ?2, session = ?3 WHERE id = ?1",
                     params![id, role, session],
                 )?;
+                connection.execute(
+                    "UPDATE assignment_generations SET ended_at = ?2
+                     WHERE assignment_id = ?1 AND ended_at IS NULL",
+                    params![id, at],
+                )?;
+                attach_active_generation(connection, id, role, *at)?;
             }
             TaskWrite::Report(report, body) => {
                 connection.execute(
@@ -131,6 +139,50 @@ pub(in crate::store) fn apply(
                 notice,
             )?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn attach_active_generation(
+    connection: &Connection,
+    assignment: &str,
+    role: Option<&str>,
+    at: Millis,
+) -> Result<(), StoreError> {
+    let Some(role) = role else {
+        return Ok(());
+    };
+    let active = read_one(
+        connection,
+        "SELECT t.id, t.generation, r.client, r.model FROM terminals t
+         JOIN roles r ON r.id = t.role_id WHERE r.id = ?1 AND r.removed_at IS NULL
+           AND t.closed_at IS NULL AND t.state IN ('starting', 'running')",
+        [role],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                from_text(row, "client")?,
+                row.get::<_, Option<String>>("model")?,
+            ))
+        },
+    )?;
+    if let Some((terminal, generation, client, model)) = active {
+        let vendor = crate::tasks::vendors::vendor(client, model.as_deref());
+        connection.execute(
+            "INSERT INTO assignment_generations (assignment_id, terminal_id, generation,
+                 client, model, vendors, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (assignment_id, terminal_id, generation) DO UPDATE SET ended_at = NULL",
+            params![
+                assignment,
+                terminal,
+                generation,
+                enum_text(client)?,
+                model,
+                to_json(&[vendor])?,
+                at
+            ],
+        )?;
     }
     Ok(())
 }
@@ -334,7 +386,7 @@ pub(in crate::store) fn remove_holders(
             },
         )?;
         for (assignment, receiver, dispatcher, depth) in chain {
-            let (reason, result) = if depth == 0 {
+            let (reason, result) = if depth == 0 || role.is_none() {
                 (TaskAssignmentEndReason::RoleRemoved, "role_removed")
             } else {
                 (TaskAssignmentEndReason::Withdrawn, "withdrawn")
