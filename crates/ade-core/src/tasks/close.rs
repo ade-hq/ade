@@ -322,7 +322,7 @@ pub(crate) fn close_with_receipt(
             .min_by_key(|(completed_at, _)| *completed_at)
             .map(|(_, result)| result);
     }
-    let report = task.summary.head.is_none() && task.summary.report_id.is_some();
+    let report = task.summary.report_id.is_some();
     let gate = if receipt.is_some() {
         merge.as_ref().and_then(|merge| merge.gate.clone())
     } else if report || policy.ci == TaskCiChecks::None {

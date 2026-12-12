@@ -181,9 +181,14 @@ impl Input {
             for member in &check.members {
                 items.extend(failures(Some(member.task_id.clone()), &member.items));
             }
+            let message = check.items[0]
+                .evidence
+                .detail
+                .as_deref()
+                .unwrap_or("The merge check does not pass");
             return Err(error(
                 TaskErrorCode::MergeRefused.into(),
-                "The merge check does not pass",
+                message,
                 false,
                 json!({"items":items}),
             ));
@@ -263,9 +268,14 @@ impl Input {
             .as_ref()
             .and_then(|receipt| receipt.target_before.as_deref());
         let before = if args.commit == head {
-            repo.previous_local_target(&target, &args.commit)
-                .map_err(|_| git_unavailable())?
-                .or_else(|| approved_base.map(str::to_owned))
+            match (target.remote.as_ref(), approved_base) {
+                // A remote-tracking ref can lag the tip read at approval.
+                (Some(_), Some(base)) => Some(base.to_owned()),
+                _ => repo
+                    .previous_target(&target, &args.commit)
+                    .map_err(|_| git_unavailable())?
+                    .or_else(|| approved_base.map(str::to_owned)),
+            }
         } else {
             parent.map(str::to_owned)
         };
@@ -305,7 +315,7 @@ impl Input {
         let behind = approved_base
             .zip(before.as_deref())
             .is_some_and(|(approved, actual)| approved != actual);
-        // Check an unapproved merge against the target as it stands now.
+        // Reconstruct the pre-merge check when the previous target is available.
         let mut receipt = match approval {
             Some(receipt) => receipt,
             None => {
