@@ -134,10 +134,9 @@ impl Write {
                     value
                         .parse::<u32>()
                         .ok()
-                        .and_then(|seconds| seconds.checked_mul(1_000))
-                        .ok_or_else(|| {
-                            Failure::usage("--wait-rest needs a whole number of seconds in range")
-                        })
+                        .filter(|seconds| *seconds <= 600)
+                        .map(|seconds| seconds * 1_000)
+                        .ok_or_else(|| Failure::usage("--wait-rest needs 0 to 600 whole seconds"))
                 })?;
                 Ok(Self::Relaunch {
                     name,
@@ -153,7 +152,11 @@ impl Write {
                     .map(|value| {
                         value
                             .parse()
-                            .map_err(|_| Failure::usage("--generation needs a whole number"))
+                            .ok()
+                            .filter(|generation| *generation > 0)
+                            .ok_or_else(|| {
+                                Failure::usage("--generation needs a positive whole number")
+                            })
                     })
                     .transpose()?;
                 Ok(Self::Stop {
@@ -344,15 +347,9 @@ pub(super) async fn execute(
                     None,
                 )
                 .await?;
-            if result["terminal"]["survivors"] != "none" {
-                exit = 5;
-                Failure::new(
-                    5,
-                    "survivors",
-                    "The stopped generation may still have processes",
-                    "Check the tab before repeating.",
-                )
-                .print(args.json);
+            if let Some(failure) = stop_failure(&result) {
+                exit = failure.exit;
+                failure.print(args.json);
             }
             if !args.json {
                 println!(
@@ -405,7 +402,13 @@ pub(super) async fn execute(
                 let roles = client.call("role.list", scope.clone()).await?;
                 let ids = names
                     .iter()
-                    .map(|name| lookup_role(&roles, name).map(|target| target["id"].clone()))
+                    .map(|name| {
+                        if is_uuid(name) {
+                            Ok(json!(name))
+                        } else {
+                            lookup_role(&roles, name).map(|target| target["id"].clone())
+                        }
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 input["role_ids"] = json!(ids);
             }
@@ -438,6 +441,17 @@ pub(super) async fn execute(
         println!("{result}");
     }
     Ok(ExitCode::from(exit))
+}
+
+fn stop_failure(result: &Value) -> Option<Failure> {
+    (result["terminal"]["survivors"] != "none").then(|| {
+        Failure::new(
+            5,
+            "survivors",
+            "The stopped generation may still have processes",
+            "Check the tab before repeating.",
+        )
+    })
 }
 
 async fn generation(client: &mut Client<'_>, scope: &Value, role: &Value) -> Result<u64, Failure> {
@@ -564,4 +578,18 @@ async fn remove_unheld(
         }
     }
     Ok((removals, exit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_with_possible_survivors_is_unconfirmed() {
+        let stop = |survivors| json!({"outcome":"forced","terminal":{"survivors":survivors}});
+        let failure = stop_failure(&stop("possible")).expect("stop is unconfirmed");
+        assert_eq!(failure.exit, 5);
+        assert_eq!(failure.error.code, "survivors");
+        assert!(stop_failure(&stop("none")).is_none());
+    }
 }

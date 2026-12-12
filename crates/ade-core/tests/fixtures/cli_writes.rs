@@ -187,7 +187,7 @@ fn lead_tab_writes_worker_tab_refuses_and_named_reap_leaves_other_roles() {
     let wrong_generation = cli_tab(
         &root,
         "lead",
-        &["role", "stop", "worker", "--generation", "0", "--json"],
+        &["role", "stop", "worker", "--generation", "2", "--json"],
         1,
     );
     assert_eq!(wrong_generation["code"], "generation_mismatch");
@@ -689,4 +689,95 @@ fn dead_core_replays_stored_start_or_reports_unknown_after_thirty_seconds() {
             assert_eq!(failure["details"]["op_id"], id);
         }
     }
+}
+
+#[test]
+fn named_reap_keeps_standing_and_running_codex_until_stopped() {
+    if !waiting::in_delegated_scope(
+        "writes::named_reap_keeps_standing_and_running_codex_until_stopped",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project_id, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project_id, &account, "lead", "lead");
+    let designer = cli_tab(
+        &root,
+        "lead",
+        &[
+            "role",
+            "start",
+            "designer",
+            "--main",
+            "--client",
+            "claude_code",
+            "--brief",
+            brief.to_str().unwrap(),
+            "--json",
+        ],
+        0,
+    );
+    let db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE roles SET standing = ?1 WHERE id = ?2",
+            rusqlite::params![
+                r#"{"area":"design","reason":"queue"}"#,
+                designer["role"]["id"].as_str().unwrap()
+            ]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        cli_tab(&root, "lead", &["role", "reap", "designer", "--json"], 0)["kept"][0]["reason"],
+        "standing"
+    );
+
+    let home = root.temp.path().join("codex-home");
+    fs::create_dir(&home).unwrap();
+    let codex = owner.call(
+        "account.register",
+        json!({"client":"codex","kind":"subscription","path":home}),
+        Some(Uuid::now_v7()),
+    );
+    let codex_id = codex["account"]["id"].as_str().unwrap();
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project_id,"account_id":codex_id,"allowed":true}),
+        None,
+    );
+    send(
+        &root,
+        "lead",
+        &[
+            "role",
+            "start",
+            "coder",
+            "--main",
+            "--client",
+            "codex",
+            "--account",
+            codex_id,
+            "--brief",
+            brief.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let reply = answer(&root, "lead");
+    assert_eq!(reply["status"], 5, "{reply}");
+    let launch: Value = serde_json::from_str(reply["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(launch["outcome"], "unverified");
+    assert_eq!(launch["role"]["control"]["launch"]["reason"], "no_source");
+    assert_eq!(
+        cli_tab(&root, "lead", &["role", "reap", "coder", "--json"], 0)["kept"][0]["reason"],
+        "no_source"
+    );
+    cli_tab(&root, "lead", &["role", "stop", "coder", "--json"], 0);
+    let reaped = cli_tab(&root, "lead", &["role", "reap", "coder", "--json"], 0);
+    assert_eq!(reaped["reaped"][0]["outcome"], "already_exited");
 }

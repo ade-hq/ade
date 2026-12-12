@@ -9,7 +9,7 @@ use super::{
 use crate::{
     control::approvals::{Request, Terms},
     ipc::{Caller, Fault, control::grants::check_role_mutation},
-    pty::rest::Rest,
+    pty::{input::Writer, rest::Rest},
     wire::{
         agents::{AdapterHandoverRunning, AdapterRole},
         common::{Error, ErrorCode, Principal},
@@ -239,19 +239,26 @@ impl Manager {
         let rest = store
             .claude_generation(&session.id, process.generation)
             .map_err(store_failure)?;
-        let reason = match rest
+        let rest = rest
             .as_ref()
-            .map(|adapter| self.role_rest(&session.id, adapter))
-        {
-            Some(Rest::Ready { .. }) if dry_run || process.writer.stop_if_unchanged(last_write) => {
-                return Ok(None);
-            }
-            Some(Rest::Ready { .. } | Rest::DraftPossible) => Reason::DraftPossible,
-            Some(Rest::NeedsOwner) => Reason::NeedsOwner,
-            Some(Rest::NoSource) | None => Reason::NoSource,
-            Some(Rest::Working) => Reason::Working,
-        };
-        Ok(Some(Reaped::Keep(reason, None)))
+            .map(|adapter| self.role_rest(&session.id, adapter));
+        Ok(fence_rest(rest, &process.writer, last_write, dry_run)
+            .map(|reason| Reaped::Keep(reason, None)))
+    }
+}
+
+fn fence_rest(
+    rest: Option<Rest<'_>>,
+    writer: &Writer,
+    last_write: Option<i64>,
+    dry_run: bool,
+) -> Option<Reason> {
+    match rest {
+        Some(Rest::Ready { .. }) if dry_run || writer.stop_if_unchanged(last_write) => None,
+        Some(Rest::Ready { .. } | Rest::DraftPossible) => Some(Reason::DraftPossible),
+        Some(Rest::NeedsOwner) => Some(Reason::NeedsOwner),
+        Some(Rest::NoSource) | None => Some(Reason::NoSource),
+        Some(Rest::Working) => Some(Reason::Working),
     }
 }
 
@@ -287,4 +294,52 @@ fn protected(store: &Store, role: &AdapterRole) -> Result<Option<Reaped>> {
         return Ok(Some(Reaped::Keep(Reason::TaskOpen, None)));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ade_platform::{PlatformError, PtyInput, fake};
+    use std::time::Duration;
+
+    struct Input;
+    impl PtyInput for Input {
+        fn write(
+            &mut self,
+            bytes: &[u8],
+            _: Duration,
+        ) -> std::result::Result<usize, PlatformError> {
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn input_reserved_after_rest_check_keeps_the_named_role() {
+        let temp = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(fake::FakeConfig::new(temp.path())).unwrap();
+        let writer = Writer::start(
+            Box::new(Input),
+            32,
+            "reap-fixture".into(),
+            platform.trace,
+            Arc::default(),
+        );
+        let last_write = writer.last_write();
+        assert!(writer.resting_since(last_write));
+        let input = writer.reserve_input(1).unwrap();
+        let rest = || {
+            Some(Rest::Ready {
+                at: "2026-01-02T12:00:00.000Z",
+            })
+        };
+        assert_eq!(
+            fence_rest(rest(), &writer, last_write, false),
+            Some(Reason::DraftPossible)
+        );
+        drop(input);
+        assert!(fence_rest(rest(), &writer, last_write, true).is_none());
+        assert!(writer.resting_since(last_write));
+        assert!(fence_rest(rest(), &writer, last_write, false).is_none());
+        assert!(writer.reserve_input(1).is_err());
+    }
 }
