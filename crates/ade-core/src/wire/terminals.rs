@@ -70,12 +70,23 @@ pub struct Terminal {
     pub agent: Option<super::agents::AdapterBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
+    /// The role generation stayed stopped at the account limit after restore.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_limit: Option<RestoreLimit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreLimit {
+    pub resets_at: Option<Timestamp>,
 }
 
 impl Terminal {
-    pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool) {
+    pub(crate) fn filter_features(&mut self, agents: bool, accounts: bool, window_close: bool) {
         if !agents {
             self.agent = None;
+        }
+        if !agents || !window_close {
+            self.restore_limit = None;
         }
         if !accounts {
             self.accounts = None;

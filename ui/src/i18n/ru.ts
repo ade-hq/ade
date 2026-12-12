@@ -19,8 +19,10 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "ru-RU";
+const plural = new Intl.PluralRules(locale);
 const averageLoad = new Intl.NumberFormat(locale, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -90,14 +92,37 @@ export const ru = {
     stopping: (count: number) =>
       `Останавливаем ${numbers.format(count)} ${count % 10 === 1 && count % 100 !== 11 ? "агента" : "агентов"}…`,
     couldNotStop: "Эти агенты не остановились вовремя.",
+    interruptSent: "Отправлена команда прервать работу",
     stopFailed: "Не удалось остановить ядро.",
     restoring: "Восстанавливаем остановленных агентов…",
     leaveWorking: "Оставить работать",
     attention: "Ждёт вас",
     notifications: "Уведомления",
     summary: "Агенты после открытия ADE",
-    summaryCount: (resumed: number, waiting: number, total: number) =>
-      `Из ${numbers.format(total)}: ${numbers.format(resumed)} продолжают, ${numbers.format(waiting)} ждут сброса лимита`,
+    summaryCount: ({
+      continued,
+      interrupted,
+      waiting_limit,
+      started_new,
+      skipped,
+    }: RestoreCounts) => {
+      const total = continued + interrupted + waiting_limit + started_new;
+      const form = plural.select(total);
+      const noun =
+        form === "one" ? "агент" : form === "few" ? "агента" : "агентов";
+      const parts = [
+        continued &&
+          `${numbers.format(continued)} ${plural.select(continued) === "one" ? "продолжает" : "продолжают"}`,
+        interrupted &&
+          `${numbers.format(interrupted)} ${plural.select(interrupted) === "one" ? "прерван" : "прерваны"}`,
+        waiting_limit &&
+          `${numbers.format(waiting_limit)} ${plural.select(waiting_limit) === "one" ? "ждёт" : "ждут"} сброса лимита`,
+        started_new &&
+          `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
+        skipped && `пропущено ${numbers.format(skipped)}`,
+      ].filter(Boolean);
+      return `Восстановлено ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+    },
     continued: "Сеанс продолжен",
     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
     waiting: (account: string | null, reset: string | null) =>

@@ -72,16 +72,14 @@ export function RoleTabHeader(props: {
       .find(
         (entry) =>
           entry.terminal_id === props.terminal.id &&
-          entry.generation +
-            (["continued", "interrupted", "started_new"].includes(entry.state)
-              ? 1
-              : 0) ===
-            props.terminal.generation,
+          ((entry.state === "interrupted" &&
+            entry.generation === props.terminal.generation) ||
+            ((entry.state === "continued" ||
+              entry.state === "interrupted" ||
+              entry.state === "started_new") &&
+              entry.generation + 1 === props.terminal.generation)),
       );
-  const restoreLimit = () => {
-    const entry = restored();
-    return entry?.state === "waiting_limit" ? entry : undefined;
-  };
+  const restoreLimit = () => props.terminal.restore_limit;
   const [settings, setSettings] = createSignal(false);
   let settingsForm: HTMLFormElement | undefined;
   /** The account «Перезапустить» asks for; empty keeps the role's own. */
@@ -239,9 +237,15 @@ export function RoleTabHeader(props: {
       return () => clearTimeout(timer);
     },
   );
-  const accountLabel = () =>
+  const currentAccountLabel = () =>
     accounts().find((account) => account.id === currentAccount())?.label ??
-    text.dash;
+    null;
+  const accountLabel = () => currentAccountLabel() ?? text.dash;
+  const restoreLimitReason = () =>
+    strings.windowClose.waiting(
+      currentAccountLabel(),
+      restoreResetTime(restoreLimit()?.resets_at),
+    );
   const busyReason = () =>
     !props.controls.client()
       ? text.disconnected
@@ -259,12 +263,8 @@ export function RoleTabHeader(props: {
         : text.notWritten;
   const resumeReason = () => {
     const limit = restoreLimit();
-    if (limit && (!limit.resets_at || Date.parse(limit.resets_at) > clock())) {
-      return strings.windowClose.waiting(
-        limit.account_label,
-        restoreResetTime(limit.resets_at),
-      );
-    }
+    if (limit?.resets_at && Date.parse(limit.resets_at) > clock())
+      return restoreLimitReason();
     const busy = busyReason();
     if (busy) return busy;
     const { session, notes } = agent();
@@ -463,6 +463,11 @@ export function RoleTabHeader(props: {
     >
       <Show when={restored()}>
         {(entry) => <RestoreTabNote entry={entry()} />}
+      </Show>
+      <Show when={restoreLimit()}>
+        <p class="restore-tab-note muted" role="status">
+          {restoreLimitReason()}
+        </p>
       </Show>
       <div class="role-tab-row">
         <Show when={props.single}>

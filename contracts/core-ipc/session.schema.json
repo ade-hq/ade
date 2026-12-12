@@ -213,6 +213,7 @@
               "role_id",
               "project_id",
               "title",
+              "interrupted",
               "reason"
             ],
             "properties": {
@@ -224,6 +225,9 @@
               },
               "title": {
                 "type": "string"
+              },
+              "interrupted": {
+                "type": "boolean"
               },
               "reason": {
                 "type": "string"

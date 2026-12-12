@@ -19,6 +19,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import type { RestoreCounts } from "../core/RestoreSummary";
 
 const locale = "en-US";
 const averageLoad = new Intl.NumberFormat(locale, {
@@ -91,14 +92,31 @@ export const en = {
         ? "Stopping 1 agent…"
         : `Stopping ${numbers.format(count)} agents…`,
     couldNotStop: "These agents could not be stopped in time.",
+    interruptSent: "Turn interrupt sent",
     stopFailed: "Could not stop the core.",
     restoring: "Restoring the agents that stopped…",
     leaveWorking: "Leave running",
     attention: "Waiting for you",
     notifications: "Notifications",
     summary: "Agents after reopening ADE",
-    summaryCount: (resumed: number, waiting: number, total: number) =>
-      `${numbers.format(resumed)} resumed, ${numbers.format(waiting)} waiting for a reset, ${numbers.format(total)} in this summary`,
+    summaryCount: ({
+      continued,
+      interrupted,
+      waiting_limit,
+      started_new,
+      skipped,
+    }: RestoreCounts) => {
+      const total = continued + interrupted + waiting_limit + started_new;
+      const parts = [
+        continued && `${numbers.format(continued)} resumed`,
+        interrupted && `${numbers.format(interrupted)} interrupted`,
+        waiting_limit &&
+          `${numbers.format(waiting_limit)} waiting for a limit reset`,
+        started_new && `${numbers.format(started_new)} started anew`,
+        skipped && `${numbers.format(skipped)} skipped`,
+      ].filter(Boolean);
+      return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+    },
     continued: "Session resumed",
     interrupted: "Stopped mid-turn. Continue when you’re ready.",
     waiting: (account: string | null, reset: string | null) =>

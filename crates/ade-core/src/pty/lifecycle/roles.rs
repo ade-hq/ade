@@ -394,7 +394,7 @@ impl Manager {
             let row = role_terminal(&store, &role)?;
             expect_generation(row.generation, Some(args.expect_generation))?;
             let resume = if args.session == AdapterSessionMode::Resume {
-                window_close::check_resume_limit(&store, &row)?;
+                window_close::check_resume_limit(service, &store, &row)?;
                 let binding = verified_binding(&role)?;
                 if args.client.is_some_and(|client| client != binding.client) {
                     return Err(invalid("/args/client"));

@@ -1,16 +1,15 @@
 //! Persist the deliberate stop before touching a live role.
 
-use std::sync::atomic::Ordering;
-
 use serde_json::json;
 
 use crate::{
+    events::ConnectionId,
     ipc::{Receipt, error, internal, object},
-    pty::window_close::capture,
+    pty::window_close::{active_limit, capture},
     store::{Change, Completion, OperationProgress, Store, StoreError, window_close::StopState},
     wire::{
         JsonObject,
-        common::{Error, ErrorCode, Principal},
+        common::{CoreState, Error, ErrorCode, Principal},
         session::{
             CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
             WindowCloseRole,
@@ -60,10 +59,17 @@ impl Service {
     }
 
     pub(crate) fn window_close_pending(&self) -> bool {
-        self.window_close_pending.load(Ordering::Acquire)
+        self.window_close_pending
+            .lock()
+            .expect("window close state poisoned")
+            .is_some()
     }
 
-    pub(crate) fn prepare_window_close(&self, receipt: &Receipt) -> Result<JsonObject> {
+    pub(crate) fn prepare_window_close(
+        &self,
+        connection: ConnectionId,
+        receipt: &Receipt,
+    ) -> Result<JsonObject> {
         let store = self.store_handle().ok_or_else(internal)?;
         let progress = OperationProgress {
             phase: Some("stopping_agents".into()),
@@ -77,13 +83,22 @@ impl Service {
             if let Some(replay) = receipt.check(&*db)? {
                 return Ok(replay);
             }
-            if self.window_close_pending() {
+            let mut pending = self
+                .window_close_pending
+                .lock()
+                .expect("window close state poisoned");
+            if pending.is_some() {
                 return Err(error(
                     ErrorCode::Conflict,
                     "A window close is already prepared",
                     false,
                     json!({}),
                 ));
+            }
+            // The carrier checks the same state after detaching. A disconnect
+            // here either prevents admission or cancels the admitted close.
+            if !self.hub.is_open(connection) {
+                return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
             let list = capture(&db).map_err(|_| internal())?;
             let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
@@ -94,7 +109,7 @@ impl Service {
             )? {
                 return Ok(replay);
             }
-            self.window_close_pending.store(true, Ordering::Release);
+            *pending = Some(connection);
             list
         };
         // The wait applies to the group, irrespective of the number of tabs.
@@ -124,6 +139,7 @@ impl Service {
                     role_id: entry.role_id.clone(),
                     project_id: entry.project_id.clone(),
                     title: entry.title.clone(),
+                    interrupted: entry.escape_sent,
                     reason: entry
                         .problem
                         .clone()
@@ -152,13 +168,48 @@ impl Service {
 
     pub(crate) fn cancel_window_close(self: &std::sync::Arc<Self>) -> Result<()> {
         let store = self.store_handle().ok_or_else(internal)?;
-        if self.window_close_pending.swap(false, Ordering::AcqRel)
-            && self.restore_window_close(&store, true).is_err()
-        {
-            self.window_close_pending.store(true, Ordering::Release);
+        let pending = self
+            .window_close_pending
+            .lock()
+            .expect("window close state poisoned")
+            .take();
+        if pending.is_some() && self.restore_window_close(&store, true).is_err() {
+            *self
+                .window_close_pending
+                .lock()
+                .expect("window close state poisoned") = pending;
             return Err(internal());
         }
         Ok(())
+    }
+
+    pub(crate) async fn window_close_disconnected(
+        self: &std::sync::Arc<Self>,
+        connection: ConnectionId,
+    ) {
+        let owns_close = || {
+            *self
+                .window_close_pending
+                .lock()
+                .expect("window close state poisoned")
+                == Some(connection)
+        };
+        if !owns_close() {
+            return;
+        }
+        // Prepare owns this turn until its asynchronous stops have settled.
+        // Recheck after the turn, since an explicit cancel or core stop can win.
+        let turn = self.active_requests.clone().write_owned().await;
+        if owns_close() && self.status_data().core.state == CoreState::Ready {
+            let service = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                if service.cancel_window_close().is_err() {
+                    service.trace("window_close.cancel_failed");
+                }
+            })
+            .await;
+        }
     }
 
     /// The existing platform stop owns the last processes. Its normal ordered
@@ -181,6 +232,7 @@ impl Service {
             ) {
                 entry.stopped = Some(StopState::Interrupted);
                 if let Some(adapter) = db.claude_generation(&entry.terminal_id, entry.generation)? {
+                    entry.limit = active_limit(&adapter.binding).or(entry.limit.take());
                     entry.session = adapter.binding.session;
                 }
             }
@@ -200,7 +252,7 @@ impl Service {
         let mut summary = Vec::new();
         if cancel || list.committed {
             for entry in &list.roles {
-                if cancel
+                let left_running = cancel
                     && !matches!(
                         entry.stopped,
                         Some(StopState::AtRest | StopState::Interrupted)
@@ -212,8 +264,8 @@ impl Service {
                         .is_some_and(|generation| {
                             generation.ended_at.is_some()
                                 && generation.survivors == crate::wire::terminals::Survivors::None
-                        })
-                {
+                        });
+                if left_running && !entry.escape_sent {
                     continue;
                 }
                 let account_label = if let Some(id) = &entry.account_id {
@@ -225,10 +277,13 @@ impl Service {
                 } else {
                     None
                 };
-                let outcome = self
-                    .pty
-                    .restore_role_from_close(self, store, entry)
-                    .unwrap_or(RestoreOutcome::Unavailable);
+                let outcome = if left_running {
+                    RestoreOutcome::Interrupted
+                } else {
+                    self.pty
+                        .restore_role_from_close(self, store, entry)
+                        .unwrap_or(RestoreOutcome::Unavailable)
+                };
                 summary.push(RestoreEntry {
                     role_id: entry.role_id.clone(),
                     project_id: entry.project_id.clone(),
@@ -241,10 +296,20 @@ impl Service {
                 });
             }
         }
-        store
-            .lock()
-            .expect("store poisoned")
-            .finish_restore(&summary)?;
+        {
+            let store = store.lock().expect("store poisoned");
+            store.finish_restore(&summary)?;
+            if cancel {
+                for entry in &summary {
+                    if matches!(entry.outcome, RestoreOutcome::WaitingLimit { .. })
+                        && let Some(row) = store.terminal(&entry.terminal_id)?
+                        && self.pty.publish_updated(self, &store, row).is_err()
+                    {
+                        self.trace("window_close.limit_update_failed");
+                    }
+                }
+            }
+        }
         if !summary.is_empty() {
             self.notifications.window_restored(self, &summary);
         }

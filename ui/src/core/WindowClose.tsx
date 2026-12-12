@@ -15,7 +15,10 @@ export type ClosePrompt =
   | { state: "ask"; error?: boolean }
   | { state: "stopping"; count: number }
   | { state: "restoring" }
-  | { state: "failed"; names: readonly string[] };
+  | {
+      state: "failed";
+      failures: readonly { title: string; interrupted: boolean }[];
+    };
 
 const text = strings.windowClose;
 
@@ -127,11 +130,21 @@ export function WindowCloseDialog(props: {
             ) : prompt.state === "failed" ? (
               <>
                 <p role="alert">
-                  {prompt.names.length ? text.couldNotStop : text.stopFailed}
+                  {prompt.failures.length ? text.couldNotStop : text.stopFailed}
                 </p>
-                <Show when={prompt.names.length}>
+                <Show when={prompt.failures.length}>
                   <ul>
-                    <For each={prompt.names}>{(name) => <li>{name}</li>}</For>
+                    <For each={prompt.failures}>
+                      {(failure) => (
+                        <li>
+                          {failure.title}
+                          <Show when={failure.interrupted}>
+                            {" · "}
+                            {text.interruptSent}
+                          </Show>
+                        </li>
+                      )}
+                    </For>
                   </ul>
                 </Show>
                 <div class="core-form-actions">

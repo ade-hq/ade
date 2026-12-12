@@ -230,34 +230,46 @@ impl Notifications {
     ) {
         use crate::wire::session::RestoreOutcome;
         let mut first_link = None;
+        let mut counts = [0; 5];
         let text = entries
             .iter()
             .map(|entry| {
-                let state = match &entry.outcome {
-                    RestoreOutcome::Continued => "resumed".into(),
-                    RestoreOutcome::Interrupted => "resumed after interruption".into(),
+                let (index, state) = match &entry.outcome {
+                    RestoreOutcome::Continued => (0, "session resumed".into()),
+                    RestoreOutcome::Interrupted => {
+                        (1, "interrupted mid-turn; continue when ready".into())
+                    }
                     RestoreOutcome::WaitingLimit { resets_at } => {
                         let mut line = "waiting for the account limit to reset".to_owned();
                         if let Some(account) = &entry.account_label {
                             line.push_str(&format!(" ({account})"));
                         }
-                        if let Some(reset) = resets_at {
+                        if let Some(reset) = resets_at
+                            .as_deref()
+                            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                        {
+                            let reset = reset.with_timezone(&chrono::Local).format("%d %b %H:%M");
                             line.push_str(&format!(" at {reset}"));
                         }
-                        line
+                        (2, line)
                     }
-                    RestoreOutcome::StartedNew => format!(
-                        "started a new session because {} could not resume",
-                        match entry.client {
-                            crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
-                            crate::wire::agents::AccountClient::Codex => "Codex",
-                            crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
-                            crate::wire::agents::AccountClient::Antigravity => "Antigravity CLI",
-                        }
+                    RestoreOutcome::StartedNew => (
+                        3,
+                        format!(
+                            "started a new session because {} could not resume",
+                            match entry.client {
+                                crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
+                                crate::wire::agents::AccountClient::Codex => "Codex",
+                                crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
+                                crate::wire::agents::AccountClient::Antigravity =>
+                                    "Antigravity CLI",
+                            }
+                        ),
                     ),
-                    RestoreOutcome::Removed => "role or project removed".into(),
-                    RestoreOutcome::Unavailable => "could not restore".into(),
+                    RestoreOutcome::Removed => (4, "role or project removed".into()),
+                    RestoreOutcome::Unavailable => (4, "could not restore".into()),
                 };
+                counts[index] += 1;
                 let mut line = format!("{}: {state}", entry.title);
                 if !matches!(entry.outcome, RestoreOutcome::Removed)
                     && let Some(link) = service
@@ -272,12 +284,28 @@ impl Notifications {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        self.deliver(
-            service,
-            Reason::Restored,
-            ("ADE restored sessions".into(), text),
-            first_link,
-        );
+        let restored = entries.len() - counts[4];
+        let agent = if restored == 1 { "agent" } else { "agents" };
+        let total = format!("Restored {restored} {agent}");
+        let parts = counts
+            .into_iter()
+            .zip([
+                "resumed",
+                "interrupted",
+                "waiting for a limit reset",
+                "started anew",
+                "skipped",
+            ])
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, state)| format!("{count} {state}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let title = if parts.is_empty() {
+            total
+        } else {
+            format!("{total}: {parts}")
+        };
+        self.deliver(service, Reason::Restored, (title, text), first_link);
     }
 
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {

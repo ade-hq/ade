@@ -835,6 +835,7 @@ export type Session_window_close_result = {
     role_id: Common_Uuid7;
     project_id: Common_Uuid7;
     title: string;
+    interrupted: boolean;
     reason: string;
   }[];
 };
@@ -1122,6 +1123,9 @@ export type Common_Terminal = {
   created_at: Common_Timestamp;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
+  restore_limit?: {
+    resets_at: Common_Timestamp | null;
+  };
 } & unknown &
   unknown;
 

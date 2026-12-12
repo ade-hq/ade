@@ -49,6 +49,7 @@ struct Entry {
 struct Subscription {
     agents: bool,
     accounts: bool,
+    window_close: bool,
     create_project: bool,
     control: bool,
     tasks: bool,
@@ -102,6 +103,7 @@ impl Subscription {
 struct Outbox {
     agents: bool,
     accounts: bool,
+    window_close: bool,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
     control: bool,
@@ -212,6 +214,12 @@ impl Hub {
     pub(crate) fn enable_size_owner(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.size_owner = true;
+        }
+    }
+
+    pub(crate) fn enable_window_close(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.window_close = true;
         }
     }
 
@@ -532,6 +540,7 @@ impl Hub {
         let filter = Subscription {
             agents: outbox.agents,
             accounts: outbox.accounts,
+            window_close: outbox.window_close,
             create_project: outbox.create_project,
             control: outbox.control,
             tasks: outbox.tasks,
@@ -617,6 +626,7 @@ impl Outbox {
         let Subscription {
             agents,
             accounts,
+            window_close,
             create_project,
             control,
             ..
@@ -637,14 +647,18 @@ impl Outbox {
                 project.creation = None;
                 Some(SubscriptionData::ProjectUpdated { project })
             }
-            SubscriptionData::TerminalAdded { terminal } if !agents || !accounts => {
+            SubscriptionData::TerminalAdded { terminal }
+                if !agents || !accounts || !window_close =>
+            {
                 let mut terminal = terminal.clone();
-                terminal.filter_features(agents, accounts);
+                terminal.filter_features(agents, accounts, window_close);
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
-            SubscriptionData::TerminalUpdated { terminal } if !agents || !accounts => {
+            SubscriptionData::TerminalUpdated { terminal }
+                if !agents || !accounts || !window_close =>
+            {
                 let mut terminal = terminal.clone();
-                terminal.filter_features(agents, accounts);
+                terminal.filter_features(agents, accounts, window_close);
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
             SubscriptionData::RoleAdded { role } if !control && role.control.is_some() => {

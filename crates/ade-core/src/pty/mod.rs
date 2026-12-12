@@ -614,6 +614,9 @@ impl Manager {
                 binding.notes.push(AdapterNote::LeaseHeld);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            terminal.restore_limit = store
+                .restore_limit(&terminal.id, terminal.generation)?
+                .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
@@ -1044,7 +1047,12 @@ impl Manager {
             .map_err(store_failure)
     }
 
-    fn publish_updated(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<()> {
+    pub(crate) fn publish_updated(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<()> {
         let terminal = self.load_view(service, store, row)?;
         let project = terminal.project_id.clone();
         service

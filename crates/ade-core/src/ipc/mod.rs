@@ -731,6 +731,9 @@ pub(crate) async fn connection(
     let (id, wake) = service
         .hub
         .attach_with_features(features.agents, features.accounts);
+    if features.window_close {
+        service.hub.enable_window_close(id);
+    }
     if let Err(fault) = service.control_roles.connect(&binding, id) {
         service.hub.detach(id);
         let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
@@ -942,6 +945,9 @@ pub(crate) async fn connection(
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
     dispatcher.abort();
+    if local && features.window_close && principal.kind == PrincipalKind::Owner {
+        service.window_close_disconnected(id).await;
+    }
     // Detaching terminal streams also shares the renderer and store locks.
     let _ = tokio::task::spawn_blocking(move || {
         service.pty.disconnect(&service, id);

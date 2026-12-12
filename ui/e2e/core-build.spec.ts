@@ -94,6 +94,7 @@ function fakeDesktop({ own, old, running, folders }: FakeDesktop) {
             role_id: epoch,
             project_id: epoch,
             title: "Fixture role",
+            interrupted: true,
             reason: "not_idle",
           },
         ],
@@ -371,6 +372,9 @@ test("desktop close remembers the choice and restores stopped roles when the win
   await dialog.getByRole("checkbox", { name: "Запомнить выбор" }).check();
   await dialog.getByRole("button", { name: "Остановить всех агентов" }).click();
   await expect(dialog.getByText("Fixture role")).toBeVisible();
+  await expect(
+    dialog.getByText("Отправлена команда прервать работу"),
+  ).toBeVisible();
   await dialog.getByRole("button", { name: "Оставить работать" }).click();
   await expect(dialog).toBeHidden();
   await expect(

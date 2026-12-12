@@ -13,15 +13,19 @@ fn start(fixture: &mut Fixture, key: &str, title: &str) -> Value {
 }
 
 fn prepare(fixture: &mut Fixture, id: Uuid) -> Value {
-    fixture.core.write(
-        &mut *fixture.connection,
-        &json!({"t":"req","id":10,"op":"core.prepare_window_close","op_id":id,"args":{}}),
-    );
+    send_prepare(fixture, id);
     let reply = fixture
         .core
         .read_with_timeout(&mut *fixture.connection, Duration::from_secs(25));
     assert_eq!(reply["id"], 10, "{reply}");
     ok(reply)
+}
+
+fn send_prepare(fixture: &mut Fixture, id: Uuid) {
+    fixture.core.write(
+        &mut *fixture.connection,
+        &json!({"t":"req","id":10,"op":"core.prepare_window_close","op_id":id,"args":{}}),
+    );
 }
 
 fn status(fixture: &mut Fixture) -> Value {
@@ -70,6 +74,22 @@ fn set_binding(fixture: &Fixture, role: &Value, field: &str, value: Value) {
     );
 }
 
+fn hook(fixture: &mut Fixture, role: &Value, event: &str) {
+    let terminal = &role["terminal"];
+    let payload = json!({
+        "session_id":terminal["agent"]["session"]["id"],
+        "hook_event_name":event,"error":"rate_limit",
+    });
+    fixture.core.write(&mut *fixture.connection, &json!({
+        "t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"claude_hook",
+            "event":event,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false
+        },
+    }));
+    // The carrier applies each hook before servicing the following request.
+    fixture.listed();
+}
+
 #[test]
 fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
@@ -88,11 +108,31 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     let limited = start(&mut fixture, "limited", "Limited");
     let fresh = start(&mut fixture, "fresh", "Fresh");
     let removed = start(&mut fixture, "removed", "Removed");
-    // Model adapter evidence at the instant the window is closed. The fake
-    // process for the interrupted role deliberately never confirms the Escape.
+    // This agent worked normally after an earlier rate limit. The adapter
+    // retains the old limit data, but it is no longer at the limit.
+    hook(&mut fixture, &continued, "StopFailure");
+    hook(&mut fixture, &continued, "UserPromptSubmit");
+    hook(&mut fixture, &continued, "Stop");
+    let before = fixture.listed();
+    let continued_tab = before
+        .iter()
+        .find(|tab| tab["id"] == terminal_id(&continued))
+        .unwrap();
+    assert_eq!(continued_tab["agent"]["state"], "waiting_input");
+    assert_eq!(continued_tab["agent"]["limit"]["kind"], "rate_limit");
+
+    // The interrupted fixture sends no Stop hook after Escape; its output
+    // goes quiet, as a Claude turn can do after an interactive interrupt.
     set_binding(&fixture, &interrupted, "state", json!("running"));
     set_binding(&fixture, &interrupted, "idle_confirmed_at", Value::Null);
     set_binding(&fixture, &fresh, "notes", json!(["unsupported_version"]));
+    set_binding(&fixture, &limited, "state", json!("at_limit"));
+    set_binding(
+        &fixture,
+        &limited,
+        "idle_confirmed_at",
+        json!("2026-12-12T00:00:00Z"),
+    );
     set_binding(
         &fixture,
         &limited,
@@ -104,9 +144,14 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
 
     let op_id = Uuid::now_v7();
     let result = prepare(&mut fixture, op_id);
-    assert_eq!(result["stopped"].as_array().unwrap().len(), 4, "{result}");
-    assert_eq!(result["failures"].as_array().unwrap().len(), 1, "{result}");
-    assert_eq!(result["failures"][0]["title"], "Interrupted");
+    assert_eq!(result["stopped"].as_array().unwrap().len(), 5, "{result}");
+    assert_eq!(result["failures"], json!([]));
+    let stopped = result["stopped"].as_array().unwrap();
+    assert!(
+        stopped
+            .iter()
+            .any(|role| role["title"] == "Interrupted" && role["interrupted"] == true)
+    );
     assert_eq!(prepare(&mut fixture, op_id), result);
     assert_eq!(
         launch(&fixture, &continued, 1)["args"]
@@ -117,14 +162,6 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     );
     fixture.core.stop(&mut *fixture.connection);
     let db = fixture.db();
-    let reason: String = db
-        .query_row(
-            "SELECT end_reason FROM generations WHERE terminal_id=?1 AND n=1",
-            [terminal_id(&interrupted)],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(reason, "core_stop");
     let persisted: String = db
         .query_row(
             "SELECT restore_list FROM window_close WHERE singleton=1",
@@ -134,7 +171,15 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         .unwrap();
     let list: Value = serde_json::from_str(&persisted).unwrap();
     assert_eq!(list["committed"], true);
-    assert_eq!(list["roles"].as_array().unwrap().len(), 5);
+    let roles = list["roles"].as_array().unwrap();
+    assert_eq!(roles.len(), 5);
+    assert!(
+        roles
+            .iter()
+            .any(|entry| entry["terminal_id"] == terminal_id(&interrupted)
+                && entry["escape_sent"] == true
+                && entry["stopped"] == "interrupted")
+    );
     db.execute(
         "UPDATE roles SET removed_at=1 WHERE id=?1",
         [removed["role"]["id"].as_str().unwrap()],
@@ -173,6 +218,7 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
             assert_eq!(tab["generation"], 1);
             assert_ne!(tab["state"], "running");
             assert_eq!(tab["agent"]["session"]["id"], *original_id);
+            assert_eq!(tab["restore_limit"]["resets_at"], RESET);
             continue;
         }
         assert_eq!(tab["generation"], 2, "{tab}");
@@ -211,6 +257,168 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
     assert!(cleared);
     ok(fixture.read("core.dismiss_restore_summary", json!({})));
     assert!(status(&mut fixture).get("restore_summary").is_none());
+    let mut reader = fixture.core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "window_close"]);
+    fixture.core.write(&mut *reader, &greeting);
+    assert_eq!(fixture.core.read(&mut *reader)["t"], "welcome");
+    let tabs = ok(fixture
+        .core
+        .request(&mut *reader, 1, "terminal.list", json!({})));
+    let limited_tab = tabs["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal_id(&limited))
+        .unwrap();
+    assert_eq!(limited_tab["restore_limit"]["resets_at"], RESET);
+}
+
+#[test]
+fn a_lost_prepare_reply_cancels_the_close_without_restarting_the_core() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    set_binding(&fixture, &first, "state", json!("running"));
+    send_prepare(&mut fixture, Uuid::now_v7());
+    let bound = Instant::now() + BOUND;
+    let db = fixture.db();
+    loop {
+        let admitted: bool = db
+            .query_row(
+                "SELECT restore_list IS NOT NULL FROM window_close WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if admitted {
+            break;
+        }
+        assert!(Instant::now() < bound, "prepare was never admitted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replacement = fixture.core.connect();
+    drop(std::mem::replace(&mut fixture.connection, replacement));
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "window_close"]);
+    fixture.core.write(&mut *fixture.connection, &greeting);
+    assert_eq!(fixture.core.read(&mut *fixture.connection)["t"], "welcome");
+    let bound = Instant::now() + Duration::from_secs(20);
+    loop {
+        let reply = fixture.read("terminal.list", json!({}));
+        if reply["ok"] == true {
+            assert_eq!(reply["result"]["terminals"][0]["generation"], 2);
+            break;
+        }
+        assert_eq!(reply["error"]["code"], "shutting_down", "{reply}");
+        assert!(
+            Instant::now() < bound,
+            "the lost reply kept the close pending"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        status(&mut fixture)["restore_summary"][0]["state"],
+        "interrupted"
+    );
+}
+
+#[test]
+fn claude_transcript_settles_escape_and_cancel_reports_a_still_running_turn() {
+    use std::{io::Write, sync::Mutex};
+
+    use ade_platform::fake::Event;
+
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    fixture
+        .db()
+        .execute("UPDATE projects SET agent_mode='team'", [])
+        .unwrap();
+    let record_for = Arc::new(Mutex::new(None::<String>));
+    let marker = record_for.clone();
+    let home = fixture.account_home.clone();
+    fixture.machine.register_program(
+        fixture.bin.join("claude"),
+        Arc::new(move |process, args| {
+            if args == ["--version"] {
+                process.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                return;
+            }
+            if args == ["auth", "status"] {
+                let status = json!({"configDirectory":home,"authMethod":"claude.ai"});
+                process.write_out(status.to_string().as_bytes()).unwrap();
+                return;
+            }
+            while process.write_out(b"Working\n").is_ok() {
+                match process.next_event(true, Duration::from_millis(100)) {
+                    Ok(Event::Input(bytes)) if bytes == [0x1b] => {
+                        let id = args
+                            .windows(2)
+                            .find(|pair| pair[0] == "--session-id")
+                            .map(|pair| &pair[1]);
+                        if let Some(id) = id
+                            && marker.lock().unwrap().as_ref() == Some(id)
+                        {
+                            let mut transcript = fs::OpenOptions::new()
+                                .append(true)
+                                .open(home.join("projects/fixture").join(format!("{id}.jsonl")))
+                                .unwrap();
+                            writeln!(
+                                transcript,
+                                "{}",
+                                json!({
+                                    "type":"user","message":{"content":[
+                                        {"type":"text","text":"[Request interrupted by user]"}
+                                    ]}
+                                })
+                            )
+                            .unwrap();
+                        }
+                    }
+                    Ok(Event::Eof) | Err(_) => break,
+                    _ => {}
+                }
+            }
+        }),
+    );
+    let settled = start(&mut fixture, "acknowledged", "Acknowledged");
+    let noisy = start(&mut fixture, "still-running", "Still running");
+    *record_for.lock().unwrap() = settled["terminal"]["agent"]["session"]["id"]
+        .as_str()
+        .map(str::to_owned);
+    for role in [&settled, &noisy] {
+        set_binding(&fixture, role, "state", json!("running"));
+        set_binding(&fixture, role, "idle_confirmed_at", Value::Null);
+    }
+
+    let result = prepare(&mut fixture, Uuid::now_v7());
+    assert_eq!(result["stopped"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["stopped"][0]["title"], "Acknowledged");
+    assert_eq!(result["stopped"][0]["interrupted"], true);
+    assert_eq!(result["failures"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["failures"][0]["title"], "Still running");
+    assert_eq!(result["failures"][0]["reason"], "not_idle");
+    assert_eq!(result["failures"][0]["interrupted"], true);
+    ok(fixture.read("core.cancel_window_close", json!({})));
+    let after = status(&mut fixture);
+    let summary = after["restore_summary"].as_array().unwrap();
+    assert_eq!(summary.len(), 2);
+    assert!(summary.iter().all(|entry| entry["state"] == "interrupted"));
+    let tabs = fixture.listed();
+    assert_eq!(
+        tabs.iter()
+            .find(|tab| tab["id"] == terminal_id(&settled))
+            .unwrap()["generation"],
+        2
+    );
+    assert_eq!(
+        tabs.iter()
+            .find(|tab| tab["id"] == terminal_id(&noisy))
+            .unwrap()["generation"],
+        1
+    );
 }
 
 #[test]
