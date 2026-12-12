@@ -164,6 +164,8 @@ function coreBridge({
   let index = 0;
   let ev = 1;
   const requests: unknown[] = [];
+  // ADE-167: what the page saved as the project's accounts.
+  const projectSets: unknown[] = [];
   let modelOptionsReads = 0;
   const terminals = extraTerminal ? [terminal, extraTerminal] : [terminal];
   let rejectRestart = refuseRestart;
@@ -211,6 +213,7 @@ function coreBridge({
   Object.assign(window, {
     isTauri: true,
     ADE_ROLE_REQUESTS: requests,
+    ADE_PROJECT_SETS: projectSets,
     ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
     ADE_MOVE_READS: () => moveReads,
     ADE_MODEL_OPTIONS_READS: () => modelOptionsReads,
@@ -316,6 +319,7 @@ function coreBridge({
                 break;
               case "account.project.set": {
                 const draft = frame.args as Common_AccountProjectSettings;
+                projectSets.push(draft);
                 projectSettings = draft;
                 send({
                   t: "evt",
@@ -493,7 +497,9 @@ for (const width of [390, 1440]) {
     });
     await expect(autoMove).toBeDisabled();
     await expect(autoMove).not.toBeChecked();
-    await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible();
+    // ADE-167: the share is a select; its closed list holds the same text.
+    const share = block.getByRole("combobox", { name: "Доля проекта" });
+    await expect(share).toHaveText("Все лимиты");
     await block.getByRole("button", { name: "Изменить" }).click();
     await block.getByLabel("Доля проекта (%)").fill("50");
     // ADE-73: the app's dropdown took the native select's place.
@@ -533,7 +539,7 @@ for (const width of [390, 1440]) {
     await block
       .getByRole("button", { name: "Сохранить аккаунты проекта" })
       .click();
-    await expect(block.getByText("50%", { exact: true })).toBeVisible();
+    await expect(share).toHaveText("50%");
     await expect(block.getByRole("listitem").first()).toContainText(
       "1250 в младших единицах USD в месяц",
     );
@@ -549,6 +555,63 @@ for (const width of [390, 1440]) {
     });
   });
 }
+
+// ADE-167: «Доля проекта» is a select that saves at once; the saved accounts
+// go back unchanged.
+test("the project's share saves at once with its accounts unchanged", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const allowed: Common_AccountProjectSettings["allowed"] = [
+    {
+      account_id: accountId,
+      client: "claude_code",
+      spend_cap: { amount_minor: 1250, currency: "USD", period: "month" },
+    },
+  ];
+  await addCoreBridge(page, coreBridge, {
+    project,
+    terminal,
+    epoch,
+    at,
+    accounts: [subscription],
+    projectSettings: {
+      project_id: projectId,
+      auto_move: false,
+      limit_share_percent: 40,
+      allowed,
+    } satisfies Common_AccountProjectSettings,
+  });
+  await page.goto(`/?project=${projectId}&tab=settings`);
+  const block = page.getByRole("region", { name: "Аккаунты проекта" });
+  const share = block.getByRole("combobox", { name: "Доля проекта" });
+  // A share set in «Изменить» stays among the choices.
+  await expect(share).toHaveText("40%");
+  await expect(share).toBeEnabled();
+  await share.click();
+  await expect(block.getByRole("option")).toHaveText([
+    "Все лимиты",
+    "75%",
+    "50%",
+    "40%",
+    "25%",
+  ]);
+  await block.getByRole("option", { name: "50%", exact: true }).click();
+  await expect(share).toHaveText("50%");
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { ADE_PROJECT_SETS: unknown[] }).ADE_PROJECT_SETS,
+    ),
+  ).toEqual([
+    {
+      project_id: projectId,
+      auto_move: false,
+      limit_share_percent: 50,
+      allowed,
+    },
+  ]);
+});
 
 for (const width of [390, 1440]) {
   test(`role actions explain the lease at ${width}px`, async ({
@@ -914,14 +977,17 @@ test.describe("limit gates", () => {
       await page.goto(`/?project=${projectId}&tab=settings`);
       const block = page.getByRole("region", { name: "Аккаунты проекта" });
       const shares = block.getByRole("definition");
-      await expect(block.getByText("50%", { exact: true })).toBeVisible();
+      // ADE-167: the share is a select, no longer a definition of its own.
+      await expect(
+        block.getByRole("combobox", { name: "Доля проекта" }),
+      ).toHaveText("50%");
       await expect(
         block.getByText("Доля проекта 50% достигнута, сброс в 14:00"),
       ).toBeVisible();
       await expect(
         block.getByText("12% из 50%", { exact: true }),
       ).toBeVisible();
-      await expect(shares).toHaveCount(3);
+      await expect(shares).toHaveCount(2);
       await expect(
         block.getByText(/Доля включает и расход этого аккаунта вне ADE/),
       ).toBeVisible();

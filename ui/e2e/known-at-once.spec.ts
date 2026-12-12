@@ -698,7 +698,9 @@ test("kept project accounts are read-only until the core has answered", async ({
   await open(page, 1440, `/?project=${projectId}&tab=settings`);
   const tabs = page.getByRole("tablist", { name: "Разделы проекта" });
   const block = page.getByRole("region", { name: "Аккаунты проекта" });
-  await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible();
+  // ADE-167: the share is a select; its closed list holds the same text.
+  const share = block.getByRole("combobox", { name: "Доля проекта" });
+  await expect(share).toHaveText("Все лимиты");
   await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled();
   await tabs.getByRole("tab", { name: "Обзор", exact: true }).click();
   // The next reading is held: the kept policy shows, and cannot be edited.
@@ -708,15 +710,15 @@ test("kept project accounts are read-only until the core has answered", async ({
     ).ADE_BRIDGE.projectGetDelayMs = 2500;
   });
   await tabs.getByRole("tab", { name: "Настройки", exact: true }).click();
-  await expect(block.getByText("Все лимиты", { exact: true })).toBeVisible({
-    timeout: 1000,
-  });
+  await expect(share).toHaveText("Все лимиты", { timeout: 1000 });
   await expect(block.getByRole("button", { name: "Изменить" })).toBeDisabled();
+  await expect(share).toBeDisabled();
   await expect(block.getByText(/пока менять их нельзя/)).toBeVisible();
   await expect(block.getByText("Загружаем аккаунты проекта…")).toHaveCount(0);
   await expect(block.getByRole("button", { name: "Изменить" })).toBeEnabled({
     timeout: 5000,
   });
+  await expect(share).toBeEnabled();
   await expect(block.getByText(/пока менять их нельзя/)).toHaveCount(0);
 });
 
