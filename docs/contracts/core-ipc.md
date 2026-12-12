@@ -1747,7 +1747,7 @@ Task ADE-139, 2026-12-12. `docs/contracts/tasks.md` gives the meaning of everyth
 
 ### 19.1 Feature and operations
 
-The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
+The feature name is `tasks` (2.7). A core enables it only on a connection that also negotiated `agents`; principals `owner`, `phone` (a paired device, by `phone-session` and by `remote-session`), `role` and `cli` may negotiate it, the last two as `docs/contracts/control.md` 3.1 says. A `pairing` connection may not. Without it the operations below stay `unknown_op` (2.6 step 2). The family is `tasks`; args and results are in tasks.md 7.2, and who may call each one in tasks.md 7.3.
 
 | Operations | Class | Target | Idempotency | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1775,6 +1775,7 @@ With the feature, `agent.start` takes `task` and its result carries `assignment_
 - 2.8: the scope stored with an `op_id` names the task, or the tasks of a merge, for the operations whose target they are. A retry gets its stored receipt also when the assignment that allowed the request has ended.
 - 2.9: ten new codes, none of them admitted or retryable, sent only with the feature (tasks.md 7.5): `future_time`, `not_holder`, `task_closed`, `task_busy`, `stale_head`, `worktree_dirty`, `role_busy`, `not_independent`, `round_limit`, `merge_refused`. `unavailable` gains `details.dependency` `github`.
 - 3.2: the `task` of a `task` scope is the id of a task of this contract, not a worktree's slug. The holder of a task is a role or a command line session (tasks.md 2.1), and the grants of both are computed from the store for each request.
+- 3.3, 3.4: the grant of a paired phone names the operations above that tasks.md 7.3 gives the owner's phone: all but `mail.inbox`, and `event.wait` only for `ci` and `delivered`.
 - 4.2: `events.subscribe` takes `tasks` only on a connection that negotiated the feature, else `invalid_argument` with the topic's pointer; `project_id` filters it.
 - 4.9: a question to the owner sends a notice with the reason `question`, without its text (tasks.md 9.2).
 - 7.1: the topic `tasks` joins the table, with `task.updated` and `mail.updated` (tasks.md 7.4). It has no snapshot.
