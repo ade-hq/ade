@@ -950,6 +950,100 @@ fn a_second_role_can_relaunch_while_the_note_is_pending() {
 }
 
 #[test]
+fn task_bound_start_restores_the_dispatcher_after_a_spawn_failure() {
+    let mut fixture = Fixture::new();
+    let account = fixture.account("claude_code");
+    let project = fixture.project.as_str().unwrap();
+    fixture
+        .db
+        .execute(
+            "UPDATE projects SET agent_mode = 'team' WHERE id = ?1",
+            [project],
+        )
+        .unwrap();
+    fixture.db.execute(
+        "INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
+         VALUES ('fixture-lead', ?1, 'lead', zeroblob(32), 1, ?2)",
+        params![project, i64::MAX],
+    ).unwrap();
+    let core = &fixture.core;
+    let mut stream = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["agents", "accounts", "tasks"]);
+    core.write(&mut *stream, &greeting);
+    assert_eq!(core.read(&mut *stream)["features"], greeting["features"]);
+
+    let mut call = |op, args| write(core, &mut *stream, op, args, Uuid::now_v7());
+    let created = call(
+        "task.create",
+        json!({
+            "project_id": project, "kind": "research", "title": "Read the design"
+        }),
+    );
+    let task = &ok(&created)["task"];
+    let id = &task["id"];
+    let holder = &task["holder"];
+    assert_eq!(holder["holder"]["session"], "fixture-lead");
+    let start = |key| {
+        json!({
+            "project_id": project, "role": {"key": key, "title": "Worker"},
+            "client": "claude_code", "account_id": account,
+            "task": {"task_id": id, "purpose": "work"}, "prompt": "Continue with the sample."
+        })
+    };
+    fixture.fail_spawn.store(true, Ordering::Release);
+    let failed = call("agent.start", start("failed-worker"));
+    assert_eq!(failed["error"]["code"], "spawn_failed", "{failed}");
+    assert_eq!(failed["error"]["admitted"], true);
+    let (reason, generation_end): (String, Option<i64>) = fixture
+        .db
+        .query_row(
+            "SELECT json_extract(a.end, '$.reason'), g.ended_at FROM task_assignments a
+         JOIN assignment_generations g ON g.assignment_id = a.id
+         WHERE a.task_id = ?1 AND a.purpose = 'work'",
+            [id.as_str().unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(reason, "start_failed");
+    assert!(generation_end.is_some());
+    let restored = core.request(
+        &mut *stream,
+        21,
+        "task.get",
+        json!({"task": {"task_id": id}}),
+    );
+    assert_eq!(&ok(&restored)["task"]["holder"], holder);
+
+    fixture.fail_spawn.store(false, Ordering::Release);
+    let launched = write(
+        core,
+        &mut *stream,
+        "agent.start",
+        start("worker"),
+        Uuid::now_v7(),
+    );
+    let assignment = ok(&launched)["assignment_id"].as_str().unwrap();
+    let launch = fixture.launch.recv_timeout(BOUND).unwrap();
+    assert!(
+        launch.args.iter().any(|arg| {
+            arg.contains(&format!(
+                "Read it first: ade task show {}",
+                task["key"].as_str().unwrap()
+            )) && arg.ends_with("Continue with the sample.")
+        }),
+        "task starter was not supplied to the fake client"
+    );
+    let held = core.request(
+        &mut *stream,
+        22,
+        "task.get",
+        json!({"task": {"task_id": id}}),
+    );
+    assert_eq!(ok(&held)["task"]["holder"]["assignment_id"], assignment);
+}
+
+#[test]
 fn a_refused_launch_and_a_failed_spawn_keep_preferences_and_binding() {
     for fail_spawn in [false, true] {
         let mut fixture = Fixture::new();

@@ -868,12 +868,10 @@ fn journal_round_trip_with_role_and_cli_leads() {
             )
             .unwrap()
         };
-        call(
-            &Caller::Owner,
-            "task.policy.get",
-            json!({"project_id":project}),
-        )
-        .unwrap();
+        let initialized = owner
+            .request("task.policy.get", json!({"project_id":project}), None)
+            .await;
+        result(&initialized);
         {
             let shared = core.service.store_handle().unwrap();
             let mut store = shared.lock().unwrap();
