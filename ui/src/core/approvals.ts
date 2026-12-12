@@ -1,6 +1,9 @@
 // What «Ждёт вас» reads from an approval (control.md 5.3): which ones still
 // wait, in what order, and which card offers the second button of 5.4.
 import type { Common_ControlApproval } from "../ipc/wire.generated";
+import { strings } from "../strings";
+
+const text = strings.control.waiting;
 
 /** Pending approvals, the newest first; of one project when it is named. */
 export function pendingApprovals(
@@ -43,4 +46,22 @@ export function overageConsent(
 /** Whole minutes since an approval came, shown as «5 мин. назад». */
 export function minutesSince(iso: string, now: number = Date.now()): number {
   return Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000));
+}
+
+/** Who asks: the role, the named session, or the command line. */
+export function approvalWho(approval: Common_ControlApproval): string {
+  const { requester } = approval;
+  if (requester.kind === "role") return requester.title;
+  return requester.session ? text.session(requester.session) : text.cli;
+}
+
+/** What for, in the owner's words; an operation without words keeps its name. */
+export function approvalWhat(approval: Common_ControlApproval): string {
+  const { subject } = approval;
+  const role = subject.role_title ?? subject.role_key ?? text.agent;
+  return text.what[approval.op]?.(role) ?? approval.op;
+}
+
+export function approvalWhy(approval: Common_ControlApproval): string {
+  return text.why(approval.reasons.map((reason) => text.reasons[reason]));
 }

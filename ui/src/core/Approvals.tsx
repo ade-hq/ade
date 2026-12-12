@@ -24,7 +24,13 @@ import { ListPreview } from "../overview/parts";
 import { ChevronDown, ShieldIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
-import { minutesSince, overageConsent } from "./approvals";
+import {
+  approvalWhat,
+  approvalWho,
+  approvalWhy,
+  minutesSince,
+  overageConsent,
+} from "./approvals";
 import { ErrorMessage } from "./parts";
 import "./control.css";
 
@@ -43,24 +49,6 @@ export function useControlActions(): () => ControlActions | null {
     const state = control();
     return state?.offered ? state.actions : null;
   };
-}
-
-/** Who asks: the role, the named session, or the command line. */
-export function approvalWho(approval: Common_ControlApproval): string {
-  const { requester } = approval;
-  if (requester.kind === "role") return requester.title;
-  return requester.session ? text.session(requester.session) : text.cli;
-}
-
-/** What for, in the owner's words; an operation without words keeps its name. */
-export function approvalWhat(approval: Common_ControlApproval): string {
-  const { subject } = approval;
-  const role = subject.role_title ?? subject.role_key ?? text.agent;
-  return text.what[approval.op]?.(role) ?? approval.op;
-}
-
-export function approvalWhy(approval: Common_ControlApproval): string {
-  return text.why(approval.reasons.map((reason) => text.reasons[reason]));
 }
 
 function Fact(props: { label: string; children: JSX.Element }) {
