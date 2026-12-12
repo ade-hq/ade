@@ -738,11 +738,13 @@ process.stdin.resume();
       while (Date.now() < deadline) {
         if (child.exitCode !== null)
           throw new Error(`ade session open ${name} ended early: ${output}`);
+        // The core enables `control` only with `agents` and `accounts`
+        // (control.md 3); alone it answers `unknown_op`.
         const { approvals } = await withOwner(
           owner,
           origin,
           (request) => request("control.approval.list", {}),
-          ["control"],
+          ["agents", "accounts", "control"],
         );
         if (
           approvals.some(
