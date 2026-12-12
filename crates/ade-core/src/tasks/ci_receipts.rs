@@ -785,7 +785,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                 background,
             );
             for event in events {
-                service.hub.publish(event, None);
+                publish_ci_event(service, event);
             }
             result
         }
@@ -799,7 +799,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                         .ci_state_updates(&target.project, &target.head, state)
                         .map_err(|_| ())?
                     {
-                        service.hub.publish(event, None);
+                        publish_ci_event(service, event);
                     }
                 }
             }
@@ -808,6 +808,19 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
     };
     service.ci_receipts.updated.notify_waiters();
     Ok(result)
+}
+
+/// Publish a CI event, keeping the status-only per-task comparison current.
+fn publish_ci_event(service: &Service, event: crate::wire::events::SubscriptionData) {
+    if let crate::wire::events::SubscriptionData::TaskUpdated(updated) = &event {
+        crate::tasks::status::record_published(
+            service,
+            &updated.task.id,
+            updated.task.status,
+            updated.task.state,
+        );
+    }
+    service.hub.publish(event, None);
 }
 
 fn poll(service: &Service) {

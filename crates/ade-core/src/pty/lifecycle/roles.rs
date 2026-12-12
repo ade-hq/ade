@@ -893,6 +893,7 @@ impl Manager {
             row.updated_at = at;
             let result = object(json!({"role_id": id}));
             let since = store.task_max_event().map_err(store_failure)?;
+            crate::tasks::status::terminal_removed(service, &store, &row.id);
             settle(
                 &mut store,
                 &receipt,

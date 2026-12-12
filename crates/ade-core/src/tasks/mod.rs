@@ -136,7 +136,17 @@ pub(crate) fn invalid(pointer: &str, message: &str) -> TaskFault {
 mod tests;
 
 pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after: u64) {
-    publish_events(store, after, &|data| service.hub.publish(data, None));
+    publish_events(store, after, &|data| {
+        if let crate::wire::events::SubscriptionData::TaskUpdated(updated) = &data {
+            status::record_published(
+                service,
+                &updated.task.id,
+                updated.task.status,
+                updated.task.state,
+            );
+        }
+        service.hub.publish(data, None);
+    });
 }
 
 pub(crate) fn publish_events(

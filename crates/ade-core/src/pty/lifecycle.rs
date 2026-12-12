@@ -960,6 +960,7 @@ impl Manager {
             if changed_generation.is_some() {
                 publish_exit(service, &view, final_seq);
             }
+            crate::tasks::status::terminal_removed(service, &store, &row.id);
             service.hub.publish(
                 SubscriptionData::TerminalRemoved {
                     terminal_id: row.id.clone(),
@@ -1144,13 +1145,14 @@ impl Manager {
                 generation.n,
             );
         }
-        let view = self.load_view(service, &store, row)?;
+        let view = self.load_view(service, &store, row.clone())?;
         service.hub.publish(
             SubscriptionData::TerminalUpdated {
                 terminal: view.clone(),
             },
             view.project_id.clone(),
         );
+        crate::tasks::status::terminal_changed(service, &store, &row);
         publish_exit(service, &view, final_seq);
         self.wait_changed.notify_waiters();
         if let Some(agent) = &view.agent {
@@ -1398,7 +1400,6 @@ fn update_adapter(
     process: &Running,
 ) -> Result<Option<String>> {
     let mut store = store.lock().expect("store poisoned");
-    crate::tasks::status::flush(service, &store);
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?

@@ -288,11 +288,6 @@ impl Store {
         settle_ci_status(&self.connection, summary)
     }
 
-    /// Whether the role's agent is starting or running (tasks.md 2.5 rule 5).
-    pub(crate) fn holder_role_working(&self, role_id: &str) -> Result<bool, StoreError> {
-        role_working(&self.connection, role_id)
-    }
-
     pub(crate) fn task_events(
         &self,
         args: &TaskEventsArgs,

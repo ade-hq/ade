@@ -135,6 +135,13 @@ pub(crate) struct Service {
     pub(crate) ci: crate::ci::Cache,
     pub(crate) ci_receipts: crate::tasks::ci_receipts::Reader,
     pub(crate) task_status: crate::tasks::status::Coalescer,
+    /// The last status published per task, for the status-only comparison.
+    pub(crate) task_status_last:
+        Mutex<std::collections::HashMap<String, crate::wire::tasks::TaskStatus>>,
+    /// Set once the service is in its `Arc`, so a deferred status event can
+    /// schedule its own one-shot release timer.
+    pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
+    pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
@@ -275,6 +282,9 @@ impl Service {
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),
+            task_status_last: Mutex::new(std::collections::HashMap::new()),
+            self_weak: std::sync::OnceLock::new(),
+            runtime_handle: std::sync::OnceLock::new(),
             git,
             repositories: RepositoryQueue::default(),
             pty,
@@ -871,6 +881,8 @@ pub(crate) fn run_service(
         service.lan.override_addresses(addresses);
     }
     let service = Arc::new(service);
+    let _ = service.self_weak.set(Arc::downgrade(&service));
+    let _ = service.runtime_handle.set(runtime.handle().clone());
     service
         .guard
         .set_phase(InstancePhase::Serving)

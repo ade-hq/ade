@@ -1335,3 +1335,70 @@ fn failed_status_needs_a_planning_holder() {
     .unwrap();
     assert_eq!(task_status(&store, &task_id), TaskStatus::Returned);
 }
+
+/// Turn the seeded lead session holder into a lead role whose terminal runs, so
+/// the task's base status is `working`.
+fn running_lead_holder(paths: &dyn Paths, task_id: &str) {
+    let db = open_db(paths);
+    db.execute(
+        "INSERT INTO roles (id, project_id, key, title, client, state, created_at, updated_at, seat)
+         VALUES ('lead-role', ?1, 'developer', 'Developer', 'codex', 'running', 1, 1, 'lead')",
+        [PROJECT],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO terminals (id, project_id, cwd, cwd_canonical, shell_program, shell_args,
+             env_names, cols, rows, state, generation, position, created_at, updated_at, role_id)
+         SELECT 'lead-terminal', id, path, canonical_path, 'fake', '[]', '[]', 100, 30, 'running', 1, 1, 1, 1, 'lead-role'
+         FROM projects WHERE id = ?1",
+        [PROJECT],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE task_assignments SET session = NULL, role_id = 'lead-role' WHERE task_id = ?1",
+        [task_id],
+    )
+    .unwrap();
+}
+
+/// With a running holder, `failed` wins over `working`, and when the failure
+/// clears the status returns to `working` (not `waiting`). Covers both the
+/// override and the `holder_working` revert with a running terminal.
+#[test]
+fn failed_status_wins_over_working_and_back() {
+    let checks = required();
+    let fixture = FakeGh::new([]);
+    let paths = fixture.platform.paths.as_ref();
+    let guard = fixture.platform.lifetime.acquire_instance().unwrap();
+    let mut store = Store::open(paths, &guard).unwrap();
+    let task_id = seed_task(&mut store, paths, &task_policy(checks.clone()));
+    running_lead_holder(paths, &task_id);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Working);
+
+    // A required check fails: `failed` wins over `working`.
+    save_receipts(&mut store, &checks, HEAD, &[failing_gate()]);
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Failed);
+
+    // The observed overlay clears the failure while the summary still says
+    // `failed` (as `Reader::task_state` does): the revert recomputes `working`
+    // from the running holder, not `waiting`.
+    let mut task = store
+        .task(&TaskRef::Id {
+            task_id: task_id.clone(),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.summary.status, TaskStatus::Failed);
+    task.summary.ci = State::Passed;
+    store.settle_task_status(&mut task.summary).unwrap();
+    assert_eq!(task.summary.status, TaskStatus::Working);
+
+    // A passing rerun also returns the stored summary to `working`.
+    save_receipts(
+        &mut store,
+        &checks,
+        HEAD,
+        &[failing_gate(), rerun(2, 5, 2, "push")],
+    );
+    assert_eq!(task_status(&store, &task_id), TaskStatus::Working);
+}
