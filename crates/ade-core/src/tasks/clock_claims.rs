@@ -271,6 +271,8 @@ struct Time {
     start: usize,
     /// Past the zone, when one follows.
     end: usize,
+    /// From the date to the date: a date and its time are one clause.
+    whole: (usize, usize),
     at: DateTime<FixedOffset>,
 }
 
@@ -297,7 +299,16 @@ pub(crate) fn future_claim(
             text: word.as_str().to_lowercase().replace('’', "'"),
         })
         .collect();
-    let ends: Vec<usize> = CLAUSE_END.find_iter(&text).map(|end| end.start()).collect();
+    let ends: Vec<usize> = CLAUSE_END
+        .find_iter(&text)
+        .map(|end| end.start())
+        // The comma of `13 Dec, 09:00` ends nothing.
+        .filter(|end| {
+            !times
+                .iter()
+                .any(|time| (time.whole.0..time.whole.1).contains(end))
+        })
+        .collect();
     let stamp_minute = now.timestamp().div_euclid(60);
     let mut previous_passed = false;
     for (index, time) in times.iter().enumerate() {
@@ -342,9 +353,14 @@ fn without_quotes(text: &str) -> String {
 fn times(text: &str, now: DateTime<FixedOffset>) -> Vec<Time> {
     let touching = |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_digit() || *b == b':');
     let bytes = text.as_bytes();
+    // Where the last time's zone ended: its digits are no time of their own.
+    let mut consumed = 0;
     TIME.captures_iter(text)
         .filter_map(|found| {
             let all = found.get(0)?;
+            if all.start() < consumed {
+                return None;
+            }
             let before = all.start().checked_sub(1).and_then(|i| bytes.get(i));
             let after = bytes.get(all.end());
             // A colon that ends a phrase, as in `at 10:40:`, is not part of the number.
@@ -380,10 +396,25 @@ fn times(text: &str, now: DateTime<FixedOffset>) -> Vec<Time> {
                 }
             }
             let local = now.with_timezone(&zone);
-            let date = DATE_BEFORE
-                .captures(&text[..all.start()])
-                .or_else(|| DATE_AFTER.captures(&text[end..]))
+            let before = DATE_BEFORE.captures(&text[..all.start()]);
+            let after = match before {
+                Some(_) => None,
+                None => DATE_AFTER.captures(&text[end..]),
+            };
+            let span = |found: &Option<regex::Captures<'_>>| {
+                found
+                    .as_ref()
+                    .and_then(|found| found.get(0))
+                    .map(|found| (found.start(), found.end()))
+            };
+            let whole = (
+                span(&before).map_or(all.start(), |(start, _)| start),
+                span(&after).map_or(end, |(_, last)| end + last),
+            );
+            let date = before
+                .or(after)
                 .and_then(|found| date(&found, local.date_naive()));
+            consumed = end;
             let on = |date: NaiveDate| date.and_time(clock).and_local_timezone(zone).single();
             let at = match date {
                 Some(date) => on(date)?,
@@ -399,6 +430,7 @@ fn times(text: &str, now: DateTime<FixedOffset>) -> Vec<Time> {
             Some(Time {
                 start: all.start(),
                 end,
+                whole,
                 at,
             })
         })
@@ -623,6 +655,37 @@ mod tests {
             ("merged 17:00", true),
             ("merged 16:00", false),
         ]);
+    }
+
+    #[test]
+    fn a_date_and_its_time_are_one_clause() {
+        check(&[
+            ("ETA 13 Dec, 09:00", true),
+            ("ETA 13.12, 09:00", true),
+            ("due 2026-12-13, 09:00", true),
+            ("13 Dec, 09:00 reset", true),
+            ("09:00, 13 Dec expected", true),
+            ("буду 13 декабря, 09:00", true),
+            ("merged 13 Dec, 09:00", false),
+            // A comma outside the date and time still ends the clause.
+            ("ETA, 13 Dec 09:00", false),
+        ]);
+    }
+
+    #[test]
+    fn a_zones_digits_are_not_read_as_a_time() {
+        for (text, expected) in [
+            ("sent 00:10 +02:00", true),
+            ("sent 22:10 UTC+00:00", true),
+            ("sent 23:50 +02:00", true),
+            ("sent 00:40 +02:00", false),
+        ] {
+            assert_eq!(
+                future_claim(text, stamp(0, 20)).is_none(),
+                expected,
+                "{text}"
+            );
+        }
     }
 
     #[test]

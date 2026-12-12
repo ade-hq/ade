@@ -190,15 +190,41 @@ impl Store {
         )?)
     }
 
-    pub(crate) fn mail_has_unread_notice(&self, inbox: Inbox<'_>) -> Result<bool, StoreError> {
+    /// Whether a task has a notice nobody read, other than those in `except`.
+    pub(crate) fn mail_has_unread_notice(
+        &self,
+        inbox: Inbox<'_>,
+        except: &[String],
+    ) -> Result<bool, StoreError> {
         let (role, session) = holder_columns(Some(inbox.holder));
+        let except = to_json(&except)?;
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE project_id = ?1
                  AND (to_role_id = ?2 OR to_session = ?3) AND task_id = ?4
-                 AND kind = 'notice' AND state = 'queued')",
-            params![inbox.project_id, role, session, inbox.task_id],
+                 AND kind = 'notice' AND state = 'queued'
+                 AND id NOT IN (SELECT value FROM json_each(?5)))",
+            params![inbox.project_id, role, session, inbox.task_id, except],
             |row| row.get(0),
         )?)
+    }
+
+    /// The unread `ci_final` notices of these results.
+    pub(crate) fn mail_ci_notices(
+        &self,
+        inbox: Inbox<'_>,
+        receipt_ids: &[String],
+    ) -> Result<Vec<String>, StoreError> {
+        let (role, session) = holder_columns(Some(inbox.holder));
+        let receipts = to_json(&receipt_ids)?;
+        read_many(
+            &self.connection,
+            "SELECT id FROM messages WHERE project_id = ?1
+                 AND (to_role_id = ?2 OR to_session = ?3) AND state = 'queued'
+                 AND kind = 'notice' AND json_extract(notice, '$.event') = 'ci_final'
+                 AND json_extract(notice, '$.receipt_id') IN (SELECT value FROM json_each(?4))",
+            params![inbox.project_id, role, session, receipts],
+            |row| Ok(row.get(0)?),
+        )
     }
 
     /// The queued ones among `ids` reach a reader: a role's live generation,

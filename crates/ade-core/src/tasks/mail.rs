@@ -1,10 +1,13 @@
 //! Role mail (tasks.md 3): addresses, delivery and its states, reach, and
 //! what follows a change. The nudge is in `nudge.rs`, waiting in `wait.rs`.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
 use crate::{
+    events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
     store::{
@@ -44,6 +47,7 @@ impl Default for Mail {
 }
 
 /// A mailbox that reads: a role, or a session, with its project.
+#[derive(Clone)]
 pub(crate) struct Reader {
     pub(crate) project_id: String,
     pub(crate) holder: TaskHolder,
@@ -83,39 +87,101 @@ impl Reader {
         }
     }
 
-    /// Hand `messages` to this reader and return them as they are now. A role
-    /// whose generation is no longer the live one gets nothing marked.
-    pub(crate) fn deliver(
+    /// `messages` as they are once this answer is written, and what to record
+    /// then. `receipts` are the CI results the answer carries in `met`.
+    pub(crate) fn answer(
         &self,
         service: &Service,
-        store: &mut Store,
+        store: &Store,
         messages: Vec<TaskMail>,
-    ) -> Result<Vec<TaskMail>, TaskFault> {
+        receipts: Vec<String>,
+    ) -> Result<(Vec<TaskMail>, Delivery), TaskFault> {
         if let TaskHolder::Role { role_id } = &self.holder
             && store.live_generation(role_id).map_err(|_| internal())? != self.generation
         {
             return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
         }
+        let at = now();
         let mut bytes = 0;
-        let ids: Vec<String> = messages
+        let messages: Vec<TaskMail> = messages
             .into_iter()
             .take_while(|message| {
                 let first = bytes == 0;
                 bytes += message.text.len().max(1);
                 first || bytes <= PAGE_BYTES
             })
-            .map(|message| message.id)
+            .map(|mut message| {
+                if message.delivery.state == TaskMailDeliveryState::Queued {
+                    message.delivery.deliveries += 1;
+                    message.delivery.delivered_at = Some(timestamp(at));
+                    if message.kind == TaskMailKind::Notice {
+                        message.delivery.state = TaskMailDeliveryState::Acked;
+                        message.delivery.acked_at = Some(timestamp(at));
+                    } else {
+                        message.delivery.state = TaskMailDeliveryState::Delivered;
+                    }
+                }
+                message.delivery.reach = reach(service, store, &message);
+                message
+            })
             .collect();
+        let delivery = Delivery {
+            reader: self.clone(),
+            ids: messages.iter().map(|message| message.id.clone()).collect(),
+            receipts,
+            at,
+        };
+        Ok((messages, delivery))
+    }
+}
+
+/// What an answer records once it is written to its connection (tasks.md 3.2).
+/// An answer that is never written records nothing, so its mail stays unread.
+pub(crate) struct Delivery {
+    reader: Reader,
+    ids: Vec<String>,
+    receipts: Vec<String>,
+    at: Millis,
+}
+
+impl Delivery {
+    pub(crate) fn after_write(self, service: &Arc<Service>) -> Written {
+        let service = Arc::downgrade(service);
+        Box::new(move || {
+            if let Some(service) = service.upgrade() {
+                self.commit(&service);
+            }
+        })
+    }
+
+    fn commit(self, service: &Service) {
+        if self.ids.is_empty() && self.receipts.is_empty() {
+            return;
+        }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let mut store = store.lock().expect("store poisoned");
+        // The generation that got the answer has ended meanwhile: the mail
+        // stays queued for the next one.
+        if let TaskHolder::Role { role_id } = &self.reader.holder
+            && !matches!(store.live_generation(role_id), Ok(live) if live == self.reader.generation)
+        {
+            return;
+        }
         let generation = self
+            .reader
             .generation
             .as_ref()
             .map(|(terminal, number)| (terminal.as_str(), *number));
-        store
-            .deliver_mail(&ids, generation, now())
-            .map_err(|_| internal())?;
-        let messages = read(service, store, &ids)?;
-        flush(service, store);
-        Ok(messages)
+        if store
+            .consume_ci_notices(self.reader.inbox(None), &self.receipts, self.at)
+            .and_then(|()| store.deliver_mail(&self.ids, generation, self.at))
+            .is_err()
+        {
+            service.trace("mail.delivery_failed");
+        }
+        flush(service, &store);
     }
 }
 
@@ -430,7 +496,7 @@ fn addressed_to(
 
 /// What follows a stored message: the owner hears of a question, and the
 /// question's task shows that it waits.
-pub(crate) fn sent(service: &std::sync::Arc<Service>, store: &Store, mail: &NewMail) {
+pub(crate) fn sent(service: &Arc<Service>, store: &Store, mail: &NewMail) {
     flush(service, store);
     let question = mail.kind == TaskMailKind::Question && mail.to == TaskMailbox::Owner;
     if question {
@@ -460,34 +526,43 @@ pub(crate) fn sent(service: &std::sync::Arc<Service>, store: &Store, mail: &NewM
     }
 }
 
+/// Who a notice about a question names, with the tab it links to: a role by
+/// its title and tab, a session by its name, which has no tab.
+pub(super) fn asker(store: &Store, from: &TaskActor) -> Option<(String, Option<String>)> {
+    match from {
+        TaskActor::Role {
+            role_id,
+            terminal_id,
+            ..
+        } => {
+            let (_, title, _) = store.mail_role(role_id).ok()??;
+            Some((title, Some(terminal_id.clone())))
+        }
+        TaskActor::Cli { session } => Some((session.clone(), None)),
+        TaskActor::Owner | TaskActor::Core => None,
+    }
+}
+
 /// The notice of core-ipc 4.9. It names who asks and never what.
-fn notify_owner(service: &std::sync::Arc<Service>, store: &Store, mail: &NewMail) {
-    let TaskActor::Role {
-        role_id,
-        terminal_id,
-        ..
-    } = &mail.from
-    else {
-        return;
-    };
-    let (Ok(Some(project)), Ok(Some((_, title, _)))) =
-        (store.project(&mail.project_id), store.mail_role(role_id))
+fn notify_owner(service: &Arc<Service>, store: &Store, mail: &NewMail) {
+    let (Ok(Some(project)), Some((name, terminal))) =
+        (store.project(&mail.project_id), asker(store, &mail.from))
     else {
         service.trace("notifications.question_unreadable");
         return;
     };
-    let link = service.remote.terminal_link(terminal_id, &mail.project_id);
+    let link = terminal.and_then(|id| service.remote.terminal_link(&id, &mail.project_id));
     service
         .notifications
-        .owner_question(service, &project.name, &title, link);
+        .owner_question(service, &project.name, &name, link);
 }
 
 pub(crate) fn inbox(
     service: &Service,
-    store: &mut Store,
+    store: &Store,
     caller: &Caller,
     args: &MailInboxArgs,
-) -> Result<MailInboxResult, TaskFault> {
+) -> Result<(MailInboxResult, Delivery), TaskFault> {
     const OP: &str = "mail.inbox";
     let reader = Reader::of(store, caller, OP)?;
     super::project(store, caller, OP, &reader.project_id)?;
@@ -496,9 +571,9 @@ pub(crate) fn inbox(
         .mail_open(inbox, false, args.limit.unwrap_or(PAGE))
         .map_err(|_| internal())?;
     let total = store.mail_open_count(inbox).map_err(|_| internal())?;
-    let messages = reader.deliver(service, store, found)?;
+    let (messages, delivery) = reader.answer(service, store, found, Vec::new())?;
     let more = total.saturating_sub(messages.len() as u64);
-    Ok(MailInboxResult { messages, more })
+    Ok((MailInboxResult { messages, more }, delivery))
 }
 
 pub(crate) fn ack(

@@ -124,6 +124,8 @@ pub(crate) enum Output {
     Response {
         id: u32,
         text: String,
+        /// What the answer changes once it is written to its connection.
+        written: Option<Written>,
     },
     Event {
         sub: u32,
@@ -141,6 +143,10 @@ pub(crate) enum Output {
     Close(Fault),
 }
 
+/// Run by the connection's writer after its frame was written, and dropped with
+/// a frame that was not.
+pub(crate) type Written = Box<dyn FnOnce() + Send + Sync>;
+
 pub(crate) enum RequestSlot {
     Tracked,
     Full,
@@ -149,6 +155,13 @@ pub(crate) enum RequestSlot {
 }
 
 impl Output {
+    pub(crate) fn take_written(&mut self) -> Option<Written> {
+        match self {
+            Self::Response { written, .. } => written.take(),
+            _ => None,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Binary { data, .. } => data.len(),
@@ -360,6 +373,18 @@ impl Hub {
         id: u32,
         frame: impl FnOnce(Seq) -> T,
     ) -> bool {
+        self.respond_then(connection, id, frame, None)
+    }
+
+    /// `respond` with what the answer commits once it is written. An answer
+    /// that is too large, or never sent, commits nothing.
+    pub(crate) fn respond_then<T: Serialize>(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        frame: impl FnOnce(Seq) -> T,
+        mut written: Option<Written>,
+    ) -> bool {
         let mut state = self.lock();
         let ev = state.head;
         let frame = frame(ev);
@@ -369,13 +394,14 @@ impl Hub {
         let mut text = encode(&frame);
         let too_large = text.len() as u64 > self.limits.max_frame_bytes;
         if too_large {
+            written = None;
             text = encode(&response_failure(
                 id,
                 ev,
                 Fault::ResponseTooLarge(self.limits.max_frame_bytes),
             ));
         }
-        outbox.push(Output::Response { id, text }, &self.limits);
+        outbox.push(Output::Response { id, text, written }, &self.limits);
         too_large
     }
 
@@ -524,7 +550,8 @@ impl Hub {
             return Err(Fault::ResponseTooLarge(self.limits.max_frame_bytes));
         }
 
-        outbox.push(Output::Response { id, text }, &self.limits);
+        let written = None;
+        outbox.push(Output::Response { id, text, written }, &self.limits);
         if outbox.closing {
             return Ok(());
         }

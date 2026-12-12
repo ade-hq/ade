@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::{Call, Caller, Fault, Service, internal, object, receipts};
 use crate::{
+    events::Written,
     store::tasks::{TaskMutation, TaskRecord},
     store::{Change, Completion, OperationProgress, OperationTarget, Store},
     supervisor::now,
@@ -28,7 +29,25 @@ impl Service {
         };
         let call = self.decode_call(message, features, false).unwrap();
         let request = call.decoded.as_ref().unwrap();
-        self.dispatch_task(caller, principal, &call, request)
+        self.dispatch_written(caller, principal, &call, request)
+    }
+
+    /// The task dispatch of a test without a connection: what the answer
+    /// commits is committed as if it had been written.
+    #[cfg(test)]
+    fn dispatch_written(
+        self: &Arc<Self>,
+        caller: &Caller,
+        principal: &Principal,
+        call: &Call,
+        request: &Request,
+    ) -> Result<JsonObject, TaskFault> {
+        let mut written = None;
+        let result = self.dispatch_task(caller, principal, call, request, &mut written)?;
+        if let Some(commit) = written {
+            commit();
+        }
+        Ok(result)
     }
 
     /// The role grants and the checks of `execute` before the task dispatch.
@@ -55,7 +74,7 @@ impl Service {
             grants::scope(&store, caller, principal, op, request, &call.args)?;
         }
         crate::tasks::clock_claims::refuse_future(caller, request)?;
-        self.dispatch_task(caller, principal, &call, request)
+        self.dispatch_written(caller, principal, &call, request)
     }
 
     pub(super) fn dispatch_task(
@@ -64,6 +83,7 @@ impl Service {
         principal: &Principal,
         call: &Call,
         request: &Request,
+        written: &mut Option<Written>,
     ) -> Result<JsonObject, TaskFault> {
         let op = call.trace.op.as_str();
         let store = self.store_handle().ok_or_else(internal)?;
@@ -106,7 +126,7 @@ impl Service {
                 | Request::MailAck(_)
                 | Request::MailList(_)
         ) {
-            return self.dispatch_mail(caller, principal, call, request);
+            return self.dispatch_mail(caller, principal, call, request, written);
         }
         if matches!(
             request,
@@ -332,6 +352,7 @@ impl Service {
         principal: &Principal,
         call: &Call,
         request: &Request,
+        written: &mut Option<Written>,
     ) -> Result<JsonObject, TaskFault> {
         let store = self.store_handle().ok_or_else(internal)?;
         let mut store = store.lock().expect("store poisoned");
@@ -345,7 +366,9 @@ impl Service {
             .map_err(|_| Fault::CapabilityRevoked.into_error())?;
         match request {
             Request::MailInbox(request) => {
-                mail::inbox(self, &mut store, caller, &request.args).map(object)
+                let (result, delivery) = mail::inbox(self, &store, caller, &request.args)?;
+                *written = Some(delivery.after_write(self));
+                Ok(object(result))
             }
             Request::MailAck(request) => {
                 mail::ack(self, &mut store, caller, &request.args).map(object)

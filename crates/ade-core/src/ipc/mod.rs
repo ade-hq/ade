@@ -807,7 +807,7 @@ pub(crate) async fn connection(
                     let _ = timeout(HANDSHAKE_WRITE_BOUND, carrier.close(fault)).await;
                     break;
                 }
-                output => {
+                mut output => {
                     let write = async {
                         match &output {
                             Output::Binary { data, .. } => carrier.send_binary(data).await,
@@ -823,6 +823,13 @@ pub(crate) async fn connection(
                     };
                     if !written {
                         break;
+                    }
+                    // Before the next request is read, so the sender of the
+                    // one that follows sees what this answer changed.
+                    if let Some(commit) = output.take_written()
+                        && tokio::task::spawn_blocking(commit).await.is_err()
+                    {
+                        service_failure(&service, id);
                     }
                     service.hub.finish_write(id, &output);
                 }

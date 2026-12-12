@@ -60,11 +60,10 @@ impl Manager {
             .get(terminal)?
             .running()
             .filter(|process| process.generation == adapter.generation)?;
-        // Read before the judgement, so input that arrives during it refuses.
-        let last_write = process.writer.last_write();
-        if !matches!(self.role_rest(terminal, adapter), Rest::Ready { .. }) {
+        // Input that arrives after this judgement refuses the line below.
+        let Rest::Ready { last_write, .. } = self.role_rest(terminal, adapter) else {
             return None;
-        }
+        };
         let submission = Arc::new(Submission {
             terminal: terminal.into(),
             generation: adapter.generation,

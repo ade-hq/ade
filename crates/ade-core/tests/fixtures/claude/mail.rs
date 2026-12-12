@@ -76,6 +76,8 @@ struct Tab {
     traces: Arc<Traces>,
     launch: Value,
     lines: Receiver<String>,
+    /// Every byte that reached the client, a line or not.
+    received: Arc<Mutex<Vec<u8>>>,
     keys: Option<(Box<dyn IpcStream>, Value)>,
 }
 
@@ -86,6 +88,8 @@ impl Tab {
         fixture.account();
         let (line, lines) = channel();
         let line = Mutex::new(line);
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let seen = received.clone();
         let home = fixture.account_home.clone();
         fixture.machine.register_program(
             fixture.bin.join("claude"),
@@ -101,7 +105,10 @@ impl Tab {
                     let end = Instant::now() + Duration::from_secs(90);
                     while Instant::now() < end {
                         match process.next_event(true, Duration::from_millis(100)) {
-                            Ok(Event::Input(bytes)) => typed.extend(bytes),
+                            Ok(Event::Input(bytes)) => {
+                                seen.lock().unwrap().extend_from_slice(&bytes);
+                                typed.extend(bytes);
+                            }
                             Ok(Event::Tick | Event::Resize(_)) => {}
                             _ => return,
                         }
@@ -125,6 +132,7 @@ impl Tab {
             traces,
             launch,
             lines,
+            received,
             keys: None,
         };
         tab.report("SessionStart", json!({}));
@@ -311,6 +319,8 @@ fn a_key_after_the_turn_ended_is_a_draft_and_nothing_is_typed_over_it() {
     assert!(!tab.at_rest(500));
     tab.send(TEXT);
     tab.nothing_is_typed();
+    // Only the draft: a nudge typed over it would have added its line and Enter.
+    assert_eq!(*tab.received.lock().unwrap(), b"x");
     assert!(messages(&mut tab.fixture)[0]["delivery"]["nudge"].is_null());
 }
 

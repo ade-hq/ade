@@ -237,7 +237,7 @@ impl Tab {
             .filter(|_| process.is_some())
             .map(|adapter| manager.role_rest(&row.id, adapter));
         let rest_at = match rest {
-            Some(Rest::Ready { at }) => Some(at.to_owned()),
+            Some(Rest::Ready { at, .. }) => Some(at.to_owned()),
             _ => None,
         };
         let mut turn_at = None;

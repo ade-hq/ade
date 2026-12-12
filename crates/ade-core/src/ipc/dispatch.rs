@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     control::{approvals, consent, sessions},
-    events::{ConnectionId, response_failure},
+    events::{ConnectionId, Written, response_failure},
     git,
     pty::{InputCompletion, TerminalWait},
     store::Store,
@@ -319,7 +319,16 @@ impl Service {
         };
         let mut principal = principal.clone();
         principal.set = caller.seat();
-        let result = match self.execute(connection, &principal, &caller, &call, request) {
+        let mut written = None;
+        let executed = self.execute(
+            connection,
+            &principal,
+            &caller,
+            &call,
+            request,
+            &mut written,
+        );
+        let result = match executed {
             Ok(Execution::Input(completion)) => {
                 // Enqueue in request order on the sequential lane. The PTY
                 // writer settles the request without holding up that lane.
@@ -369,19 +378,9 @@ impl Service {
                 return;
             }
             Ok(Execution::EventWait(wait)) => {
-                let service = self.clone();
-                let trace = call.trace;
-                tokio::spawn(async move {
-                    // Keep the drain guard until the answer of an ordered stop is queued.
-                    let _active = active;
-                    let result = wait.finish(connection).await;
-                    service.finish_call(
-                        connection,
-                        id,
-                        trace,
-                        result.map(|result| Some(object(result))),
-                    );
-                });
+                self.await_event(connection, id, call.trace, wait);
+                // A wait holds no request guard (tasks.md 4.2): the ordered
+                // stop answers it itself and never drains it.
                 return;
             }
             Ok(Execution::Reply(mut result)) => {
@@ -402,7 +401,58 @@ impl Service {
             Ok(Execution::Replied) => Ok(None),
             Err(error) => Err(error),
         };
-        self.finish_call(connection, id, call.trace, result);
+        match (result, written) {
+            (Ok(Some(result)), Some(written)) => {
+                self.finish_answer(connection, id, call.trace, result, Some(written));
+            }
+            (result, _) => self.finish_call(connection, id, call.trace, result),
+        }
+    }
+
+    /// Owe the answer of an open wait to whoever comes first: the wait, or the
+    /// ordered stop.
+    fn await_event(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        id: u32,
+        trace: CallTrace,
+        wait: crate::tasks::wait::EventWait,
+    ) {
+        let service = Arc::downgrade(self);
+        let answer: crate::tasks::wait::Answer = Box::new(move |result| {
+            let Some(service) = service.upgrade() else {
+                return;
+            };
+            match result {
+                Ok((result, delivery)) => {
+                    let written = delivery.map(|delivery| delivery.after_write(&service));
+                    service.finish_answer(connection, id, trace, object(result), written);
+                }
+                Err(error) => service.finish_call(connection, id, trace, Err(error)),
+            }
+        });
+        let Some(ticket) = self.mail.waits.owe(answer) else {
+            return;
+        };
+        let service = self.clone();
+        tokio::spawn(async move {
+            let result = wait.finish(connection).await;
+            service.mail.waits.settle(ticket, result);
+        });
+    }
+
+    fn finish_answer(
+        &self,
+        connection: ConnectionId,
+        id: u32,
+        trace: CallTrace,
+        result: JsonObject,
+        written: Option<Written>,
+    ) {
+        let too_large =
+            self.hub
+                .respond_then(connection, id, |ev| Success::new(id, ev, result), written);
+        trace.emit(self, id, None, too_large);
     }
 
     fn finish_call(
@@ -436,6 +486,7 @@ impl Service {
         caller: &Caller,
         call: &Call,
         request: &Request,
+        written: &mut Option<Written>,
     ) -> Result<Execution, Error<ErrorCode>> {
         let (id, op) = (call.id, call.trace.op.as_str());
         let accounts = call.accounts;
@@ -546,7 +597,7 @@ impl Service {
         }
         if crate::wire::tasks::OPS.contains(&op) {
             return self
-                .dispatch_task(caller, principal, call, request)
+                .dispatch_task(caller, principal, call, request, written)
                 .map(Execution::Reply);
         }
 

@@ -83,7 +83,7 @@ fn a_ci_result_in_met_does_not_come_again_as_a_notice() {
         json!([{"kind":"mail"},{"kind":"ci","project_id":PROJECT,"head":HEAD}]),
         0,
     );
-    let answer = run(async {
+    let (answer, delivery) = run(async {
         let (connection, _abort) = service.hub.attach();
         wait::prepare(service, &lead, &args)
             .unwrap()
@@ -95,6 +95,12 @@ fn a_ci_result_in_met_does_not_come_again_as_a_notice() {
     assert_eq!(answer.met.len(), 1, "{:?}", answer.met);
     assert_eq!(answer.met[0].index, 1);
     assert!(answer.messages.is_empty(), "{:?}", answer.messages);
+    assert_eq!(
+        unread().len(),
+        1,
+        "consumed only once the answer is written"
+    );
+    delivery.unwrap().after_write(service)();
     assert!(unread().is_empty());
 }
 
@@ -127,7 +133,7 @@ fn a_ci_result_that_becomes_final_answers_within_a_second() {
             Instant::now()
         });
         assert!(read.elapsed() < Duration::from_secs(1));
-        let answer = answer.unwrap();
+        let (answer, _) = answer.unwrap();
         assert_eq!(answer.state, EventWaitResultState::Met);
         assert_eq!(answer.met.len(), 1, "{:?}", answer.met);
     });

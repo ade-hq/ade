@@ -109,10 +109,6 @@ fn nudge(
     let holder = TaskHolder::Role {
         role_id: role.into(),
     };
-    // An open wait hands the messages over itself.
-    if service.mail.waits.takes_all(project, &holder) {
-        return Some(());
-    }
     let Some((terminal, generation)) = store.live_generation(role).ok()? else {
         return Some(());
     };
@@ -137,15 +133,15 @@ fn nudge(
         holder: &holder,
         task_id: None,
     };
-    let ids: Vec<String> = store
-        .mail_open(inbox, true, u64::MAX)
-        .ok()?
-        .into_iter()
-        .map(|message| message.id)
-        .collect();
-    if ids.is_empty() {
+    let messages = store.mail_open(inbox, true, u64::MAX).ok()?;
+    // An open wait hands over what it takes by itself.
+    if messages
+        .iter()
+        .all(|message| service.mail.waits.takes(project, &holder, message))
+    {
         return Some(());
     }
+    let ids: Vec<String> = messages.into_iter().map(|message| message.id).collect();
     let new = Uuid::now_v7().simple().to_string();
     let id = &new[new.len() - 12..];
     let Some(proof) = service.pty.type_line(

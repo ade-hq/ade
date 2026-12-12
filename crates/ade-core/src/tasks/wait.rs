@@ -16,7 +16,11 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{TaskFault, ci_receipts, mail, mail::Reader, record};
+use super::{
+    TaskFault, ci_receipts, mail,
+    mail::{Delivery, Reader},
+    record,
+};
 use crate::{
     events::ConnectionId,
     ipc::{Caller, Fault, internal},
@@ -32,6 +36,11 @@ const SIDE_WAITS: usize = 8;
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// Messages one answer carries.
 const MESSAGES: u64 = 20;
+
+/// What a finished wait has to say, with what writing it commits.
+pub(crate) type Finished = Result<(EventWaitResult, Option<Delivery>), TaskFault>;
+/// Sends the answer of one wait.
+pub(crate) type Answer = Box<dyn FnOnce(Finished) + Send>;
 
 /// Who waits now.
 #[derive(Default)]
@@ -51,6 +60,8 @@ struct State {
     /// By role id: its open waits, and when the last one ended.
     open: HashMap<String, usize>,
     ended: HashMap<String, Millis>,
+    /// Waits whose answer was not sent yet, by ticket.
+    owed: HashMap<u64, Answer>,
 }
 
 struct Main {
@@ -87,14 +98,6 @@ impl Registry {
             })
     }
 
-    /// Whether this mailbox waits for any message.
-    pub(crate) fn takes_all(&self, project: &str, holder: &TaskHolder) -> bool {
-        self.state()
-            .main
-            .get(&key(project, holder))
-            .is_some_and(|main| main.mail)
-    }
-
     /// A generation with an open wait has not ended: it waits on purpose.
     pub(crate) fn open_for_role(&self, role: &str) -> bool {
         self.state().open.contains_key(role)
@@ -104,10 +107,39 @@ impl Registry {
         self.state().ended.get(role).copied()
     }
 
-    /// An ordered stop answers every waiting call at once.
+    /// An ordered stop answers every waiting call at once, from here: it
+    /// waits for no waiter, and no waiter holds anything it needs.
     pub(crate) fn stop(&self) {
+        let mut state = self.state();
         self.stopping.store(true, Ordering::Release);
+        for (_, answer) in state.owed.drain() {
+            answer(Err(Fault::ShuttingDown.into_error()));
+        }
+        drop(state);
         self.changed.notify_waiters();
+    }
+
+    /// Note that a wait has to be answered. `None`: the core is stopping and
+    /// has answered it here.
+    pub(crate) fn owe(&self, answer: Answer) -> Option<u64> {
+        let mut state = self.state();
+        if self.stopping.load(Ordering::Acquire) {
+            answer(Err(Fault::ShuttingDown.into_error()));
+            return None;
+        }
+        state.next += 1;
+        let ticket = state.next;
+        state.owed.insert(ticket, answer);
+        Some(ticket)
+    }
+
+    /// Answer a wait that ended, unless an ordered stop did so already. Under
+    /// the lock, so the stop cannot pass between the two.
+    pub(crate) fn settle(&self, ticket: u64, finished: Finished) {
+        let mut state = self.state();
+        if let Some(answer) = state.owed.remove(&ticket) {
+            answer(finished);
+        }
     }
 
     fn register(
@@ -306,11 +338,7 @@ pub(crate) fn prepare(
 }
 
 impl EventWait {
-    pub(crate) async fn finish(
-        self,
-        connection: ConnectionId,
-    ) -> Result<EventWaitResult, TaskFault> {
-        let store = self.service.store_handle().ok_or_else(internal)?;
+    pub(crate) async fn finish(self, connection: ConnectionId) -> Finished {
         let waits = &self.service.mail.waits;
         loop {
             let changed = waits.changed.notified();
@@ -321,8 +349,13 @@ impl EventWait {
             if waits.stopping.load(Ordering::Acquire) || !self.service.hub.is_open(connection) {
                 return Err(Fault::ShuttingDown.into_error());
             }
-            if let Some(result) = self.look(&mut store.lock().expect("store poisoned"))? {
-                return Ok(result);
+            // Held only for this look: an open wait keeps no store open.
+            {
+                let store = self.service.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                if let Some(finished) = self.look(&store)? {
+                    return Ok(finished);
+                }
             }
             tokio::select! {
                 _ = changed => {}
@@ -332,7 +365,10 @@ impl EventWait {
         }
     }
 
-    fn look(&self, store: &mut Store) -> Result<Option<EventWaitResult>, TaskFault> {
+    fn look(
+        &self,
+        store: &Store,
+    ) -> Result<Option<(EventWaitResult, Option<Delivery>)>, TaskFault> {
         let answer = |state, met, messages| EventWaitResult {
             state,
             met,
@@ -344,47 +380,48 @@ impl EventWait {
             .as_ref()
             .is_some_and(|place| self.service.mail.waits.replaced(place))
         {
-            return Ok(Some(answer(
-                EventWaitResultState::Replaced,
-                Vec::new(),
-                Vec::new(),
-            )));
+            let replaced = answer(EventWaitResultState::Replaced, Vec::new(), Vec::new());
+            return Ok(Some((replaced, None)));
         }
         let mut met = self.ci.met(store)?;
-        // A result this answer carries does not come again as a notice.
-        if let Some(reader) = &self.reader {
-            let receipts: Vec<String> = met
-                .iter()
-                .filter_map(|item| item.ci.as_ref())
-                .flat_map(|ci| ci.receipts.iter().map(|receipt| receipt.id.clone()))
-                .collect();
-            if !receipts.is_empty() {
-                store
-                    .consume_ci_notices(reader.inbox(None), &receipts, now())
-                    .map_err(|_| internal())?;
-                mail::flush(&self.service, store);
-            }
-        }
+        // A result this answer carries does not come again as a notice: its
+        // notice is left out here and consumed once the answer is written.
+        let receipts: Vec<String> = met
+            .iter()
+            .filter_map(|item| item.ci.as_ref())
+            .flat_map(|ci| ci.receipts.iter().map(|receipt| receipt.id.clone()))
+            .collect();
+        let held = match &self.reader {
+            Some(reader) if !receipts.is_empty() => store
+                .mail_ci_notices(reader.inbox(None), &receipts)
+                .map_err(|_| internal())?,
+            _ => Vec::new(),
+        };
+        let unread = |task: Option<&str>, limit: u64| -> Result<Vec<TaskMail>, TaskFault> {
+            let Some(reader) = &self.reader else {
+                return Ok(Vec::new());
+            };
+            let mut found = store
+                .mail_open(reader.inbox(task), true, limit + held.len() as u64)
+                .map_err(|_| internal())?;
+            found.retain(|message| !held.contains(&message.id));
+            found.truncate(limit as usize);
+            Ok(found)
+        };
         let mut all_mail = false;
         let mut tasks = Vec::new();
         for (index, condition) in &self.conditions {
             let mut message = None;
             let holds = match condition {
                 Condition::Mail => {
-                    let holds = match &self.reader {
-                        Some(reader) => !store
-                            .mail_open(reader.inbox(None), true, 1)
-                            .map_err(|_| internal())?
-                            .is_empty(),
-                        None => false,
-                    };
+                    let holds = !unread(None, 1)?.is_empty();
                     all_mail |= holds;
                     holds
                 }
                 Condition::Task(task) => {
                     let holds = match &self.reader {
                         Some(reader) => store
-                            .mail_has_unread_notice(reader.inbox(Some(task)))
+                            .mail_has_unread_notice(reader.inbox(Some(task)), &held)
                             .map_err(|_| internal())?,
                         None => false,
                     };
@@ -417,24 +454,25 @@ impl EventWait {
         }
         met.sort_by_key(|item| item.index);
         let mut messages = Vec::new();
+        let mut delivery = None;
         if let Some(reader) = &self.reader {
-            let mut found = Vec::new();
-            if all_mail {
-                found = store
-                    .mail_open(reader.inbox(None), true, MESSAGES)
-                    .map_err(|_| internal())?;
+            let found = if all_mail {
+                unread(None, MESSAGES)?
             } else {
+                let mut found = Vec::new();
                 for task in tasks {
-                    found.extend(
-                        store
-                            .mail_open(reader.inbox(Some(task)), true, MESSAGES)
-                            .map_err(|_| internal())?,
-                    );
+                    found.extend(unread(Some(task), MESSAGES)?);
                 }
+                // A task named twice carries its messages once, oldest first.
+                found.sort_by(|a, b| a.id.cmp(&b.id));
+                found.dedup_by(|a, b| a.id == b.id);
                 found.truncate(MESSAGES as usize);
-            }
-            if !found.is_empty() {
-                messages = reader.deliver(&self.service, store, found)?;
+                found
+            };
+            if !found.is_empty() || !receipts.is_empty() {
+                let (found, record) = reader.answer(&self.service, store, found, receipts)?;
+                messages = found;
+                delivery = Some(record);
             }
         }
         let state = if met.is_empty() {
@@ -442,6 +480,6 @@ impl EventWait {
         } else {
             EventWaitResultState::Met
         };
-        Ok(Some(answer(state, met, messages)))
+        Ok(Some((answer(state, met, messages), delivery)))
     }
 }

@@ -410,7 +410,7 @@ Only Claude Code shows rest today (control 7.1). Codex, Qwen Code and Antigravit
 
 A role may not report something as past with a clock time that has not come yet. Agents write times from memory, the time is sometimes wrong, and the next role plans with it. The core compares with its own clock when the message arrives and refuses with `future_time` (`details`: `time`, `stamp`, `pointer`), not admitted, so the agent corrects the text and sends again.
 
-Checked: `text` of `mail.send`, `summary` of `task.return`, `note` and `why` fields, when a role sends them. Not checked: the owner's text, `title`, `body`, `words`, findings and reports, which hold logs, tables and quotes.
+Checked: `text` of `mail.send`, `summary` of `task.return`, `note` and `why` fields, when a role sends them. A session follows the rule as a role of its set does (7.3). Not checked: the owner's text, `title`, `body`, `words`, findings and reports, which hold logs, tables and quotes.
 
 1. Left out: text inside closed «», “” or "" on one line, and Markdown code. A quote is somebody else's claim.
 2. A time is `HH:MM` from 00:00 to 23:59, with optional seconds, not touching another digit or colon.

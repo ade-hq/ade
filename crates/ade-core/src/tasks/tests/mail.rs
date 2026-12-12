@@ -3,6 +3,9 @@
 
 use std::time::Instant;
 
+use ade_platform::{TraceEvent, TraceSink};
+use sha2::{Digest, Sha256};
+
 use super::*;
 use crate::{
     events::ConnectionId,
@@ -496,10 +499,15 @@ fn begin(
 
 async fn answer(core: &Core, caller: &Caller, targets: Value, wait_ms: u64) -> EventWaitResult {
     let (wait, connection) = begin(core, caller, targets, wait_ms).unwrap();
-    timeout(BOUND, wait.finish(connection))
+    let (result, delivery) = timeout(BOUND, wait.finish(connection))
         .await
         .unwrap()
-        .unwrap()
+        .unwrap();
+    // As if the answer had been written to its connection.
+    if let Some(delivery) = delivery {
+        delivery.after_write(&core.service)();
+    }
+    result
 }
 
 #[test]
@@ -539,17 +547,23 @@ fn reach_says_which_way_in_is_open() {
         });
         let (wait, connection) = begin(&core, &codex, json!([{"kind":"mail"}]), 60_000).unwrap();
         assert_eq!(reach(to(&codex)), "waiting");
-        let result = wait.finish(connection).await.unwrap();
+        let (result, _) = wait.finish(connection).await.unwrap();
         assert_eq!(result.state, EventWaitResultState::Met);
     });
 }
 
 /// The core again over the same files, as after an update.
-fn restart(mut core: Core) -> Core {
+fn restart(core: Core) -> Core {
+    restart_with(core, Vec::new())
+}
+
+fn restart_with(mut core: Core, sinks: Vec<Arc<dyn TraceSink>>) -> Core {
     let root = std::mem::replace(&mut core.root, tempfile::tempdir().unwrap());
     drop(core);
     let canonical = root.path().canonicalize().unwrap();
-    let (platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
+    let mut config = FakeConfig::new(&canonical);
+    config.trace_sinks = sinks;
+    let (platform, machine) = fake::platform(config).unwrap();
     let lifetime = machine.another_instance().lifetime;
     let (send, receive) = sync_channel(1);
     let thread = thread::spawn(move || {
@@ -609,12 +623,13 @@ fn what_already_holds_answers_at_once_also_after_a_restart() {
         let result = answer(
             &core,
             &external,
-            json!([{"kind":"task","task_id":task}]),
+            json!([{"kind":"task","task_id":task},{"kind":"task","task_id":task}]),
             60_000,
         )
         .await;
         assert!(started.elapsed() < SECOND);
         assert_eq!(result.state, EventWaitResultState::Met);
+        assert_eq!(result.met.len(), 2, "{:?}", result.met);
         assert_eq!(result.messages.len(), 1, "{:?}", result.messages);
         assert_eq!(result.messages[0].task_id.as_deref(), task.as_str());
 
@@ -665,7 +680,7 @@ fn a_condition_that_comes_true_answers_within_a_second() {
             sent
         });
         assert!(sent.elapsed() < SECOND);
-        assert_eq!(result.unwrap().messages[0].text, "Now");
+        assert_eq!(result.unwrap().0.messages[0].text, "Now");
 
         let note = send(&core, &pm, &project, to(&lead), "Did it arrive").unwrap();
         let (wait, connection) = begin(
@@ -682,7 +697,7 @@ fn a_condition_that_comes_true_answers_within_a_second() {
             read
         });
         assert!(read.elapsed() < SECOND);
-        assert_eq!(result.unwrap().state, EventWaitResultState::Met);
+        assert_eq!(result.unwrap().0.state, EventWaitResultState::Met);
 
         let task = call(
             &core,
@@ -712,7 +727,7 @@ fn a_condition_that_comes_true_answers_within_a_second() {
             dispatched
         });
         assert!(dispatched.elapsed() < SECOND);
-        assert_eq!(result.unwrap().state, EventWaitResultState::Met);
+        assert_eq!(result.unwrap().0.state, EventWaitResultState::Met);
     });
 }
 
@@ -747,12 +762,12 @@ fn one_main_wait_and_eight_beside_it_and_a_deadline() {
         assert_eq!(ninth.code, ErrorCode::TooManyRequests);
         let (second, second_connection) =
             begin(&core, &lead, json!([{"kind":"mail"}]), 300).unwrap();
-        let replaced = timeout(BOUND, first.finish(first_connection))
+        let (replaced, _) = timeout(BOUND, first.finish(first_connection))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(replaced.state, EventWaitResultState::Replaced);
-        let ended = second.finish(second_connection).await.unwrap();
+        let (ended, _) = second.finish(second_connection).await.unwrap();
         assert_eq!(ended.state, EventWaitResultState::Timeout);
         drop(sides);
         answer(&core, &lead, delivered, 0).await;
@@ -797,6 +812,14 @@ fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
         }}));
         // A later request is answered while that one waits.
         owner.request("core.status", json!({}), None).await;
+        // The stop drains requests, and an open wait is none of them.
+        timeout(SECOND, async {
+            while core.service.active_requests.try_write().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("an open wait holds a request guard");
         tokio::time::sleep(Duration::from_millis(300)).await;
         let lifetime = core.lifetime.clone();
         let started = Instant::now();
@@ -934,5 +957,180 @@ fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_
             "quiet only since the wait"
         );
         assert!(ended(now() + 300_000).is_some());
+    });
+}
+
+/// A session with `seat` that can open a connection with the returned proof.
+fn approved_session(db: &Connection, project: &str, name: &str, seat: &str) -> (Caller, String) {
+    let proof = format!("fixture-proof-{name}");
+    db.execute(
+        "INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+        params![
+            name,
+            project,
+            seat,
+            Sha256::digest(proof.as_bytes()).to_vec(),
+            now() + 600_000
+        ],
+    )
+    .unwrap();
+    let seat = if seat == "pm" {
+        ControlSet::Pm
+    } else {
+        ControlSet::Lead
+    };
+    let caller = Caller::Cli {
+        project_id: Some(project.into()),
+        seat: Some(seat),
+        session: Some(name.into()),
+    };
+    (caller, proof)
+}
+
+/// A real connection of a command line session.
+async fn cli(core: &Core, proof: &str) -> Client {
+    core.connect(
+        Authentication::LocalPeer {
+            pid: Some(std::process::id()),
+            parent: None,
+        },
+        Some(json!({"scheme":"cli-approval","proof":proof})),
+        &FEATURES,
+    )
+    .await
+}
+
+/// The client stops reading, so the next frame to it cannot be written, and
+/// the core's side of the connection ends.
+async fn lose(client: &mut Client) {
+    client.output.close();
+    timeout(BOUND, client.input.closed()).await.unwrap();
+}
+
+#[test]
+fn an_inbox_answer_that_is_not_written_delivers_nothing() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let (lead, proof) = approved_session(&db, &project, "external-lead", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &pm, &project, to(&lead), "Read me").unwrap();
+        let id = note["id"].as_str().unwrap();
+
+        let mut client = cli(&core, &proof).await;
+        client.send(json!({"t":"req","id":1,"op":"mail.inbox","args":{}}));
+        lose(&mut client).await;
+        assert_delivery(&core, id, "queued", 0);
+
+        // It connects again and gets the message.
+        let mut client = cli(&core, &proof).await;
+        let response = client.request("mail.inbox", json!({}), None).await;
+        let message = &response["result"]["messages"][0];
+        assert_eq!(message["id"], id, "{response}");
+        assert_eq!(message["delivery"]["state"], "delivered", "{response}");
+        assert_eq!(message["delivery"]["deliveries"], 1, "{response}");
+        // Recorded before the core reads the next request of that connection.
+        client.request("core.status", json!({}), None).await;
+        assert_delivery(&core, id, "delivered", 1);
+    });
+}
+
+#[test]
+fn a_notice_whose_wait_answer_is_lost_comes_again() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let (_, proof) = approved_session(&db, &project, "external-lead", "lead");
+        let wait = json!({"t":"req","id":100,"op":"event.wait",
+            "args":{"for":[{"kind":"mail"}],"wait_ms":60_000}});
+
+        let mut client = cli(&core, &proof).await;
+        client.send(wait);
+        // Answered while the wait is open.
+        client.request("core.status", json!({}), None).await;
+        client.output.close();
+        // The only lead gets the owner's new task, with a notice.
+        call(
+            &core,
+            &Caller::Owner,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap();
+        timeout(BOUND, client.input.closed()).await.unwrap();
+        let id: String = db
+            .query_row("SELECT id FROM messages WHERE kind = 'notice'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_delivery(&core, &id, "queued", 0);
+
+        let mut client = cli(&core, &proof).await;
+        let response = client
+            .request(
+                "event.wait",
+                json!({"for":[{"kind":"mail"}],"wait_ms":0}),
+                None,
+            )
+            .await;
+        assert_eq!(response["result"]["state"], "met", "{response}");
+        assert_eq!(response["result"]["messages"][0]["id"], id, "{response}");
+        client.request("core.status", json!({}), None).await;
+        assert_delivery(&core, &id, "acked", 1);
+    });
+}
+
+#[derive(Default)]
+struct Traced(std::sync::Mutex<Vec<String>>);
+
+impl TraceSink for Traced {
+    fn event(&self, event: &TraceEvent) {
+        self.0.lock().unwrap().push(format!("{event:?}"));
+    }
+}
+
+#[test]
+fn a_pm_sessions_question_reaches_the_owners_notification_under_its_name() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        drop(owner);
+        let traced = Arc::new(Traced::default());
+        let core = restart_with(core, vec![traced.clone()]);
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let db = Connection::open(core.database()).unwrap();
+        let (pm, _) = approved_session(&db, &project, "external-pm", "pm");
+        let question = call(
+            &core,
+            &pm,
+            "mail.send",
+            json!({"project_id":project,"to":{"kind":"owner"},"kind":"question","text":"Which one?"}),
+        )
+        .unwrap();
+        let events = traced.0.lock().unwrap().join("\n");
+        assert!(events.contains("notifications.owner_question"), "{events}");
+        assert!(!events.contains("notifications.question_unreadable"));
+        // Named by the session, with no tab to link to.
+        let shared = core.service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let from = store
+            .mail(question["message"]["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap()
+            .from;
+        assert_eq!(
+            mail::asker(&store, &from),
+            Some(("external-pm".to_owned(), None))
+        );
     });
 }
