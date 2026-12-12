@@ -445,18 +445,14 @@ test.describe("CI block at 1440x900", () => {
       await expect(
         ci.getByRole("list", { name: "Этапы прогона" }).getByRole("listitem"),
       ).toHaveCount(stages);
-      await ci
-        .getByRole("list", { name: "Этапы прогона" })
-        .scrollIntoViewIfNeeded();
+      await ci.scrollIntoViewIfNeeded();
       expect.soft(await cutCiText(page), `${name}: CI open`).toEqual([]);
       await opener(page, "Деплой (сервер)").click();
       await expect(opener(page, "Деплой (сервер)")).toHaveAttribute(
         "aria-expanded",
         "true",
       );
-      await ci
-        .getByRole("list", { name: "Этапы прогона" })
-        .scrollIntoViewIfNeeded();
+      await ci.scrollIntoViewIfNeeded();
       if (projectId === longName) await capture(page, info, name);
       expect
         .soft(await cutCiText(page), `${name}: CI and Деплой open`)
