@@ -311,6 +311,37 @@ function checkMacosBundle() {
   }
 }
 
+// The RPM's `ade` launcher: rpm.yml runs --check-ade-cli and the real listing
+// check only after merge, so a dropped entry would turn the rpm job red after
+// the gate passed. Keep the mapping and the staging in the quick lane instead
+// (ADE-162, ADE-151 N1), as checkMacosBundle does for the macOS sidecar.
+function checkRpmBundle() {
+  const overlayPath = "app/src-tauri/tauri.rpm.conf.json";
+  let overlay;
+  try {
+    overlay = JSON.parse(read(overlayPath));
+  } catch {
+    fail(overlayPath, "the RPM overlay must be valid JSON");
+  }
+
+  const rpmFiles = overlay?.bundle?.linux?.rpm?.files;
+  if (!rpmFiles || rpmFiles["/usr/bin/ade"] !== "binaries/ade") {
+    fail(overlayPath, "the RPM must ship /usr/bin/ade from binaries/ade");
+  }
+
+  const script = "scripts/bundle-linux.sh";
+  const lines = read(script).split("\n");
+  for (const step of [
+    "staged=app/src-tauri/binaries",
+    'ade_launcher > "$staged/ade"',
+    'chmod 0755 "$staged/ade"',
+  ]) {
+    if (!lines.some((line) => line.trim() === step)) {
+      fail(script, `the RPM bundle must stage the ade launcher: ${step}`);
+    }
+  }
+}
+
 // ADE-93: a spec under ui/e2e fakes the desktop bridge and takes its
 // screenshots through ui/e2e/support/core-build.ts, so the window and the fake
 // core report one build and a build banner cannot reach a screenshot unseen.
@@ -945,6 +976,7 @@ function checkWorkflows() {
 if (!policy || policy === "product") {
   checkProduct();
   checkMacosBundle();
+  checkRpmBundle();
   checkE2e();
   checkColours();
 }

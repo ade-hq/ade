@@ -36,5 +36,7 @@ unit tests on Windows and macOS. The gate also needs Podman or Docker, Weston or
 Xvfb, Gitleaks and cargo-deny. Git history reachable from `HEAD` must be complete for the publish scan. The workflow
 retains screenshots and the desktop smoke log in its artifacts.
 
+[Desktop build artifacts](docs/desktop-artifacts.md) describes the Linux RPM and macOS app downloads from CI.
+
 The [product description](docs/product.md) and the [agent rules](AGENTS.md)
 describe the design and the project's checks.

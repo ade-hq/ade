@@ -18,7 +18,9 @@ pub(super) async fn execute(client: &mut Client<'_>, args: Args) -> Result<ExitC
         Command::RoleShow(key) => {
             let role = role(client, &scope, key).await?;
             let terminal = if let Some(id) = role["terminal_id"].as_str() {
-                let terminals = client.call("terminal.list", scope).await?;
+                let terminals = client
+                    .call("terminal.list", closed_tab_scope(&scope))
+                    .await?;
                 find(&terminals["terminals"], "id", id).cloned()
             } else {
                 None
@@ -133,6 +135,15 @@ pub(super) fn role_terminal(role: &Value) -> Result<&str, Failure> {
         .ok_or_else(|| Failure::not_found("Role has no terminal"))
 }
 
+/// `terminal.list` scope for `role show`: a role's tab can be closed, and the
+/// listing drops closed tabs unless `include_closed` is set, which would leave
+/// the role showing `terminal: null` (control.md 2.6, ADE-162).
+fn closed_tab_scope(scope: &Value) -> Value {
+    let mut terminal_scope = scope.clone();
+    terminal_scope["include_closed"] = true.into();
+    terminal_scope
+}
+
 pub(super) fn is_uuid(value: &str) -> bool {
     uuid::Uuid::try_parse(value)
         .is_ok_and(|uuid| uuid.get_version_num() == 7 && uuid.to_string() == value)
@@ -140,4 +151,31 @@ pub(super) fn is_uuid(value: &str) -> bool {
 
 pub(super) fn find<'a>(values: &'a Value, field: &str, name: &str) -> Option<&'a Value> {
     values.as_array()?.iter().find(|value| value[field] == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_show_lists_and_shows_a_closed_tab() {
+        let scope = json!({"project_id": "project-1"});
+        let listed = closed_tab_scope(&scope);
+        assert_eq!(listed["include_closed"], true);
+        assert_eq!(listed["project_id"], "project-1");
+        // The caller's scope is left untouched for the other operations.
+        assert!(scope.get("include_closed").is_none());
+        // An empty scope (no project) still asks for closed tabs.
+        assert_eq!(closed_tab_scope(&json!({}))["include_closed"], true);
+
+        // With closed tabs listed, the role's closed tab is the one shown,
+        // not `terminal: null`.
+        let role = json!({"key": "worker", "terminal_id": "tab-1"});
+        let terminals = json!({"terminals": [
+            {"id": "tab-1", "state": "closed", "generation": 2},
+        ]});
+        let id = role["terminal_id"].as_str().unwrap();
+        let shown = find(&terminals["terminals"], "id", id).cloned();
+        assert_eq!(shown.unwrap()["state"], "closed");
+    }
 }
