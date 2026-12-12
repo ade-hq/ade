@@ -2,16 +2,20 @@
 
 pub(crate) mod chain;
 pub(crate) mod ci_receipts;
+pub(crate) mod clock_claims;
 pub(crate) mod close;
 pub(crate) mod coverage;
 pub(crate) mod ended;
 pub(crate) mod independence;
+pub(crate) mod mail;
+pub(crate) mod nudge;
 pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod returns;
 pub(crate) mod reviews;
 pub(crate) mod status;
 pub(crate) mod vendors;
+pub(crate) mod wait;
 
 use serde_json::json;
 
@@ -35,6 +39,10 @@ pub(crate) fn unsupported() -> TaskFault {
         false,
         json!({"what": "tasks"}),
     )
+}
+
+pub(crate) fn conflict(reason: &str) -> TaskFault {
+    chain::conflict(reason)
 }
 
 pub(crate) fn denied(caller: &Caller, op: &str, reason: &str) -> TaskFault {
@@ -145,7 +153,7 @@ pub(crate) fn publish(service: &crate::supervisor::Service, store: &Store, after
                 updated.task.state,
             );
         }
-        service.hub.publish(data, None);
+        mail::publish(service, store, data);
     });
 }
 

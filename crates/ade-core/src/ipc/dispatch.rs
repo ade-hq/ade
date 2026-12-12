@@ -92,7 +92,7 @@ enum Execution {
     Input(InputCompletion),
     TerminalWait(TerminalWait),
     ApprovalWait(approvals::Wait),
-    CiWait(crate::tasks::ci_receipts::CiWait),
+    EventWait(crate::tasks::wait::EventWait),
 }
 
 impl Call {
@@ -368,11 +368,12 @@ impl Service {
                 });
                 return;
             }
-            Ok(Execution::CiWait(wait)) => {
-                drop(active);
+            Ok(Execution::EventWait(wait)) => {
                 let service = self.clone();
                 let trace = call.trace;
                 tokio::spawn(async move {
+                    // Keep the drain guard until the answer of an ordered stop is queued.
+                    let _active = active;
                     let result = wait.finish(connection).await;
                     service.finish_call(
                         connection,
@@ -518,6 +519,8 @@ impl Service {
             );
             self.trace_control_refusal(principal, op, scoped)?;
         }
+        // Before admission, so the agent corrects the text and sends again.
+        crate::tasks::clock_claims::refuse_future(caller, request)?;
         if request.has_approval()
             && !matches!(
                 request,
@@ -538,8 +541,8 @@ impl Service {
             self.approvals.validate_token(self, &approval)?;
         }
         if let Request::EventWait(request) = request {
-            return crate::tasks::ci_receipts::prepare_wait(self, &Caller::Owner, &request.args)
-                .map(Execution::CiWait);
+            return crate::tasks::wait::prepare(self, caller, &request.args)
+                .map(Execution::EventWait);
         }
         if crate::wire::tasks::OPS.contains(&op) {
             return self

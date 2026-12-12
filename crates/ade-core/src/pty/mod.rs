@@ -9,7 +9,9 @@ mod output;
 mod read;
 mod rest;
 mod screen;
+mod typed;
 mod wait;
+pub(crate) use typed::Submission;
 pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
 
@@ -78,6 +80,8 @@ pub(crate) struct Manager {
     gate_clock: Arc<lifecycle::GateClock>,
     pub(crate) wait_changed: Arc<tokio::sync::Notify>,
     wait_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Typed lines that wait for their prompt report.
+    submissions: typed::Submissions,
 }
 
 struct Session {
@@ -386,6 +390,9 @@ impl Manager {
         let at = now();
         let accepted = state.report(report, at);
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        if accepted && verified {
+            service.pty.observe_submission(report);
+        }
         if before.binding.session.verification == AdapterVerification::Verified
             && let Some(turn) = process
                 .handover_note
@@ -476,6 +483,7 @@ impl Manager {
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),
             wait_count: Arc::default(),
+            submissions: typed::Submissions::default(),
         }
     }
 

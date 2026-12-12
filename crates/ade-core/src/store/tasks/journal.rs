@@ -516,6 +516,7 @@ pub(in crate::store) fn end_generation(
          WHERE terminal_id = ?1 AND generation = ?2 AND ended_at IS NULL",
         params![generation.terminal_id, number, at],
     )?;
+    super::mail::release_generation(connection, &generation.terminal_id, number, at)?;
     for (id, task, project, key, purpose, prior, role, session) in rows {
         let (kind, notice, result) = if start_failed.as_ref() == Some(&task) {
             finish_assignment(

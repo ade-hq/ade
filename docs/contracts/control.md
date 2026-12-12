@@ -456,9 +456,11 @@ A running generation of a role tab is at rest when nothing is queued, reserved o
 
 | Client | Evidence |
 | --- | --- |
-| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the generation's last `UserPromptSubmit` report. This is the rule "Eligible now" of handover 2.5. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
+| Claude Code | `idle_confirmed_at` is set (adapters 6.1), and no input came after the later of the generation's last `UserPromptSubmit` report and its last `Stop` report. This is the rule "Eligible now" of handover 2.5. Claude Code sends the report behind it about 60 seconds after it finishes ([hooks, Notification](https://code.claude.com/docs/en/hooks#notification)). |
 | Codex | None: never at rest. |
 | Qwen Code, Antigravity | None (adapters 6.4, 6.5): never at rest. |
+
+Input counts as a possible unsent draft only when it came after both reports. Keys typed during a turn, such as the answer to a permission dialog or Esc, are not a draft once that turn ended; a line typed after the turn ended still blocks. Event: the owner allows one command in a worker's dialog, and the worker could never be reached again until somebody prompted it by hand.
 
 Focus reports (`ESC [ I`, `ESC [ O`) do not count as input here and no longer clear confirmed idle. Event: the owner opens a finished worker's tab to look at it, the client has asked for focus reports, and the lead can no longer reach the worker. A focus report types nothing. Mouse reports and keys count as before.
 

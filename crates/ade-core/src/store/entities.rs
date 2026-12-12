@@ -277,6 +277,7 @@ pub(super) fn apply_changes(
                 super::tasks::apply_mutation(connection, task, mutation)?
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
+            Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
             Change::RemoveProjectRoles { project_id, at } => {
                 super::tasks::remove_holders(connection, Some(project_id), None, None, *at)?;
                 connection.execute(
@@ -284,6 +285,7 @@ pub(super) fn apply_changes(
                      WHERE project_id = ?1 AND removed_at IS NULL",
                     params![project_id, at],
                 )?;
+                super::tasks::fail_removed_mail(connection, *at)?;
             }
             Change::ObserveTaskHead(task, tip, at) => {
                 super::tasks::observe_head(connection, task, tip, *at)?
@@ -338,6 +340,7 @@ pub(super) fn apply_changes(
                     "UPDATE roles SET removed_at = ?2, updated_at = ?2, first_prompt = NULL WHERE id = ?1",
                     params![role, at],
                 )?;
+                super::tasks::fail_removed_mail(connection, *at)?;
             }
             Change::PutCreation(record) => super::creations::put(connection, record)?,
             Change::PutWaitingRole {
@@ -350,7 +353,8 @@ pub(super) fn apply_changes(
             }
             Change::RemoveWaitingRole { role, by, at } => {
                 super::tasks::remove_holders(connection, None, Some(role), *by, *at)?;
-                super::creations::remove_waiting_role(connection, role, *at)?
+                super::creations::remove_waiting_role(connection, role, *at)?;
+                super::tasks::fail_removed_mail(connection, *at)?;
             }
             Change::SetAgentMode { project, mode } => {
                 connection.execute(

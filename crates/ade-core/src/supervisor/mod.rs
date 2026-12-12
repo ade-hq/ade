@@ -142,6 +142,7 @@ pub(crate) struct Service {
     /// schedule its own one-shot release timer.
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
     pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
+    pub(crate) mail: crate::tasks::mail::Mail,
     pub(crate) git: GitRunner,
     pub(crate) repositories: RepositoryQueue,
     pub(crate) pty: Manager,
@@ -285,6 +286,7 @@ impl Service {
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
             runtime_handle: std::sync::OnceLock::new(),
+            mail: Default::default(),
             git,
             repositories: RepositoryQueue::default(),
             pty,
@@ -536,6 +538,7 @@ struct Config {
     worker_ended_quiet_ms: i64,
     approval_pending_ms: i64,
     cli_session_ms: i64,
+    mail_lease_ms: i64,
     ring_bytes: usize,
     snapshot_lines: usize,
     remote: crate::remote::Settings,
@@ -558,6 +561,7 @@ const CONFIG_KEYS: &[&str] = &[
     "worker_ended_quiet_ms",
     "approval_pending_ms",
     "cli_session_ms",
+    "mail_lease_ms",
     "ring_bytes",
     "snapshot_lines",
     "relay_url",
@@ -697,6 +701,7 @@ impl Config {
                 1,
                 i64::MAX,
             )?,
+            mail_lease_ms: number("mail_lease_ms", 600_000, 1, i64::MAX)?,
             handover_build: Duration::from_millis(
                 number("handover_build_ms", 30_000, 1, 900_000)? as u64
             ),
@@ -870,6 +875,7 @@ pub(crate) fn run_service(
     service.worker_ended_quiet_ms = config.worker_ended_quiet_ms;
     service.approval_pending_ms = config.approval_pending_ms;
     service.cli_session_ms = config.cli_session_ms;
+    service.mail.lease_ms = config.mail_lease_ms;
     service.remote.configure(config.remote);
     #[cfg(feature = "test-loopback")]
     if let Some(settings) = &options.loopback {
@@ -958,6 +964,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     // has stopped (after a generation's exit).
     let mut projection_tick = tokio::time::interval(std::time::Duration::from_secs(15));
     projection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // tasks.md 3.2 and 3.3: delivery leases, the nudge and its proof.
+    let mut mail_tick = tokio::time::interval(Duration::from_millis(500));
+    mail_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = loop {
         tokio::select! {
             _ = &mut stop => break Ok(()),
@@ -1005,6 +1014,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 let service = service.clone();
                 clients.spawn_blocking(move || service.projection_tick());
             }
+            _ = mail_tick.tick() => {
+                let service = service.clone();
+                clients.spawn_blocking(move || service.mail_tick());
+            }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }
     };
@@ -1012,6 +1025,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     machine.abort();
     ci.abort();
     service.ci_receipts.stop();
+    service.mail.waits.stop();
     drop(stop);
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();

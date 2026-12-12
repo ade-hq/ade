@@ -30,6 +30,8 @@ use crate::{
     },
 };
 
+mod mail;
+
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
 

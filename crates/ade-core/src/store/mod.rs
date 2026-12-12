@@ -396,6 +396,7 @@ pub enum Change<'a> {
     MutateTask(&'a tasks::TaskRecord, &'a tasks::TaskMutation),
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
+    PutMail(&'a tasks::NewMail),
 }
 
 /// Counts of records removed by retention (§6.6).

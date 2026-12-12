@@ -1,0 +1,579 @@
+//! Role mail (tasks.md 3): addresses, delivery and its states, reach, and
+//! what follows a change. The nudge is in `nudge.rs`, waiting in `wait.rs`.
+
+use uuid::Uuid;
+
+use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
+use crate::{
+    handover::RoleMessages,
+    ipc::{Caller, internal},
+    store::{
+        Millis, Store, StoreError,
+        tasks::{Inbox, NewMail},
+    },
+    supervisor::{Service, now, timestamp},
+    wire::{
+        agents::{AccountClient, AdapterHandoverUnavailable as Unavailable},
+        events::SubscriptionData,
+        tasks::*,
+    },
+};
+
+/// An inbox answer without a limit, and the largest text one answer carries.
+const PAGE: u64 = 20;
+const PAGE_BYTES: usize = 512 * 1024;
+const TEXT_BYTES: usize = 16 * 1024;
+
+/// What the core keeps about mail between requests. Everything a message is
+/// lives in the store; this is who waits and who was nudged.
+pub(crate) struct Mail {
+    pub(crate) waits: super::wait::Registry,
+    pub(crate) nudges: super::nudge::Nudges,
+    /// `mail_lease_ms`: how long a delivery waits for its confirmation.
+    pub(crate) lease_ms: Millis,
+}
+
+impl Default for Mail {
+    fn default() -> Self {
+        Self {
+            waits: Default::default(),
+            nudges: Default::default(),
+            lease_ms: 600_000,
+        }
+    }
+}
+
+/// A mailbox that reads: a role, or a session, with its project.
+pub(crate) struct Reader {
+    pub(crate) project_id: String,
+    pub(crate) holder: TaskHolder,
+    /// A role's generation as its connection names it.
+    pub(crate) generation: Option<(String, u64)>,
+}
+
+impl Reader {
+    pub(crate) fn of(store: &Store, caller: &Caller, op: &str) -> Result<Self, TaskFault> {
+        let denied = || super::denied(caller, op, "outside_scope");
+        let holder = caller_holder(caller).ok_or_else(denied)?;
+        let (project_id, generation) = match caller {
+            Caller::Role {
+                role_id,
+                terminal_id,
+                generation,
+                ..
+            } => (
+                store.task_role_project(role_id).map_err(|_| internal())?,
+                Some((terminal_id.clone(), *generation)),
+            ),
+            Caller::Cli { project_id, .. } => (project_id.clone(), None),
+            Caller::Owner => (None, None),
+        };
+        Ok(Self {
+            project_id: project_id.ok_or_else(denied)?,
+            holder,
+            generation,
+        })
+    }
+
+    pub(crate) fn inbox<'a>(&'a self, task_id: Option<&'a str>) -> Inbox<'a> {
+        Inbox {
+            project_id: &self.project_id,
+            holder: &self.holder,
+            task_id,
+        }
+    }
+
+    /// Hand `messages` to this reader and return them as they are now. A role
+    /// whose generation is no longer the live one gets nothing marked.
+    pub(crate) fn deliver(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        messages: Vec<TaskMail>,
+    ) -> Result<Vec<TaskMail>, TaskFault> {
+        if let TaskHolder::Role { role_id } = &self.holder
+            && store.live_generation(role_id).map_err(|_| internal())? != self.generation
+        {
+            return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
+        }
+        let mut bytes = 0;
+        let ids: Vec<String> = messages
+            .into_iter()
+            .take_while(|message| {
+                let first = bytes == 0;
+                bytes += message.text.len().max(1);
+                first || bytes <= PAGE_BYTES
+            })
+            .map(|message| message.id)
+            .collect();
+        let generation = self
+            .generation
+            .as_ref()
+            .map(|(terminal, number)| (terminal.as_str(), *number));
+        store
+            .deliver_mail(&ids, generation, now())
+            .map_err(|_| internal())?;
+        let messages = read(service, store, &ids)?;
+        flush(service, store);
+        Ok(messages)
+    }
+}
+
+fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail>, TaskFault> {
+    ids.iter()
+        .map(|id| {
+            let mut message = store
+                .mail(id)
+                .map_err(|_| internal())?
+                .ok_or_else(internal)?;
+            message.delivery.reach = reach(service, store, &message);
+            Ok(message)
+        })
+        .collect()
+}
+
+/// Which of the three ways in is open to the recipient now (tasks.md 3.3).
+pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
+    use TaskMailDeliveryReach as Reach;
+    let holder = match &message.to {
+        TaskMailbox::Owner => return Reach::Owner,
+        TaskMailbox::Role { role_id } => TaskHolder::Role {
+            role_id: role_id.clone(),
+        },
+        TaskMailbox::Cli { session } => TaskHolder::Cli {
+            session: session.clone(),
+        },
+    };
+    let role = match &holder {
+        TaskHolder::Role { role_id } => {
+            if !matches!(store.live_generation(role_id), Ok(Some(_))) {
+                return Reach::Stopped;
+            }
+            Some(role_id)
+        }
+        TaskHolder::Cli { session } => {
+            if !matches!(
+                store.has_control_mailbox(&message.project_id, session, now()),
+                Ok(true)
+            ) {
+                return Reach::Stopped;
+            }
+            None
+        }
+    };
+    if service
+        .mail
+        .waits
+        .takes(&message.project_id, &holder, message)
+    {
+        Reach::Waiting
+    } else if role.is_some_and(|role| {
+        matches!(
+            store.mail_role(role),
+            Ok(Some((_, _, AccountClient::ClaudeCode)))
+        )
+    }) {
+        Reach::Nudge
+    } else {
+        Reach::OnRead
+    }
+}
+
+/// Publish a change of the task feature with the reach a message has now.
+pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
+    let mail = matches!(data, SubscriptionData::MailUpdated(_));
+    if let SubscriptionData::MailUpdated(update) = &mut data {
+        update.message.delivery.reach = reach(service, store, &update.message);
+    }
+    service.hub.publish(data, None);
+    if mail {
+        service.mail.waits.changed.notify_waiters();
+    }
+}
+
+/// Publish every message that changed since the last call and wake the waits.
+pub(crate) fn flush(service: &Service, store: &Store) {
+    let Ok(changed) = store.take_mail_changes() else {
+        service.trace("mail.publish_failed");
+        return;
+    };
+    if changed.is_empty() {
+        return;
+    }
+    for message in changed {
+        publish(
+            service,
+            store,
+            SubscriptionData::MailUpdated(Box::new(TaskMailUpdatedData { message })),
+        );
+    }
+}
+
+/// The part of the mail that moves with time (tasks.md 3.2, 3.3).
+pub(crate) fn tick(service: &Service, store: &mut Store, at: Millis) {
+    if store.expire_mail(service.mail.lease_ms, at).is_err() {
+        service.trace("mail.expiry_failed");
+    }
+    super::nudge::tick(service, store, at);
+    flush(service, store);
+}
+
+impl Service {
+    pub(crate) fn mail_tick(&self) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let mut store = store.lock().expect("store poisoned");
+        tick(self, &mut store, now());
+    }
+}
+
+/// A message checked and ready to be written, with what its answer carries.
+pub(crate) struct Outgoing {
+    pub(crate) mail: NewMail,
+    pub(crate) result: MailResult,
+}
+
+pub(crate) fn prepare_send(
+    service: &Service,
+    store: &Store,
+    caller: &Caller,
+    args: &MailSendArgs,
+) -> Result<Outgoing, TaskFault> {
+    const OP: &str = "mail.send";
+    let project = super::project(store, caller, OP, &args.project_id)?;
+    if args.text.len() > TEXT_BYTES {
+        return Err(invalid("/args/text", "A message holds at most 16 KiB"));
+    }
+    let to = recipient(store, caller, args)?;
+    let kind = match args.kind {
+        None | Some(MailSendArgsKind::Note) => TaskMailKind::Note,
+        Some(MailSendArgsKind::Question) => TaskMailKind::Question,
+        Some(MailSendArgsKind::Answer) => TaskMailKind::Answer,
+    };
+    if let Some(task_id) = &args.task_id
+        && record::find(
+            store,
+            caller,
+            OP,
+            &TaskRef::Id {
+                task_id: task_id.clone(),
+            },
+        )?
+        .summary
+        .project_id
+            != project.id
+    {
+        return Err(missing(caller, OP, "task", task_id));
+    }
+    let replied = args
+        .reply_to
+        .as_ref()
+        .map(|id| addressed_to(store, caller, OP, id, &project.id))
+        .transpose()?;
+    if kind == TaskMailKind::Answer
+        && !replied
+            .as_ref()
+            .is_some_and(|message| message.kind == TaskMailKind::Question)
+    {
+        return Err(invalid("/args/reply_to", "An answer replies to a question"));
+    }
+    let at = now();
+    let mail = NewMail {
+        id: Uuid::now_v7().to_string(),
+        project_id: project.id,
+        task_id: args.task_id.clone(),
+        from: record::actor(caller)?,
+        to,
+        kind,
+        text: args.text.clone(),
+        reply_to: args.reply_to.clone(),
+        sent_at: at,
+    };
+    let mut message = TaskMail {
+        id: mail.id.clone(),
+        project_id: mail.project_id.clone(),
+        task_id: mail.task_id.clone(),
+        origin: TaskMailOrigin {
+            installation_id: store.installation_id().to_string(),
+        },
+        from: mail.from.clone(),
+        to: mail.to.clone(),
+        kind,
+        notice: None,
+        text: mail.text.clone(),
+        reply_to: mail.reply_to.clone(),
+        sent_at: timestamp(at),
+        delivery: TaskMailDelivery {
+            state: TaskMailDeliveryState::Queued,
+            reach: TaskMailDeliveryReach::OnRead,
+            deliveries: 0,
+            delivered_at: None,
+            acked_at: None,
+            nudge: None,
+            failed: None,
+        },
+    };
+    message.delivery.reach = reach(service, store, &message);
+    Ok(Outgoing {
+        mail,
+        result: MailResult { message },
+    })
+}
+
+/// The address of tasks.md 3.1. Who may write to whom is the request's scope;
+/// here the address must name somebody who is there.
+fn recipient(
+    store: &Store,
+    caller: &Caller,
+    args: &MailSendArgs,
+) -> Result<TaskMailbox, TaskFault> {
+    const OP: &str = "mail.send";
+    let project = &args.project_id;
+    let role = |id: &str| -> Result<TaskMailbox, TaskFault> {
+        let role = store
+            .role(id)
+            .map_err(|_| internal())?
+            .filter(|role| role.project_id == *project)
+            .ok_or_else(|| missing(caller, OP, "role", id))?;
+        Ok(TaskMailbox::Role { role_id: role.id })
+    };
+    let session = |name: &str| -> Result<TaskMailbox, TaskFault> {
+        if !store
+            .has_control_mailbox(project, name, now())
+            .map_err(|_| internal())?
+        {
+            return Err(missing(caller, OP, "role", name));
+        }
+        Ok(TaskMailbox::Cli {
+            session: name.into(),
+        })
+    };
+    let to = match &args.to {
+        TaskMailTo::Role { role_id } => role(role_id)?,
+        TaskMailTo::RoleKey { key } => {
+            let found = store
+                .roles(Some(project), false)
+                .map_err(|_| internal())?
+                .into_iter()
+                .find(|role| role.key == *key)
+                .ok_or_else(|| missing(caller, OP, "role", key))?;
+            TaskMailbox::Role { role_id: found.id }
+        }
+        TaskMailTo::Cli { session: name } => session(name)?,
+        TaskMailTo::Owner => TaskMailbox::Owner,
+        TaskMailTo::Dispatcher => match dispatcher(store, caller)? {
+            Some(TaskHolder::Role { role_id }) => role(&role_id)?,
+            Some(TaskHolder::Cli { session: name }) => session(&name)?,
+            // The owner has no mailbox for this: the agent returns the task as blocked.
+            None => return Err(conflict("no_mailbox")),
+        },
+    };
+    let own = match (&to, caller) {
+        (TaskMailbox::Role { role_id }, Caller::Role { role_id: own, .. }) => role_id == own,
+        (TaskMailbox::Cli { session }, Caller::Cli { session: own, .. }) => {
+            Some(session) == own.as_ref()
+        }
+        _ => false,
+    };
+    if own {
+        return Err(super::denied(caller, OP, "self"));
+    }
+    Ok(to)
+}
+
+/// Who gave the caller its open `work` or `review` assignment.
+fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<TaskHolder>, TaskFault> {
+    let Caller::Role { role_id, .. } = caller else {
+        return Ok(None);
+    };
+    for id in store.task_open_for_role(role_id).map_err(|_| internal())? {
+        let task = chain::find(store, &Caller::Owner, "mail.send", &id)?;
+        let assignments = chain::assignments(store, &task)?;
+        if let Some(assignment) = assignments.iter().find(|assignment| {
+            assignment.state == TaskAssignmentState::Open
+                && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
+                && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
+        }) {
+            return Ok(chain::dispatcher(&assignments, assignment));
+        }
+    }
+    Ok(None)
+}
+
+/// A message of this project that the caller may confirm or reply to.
+fn addressed_to(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+    project: &str,
+) -> Result<TaskMail, TaskFault> {
+    let message = store
+        .mail(id)
+        .map_err(|_| internal())?
+        .filter(|message| message.project_id == project)
+        .ok_or_else(|| missing(caller, op, "message", id))?;
+    let own = match (&message.to, caller) {
+        (TaskMailbox::Owner, Caller::Owner) => true,
+        (TaskMailbox::Role { role_id }, Caller::Role { role_id: own, .. }) => role_id == own,
+        (TaskMailbox::Cli { session }, Caller::Cli { session: own, .. }) => {
+            Some(session) == own.as_ref()
+        }
+        _ => false,
+    };
+    if !own {
+        return Err(super::denied(caller, op, "outside_scope"));
+    }
+    Ok(message)
+}
+
+/// What follows a stored message: the owner hears of a question, and the
+/// question's task shows that it waits.
+pub(crate) fn sent(service: &std::sync::Arc<Service>, store: &Store, mail: &NewMail) {
+    flush(service, store);
+    let question = mail.kind == TaskMailKind::Question && mail.to == TaskMailbox::Owner;
+    if question {
+        notify_owner(service, store, mail);
+    }
+    if !(question || mail.kind == TaskMailKind::Answer) {
+        return;
+    }
+    let task_id = if question {
+        mail.task_id.clone()
+    } else {
+        mail.reply_to
+            .as_ref()
+            .and_then(|id| store.mail(id).ok().flatten())
+            .and_then(|question| question.task_id)
+    };
+    if let Some(task_id) = task_id
+        && let Ok(Some(task)) = store.task(&TaskRef::Id { task_id })
+    {
+        service.hub.publish(
+            SubscriptionData::TaskUpdated(Box::new(TaskUpdatedData {
+                task: task.summary,
+                event: None,
+            })),
+            None,
+        );
+    }
+}
+
+/// The notice of core-ipc 4.9. It names who asks and never what.
+fn notify_owner(service: &std::sync::Arc<Service>, store: &Store, mail: &NewMail) {
+    let TaskActor::Role {
+        role_id,
+        terminal_id,
+        ..
+    } = &mail.from
+    else {
+        return;
+    };
+    let (Ok(Some(project)), Ok(Some((_, title, _)))) =
+        (store.project(&mail.project_id), store.mail_role(role_id))
+    else {
+        service.trace("notifications.question_unreadable");
+        return;
+    };
+    let link = service.remote.terminal_link(terminal_id, &mail.project_id);
+    service
+        .notifications
+        .owner_question(service, &project.name, &title, link);
+}
+
+pub(crate) fn inbox(
+    service: &Service,
+    store: &mut Store,
+    caller: &Caller,
+    args: &MailInboxArgs,
+) -> Result<MailInboxResult, TaskFault> {
+    const OP: &str = "mail.inbox";
+    let reader = Reader::of(store, caller, OP)?;
+    super::project(store, caller, OP, &reader.project_id)?;
+    let inbox = reader.inbox(args.task_id.as_deref());
+    let found = store
+        .mail_open(inbox, false, args.limit.unwrap_or(PAGE))
+        .map_err(|_| internal())?;
+    let total = store.mail_open_count(inbox).map_err(|_| internal())?;
+    let messages = reader.deliver(service, store, found)?;
+    let more = total.saturating_sub(messages.len() as u64);
+    Ok(MailInboxResult { messages, more })
+}
+
+pub(crate) fn ack(
+    service: &Service,
+    store: &mut Store,
+    caller: &Caller,
+    args: &MailAckArgs,
+) -> Result<MailAckResult, TaskFault> {
+    const OP: &str = "mail.ack";
+    for id in &args.message_ids {
+        let project = store
+            .task_mail_project(id)
+            .map_err(|_| internal())?
+            .ok_or_else(|| missing(caller, OP, "message", id))?;
+        addressed_to(store, caller, OP, id, &project)?;
+    }
+    store
+        .ack_mail(&args.message_ids, now())
+        .map_err(|_| internal())?;
+    let messages = read(service, store, &args.message_ids)?;
+    flush(service, store);
+    Ok(MailAckResult { messages })
+}
+
+pub(crate) fn list(
+    service: &Service,
+    store: &Store,
+    caller: &Caller,
+    args: &MailListArgs,
+) -> Result<MailListResult, TaskFault> {
+    super::project(store, caller, "mail.list", &args.project_id)?;
+    let mut result = store.mail_list(args).map_err(|_| internal())?;
+    for message in &mut result.messages {
+        message.delivery.reach = reach(service, store, message);
+    }
+    Ok(result)
+}
+
+/// Handover's `messages` part (handover.md 6): what a role has not confirmed,
+/// left in the mailbox for the new agent to confirm itself.
+impl RoleMessages for Service {
+    fn open_for(&self, role_id: &str) -> Result<Vec<String>, Unavailable> {
+        let store = self.store_handle().ok_or(Unavailable::Unreadable)?;
+        let store = store.lock().map_err(|_| Unavailable::Unreadable)?;
+        let unreadable = |_: StoreError| Unavailable::Unreadable;
+        let Some(project_id) = store.task_role_project(role_id).map_err(unreadable)? else {
+            return Ok(Vec::new());
+        };
+        let holder = TaskHolder::Role {
+            role_id: role_id.into(),
+        };
+        let inbox = Inbox {
+            project_id: &project_id,
+            holder: &holder,
+            task_id: None,
+        };
+        store
+            .mail_open(inbox, false, u64::MAX)
+            .map_err(unreadable)?
+            .into_iter()
+            .map(|message| {
+                let from = match &message.from {
+                    TaskActor::Owner => "the owner".into(),
+                    TaskActor::Core => "adehq".into(),
+                    TaskActor::Cli { session } => format!("command line session {session}"),
+                    TaskActor::Role { role_id, .. } => store
+                        .mail_role(role_id)
+                        .map_err(unreadable)?
+                        .map_or_else(|| "a removed role".into(), |(key, ..)| key),
+                };
+                Ok(format!(
+                    "Message {} from {from}, sent {}:\n{}",
+                    message.id, message.sent_at, message.text
+                ))
+            })
+            .collect()
+    }
+}

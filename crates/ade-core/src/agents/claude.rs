@@ -115,6 +115,9 @@ pub struct Generation {
     first_prompt_submit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_prompt_submit: Option<i64>,
+    /// When the latest turn ended with a `Stop` (control.md 7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_stop: Option<i64>,
     last_status: Option<(Option<String>, Option<u64>)>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
@@ -173,6 +176,7 @@ impl Generation {
             last_input: None,
             first_prompt_submit: None,
             last_prompt_submit: None,
+            last_stop: None,
             last_status: None,
             quota_reset: None,
             limit_input: None,
@@ -206,6 +210,15 @@ impl Generation {
 
     pub(crate) fn prompt_passed(&self) -> bool {
         self.prompt_passed
+    }
+
+    pub(crate) fn reports_enabled(&self) -> bool {
+        self.reports_enabled
+    }
+
+    /// When the agent last began or ended a turn.
+    pub(crate) fn last_turn(&self) -> Option<i64> {
+        self.last_prompt_submit.max(self.last_stop)
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
@@ -264,6 +277,11 @@ impl Generation {
             && kind == Some("idle_prompt");
         if hook && (!idle || report.truncated) {
             self.binding.idle_confirmed_at = None;
+        }
+        // Before the truncated reports are dropped: a long last message cuts
+        // a `Stop` down to its name, and the turn is over all the same.
+        if hook && event == Some("Stop") {
+            self.last_stop = Some(at);
         }
         if self.binding.client == AccountClient::Antigravity {
             return self.antigravity_report(report, at);

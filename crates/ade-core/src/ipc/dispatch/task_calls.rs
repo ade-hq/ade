@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{Call, Caller, Fault, Service, internal, object, receipts};
 use crate::{
     store::tasks::{TaskMutation, TaskRecord},
@@ -6,7 +8,7 @@ use crate::{
     tasks::{
         self, TaskFault, chain, close,
         independence::{Authors, Pool},
-        policy, record, returns, reviews,
+        mail, policy, record, returns, reviews,
     },
     wire::{JsonObject, common::Principal, requests::Request, tasks::*, terminals::Survivors},
 };
@@ -14,7 +16,7 @@ use crate::{
 impl Service {
     #[cfg(test)]
     pub(crate) fn dispatch_task_as(
-        &self,
+        self: &Arc<Self>,
         caller: &Caller,
         principal: &Principal,
         message: serde_json::Value,
@@ -29,8 +31,35 @@ impl Service {
         self.dispatch_task(caller, principal, &call, request)
     }
 
+    /// The role grants and the checks of `execute` before the task dispatch.
+    #[cfg(test)]
+    pub(crate) fn dispatch_granted_as(
+        self: &Arc<Self>,
+        caller: &Caller,
+        principal: &Principal,
+        message: serde_json::Value,
+    ) -> Result<JsonObject, TaskFault> {
+        use crate::ipc::control::grants;
+        let features = super::Features {
+            agents: true,
+            tasks: true,
+            ..super::Features::default()
+        };
+        let call = self.decode_call(message, features, false).unwrap();
+        let request = call.decoded.as_ref().unwrap();
+        let op = call.trace.op.as_str();
+        grants::coarse(caller, principal, op, request, false)?;
+        {
+            let store = self.store_handle().ok_or_else(internal)?;
+            let store = store.lock().expect("store poisoned");
+            grants::scope(&store, caller, principal, op, request, &call.args)?;
+        }
+        crate::tasks::clock_claims::refuse_future(caller, request)?;
+        self.dispatch_task(caller, principal, &call, request)
+    }
+
     pub(super) fn dispatch_task(
-        &self,
+        self: &Arc<Self>,
         caller: &Caller,
         principal: &Principal,
         call: &Call,
@@ -69,6 +98,15 @@ impl Service {
                 &call.args,
             )?;
             return self.dispatch_review(&store, caller, op, request, receipt);
+        }
+        if matches!(
+            request,
+            Request::MailSend(_)
+                | Request::MailInbox(_)
+                | Request::MailAck(_)
+                | Request::MailList(_)
+        ) {
+            return self.dispatch_mail(caller, principal, call, request);
         }
         if matches!(
             request,
@@ -283,6 +321,66 @@ impl Service {
                     .as_ref()
                     .map(|entry| Change::UpdateTask(&task, entry));
                 self.complete_task(&mut store, receipt, &result, change.as_slice())
+            }
+            _ => Err(tasks::unsupported()),
+        }
+    }
+
+    fn dispatch_mail(
+        self: &Arc<Self>,
+        caller: &Caller,
+        principal: &Principal,
+        call: &Call,
+        request: &Request,
+    ) -> Result<JsonObject, TaskFault> {
+        let store = self.store_handle().ok_or_else(internal)?;
+        let mut store = store.lock().expect("store poisoned");
+        if let Request::MailList(request) = request {
+            return mail::list(self, &store, caller, &request.args).map(object);
+        }
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        match request {
+            Request::MailInbox(request) => {
+                mail::inbox(self, &mut store, caller, &request.args).map(object)
+            }
+            Request::MailAck(request) => {
+                mail::ack(self, &mut store, caller, &request.args).map(object)
+            }
+            Request::MailSend(request) => {
+                let mut receipt = receipts::request(
+                    principal,
+                    self.status_data().core.instance_id,
+                    call.trace.op.as_str(),
+                    call.trace.op_id.as_deref().ok_or_else(internal)?,
+                    &call.args,
+                )?;
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let outgoing = mail::prepare_send(self, &store, caller, &request.args)?;
+                let project = &outgoing.mail.project_id;
+                receipt.request.scope.project_id = Some(project.clone());
+                receipt
+                    .request
+                    .scope
+                    .task
+                    .clone_from(&outgoing.mail.task_id);
+                receipt.request.target = Some(OperationTarget {
+                    kind: "message".into(),
+                    id: outgoing.mail.id.clone(),
+                });
+                let result = self.complete_journal(
+                    &mut store,
+                    receipt,
+                    object(outgoing.result),
+                    &[Change::PutMail(&outgoing.mail)],
+                )?;
+                mail::sent(self, &store, &outgoing.mail);
+                Ok(result)
             }
             _ => Err(tasks::unsupported()),
         }

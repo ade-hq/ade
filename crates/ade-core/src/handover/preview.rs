@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-use super::{Build, MissingSources, files, read_pack};
+use super::{Build, files, read_pack};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum ConfirmDefault {
@@ -195,7 +195,7 @@ impl Snapshot {
             runner: &service.git,
             deadline,
             tasks: service,
-            messages: &MissingSources,
+            messages: service,
         }
         .pack()
     }

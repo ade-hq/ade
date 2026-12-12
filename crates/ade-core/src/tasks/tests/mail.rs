@@ -1,0 +1,938 @@
+//! Role mail and `event.wait` (tasks.md 3 and 4) over the real store and
+//! grants, with a test clock for what moves with time.
+
+use std::time::Instant;
+
+use super::*;
+use crate::{
+    events::ConnectionId,
+    store::{EndReason, GenerationRecord, GenerationState, Millis, UnitKind},
+    tasks::{TaskFault, caller_holder, mail, wait},
+    wire::{
+        common::{AuthScheme, Principal, PrincipalKind},
+        control::ControlSet,
+        tasks::{EventWaitArgs, EventWaitResult, EventWaitResultState},
+        terminals::Survivors,
+    },
+};
+
+const SECOND: Duration = Duration::from_secs(1);
+const LEASE: Millis = 600_000;
+
+fn principal(core: &Core, caller: &Caller) -> Principal {
+    let mut principal = Principal {
+        kind: PrincipalKind::Owner,
+        via: AuthScheme::OwnerCredential,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+        set: None,
+        session: None,
+    };
+    match caller {
+        Caller::Owner => {}
+        Caller::Role {
+            role_id,
+            generation,
+            seat,
+            ..
+        } => {
+            let store = core.service.store_handle().unwrap();
+            principal.kind = PrincipalKind::Role;
+            principal.via = AuthScheme::RoleCapability;
+            principal.project_id = store.lock().unwrap().task_role_project(role_id).unwrap();
+            principal.role_id = Some(role_id.clone());
+            principal.generation = Some(*generation);
+            principal.set = Some(*seat);
+        }
+        Caller::Cli {
+            project_id,
+            seat,
+            session,
+        } => {
+            principal.kind = PrincipalKind::Cli;
+            principal.via = AuthScheme::CliApproval;
+            principal.project_id.clone_from(project_id);
+            principal.set = *seat;
+            principal.session.clone_from(session);
+        }
+    }
+    principal
+}
+
+/// One request of `caller` through its grants. The owner's grants are those of
+/// the window, which this does not repeat.
+fn call(core: &Core, caller: &Caller, op: &str, args: Value) -> Result<Value, TaskFault> {
+    let principal = principal(core, caller);
+    let mut message = json!({"t":"req","id":1,"op":op,"args":args});
+    if matches!(
+        op,
+        "mail.send" | "task.create" | "task.dispatch" | "task.return"
+    ) {
+        message["op_id"] = json!(Uuid::now_v7());
+    }
+    let answer = if matches!(caller, Caller::Owner) {
+        core.service.dispatch_task_as(caller, &principal, message)
+    } else {
+        core.service
+            .dispatch_granted_as(caller, &principal, message)
+    };
+    answer.map(Value::Object)
+}
+
+fn to(caller: &Caller) -> Value {
+    match caller {
+        Caller::Owner => json!({"kind":"owner"}),
+        _ => serde_json::to_value(caller_holder(caller).unwrap()).unwrap(),
+    }
+}
+
+fn send(
+    core: &Core,
+    from: &Caller,
+    project: &str,
+    target: Value,
+    text: &str,
+) -> Result<Value, TaskFault> {
+    call(
+        core,
+        from,
+        "mail.send",
+        json!({"project_id":project,"to":target,"text":text}),
+    )
+    .map(|result| result["message"].clone())
+}
+
+fn inbox(core: &Core, caller: &Caller) -> Vec<Value> {
+    call(core, caller, "mail.inbox", json!({})).unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn role_id(caller: &Caller) -> &str {
+    let Caller::Role { role_id, .. } = caller else {
+        unreachable!("a role")
+    };
+    role_id
+}
+
+fn at_generation(caller: &Caller, next: u64) -> Caller {
+    let mut caller = caller.clone();
+    if let Caller::Role { generation, .. } = &mut caller {
+        *generation = next;
+    }
+    caller
+}
+
+fn session(db: &Connection, project: &str, name: &str) -> Caller {
+    db.execute(
+        "INSERT INTO control_sessions (name, project_id, seat, proof_sha256, created_at, expires_at)
+         VALUES (?1, ?2, 'lead', zeroblob(32), 1, ?3)",
+        params![name, project, now() + 600_000],
+    )
+    .unwrap();
+    Caller::Cli {
+        project_id: Some(project.into()),
+        seat: Some(ControlSet::Lead),
+        session: Some(name.into()),
+    }
+}
+
+fn stored(core: &Core, id: &str) -> Value {
+    let store = core.service.store_handle().unwrap();
+    let message = store.lock().unwrap().mail(id).unwrap().unwrap();
+    serde_json::to_value(message).unwrap()
+}
+
+#[track_caller]
+fn assert_delivery(core: &Core, id: &str, state: &str, deliveries: u64) {
+    let message = stored(core, id);
+    assert_eq!(message["delivery"]["state"], state, "{message}");
+    assert_eq!(message["delivery"]["deliveries"], deliveries, "{message}");
+}
+
+fn tick(core: &Core, at: Millis) {
+    let store = core.service.store_handle().unwrap();
+    mail::tick(&core.service, &mut store.lock().unwrap(), at);
+}
+
+fn end_generation(core: &Core, role: &Caller, n: u64) {
+    let Caller::Role { terminal_id, .. } = role else {
+        unreachable!("a role")
+    };
+    let path = core.root.path().canonicalize().unwrap().join("shop");
+    let record = GenerationRecord {
+        terminal_id: terminal_id.clone(),
+        n,
+        op_id: None,
+        state: GenerationState::Ended,
+        boot: ade_platform::BootId::Known("boot-1".into()),
+        process: None,
+        tree: None,
+        unit_kind: UnitKind::Unknown,
+        cwd_canonical: core.service.platform.paths.canonicalize(&path).unwrap(),
+        core_instance: "fixture".into(),
+        started_at: now(),
+        ended_at: Some(now()),
+        end_reason: Some(EndReason::Closed),
+        exit_status: None,
+        forced: None,
+        final_seq: None,
+        survivors: Survivors::None,
+    };
+    let store = core.service.store_handle().unwrap();
+    store
+        .lock()
+        .unwrap()
+        .apply(&[Change::PutGeneration(&record)])
+        .unwrap();
+}
+
+#[test]
+fn a_delivery_waits_for_its_confirmation_by_generation_and_lease() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let sent = send(&core, &pm, &project, to(&worker), "Read the plan").unwrap();
+        let id = sent["id"].as_str().unwrap();
+        assert_delivery(&core, id, "queued", 0);
+        assert_eq!(inbox(&core, &worker).len(), 1);
+        assert_delivery(&core, id, "delivered", 1);
+
+        // The generation ends before it confirmed.
+        end_generation(&core, &worker, 1);
+        assert_delivery(&core, id, "queued", 1);
+        db.execute(
+            "UPDATE terminals SET generation = 2 WHERE role_id = ?1",
+            [role_id(&worker)],
+        )
+        .unwrap();
+        let stale = call(&core, &worker, "mail.inbox", json!({})).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::CapabilityRevoked);
+        let next = at_generation(&worker, 2);
+        inbox(&core, &next);
+        assert_delivery(&core, id, "delivered", 2);
+
+        // Ten minutes without a confirmation.
+        tick(&core, now() + LEASE - 1_000);
+        assert_delivery(&core, id, "delivered", 2);
+        tick(&core, now() + LEASE);
+        assert_delivery(&core, id, "queued", 2);
+        inbox(&core, &next);
+        assert_delivery(&core, id, "delivered", 3);
+        tick(&core, now() + LEASE);
+        let failed = stored(&core, id);
+        assert_eq!(failed["delivery"]["state"], "failed", "{failed}");
+        assert_eq!(failed["delivery"]["failed"], "not_acknowledged");
+
+        // The sender hears of it once, and the notice needs no confirmation.
+        let told = inbox(&core, &pm);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["kind"], "notice");
+        assert_eq!(told[0]["notice"]["event"], "mail_failed");
+        assert_eq!(told[0]["delivery"]["state"], "acked");
+        assert!(told[0]["text"].as_str().unwrap().contains(id));
+        tick(&core, now() + 2 * LEASE);
+        assert!(inbox(&core, &pm).is_empty());
+    });
+}
+
+#[test]
+fn a_confirmation_or_a_reply_ends_the_delivery_and_twice_is_no_error() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let first = send(&core, &pm, &project, to(&lead), "First").unwrap();
+        let second = send(&core, &pm, &project, to(&lead), "Second").unwrap();
+        let read = inbox(&core, &lead);
+        assert_eq!(read[0]["text"], "First", "oldest first");
+        assert_eq!(read[1]["text"], "Second");
+        // Reading again returns the same ones until they are confirmed.
+        assert_eq!(inbox(&core, &lead).len(), 2);
+        let limited = call(&core, &lead, "mail.inbox", json!({"limit":1})).unwrap();
+        assert_eq!(limited["more"], 1);
+        let ack = json!({"message_ids":[first["id"]]});
+        call(&core, &lead, "mail.ack", ack.clone()).unwrap();
+        call(&core, &lead, "mail.ack", ack.clone()).unwrap();
+        let other = call(&core, &pm, "mail.ack", ack).unwrap_err();
+        assert_eq!(other.details["reason"], "outside_scope");
+        call(
+            &core,
+            &lead,
+            "mail.send",
+            json!({"project_id":project,"to":to(&pm),"text":"Done","reply_to":second["id"]}),
+        )
+        .unwrap();
+        assert_delivery(&core, first["id"].as_str().unwrap(), "acked", 1);
+        assert_delivery(&core, second["id"].as_str().unwrap(), "acked", 1);
+        assert!(inbox(&core, &lead).is_empty());
+    });
+}
+
+#[test]
+fn a_removed_role_fails_its_mail_and_a_failed_notice_causes_none() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let sent = send(&core, &pm, &project, to(&worker), "Never read").unwrap();
+        let remove = |role: &Caller| {
+            let store = core.service.store_handle().unwrap();
+            store
+                .lock()
+                .unwrap()
+                .apply(&[Change::RemoveRole {
+                    role: role_id(role),
+                    by: None,
+                    at: now(),
+                }])
+                .unwrap();
+        };
+        remove(&worker);
+        let failed = stored(&core, sent["id"].as_str().unwrap());
+        assert_eq!(failed["delivery"]["state"], "failed", "{failed}");
+        assert_eq!(failed["delivery"]["failed"], "role_removed");
+        let notices = || -> Vec<(String, String)> {
+            db.prepare("SELECT state, to_role_id FROM messages WHERE kind = 'notice'")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(notices(), [("queued".into(), role_id(&pm).to_owned())]);
+        // The notice fails with its role, and nobody hears of that.
+        remove(&pm);
+        assert_eq!(notices(), [("failed".into(), role_id(&pm).to_owned())]);
+    });
+}
+
+#[test]
+fn every_pair_of_the_address_table_is_allowed_or_refused() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let other_project = core.seed_project("other");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let duty = running_role(&db, &project, "keeper", "duty");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let peer = running_role(&db, &project, "painter", "worker");
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let foreign = running_role(&db, &other_project, "builder", "worker");
+        let external = session(&db, &project, "external-lead");
+        let by_owner = Caller::Owner;
+
+        let allowed = |from: &Caller, target: &Caller| {
+            send(&core, from, &project, to(target), "Allowed")
+                .unwrap_or_else(|error| panic!("{from:?} to {target:?}: {error:?}"));
+        };
+        let refused = |from: &Caller, target: &Caller, reason: &str| {
+            let error = send(&core, from, &project, to(target), "Refused").unwrap_err();
+            assert_eq!(
+                error.code,
+                ErrorCode::PermissionDenied,
+                "{from:?} to {target:?}"
+            );
+            assert_eq!(error.details["reason"], reason, "{from:?} to {target:?}");
+        };
+        // A worker or reviewer writes to whoever leads it.
+        for from in [&worker, &reviewer] {
+            allowed(from, &pm);
+            allowed(from, &lead);
+            refused(from, &peer, "outside_scope");
+            refused(from, &duty, "outside_scope");
+            refused(from, &external, "outside_scope");
+            refused(from, &by_owner, "outside_scope");
+        }
+        refused(&worker, &reviewer, "outside_scope");
+        refused(&worker, &worker, "self");
+        for from in [&lead, &duty, &pm, &external, &by_owner] {
+            for target in [&pm, &lead, &duty, &worker, &reviewer, &external] {
+                if caller_holder(from).is_some() && to(from) == to(target) {
+                    refused(from, target, "self");
+                } else {
+                    allowed(from, target);
+                }
+            }
+        }
+        for from in [&lead, &duty, &external] {
+            refused(from, &by_owner, "outside_scope");
+        }
+        allowed(&pm, &by_owner);
+        // Messages stay inside a project, and by key is the same as by id.
+        for from in [&worker, &lead, &pm] {
+            refused(from, &foreign, "outside_scope");
+        }
+        assert!(send(&core, &by_owner, &project, to(&foreign), "Refused").is_err());
+        send(
+            &core,
+            &lead,
+            &project,
+            json!({"kind":"role_key","key":"builder"}),
+            "By key",
+        )
+        .unwrap();
+
+        // The roles in the chain of a task it holds, once they are in it: this
+        // worker was started by the lead, so the PM does not lead it.
+        let carver = running_role(&db, &project, "carver", "worker");
+        db.execute(
+            "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+            params![
+                role_id(&carver),
+                json!({"kind":"role","role_id":role_id(&lead)}).to_string()
+            ],
+        )
+        .unwrap();
+        allowed(&carver, &lead);
+        refused(&carver, &pm, "outside_scope");
+        let task = call(
+            &core,
+            &pm,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap()["task"]["id"]
+            .clone();
+        for (from, target, purpose) in [(&pm, &lead, "lead"), (&lead, &carver, "work")] {
+            call(
+                &core,
+                from,
+                "task.dispatch",
+                json!({"task_id":task,"to":to(target),"purpose":purpose}),
+            )
+            .unwrap();
+        }
+        allowed(&carver, &pm);
+        refused(&carver, &peer, "outside_scope");
+        call(
+            &core,
+            &carver,
+            "mail.send",
+            json!({"project_id":project,"task_id":task,"to":to(&pm),"text":"Ready"}),
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn dispatcher_is_whoever_gave_the_caller_its_assignment() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        // Dispatch a new task of `giver` to a new worker, who then writes back.
+        let answered_by = |giver: &Caller, key: &str| {
+            let worker = running_role(&db, &project, key, "worker");
+            let task = call(
+                &core,
+                giver,
+                "task.create",
+                json!({"project_id":project,"title":key,"kind":"routine"}),
+            )
+            .unwrap()["task"]["id"]
+                .clone();
+            call(
+                &core,
+                giver,
+                "task.dispatch",
+                json!({"task_id":task,"to":to(&worker),"purpose":"work"}),
+            )
+            .unwrap();
+            send(
+                &core,
+                &worker,
+                &project,
+                json!({"kind":"dispatcher"}),
+                "Done",
+            )
+        };
+        // First, while no lead runs: a task the owner creates goes to a live one.
+        let error = answered_by(&Caller::Owner, "fixer").unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.details["reason"], "no_mailbox");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let external = session(&db, &project, "external-lead");
+        for (giver, key) in [(&lead, "builder"), (&external, "painter")] {
+            assert_eq!(answered_by(giver, key).unwrap()["to"], to(giver));
+        }
+    });
+}
+
+/// A wait of `caller` that is open and not yet answered.
+fn begin(
+    core: &Core,
+    caller: &Caller,
+    targets: Value,
+    wait_ms: u64,
+) -> Result<(wait::EventWait, ConnectionId), TaskFault> {
+    let args: EventWaitArgs =
+        serde_json::from_value(json!({"for":targets,"wait_ms":wait_ms})).unwrap();
+    let wait = wait::prepare(&core.service, caller, &args)?;
+    Ok((wait, core.service.hub.attach().0))
+}
+
+async fn answer(core: &Core, caller: &Caller, targets: Value, wait_ms: u64) -> EventWaitResult {
+    let (wait, connection) = begin(core, caller, targets, wait_ms).unwrap();
+    timeout(BOUND, wait.finish(connection))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn reach_says_which_way_in_is_open() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let codex = running_role(&db, &project, "builder", "worker");
+        let claude = running_role(&db, &project, "painter", "worker");
+        db.execute(
+            "UPDATE roles SET client = 'claude_code' WHERE id = ?1",
+            [role_id(&claude)],
+        )
+        .unwrap();
+        let idle = seed_seated_role(&db, &project, "sleeper", "worker");
+        let external = session(&db, &project, "external-lead");
+        let reach = |target: Value| {
+            send(&core, &pm, &project, target, "Where to").unwrap()["delivery"]["reach"].clone()
+        };
+        assert_eq!(reach(json!({"kind":"owner"})), "owner");
+        assert_eq!(reach(json!({"kind":"role","role_id":idle})), "stopped");
+        assert_eq!(reach(to(&claude)), "nudge");
+        assert_eq!(reach(to(&codex)), "on_read");
+        assert_eq!(reach(to(&external)), "on_read");
+        inbox(&core, &codex).iter().for_each(|message| {
+            call(
+                &core,
+                &codex,
+                "mail.ack",
+                json!({"message_ids":[message["id"]]}),
+            )
+            .unwrap();
+        });
+        let (wait, connection) = begin(&core, &codex, json!([{"kind":"mail"}]), 60_000).unwrap();
+        assert_eq!(reach(to(&codex)), "waiting");
+        let result = wait.finish(connection).await.unwrap();
+        assert_eq!(result.state, EventWaitResultState::Met);
+    });
+}
+
+/// The core again over the same files, as after an update.
+fn restart(mut core: Core) -> Core {
+    let root = std::mem::replace(&mut core.root, tempfile::tempdir().unwrap());
+    drop(core);
+    let canonical = root.path().canonicalize().unwrap();
+    let (platform, machine) = fake::platform(FakeConfig::new(&canonical)).unwrap();
+    let lifetime = machine.another_instance().lifetime;
+    let (send, receive) = sync_channel(1);
+    let thread = thread::spawn(move || {
+        run_service(
+            platform,
+            Options::default(),
+            ipc::default_limits(),
+            Some(vec![Ipv4Addr::LOCALHOST]),
+            |service| send.send(service.clone()).unwrap(),
+        )
+    });
+    let service = receive.recv_timeout(BOUND).unwrap();
+    Core {
+        root,
+        service,
+        lifetime,
+        machine,
+        thread: Some(thread),
+    }
+}
+
+#[test]
+fn what_already_holds_answers_at_once_also_after_a_restart() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let external = session(&db, &project, "external-lead");
+        let by_owner = Caller::Owner;
+        // The only lead gets the owner's new task, with a notice.
+        let created = call(
+            &core,
+            &by_owner,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap();
+        assert_eq!(created["task"]["holder"]["holder"], to(&external));
+        let task = created["task"]["id"].clone();
+        let note = send(
+            &core,
+            &by_owner,
+            &project,
+            to(&external),
+            "Not about a task",
+        )
+        .unwrap();
+        drop(db);
+        let core = restart(core);
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+
+        // The task condition carries that task's unread notice and nothing else.
+        let started = Instant::now();
+        let result = answer(
+            &core,
+            &external,
+            json!([{"kind":"task","task_id":task}]),
+            60_000,
+        )
+        .await;
+        assert!(started.elapsed() < SECOND);
+        assert_eq!(result.state, EventWaitResultState::Met);
+        assert_eq!(result.messages.len(), 1, "{:?}", result.messages);
+        assert_eq!(result.messages[0].task_id.as_deref(), task.as_str());
+
+        let started = Instant::now();
+        let result = answer(&core, &external, json!([{"kind":"mail"}]), 60_000).await;
+        assert!(started.elapsed() < SECOND);
+        assert_eq!(result.state, EventWaitResultState::Met);
+        assert_eq!(result.messages.len(), 1, "{:?}", result.messages);
+        assert_eq!(result.messages[0].id, note["id"].as_str().unwrap());
+
+        // Delivered to it now, so no longer unread and no longer queued.
+        let started = Instant::now();
+        let result = answer(
+            &core,
+            &by_owner,
+            json!([{"kind":"delivered","message_id":note["id"]}]),
+            60_000,
+        )
+        .await;
+        assert!(started.elapsed() < SECOND);
+        assert_eq!(result.met[0].message.as_ref().unwrap().id, result_id(&note));
+        let result = answer(&core, &external, json!([{"kind":"mail"}]), 0).await;
+        assert_eq!(result.state, EventWaitResultState::Timeout);
+    });
+}
+
+fn result_id(message: &Value) -> String {
+    message["id"].as_str().unwrap().into()
+}
+
+#[test]
+fn a_condition_that_comes_true_answers_within_a_second() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "developer", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let by_owner = Caller::Owner;
+
+        let (wait, connection) = begin(&core, &lead, json!([{"kind":"mail"}]), 60_000).unwrap();
+        let (result, sent) = tokio::join!(wait.finish(connection), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let sent = Instant::now();
+            send(&core, &pm, &project, to(&lead), "Now").unwrap();
+            sent
+        });
+        assert!(sent.elapsed() < SECOND);
+        assert_eq!(result.unwrap().messages[0].text, "Now");
+
+        let note = send(&core, &pm, &project, to(&lead), "Did it arrive").unwrap();
+        let (wait, connection) = begin(
+            &core,
+            &pm,
+            json!([{"kind":"delivered","message_id":note["id"]}]),
+            60_000,
+        )
+        .unwrap();
+        let (result, read) = tokio::join!(wait.finish(connection), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let read = Instant::now();
+            inbox(&core, &lead);
+            read
+        });
+        assert!(read.elapsed() < SECOND);
+        assert_eq!(result.unwrap().state, EventWaitResultState::Met);
+
+        let task = call(
+            &core,
+            &by_owner,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap()["task"]["id"]
+            .clone();
+        let (wait, connection) = begin(
+            &core,
+            &lead,
+            json!([{"kind":"task","task_id":task}]),
+            60_000,
+        )
+        .unwrap();
+        let (result, dispatched) = tokio::join!(wait.finish(connection), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let dispatched = Instant::now();
+            call(
+                &core,
+                &by_owner,
+                "task.dispatch",
+                json!({"task_id":task,"to":to(&lead),"purpose":"lead"}),
+            )
+            .unwrap();
+            dispatched
+        });
+        assert!(dispatched.elapsed() < SECOND);
+        assert_eq!(result.unwrap().state, EventWaitResultState::Met);
+    });
+}
+
+#[test]
+fn one_main_wait_and_eight_beside_it_and_a_deadline() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "developer", "lead");
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &lead, &project, to(&pm), "Unread").unwrap();
+        let delivered = json!([{"kind":"delivered","message_id":note["id"]}]);
+
+        let started = Instant::now();
+        let result = answer(&core, &lead, json!([{"kind":"mail"}]), 300).await;
+        assert_eq!(result.state, EventWaitResultState::Timeout);
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(result.met.is_empty() && result.messages.is_empty());
+
+        let (first, first_connection) =
+            begin(&core, &lead, json!([{"kind":"mail"}]), 60_000).unwrap();
+        // A side wait replaces nothing and takes no mail.
+        let sides: Vec<_> = (0..8)
+            .map(|_| begin(&core, &lead, delivered.clone(), 60_000).unwrap())
+            .collect();
+        let Err(ninth) = begin(&core, &lead, delivered.clone(), 60_000) else {
+            panic!("a ninth side wait was taken")
+        };
+        assert_eq!(ninth.code, ErrorCode::TooManyRequests);
+        let (second, second_connection) =
+            begin(&core, &lead, json!([{"kind":"mail"}]), 300).unwrap();
+        let replaced = timeout(BOUND, first.finish(first_connection))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replaced.state, EventWaitResultState::Replaced);
+        let ended = second.finish(second_connection).await.unwrap();
+        assert_eq!(ended.state, EventWaitResultState::Timeout);
+        drop(sides);
+        answer(&core, &lead, delivered, 0).await;
+    });
+}
+
+#[test]
+fn the_two_hundred_and_fifty_seventh_wait_is_refused() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &pm, &project, json!({"kind":"owner"}), "Unread").unwrap();
+        let delivered = json!([{"kind":"delivered","message_id":note["id"]}]);
+        let open: Vec<_> = (0..256)
+            .map(|_| begin(&core, &Caller::Owner, delivered.clone(), 60_000).unwrap())
+            .collect();
+        let Err(refused) = begin(&core, &Caller::Owner, delivered.clone(), 60_000) else {
+            panic!("a 257th wait was taken")
+        };
+        assert_eq!(refused.code, ErrorCode::TooManyRequests);
+        drop(open);
+        begin(&core, &Caller::Owner, delivered, 0).unwrap();
+    });
+}
+
+#[test]
+fn an_ordered_stop_answers_a_waiting_call_at_once_and_does_not_wait_for_it() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let note = send(&core, &pm, &project, json!({"kind":"owner"}), "Unread").unwrap();
+        owner.send(json!({"t":"req","id":900,"op":"event.wait","args":{
+            "for":[{"kind":"delivered","message_id":note["id"]}],"wait_ms":60_000
+        }}));
+        // A later request is answered while that one waits.
+        owner.request("core.status", json!({}), None).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let lifetime = core.lifetime.clone();
+        let started = Instant::now();
+        let stop = tokio::task::spawn_blocking(move || lifetime.stop(BOUND).map(|_| ()));
+        let waited = loop {
+            let message = owner.read().await;
+            if message["id"] == 900 {
+                break message;
+            }
+        };
+        // Sooner than the core's drain of requests would give up on it.
+        assert!(started.elapsed() < SECOND);
+        assert_eq!(waited["error"]["code"], "shutting_down", "{waited}");
+        stop.await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_time_that_has_not_come_is_refused_from_a_role_and_not_from_the_owner() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let later = chrono::Local::now() + chrono::Duration::hours(2);
+        let text = format!("merged at {}", later.format("%H:%M"));
+        let error = send(&core, &pm, &project, to(&lead), &text).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FutureTime);
+        assert!(!error.admitted);
+        assert_eq!(error.details["pointer"], "/args/text");
+        assert!(error.details.contains_key("time") && error.details.contains_key("stamp"));
+        assert!(inbox(&core, &lead).is_empty());
+        send(&core, &Caller::Owner, &project, to(&lead), &text).unwrap();
+    });
+}
+
+#[test]
+fn a_generation_with_an_open_wait_has_not_ended_and_its_quiet_time_starts_after_it() {
+    use crate::{
+        agents::claude::Generation,
+        tasks::ended::{Activity, observe},
+        wire::agents::{
+            AccountClient, AdapterBinding, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterVerification,
+        },
+    };
+
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let lead = running_role(&db, &project, "developer", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        let task = call(
+            &core,
+            &lead,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap()["task"]["id"]
+            .clone();
+        call(
+            &core,
+            &lead,
+            "task.dispatch",
+            json!({"task_id":task,"to":to(&worker),"purpose":"work"}),
+        )
+        .unwrap();
+        let Caller::Role {
+            role_id,
+            terminal_id,
+            ..
+        } = &worker
+        else {
+            unreachable!("a role")
+        };
+        let clock = now() + 100;
+        let stamp = crate::supervisor::timestamp(clock);
+        let adapter = Generation::new_unbound(
+            AdapterBinding {
+                role_id: role_id.clone(),
+                client: AccountClient::ClaudeCode,
+                session_mode: AdapterSessionMode::New,
+                model: None,
+                effort: None,
+                session: AdapterSession {
+                    client: AccountClient::ClaudeCode,
+                    id: None,
+                    bound_by: None,
+                    verification: AdapterVerification::Pending,
+                    resumable: false,
+                    bound_at: None,
+                },
+                state: AdapterState::WaitingInput,
+                state_since: stamp.clone(),
+                idle_confirmed_at: Some(stamp),
+                limit: None,
+                last_error: None,
+                usage: None,
+                notes: Vec::new(),
+                gate_stop: None,
+            },
+            1,
+            core.root.path().into(),
+        );
+        let idle = Activity {
+            latest: Some(clock),
+            confirmed_idle: true,
+            turn_report: false,
+            waiting: false,
+        };
+        let shared = core.service.store_handle().unwrap();
+        let ended = |at| {
+            let mut store = shared.lock().unwrap();
+            observe(&core.service, &mut store, terminal_id, &adapter, &idle, at).unwrap();
+            store
+                .task_assignments(task.as_str().unwrap())
+                .unwrap()
+                .into_iter()
+                .find(|assignment| assignment.holder == caller_holder(&worker).unwrap())
+                .unwrap()
+                .worker_ended
+        };
+        let open = begin(&core, &worker, json!([{"kind":"mail"}]), 60_000).unwrap();
+        assert!(ended(clock + 300_000).is_none(), "it waits on purpose");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(open);
+        assert!(
+            ended(clock + 300_000).is_none(),
+            "quiet only since the wait"
+        );
+        assert!(ended(now() + 300_000).is_some());
+    });
+}

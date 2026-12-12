@@ -47,6 +47,7 @@ impl Store {
         )
         .and_then(|connection| {
             let installation_id = read_installation_id(&connection)?;
+            connection.execute_batch(super::tasks::MAIL_WATCH)?;
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
             Ok((connection, installation_id))
         })

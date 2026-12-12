@@ -980,3 +980,6 @@ fn reboot_recovers_the_role_tab_and_releases_the_lease() {
 
 #[path = "wait.rs"]
 mod wait;
+
+#[path = "mail.rs"]
+mod mail;

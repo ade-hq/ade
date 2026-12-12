@@ -249,6 +249,24 @@ impl Notifications {
         );
     }
 
+    /// A role asked the owner something (tasks.md 3.1). The text stays in the
+    /// mailbox: a channel gets who asks and a link to the tab.
+    pub(crate) fn owner_question(
+        &self,
+        service: &Arc<Service>,
+        project: &str,
+        agent: &str,
+        link: Option<String>,
+    ) {
+        service.trace("notifications.owner_question");
+        self.deliver(
+            service,
+            Reason::Input,
+            (format!("{project} · {agent}"), "Asks you a question".into()),
+            link,
+        );
+    }
+
     fn dispatch(&self, service: &Arc<Service>, reason: Reason, message: Message) {
         let (title, text) = message.render(reason);
         self.deliver(service, reason, (title, text), message.link);

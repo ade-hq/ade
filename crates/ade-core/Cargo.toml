@@ -41,7 +41,7 @@ ade-platform = { path = "../ade-platform" }
 base64 = "0.23"
 # Boon 0.6.1 adds a transitive MIT-0 dependency outside deny.toml's allowlist.
 boon = "=0.6.0"
-chrono = { version = "0.4", default-features = false, features = ["now"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
 # The LAN listener (core IPC 4.7) reads each request head before it serves a file or upgrades.
 httparse = "1.10"

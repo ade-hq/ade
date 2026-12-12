@@ -14,16 +14,15 @@ use uuid::Uuid;
 
 use crate::{
     ci::{Gh, github_repo, origin_url},
-    events::ConnectionId,
     git::{RepositoryIdentity, verify_identity},
-    ipc::{Caller, Fault, error, internal},
+    ipc::{Caller, error, internal},
     store::{Store, StoreError},
     supervisor::{Service, now, timestamp},
     wire::{
         common::ErrorCode,
         tasks::{
-            EventWaitArgs, EventWaitResult, EventWaitResultMetItem, EventWaitResultMetItemCi,
-            EventWaitResultMetItemCiState, EventWaitResultState, TaskCiChecks, TaskCiReceipt,
+            EventWaitArgs, EventWaitResultMetItem, EventWaitResultMetItemCi,
+            EventWaitResultMetItemCiState, TaskCiChecks, TaskCiReceipt,
             TaskCiReceiptRefused as Refused, TaskCiReceiptRun, TaskCiReceiptRunner,
             TaskCiReceiptStatus as Status, TaskCiRequirement, TaskCiState as State, TaskPolicy,
             TaskSummary, TaskWaitFor, TaskWaitForAttempt, TaskWaitForChecks,
@@ -785,7 +784,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                 background,
             );
             for event in events {
-                publish_ci_event(service, event);
+                publish_ci_event(service, &store, event);
             }
             result
         }
@@ -799,7 +798,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
                         .ci_state_updates(&target.project, &target.head, state)
                         .map_err(|_| ())?
                     {
-                        publish_ci_event(service, event);
+                        publish_ci_event(service, &store, event);
                     }
                 }
             }
@@ -811,7 +810,7 @@ fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiRes
 }
 
 /// Publish a CI event, keeping the status-only per-task comparison current.
-fn publish_ci_event(service: &Service, event: crate::wire::events::SubscriptionData) {
+fn publish_ci_event(service: &Service, store: &Store, event: crate::wire::events::SubscriptionData) {
     if let crate::wire::events::SubscriptionData::TaskUpdated(updated) = &event {
         crate::tasks::status::record_published(
             service,
@@ -820,7 +819,7 @@ fn publish_ci_event(service: &Service, event: crate::wire::events::SubscriptionD
             updated.task.state,
         );
     }
-    service.hub.publish(event, None);
+    super::mail::publish(service, store, event);
 }
 
 fn poll(service: &Service) {
@@ -1057,14 +1056,13 @@ fn ci_not_required() -> TaskFault {
 
 #[derive(Default)]
 struct Waits {
-    count: usize,
     targets: HashMap<Target, usize>,
 }
 
+/// The `ci` conditions of one open wait. Their commits are read while it is open.
 pub(crate) struct CiWait {
     service: Arc<Service>,
     conditions: Vec<Condition>,
-    deadline: tokio::time::Instant,
 }
 
 impl Drop for CiWait {
@@ -1075,7 +1073,6 @@ impl Drop for CiWait {
             .waits
             .lock()
             .expect("CI waits poisoned");
-        waits.count -= 1;
         for condition in &self.conditions {
             let target = &condition.target;
             if let Some(count) = waits.targets.get_mut(target) {
@@ -1088,13 +1085,27 @@ impl Drop for CiWait {
     }
 }
 
+impl CiWait {
+    /// The conditions that hold now.
+    pub(crate) fn met(&self, store: &Store) -> Result<Vec<EventWaitResultMetItem>, TaskFault> {
+        self.conditions
+            .iter()
+            .filter_map(|condition| {
+                condition
+                    .result(store, &self.service.ci_receipts)
+                    .transpose()
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn prepare_wait(
     service: &Arc<Service>,
     caller: &Caller,
     args: &EventWaitArgs,
 ) -> Result<CiWait, TaskFault> {
     let store = service.store_handle().ok_or_else(internal)?;
-    let mut conditions = Vec::with_capacity(args.r#for.len());
+    let mut conditions = Vec::new();
     for (index, condition) in args.r#for.iter().enumerate() {
         let TaskWaitFor::Ci {
             project_id,
@@ -1104,7 +1115,7 @@ pub(crate) fn prepare_wait(
             attempt,
         } = condition
         else {
-            return Err(super::unsupported());
+            continue;
         };
         let source = super::policy::source(service, &store, caller, "event.wait", project_id)?;
         let mut store = store.lock().expect("store poisoned");
@@ -1143,22 +1154,12 @@ pub(crate) fn prepare_wait(
         });
     }
     let mut waits = service.ci_receipts.waits.lock().expect("CI waits poisoned");
-    if waits.count >= 256 {
-        return Err(error(
-            ErrorCode::Unavailable,
-            "Too many open waits",
-            true,
-            json!({"dependency":"wait_slots"}),
-        ));
-    }
-    waits.count += 1;
     for condition in &conditions {
         *waits.targets.entry(condition.target.clone()).or_default() += 1;
     }
     Ok(CiWait {
         service: service.clone(),
         conditions,
-        deadline: tokio::time::Instant::now() + Duration::from_millis(args.wait_ms),
     })
 }
 
@@ -1168,51 +1169,10 @@ impl Reader {
             .store(true, std::sync::atomic::Ordering::Release);
         self.updated.notify_waiters();
     }
-}
 
-impl CiWait {
-    pub(crate) async fn finish(
-        self,
-        connection: ConnectionId,
-    ) -> Result<EventWaitResult, TaskFault> {
-        let reader = &self.service.ci_receipts;
-        let store = self.service.store_handle().ok_or_else(internal)?;
-        loop {
-            let updated = reader.updated.notified();
-            tokio::pin!(updated);
-            updated.as_mut().enable();
-            if reader.stopping.load(std::sync::atomic::Ordering::Acquire)
-                || !self.service.hub.is_open(connection)
-            {
-                return Err(Fault::ShuttingDown.into_error());
-            }
-            let met = {
-                let store = store.lock().expect("store poisoned");
-                self.conditions
-                    .iter()
-                    .filter_map(|condition| condition.result(&store, reader).transpose())
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            let state = if !met.is_empty() {
-                Some(EventWaitResultState::Met)
-            } else if tokio::time::Instant::now() >= self.deadline {
-                Some(EventWaitResultState::Timeout)
-            } else {
-                None
-            };
-            if let Some(state) = state {
-                return Ok(EventWaitResult {
-                    state,
-                    met,
-                    messages: Vec::new(),
-                    now: timestamp(now()),
-                });
-            }
-            tokio::select! {
-                _ = updated => {}
-                _ = tokio::time::sleep_until(self.deadline.min(tokio::time::Instant::now() + Duration::from_secs(1))) => {}
-            }
-        }
+    /// Signalled when a reading changed what a `ci` condition may say.
+    pub(crate) fn updated(&self) -> &tokio::sync::Notify {
+        &self.updated
     }
 }
 

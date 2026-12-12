@@ -50,6 +50,7 @@ pub(crate) fn generation_changes(
     Ok(changes)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Activity {
     pub(crate) latest: Option<Millis>,
     pub(crate) confirmed_idle: bool,
@@ -139,11 +140,19 @@ pub(crate) fn observe(
             .and_then(|g| millis(&g.started_at).ok())
             .unwrap_or(at);
         let state_since = millis(&adapter.binding.state_since).unwrap_or(started);
+        // An open `event.wait` is waiting on purpose; the quiet time runs from its end.
+        let waits = &service.mail.waits;
+        let waiting = activity.waiting || waits.open_for_role(&adapter.binding.role_id);
         let last = activity
             .latest
             .unwrap_or(started)
             .max(started)
-            .max(state_since);
+            .max(state_since)
+            .max(waits.last_end(&adapter.binding.role_id).unwrap_or(started));
+        let activity = Activity {
+            waiting,
+            ..*activity
+        };
         let new_end = activity.stopped(
             adapter,
             at,

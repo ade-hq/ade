@@ -1,6 +1,7 @@
 //! Task journal queries and the changes used by operation admission.
 
 mod ci;
+mod mail;
 mod reviews;
 pub(crate) use reviews::Reviews;
 
@@ -17,9 +18,9 @@ use crate::{
         TaskActor, TaskAssignment, TaskAssignmentState, TaskCiState, TaskClose, TaskContinues,
         TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
         TaskEventsResult, TaskHolder, TaskListArgs, TaskListArgsState, TaskListResult, TaskMail,
-        TaskMailDelivery, TaskMailDeliveryReach, TaskMailDeliveryState, TaskMailKind,
-        TaskMailOrigin, TaskMailbox, TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef,
-        TaskReportRef, TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskWords,
+        TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
+        TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
+        TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskWords,
     },
 };
 
@@ -30,6 +31,9 @@ pub(super) use journal::{
     apply as apply_mutation, end_generation, move_mail, observe_head, observe_vendor,
     observe_worktree, remove_holders,
 };
+pub(crate) use mail::Inbox;
+pub use mail::NewMail;
+pub(super) use mail::{WATCH as MAIL_WATCH, fail_removed_mail, insert_mail};
 
 const PAGE_LIMIT: u64 = 100;
 
@@ -151,47 +155,10 @@ impl Store {
     pub(crate) fn task_notices(&self, task_id: &str, n: u64) -> Result<Vec<TaskMail>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT m.*, EXISTS(SELECT 1 FROM terminals
-                WHERE role_id = m.to_role_id AND state IN ('starting', 'running')) AS active
-             FROM messages m WHERE m.task_id = ?1 AND m.kind = 'notice' AND json_extract(m.notice, '$.n') = ?2
-             ORDER BY m.id",
+            "SELECT * FROM messages WHERE task_id = ?1 AND kind = 'notice'
+                 AND json_extract(notice, '$.n') = ?2 ORDER BY id",
             params![task_id, integer(n)?],
-            |row| {
-                Ok(TaskMail {
-                    id: row.get("id")?,
-                    project_id: row.get("project_id")?,
-                    task_id: row.get("task_id")?,
-                    origin: TaskMailOrigin {
-                        installation_id: row.get("origin_installation_id")?,
-                    },
-                    from: from_json(row, "from_actor")?,
-                    to: match (row.get("to_role_id")?, row.get("to_session")?) {
-                        (Some(role_id), _) => TaskMailbox::Role { role_id },
-                        (_, Some(session)) => TaskMailbox::Cli { session },
-                        _ => TaskMailbox::Owner,
-                    },
-                    kind: TaskMailKind::Notice,
-                    notice: Some(from_json(row, "notice")?),
-                    text: row.get("text")?,
-                    reply_to: None,
-                    sent_at: timestamp(row.get("sent_at")?),
-                    delivery: TaskMailDelivery {
-                        state: TaskMailDeliveryState::Queued,
-                        reach: if row.get::<_, bool>("active")?
-                            || row.get::<_, Option<String>>("to_role_id")?.is_none()
-                        {
-                            TaskMailDeliveryReach::OnRead
-                        } else {
-                            TaskMailDeliveryReach::Stopped
-                        },
-                        deliveries: 0,
-                        delivered_at: None,
-                        acked_at: None,
-                        nudge: None,
-                        failed: None,
-                    },
-                })
-            },
+            mail::row,
         )
     }
 
@@ -948,17 +915,21 @@ impl Store {
 }
 
 impl Store {
+    /// Start-up (tasks.md 6.2). A session has no generation: only its lease
+    /// returns what it has.
     pub(crate) fn recover_task_mail(&mut self) -> Result<(), StoreError> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                 delivered_terminal_id = NULL, delivered_generation = NULL
-             WHERE state = 'delivered' AND kind <> 'notice' AND NOT EXISTS (
+        let ids = read_many(
+            &transaction,
+            "SELECT id FROM messages WHERE state = 'delivered'
+                 AND delivered_terminal_id IS NOT NULL AND NOT EXISTS (
                  SELECT 1 FROM generations g WHERE g.terminal_id = delivered_terminal_id
                    AND g.n = delivered_generation AND g.ended_at IS NULL
-             )",
+             ) ORDER BY id",
             [],
+            |row| Ok(row.get::<_, String>(0)?),
         )?;
+        mail::release(&transaction, &ids, crate::supervisor::now())?;
         transaction.execute(
             "UPDATE messages SET nudge = json_set(nudge, '$.result', 'unconfirmed')
              WHERE json_extract(nudge, '$.result') = 'pending'",

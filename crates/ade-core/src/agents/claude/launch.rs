@@ -409,6 +409,7 @@ impl LaunchPlan {
                 last_input: None,
                 first_prompt_submit: None,
                 last_prompt_submit: None,
+                last_stop: None,
                 last_status: None,
                 quota_reset: None,
                 limit_input: None,

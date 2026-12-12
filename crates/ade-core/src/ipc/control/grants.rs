@@ -757,20 +757,28 @@ fn mail_scope(
     if standing || role_in_scope(store, principal, &role, b'L')? {
         return Ok(true);
     }
-    let Some(task_id) = &args.task_id else {
-        return Ok(false);
+    // The chain of any task the caller holds (tasks.md 3.1), named or not.
+    let held = match principal.role_id.as_deref() {
+        Some(own) => store.task_open_for_role(own).map_err(|_| internal())?,
+        None => Vec::new(),
     };
-    if !task_assignment_scope(store, caller, task_id, &args.project_id, b'O', false)? {
-        return Ok(false);
+    for task_id in args.task_id.iter().chain(&held) {
+        if !task_assignment_scope(store, caller, task_id, &args.project_id, b'O', false)? {
+            continue;
+        }
+        if store
+            .task_assignments(task_id)
+            .map_err(|_| internal())?
+            .iter()
+            .any(|assignment| {
+                assignment.state == TaskAssignmentState::Open
+                    && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == role.id)
+            })
+        {
+            return Ok(true);
+        }
     }
-    Ok(store
-        .task_assignments(task_id)
-        .map_err(|_| internal())?
-        .iter()
-        .any(|assignment| {
-            assignment.state == TaskAssignmentState::Open
-                && matches!(&assignment.holder, TaskHolder::Role { role_id } if *role_id == role.id)
-        }))
+    Ok(false)
 }
 
 fn feature_enabled(features: Features, op: &str) -> bool {

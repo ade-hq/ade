@@ -38,8 +38,7 @@ impl Manager {
             return Rest::NeedsOwner;
         }
         let last_write = process.writer.last_write();
-        if last_write.is_some_and(|at| adapter.last_prompt_submit.is_none_or(|prompt| at > prompt))
-        {
+        if drafted(last_write, adapter.last_turn()) {
             return Rest::DraftPossible;
         }
         if session.moving().is_some()
@@ -53,5 +52,29 @@ impl Manager {
             return Rest::Working;
         };
         Rest::Ready { at }
+    }
+}
+
+/// Input may be an unsent draft only if it came after the later of the last
+/// prompt and the last turn end: keys typed during a turn, such as the answer
+/// to a dialog, are not one once that turn ended (control.md 7.1).
+fn drafted(last_write: Option<i64>, last_turn: Option<i64>) -> bool {
+    last_write.is_some_and(|at| last_turn.is_none_or(|turn| at > turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drafted;
+
+    #[test]
+    fn only_input_after_the_latest_prompt_or_turn_end_is_a_draft() {
+        // A prompt at 10, a dialog answer at 20, the turn's end at 30.
+        assert!(drafted(Some(20), Some(10)));
+        assert!(!drafted(Some(20), Some(30)));
+        // A line typed after the turn ended.
+        assert!(drafted(Some(40), Some(30)));
+        // Input into a tab that never had a turn.
+        assert!(drafted(Some(5), None));
+        assert!(!drafted(None, None));
     }
 }

@@ -1,0 +1,447 @@
+//! `event.wait` (tasks.md 4): each condition is a question about stored state,
+//! so a fact that is already true answers at once and nothing is lost between
+//! two waits or across a restart.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::{
+    sync::Notify,
+    time::{Instant, sleep_until},
+};
+
+use super::{TaskFault, ci_receipts, mail, mail::Reader, record};
+use crate::{
+    events::ConnectionId,
+    ipc::{Caller, Fault, internal},
+    pty::WaitSlot,
+    store::{Millis, Store},
+    supervisor::{Service, now, timestamp},
+    wire::tasks::*,
+};
+
+/// Waits that take no mail, open beside the main one.
+const SIDE_WAITS: usize = 8;
+/// How long a condition may hold before a wait that missed its signal sees it.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// Messages one answer carries.
+const MESSAGES: u64 = 20;
+
+/// Who waits now.
+#[derive(Default)]
+pub(crate) struct Registry {
+    state: Mutex<State>,
+    pub(crate) changed: Notify,
+    stopping: AtomicBool,
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    /// By mailbox: the one wait that takes mail.
+    main: HashMap<String, Main>,
+    /// By mailbox: the waits beside it.
+    side: HashMap<String, usize>,
+    /// By role id: its open waits, and when the last one ended.
+    open: HashMap<String, usize>,
+    ended: HashMap<String, Millis>,
+}
+
+struct Main {
+    id: u64,
+    /// It takes every message, not only the notices of `tasks`.
+    mail: bool,
+    tasks: Vec<String>,
+}
+
+fn key(project: &str, holder: &TaskHolder) -> String {
+    match holder {
+        TaskHolder::Role { role_id } => role_id.clone(),
+        TaskHolder::Cli { session } => format!("{project}/{session}"),
+    }
+}
+
+impl Registry {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("mail waits poisoned")
+    }
+
+    /// Whether an open wait of this mailbox gets `message` at once.
+    pub(crate) fn takes(&self, project: &str, holder: &TaskHolder, message: &TaskMail) -> bool {
+        self.state()
+            .main
+            .get(&key(project, holder))
+            .is_some_and(|main| {
+                main.mail
+                    || message.kind == TaskMailKind::Notice
+                        && message
+                            .task_id
+                            .as_ref()
+                            .is_some_and(|task| main.tasks.contains(task))
+            })
+    }
+
+    /// Whether this mailbox waits for any message.
+    pub(crate) fn takes_all(&self, project: &str, holder: &TaskHolder) -> bool {
+        self.state()
+            .main
+            .get(&key(project, holder))
+            .is_some_and(|main| main.mail)
+    }
+
+    /// A generation with an open wait has not ended: it waits on purpose.
+    pub(crate) fn open_for_role(&self, role: &str) -> bool {
+        self.state().open.contains_key(role)
+    }
+
+    pub(crate) fn last_end(&self, role: &str) -> Option<Millis> {
+        self.state().ended.get(role).copied()
+    }
+
+    /// An ordered stop answers every waiting call at once.
+    pub(crate) fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.changed.notify_waiters();
+    }
+
+    fn register(
+        &self,
+        mailbox: Option<String>,
+        role: Option<String>,
+        main: Option<(bool, Vec<String>)>,
+    ) -> Result<Place, TaskFault> {
+        let mut state = self.state();
+        let mut place = Place {
+            mailbox,
+            role,
+            main: None,
+        };
+        if let Some(mailbox) = &place.mailbox {
+            match main {
+                Some((mail, tasks)) => {
+                    state.next += 1;
+                    let id = state.next;
+                    // A second main wait ends the first with `replaced`.
+                    state.main.insert(mailbox.clone(), Main { id, mail, tasks });
+                    place.main = Some(id);
+                }
+                None => {
+                    let side = state.side.entry(mailbox.clone()).or_default();
+                    if *side >= SIDE_WAITS {
+                        return Err(Fault::TooManyRequests(SIDE_WAITS as u64).into_error());
+                    }
+                    *side += 1;
+                }
+            }
+        }
+        if let Some(role) = &place.role {
+            *state.open.entry(role.clone()).or_default() += 1;
+        }
+        drop(state);
+        self.changed.notify_waiters();
+        Ok(place)
+    }
+}
+
+/// A wait's entry in the registry.
+struct Place {
+    mailbox: Option<String>,
+    role: Option<String>,
+    main: Option<u64>,
+}
+
+impl Registry {
+    fn replaced(&self, place: &Place) -> bool {
+        match (&place.mailbox, place.main) {
+            (Some(mailbox), Some(id)) => self
+                .state()
+                .main
+                .get(mailbox)
+                .is_none_or(|main| main.id != id),
+            _ => false,
+        }
+    }
+
+    fn leave(&self, place: &Place) {
+        let mut state = self.state();
+        if let Some(mailbox) = &place.mailbox {
+            match place.main {
+                Some(id) => {
+                    if state.main.get(mailbox).is_some_and(|main| main.id == id) {
+                        state.main.remove(mailbox);
+                    }
+                }
+                None => {
+                    if let Some(side) = state.side.get_mut(mailbox) {
+                        *side -= 1;
+                        if *side == 0 {
+                            state.side.remove(mailbox);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(role) = &place.role
+            && let Some(open) = state.open.get_mut(role)
+        {
+            *open -= 1;
+            if *open == 0 {
+                state.open.remove(role);
+            }
+            state.ended.insert(role.clone(), now());
+        }
+    }
+}
+
+enum Condition {
+    Mail,
+    Task(String),
+    Delivered(String),
+}
+
+pub(crate) struct EventWait {
+    service: Arc<Service>,
+    reader: Option<Reader>,
+    conditions: Vec<(u64, Condition)>,
+    ci: ci_receipts::CiWait,
+    deadline: Instant,
+    place: Option<Place>,
+    _slot: WaitSlot,
+}
+
+impl Drop for EventWait {
+    fn drop(&mut self) {
+        if let Some(place) = &self.place {
+            self.service.mail.waits.leave(place);
+        }
+    }
+}
+
+pub(crate) fn prepare(
+    service: &Arc<Service>,
+    caller: &Caller,
+    args: &EventWaitArgs,
+) -> Result<EventWait, TaskFault> {
+    const OP: &str = "event.wait";
+    let deadline = Instant::now() + Duration::from_millis(args.wait_ms);
+    // The request's scope allowed each target already.
+    let ci = ci_receipts::prepare_wait(service, &Caller::Owner, args)?;
+    let store = service.store_handle().ok_or_else(internal)?;
+    let store = store.lock().expect("store poisoned");
+    let needs_mailbox = args
+        .r#for
+        .iter()
+        .any(|target| matches!(target, TaskWaitFor::Mail | TaskWaitFor::Task { .. }));
+    let reader = match Reader::of(&store, caller, OP) {
+        Ok(reader) => Some(reader),
+        Err(error) if needs_mailbox => return Err(error),
+        Err(_) => None,
+    };
+    let mut conditions = Vec::new();
+    let mut mail = false;
+    let mut tasks = Vec::new();
+    for (index, target) in args.r#for.iter().enumerate() {
+        let condition = match target {
+            TaskWaitFor::Mail => {
+                mail = true;
+                Condition::Mail
+            }
+            TaskWaitFor::Task { task_id } => {
+                let task = record::find(
+                    &store,
+                    caller,
+                    OP,
+                    &TaskRef::Id {
+                        task_id: task_id.clone(),
+                    },
+                )?;
+                if reader
+                    .as_ref()
+                    .is_none_or(|reader| reader.project_id != task.summary.project_id)
+                {
+                    return Err(super::denied(caller, OP, "outside_scope"));
+                }
+                tasks.push(task_id.clone());
+                Condition::Task(task_id.clone())
+            }
+            TaskWaitFor::Delivered { message_id } => {
+                let message = store
+                    .mail(message_id)
+                    .map_err(|_| internal())?
+                    .ok_or_else(|| super::missing(caller, OP, "message", message_id))?;
+                super::project(&store, caller, OP, &message.project_id)?;
+                Condition::Delivered(message_id.clone())
+            }
+            TaskWaitFor::Ci { .. } => continue,
+        };
+        conditions.push((index as u64, condition));
+    }
+    let slot = service.pty.wait_slot()?;
+    let role = match caller {
+        Caller::Role { role_id, .. } => Some(role_id.clone()),
+        _ => None,
+    };
+    let place = service.mail.waits.register(
+        reader
+            .as_ref()
+            .map(|reader| key(&reader.project_id, &reader.holder)),
+        role,
+        (mail || !tasks.is_empty()).then_some((mail, tasks)),
+    )?;
+    Ok(EventWait {
+        service: service.clone(),
+        reader,
+        conditions,
+        ci,
+        deadline,
+        place: Some(place),
+        _slot: slot,
+    })
+}
+
+impl EventWait {
+    pub(crate) async fn finish(
+        self,
+        connection: ConnectionId,
+    ) -> Result<EventWaitResult, TaskFault> {
+        let store = self.service.store_handle().ok_or_else(internal)?;
+        let waits = &self.service.mail.waits;
+        loop {
+            let changed = waits.changed.notified();
+            let read = self.service.ci_receipts.updated().notified();
+            tokio::pin!(changed, read);
+            changed.as_mut().enable();
+            read.as_mut().enable();
+            if waits.stopping.load(Ordering::Acquire) || !self.service.hub.is_open(connection) {
+                return Err(Fault::ShuttingDown.into_error());
+            }
+            if let Some(result) = self.look(&mut store.lock().expect("store poisoned"))? {
+                return Ok(result);
+            }
+            tokio::select! {
+                _ = changed => {}
+                _ = read => {}
+                _ = sleep_until(self.deadline.min(Instant::now() + LOOK_AGAIN)) => {}
+            }
+        }
+    }
+
+    fn look(&self, store: &mut Store) -> Result<Option<EventWaitResult>, TaskFault> {
+        let answer = |state, met, messages| EventWaitResult {
+            state,
+            met,
+            messages,
+            now: timestamp(now()),
+        };
+        if self
+            .place
+            .as_ref()
+            .is_some_and(|place| self.service.mail.waits.replaced(place))
+        {
+            return Ok(Some(answer(
+                EventWaitResultState::Replaced,
+                Vec::new(),
+                Vec::new(),
+            )));
+        }
+        let mut met = self.ci.met(store)?;
+        // A result this answer carries does not come again as a notice.
+        if let Some(reader) = &self.reader {
+            let receipts: Vec<String> = met
+                .iter()
+                .filter_map(|item| item.ci.as_ref())
+                .flat_map(|ci| ci.receipts.iter().map(|receipt| receipt.id.clone()))
+                .collect();
+            if !receipts.is_empty() {
+                store
+                    .consume_ci_notices(reader.inbox(None), &receipts, now())
+                    .map_err(|_| internal())?;
+                mail::flush(&self.service, store);
+            }
+        }
+        let mut all_mail = false;
+        let mut tasks = Vec::new();
+        for (index, condition) in &self.conditions {
+            let mut message = None;
+            let holds = match condition {
+                Condition::Mail => {
+                    let holds = match &self.reader {
+                        Some(reader) => !store
+                            .mail_open(reader.inbox(None), true, 1)
+                            .map_err(|_| internal())?
+                            .is_empty(),
+                        None => false,
+                    };
+                    all_mail |= holds;
+                    holds
+                }
+                Condition::Task(task) => {
+                    let holds = match &self.reader {
+                        Some(reader) => store
+                            .mail_has_unread_notice(reader.inbox(Some(task)))
+                            .map_err(|_| internal())?,
+                        None => false,
+                    };
+                    if holds {
+                        tasks.push(task.as_str());
+                    }
+                    holds
+                }
+                Condition::Delivered(id) => {
+                    message = store
+                        .mail(id)
+                        .map_err(|_| internal())?
+                        .filter(|message| message.delivery.state != TaskMailDeliveryState::Queued);
+                    if let Some(message) = &mut message {
+                        message.delivery.reach = mail::reach(&self.service, store, message);
+                    }
+                    message.is_some()
+                }
+            };
+            if holds {
+                met.push(EventWaitResultMetItem {
+                    index: *index,
+                    ci: None,
+                    message,
+                });
+            }
+        }
+        if met.is_empty() && Instant::now() < self.deadline {
+            return Ok(None);
+        }
+        met.sort_by_key(|item| item.index);
+        let mut messages = Vec::new();
+        if let Some(reader) = &self.reader {
+            let mut found = Vec::new();
+            if all_mail {
+                found = store
+                    .mail_open(reader.inbox(None), true, MESSAGES)
+                    .map_err(|_| internal())?;
+            } else {
+                for task in tasks {
+                    found.extend(
+                        store
+                            .mail_open(reader.inbox(Some(task)), true, MESSAGES)
+                            .map_err(|_| internal())?,
+                    );
+                }
+                found.truncate(MESSAGES as usize);
+            }
+            if !found.is_empty() {
+                messages = reader.deliver(&self.service, store, found)?;
+            }
+        }
+        let state = if met.is_empty() {
+            EventWaitResultState::Timeout
+        } else {
+            EventWaitResultState::Met
+        };
+        Ok(Some(answer(state, met, messages)))
+    }
+}
