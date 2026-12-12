@@ -274,12 +274,34 @@ impl Manager {
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
         Ok(if resume.is_none() {
             RestoreOutcome::StartedNew
-        } else if entry.stopped == Some(StopState::Interrupted) {
-            RestoreOutcome::Interrupted
-        } else {
+        } else if entry.stopped == Some(StopState::AtRest) {
             RestoreOutcome::Continued
+        } else {
+            RestoreOutcome::Interrupted
         })
     }
+}
+
+pub(super) fn check_resume_limit(store: &Store, row: &TerminalRecord) -> Result<()> {
+    let Some(reset) = store
+        .restore_limit(&row.id, row.generation)
+        .map_err(store_failure)?
+    else {
+        return Ok(());
+    };
+    if reset
+        .as_deref()
+        .and_then(parse_limit_timestamp)
+        .is_some_and(|reset| reset <= now())
+    {
+        return Ok(());
+    }
+    Err(error(
+        ErrorCode::AccountUnusable,
+        "The restored role is waiting for its account limit to reset",
+        false,
+        json!({"reason": "restore_limit", "resets_at": reset}),
+    ))
 }
 
 fn waiting_limit(
@@ -296,7 +318,7 @@ fn waiting_limit(
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
         match service.target_verdict(&account) {
-            LimitVerdict::Room => return Ok(None),
+            LimitVerdict::Room if account.account.limits.is_some() => return Ok(None),
             LimitVerdict::Full => {
                 let reset = account.account.limits.and_then(|reading| {
                     reading

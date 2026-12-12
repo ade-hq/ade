@@ -229,18 +229,46 @@ impl Notifications {
         entries: &[crate::wire::session::RestoreEntry],
     ) {
         use crate::wire::session::RestoreOutcome;
+        let mut first_link = None;
         let text = entries
             .iter()
             .map(|entry| {
-                let state = match entry.outcome {
-                    RestoreOutcome::Continued => "resumed",
-                    RestoreOutcome::Interrupted => "resumed after interruption",
-                    RestoreOutcome::WaitingLimit { .. } => "waiting for the account limit to reset",
-                    RestoreOutcome::StartedNew => "started a new session",
-                    RestoreOutcome::Removed => "role or project removed",
-                    RestoreOutcome::Unavailable => "could not restore",
+                let state = match &entry.outcome {
+                    RestoreOutcome::Continued => "resumed".into(),
+                    RestoreOutcome::Interrupted => "resumed after interruption".into(),
+                    RestoreOutcome::WaitingLimit { resets_at } => {
+                        let mut line = "waiting for the account limit to reset".to_owned();
+                        if let Some(account) = &entry.account_label {
+                            line.push_str(&format!(" ({account})"));
+                        }
+                        if let Some(reset) = resets_at {
+                            line.push_str(&format!(" at {reset}"));
+                        }
+                        line
+                    }
+                    RestoreOutcome::StartedNew => format!(
+                        "started a new session because {} could not resume",
+                        match entry.client {
+                            crate::wire::agents::AccountClient::ClaudeCode => "Claude Code",
+                            crate::wire::agents::AccountClient::Codex => "Codex",
+                            crate::wire::agents::AccountClient::QwenCode => "Qwen Code",
+                            crate::wire::agents::AccountClient::Antigravity => "Antigravity CLI",
+                        }
+                    ),
+                    RestoreOutcome::Removed => "role or project removed".into(),
+                    RestoreOutcome::Unavailable => "could not restore".into(),
                 };
-                format!("{}: {state}", entry.title)
+                let mut line = format!("{}: {state}", entry.title);
+                if !matches!(entry.outcome, RestoreOutcome::Removed)
+                    && let Some(link) = service
+                        .remote
+                        .terminal_link(&entry.terminal_id, &entry.project_id)
+                {
+                    line.push('\n');
+                    line.push_str(&link);
+                    first_link.get_or_insert(link);
+                }
+                line
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -248,7 +276,7 @@ impl Notifications {
             service,
             Reason::Restored,
             ("ADE restored sessions".into(), text),
-            None,
+            first_link,
         );
     }
 

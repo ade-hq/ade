@@ -132,6 +132,9 @@ impl Service {
             }
         }
         let result = object(result);
+        // A forced platform stop can prevent the ordered shutdown from updating
+        // the list. Preparation still records the owner's explicit stop request.
+        list.committed = true;
         let serialized = serde_json::to_string(&list).map_err(|_| internal())?;
         let mut db = store.lock().expect("store poisoned");
         // Updating the list and completing the receipt share one commit. The
@@ -149,9 +152,11 @@ impl Service {
 
     pub(crate) fn cancel_window_close(self: &std::sync::Arc<Self>) -> Result<()> {
         let store = self.store_handle().ok_or_else(internal)?;
-        if self.window_close_pending.swap(false, Ordering::AcqRel) {
-            self.restore_window_close(&store, true)
-                .map_err(|_| internal())?;
+        if self.window_close_pending.swap(false, Ordering::AcqRel)
+            && self.restore_window_close(&store, true).is_err()
+        {
+            self.window_close_pending.store(true, Ordering::Release);
+            return Err(internal());
         }
         Ok(())
     }
@@ -200,6 +205,14 @@ impl Service {
                         entry.stopped,
                         Some(StopState::AtRest | StopState::Interrupted)
                     )
+                    && !store
+                        .lock()
+                        .expect("store poisoned")
+                        .generation(&entry.terminal_id, entry.generation)?
+                        .is_some_and(|generation| {
+                            generation.ended_at.is_some()
+                                && generation.survivors == crate::wire::terminals::Survivors::None
+                        })
                 {
                     continue;
                 }
