@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::*;
-use crate::wire::common::Principal;
+use crate::wire::{common::Principal, tasks::TaskHolder};
 
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
@@ -37,7 +37,7 @@ impl Repo {
                     ctx.exit(0);
                     return;
                 }
-                let output = git_command(&fixture_path, &fixture_config, args);
+                let output = git_command(&fixture_path, &fixture_config, &args);
                 ctx.write_out(&output.stdout).unwrap();
                 ctx.exit(u32::try_from(output.status.code().unwrap_or(128)).unwrap());
             }),
@@ -736,5 +736,104 @@ fn merge_requires_explicit_recording_of_a_conflict_resolution_and_supports_reope
         assert_eq!(detail["close"]["rollback"], 1);
         assert_eq!(detail["close"]["reviews"], 1);
         assert_eq!(detail["merge"]["commit"], fix);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn merge_guard_agrees_on_five_historical_heads() {
+    use std::{io::Write, process::Stdio};
+
+    // Only the original commit objects are needed for the ancestry and guard checks.
+    // The checkout has its own clean tree and the GitHub replies are recorded.
+    const PACK: &[u8] = include_bytes!("../../../tests/fixtures/ci_receipts/merge-history.pack");
+    const SAMPLES: &str = include_str!("../../../tests/fixtures/ci_receipts/merge-history.json");
+    const LEGACY: &str = r#"
+        import cp from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        import { pathToFileURL } from "node:url";
+        const original = cp.execFileSync;
+        const rows = JSON.parse(process.env.ADE_MERGE_HISTORY);
+        cp.execFileSync = (program, args, options) => {
+            if (program !== "gh") return original(program, args, options);
+            const endpoint = args.find(arg => arg.startsWith("repos/"));
+            if (endpoint.includes("/check-runs?")) {
+                return JSON.stringify([{ check_runs: rows.map(row => row.check) }]);
+            }
+            const kind = endpoint.includes("/actions/jobs/") ? "job" : "run";
+            const id = Number(endpoint.split("/").at(-1));
+            const row = rows.find(row => row[kind].id === id);
+            if (!row) throw Error("Missing recorded answer");
+            return JSON.stringify(row[kind]);
+        };
+        syncBuiltinESMExports();
+        await import(pathToFileURL(process.argv[1]).href);
+    "#;
+
+    run(async {
+        let repo = Repo::new().await;
+        let config = repo.path.parent().unwrap().join("global.gitconfig");
+        let mut git = Command::new("git")
+            .arg("unpack-objects")
+            .current_dir(&repo.path)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        git.stdin.take().unwrap().write_all(PACK).unwrap();
+        assert!(git.wait().unwrap().success());
+
+        let guard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/merge-guard.mjs");
+        for sample in serde_json::from_str::<Vec<Value>>(SAMPLES).unwrap() {
+            let base = sample["base"].as_str().unwrap();
+            let heads = sample["heads"].as_array().unwrap();
+            let integration = heads.last().unwrap().as_str().unwrap();
+            std::fs::write(repo.path.join(".git/shallow"), format!("{base}\n")).unwrap();
+            repo.git(&["update-ref", "refs/heads/main", base]);
+            let mut ids = Vec::<String>::new();
+            for (index, head) in heads.iter().enumerate() {
+                let head = head.as_str().unwrap();
+                let name = format!("history-{index}");
+                repo.git(&["update-ref", &format!("refs/heads/{name}"), head]);
+                let task = repo.call(&repo.pm, "task.create", json!({
+                    "project_id":repo.project,"kind":"implementation","title":sample["card"],
+                })).unwrap();
+                let id = task["task"]["id"].as_str().unwrap().to_owned();
+                repo.db
+                    .execute(
+                        "UPDATE tasks SET branch = ?2, head = ?3, stacked_on = ?4 WHERE id = ?1",
+                        params![id, name, head, ids.last()],
+                    )
+                    .unwrap();
+                ids.push(id);
+            }
+            repo.policy("$.target", json!({"branch":"main","remote":null}));
+            repo.policy("$.independence", json!("none"));
+            repo.policy("$.refuse_attribution", json!(true));
+            repo.ci();
+            *repo.jobs.lock().unwrap() = Some(sample["rows"].as_array().unwrap().clone());
+            let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let check = repo.check(&ids);
+            let legacy = Command::new("node")
+                .args(["--input-type=module", "--eval", LEGACY, "--"])
+                .arg(&guard)
+                .args([integration, integration])
+                .current_dir(&repo.path)
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("ADE_MERGE_HISTORY", sample["rows"].to_string())
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&legacy.stderr);
+            assert_eq!(check["integration_head"], integration);
+            assert_eq!(
+                check["ready"],
+                legacy.status.success(),
+                "{}: {check}, {err}",
+                sample["card"]
+            );
+            assert!(legacy.status.success(), "{}: {err}", sample["card"]);
+        }
     });
 }

@@ -14,10 +14,13 @@ use crate::{
 
 pub(crate) struct MergeEvidence {
     pub(crate) gate: Option<TaskCloseGate>,
-    pub(crate) integration_head: Option<String>,
-    pub(crate) accepted: Option<TaskCloseAccepted>,
     pub(crate) commits: Vec<String>,
     pub(crate) size: Option<TaskCloseSize>,
+}
+
+pub(crate) struct ReceiptClose<'a> {
+    pub(crate) integration_head: Option<&'a str>,
+    pub(crate) accepted: Option<TaskCloseAccepted>,
 }
 
 /// Shared close path for a report acceptance, a manual close and merge.record.
@@ -27,6 +30,18 @@ pub(crate) fn close(
     task: &mut TaskRecord,
     args: &TaskCloseArgs,
     merge: Option<MergeEvidence>,
+    at: Millis,
+) -> Result<TaskMutation, TaskFault> {
+    close_with_receipt(store, caller, task, args, merge, None, at)
+}
+
+pub(crate) fn close_with_receipt(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    args: &TaskCloseArgs,
+    merge: Option<MergeEvidence>,
+    receipt: Option<ReceiptClose<'_>>,
     at: Millis,
 ) -> Result<TaskMutation, TaskFault> {
     const OP: &str = "task.close";
@@ -125,9 +140,9 @@ pub(crate) fn close(
     let evidence = store
         .task_close_evidence(
             task,
-            merge
+            receipt
                 .as_ref()
-                .and_then(|merge| merge.integration_head.as_deref()),
+                .and_then(|receipt| receipt.integration_head),
         )
         .map_err(|_| internal())?;
     let report_sha = task
@@ -148,8 +163,8 @@ pub(crate) fn close(
     };
     let last_review = evidence.reviews.last();
     let accepted =
-        if let Some(merge) = &merge {
-            merge.accepted.clone()
+        if let Some(receipt) = &receipt {
+            receipt.accepted.clone()
         } else if let Some(verification) = evidence.verified.as_ref().filter(|v| {
             last_review.is_some_and(|(id, _, _)| id == &v.review_id) && covers(&v.subject)
         }) {
@@ -306,8 +321,8 @@ pub(crate) fn close(
             .map(|(_, result)| result);
     }
     let report = task.summary.head.is_none() && task.summary.report_id.is_some();
-    let gate = if let Some(merge) = &merge {
-        merge.gate.clone()
+    let gate = if receipt.is_some() {
+        merge.as_ref().and_then(|merge| merge.gate.clone())
     } else if report || policy.ci == TaskCiChecks::None {
         Some(TaskCloseGate {
             result: TaskCloseGateResult::None,
@@ -315,11 +330,16 @@ pub(crate) fn close(
             receipt_ids: Vec::new(),
         })
     } else {
-        task.summary
-            .head
-            .as_deref()
-            .and_then(|head| by_head.remove(head))
-            .and_then(calculate_gate)
+        merge
+            .as_ref()
+            .and_then(|merge| merge.gate.clone())
+            .or_else(|| {
+                task.summary
+                    .head
+                    .as_deref()
+                    .and_then(|head| by_head.remove(head))
+                    .and_then(calculate_gate)
+            })
     };
     let reviews =
         (!evidence.reviews.is_empty() || manual_merge).then_some(evidence.reviews.len() as u64);
