@@ -397,6 +397,22 @@ test.describe("CI block at 1440x900", () => {
     await expect(headline()).toContainText("main #4820");
     await expect(headline()).toContainText("упал на unit");
     await expect(headline()).toContainText("ещё 7 идут");
+    await expect(opener(page, "CI")).toHaveAttribute("aria-expanded", "false");
+    const extraHeight = await ci().evaluate((card) => {
+      const summary = card.querySelector(".ov-ci-headline");
+      if (!summary) throw new Error("CI is missing its summary");
+      const style = getComputedStyle(card);
+      return (
+        card.getBoundingClientRect().bottom -
+        summary.getBoundingClientRect().bottom -
+        parseFloat(style.paddingBlockEnd) -
+        parseFloat(style.borderBlockEndWidth)
+      );
+    });
+    expect(
+      extraHeight,
+      "space below the collapsed CI summary",
+    ).toBeLessThanOrEqual(0);
     await opener(page, "CI").click();
     await expect(
       ci().locator('.ov-stage[data-status="failed"] .ov-stage-detail'),
