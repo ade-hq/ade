@@ -2875,3 +2875,6 @@ fn same_maker_exception_refuses_available_account_and_records_active_limit() {
         );
     });
 }
+
+#[path = "merge/tests.rs"]
+mod merge;

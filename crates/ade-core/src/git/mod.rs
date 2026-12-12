@@ -2,6 +2,7 @@
 
 mod create;
 mod holders;
+mod merge;
 mod operation;
 mod porcelain;
 mod queue;
@@ -29,6 +30,7 @@ use crate::wire::worktrees::Lock;
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
+pub(crate) use merge::MergeRead;
 pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};

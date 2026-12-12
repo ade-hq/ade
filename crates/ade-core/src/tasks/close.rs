@@ -14,6 +14,8 @@ use crate::{
 
 pub(crate) struct MergeEvidence {
     pub(crate) gate: Option<TaskCloseGate>,
+    pub(crate) integration_head: Option<String>,
+    pub(crate) accepted: Option<TaskCloseAccepted>,
     pub(crate) commits: Vec<String>,
     pub(crate) size: Option<TaskCloseSize>,
 }
@@ -120,7 +122,14 @@ pub(crate) fn close(
             chain::end(TaskAssignmentEndReason::Closed, at),
         ));
     }
-    let evidence = store.task_close_evidence(task).map_err(|_| internal())?;
+    let evidence = store
+        .task_close_evidence(
+            task,
+            merge
+                .as_ref()
+                .and_then(|merge| merge.integration_head.as_deref()),
+        )
+        .map_err(|_| internal())?;
     let report_sha = task
         .summary
         .report_id
@@ -139,7 +148,9 @@ pub(crate) fn close(
     };
     let last_review = evidence.reviews.last();
     let accepted =
-        if let Some(verification) = evidence.verified.as_ref().filter(|v| {
+        if let Some(merge) = &merge {
+            merge.accepted.clone()
+        } else if let Some(verification) = evidence.verified.as_ref().filter(|v| {
             last_review.is_some_and(|(id, _, _)| id == &v.review_id) && covers(&v.subject)
         }) {
             Some(TaskCloseAccepted {
@@ -294,24 +305,21 @@ pub(crate) fn close(
             .min_by_key(|(completed_at, _)| *completed_at)
             .map(|(_, result)| result);
     }
-    let report = task.summary.report_id.is_some();
-    let gate = if report || policy.ci == TaskCiChecks::None {
+    let report = task.summary.head.is_none() && task.summary.report_id.is_some();
+    let gate = if let Some(merge) = &merge {
+        merge.gate.clone()
+    } else if report || policy.ci == TaskCiChecks::None {
         Some(TaskCloseGate {
             result: TaskCloseGateResult::None,
             head: None,
             receipt_ids: Vec::new(),
         })
     } else {
-        merge
-            .as_ref()
-            .and_then(|merge| merge.gate.clone())
-            .or_else(|| {
-                task.summary
-                    .head
-                    .as_deref()
-                    .and_then(|head| by_head.remove(head))
-                    .and_then(calculate_gate)
-            })
+        task.summary
+            .head
+            .as_deref()
+            .and_then(|head| by_head.remove(head))
+            .and_then(calculate_gate)
     };
     let reviews =
         (!evidence.reviews.is_empty() || manual_merge).then_some(evidence.reviews.len() as u64);

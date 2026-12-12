@@ -58,6 +58,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .transpose()
         .map_err(|_| internal())?
         .unwrap_or_default();
+    let merge = store.task_merge(&task).map_err(|_| internal())?;
     Ok(TaskDetail {
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         assignments: store
@@ -74,7 +75,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         findings: Vec::new(),
         same_maker: Vec::new(),
         checks,
-        merge: None,
+        merge,
     })
 }
 
