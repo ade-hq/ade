@@ -178,12 +178,12 @@ pub(super) async fn wait_slice(
                 return Err(failure);
             }
             sleep_until((now + Duration::from_millis(250)).min(deadline)).await;
-            match timeout_at(deadline, client.reconnect()).await {
-                Ok(Ok(())) => break,
+            match timeout_at(deadline, client.reconnect_for_wait()).await {
+                Ok(Ok(true)) => break,
                 Ok(Err(error)) if error.exit == 3 || error.error.code == "core_too_old" => {
                     return Err(error);
                 }
-                Ok(Err(_)) => {}
+                Ok(Ok(false) | Err(_)) => {}
                 Err(_) => return Err(failure),
             }
         }

@@ -9,7 +9,7 @@ use crate::{
     ipc::{Carrier, HELLO_BYTES, Local, Receive},
     wire::{
         JsonObject,
-        common::Error,
+        common::{CoreState, Error},
         envelope::{Approval, Failure as ErrorResponse, RequestEnvelope, RequestTag, Success},
         session::{Auth, Bye, ClientInfo, Hello, HelloTag, ProtocolOffer, Welcome},
     },
@@ -122,6 +122,31 @@ impl<'a> Client<'a> {
         connected.approval_timeout = self.approval_timeout;
         *self = connected;
         Ok(())
+    }
+
+    pub async fn reconnect_for_wait(&mut self) -> Result<bool, Failure> {
+        match self.reconnect().await {
+            Ok(()) => return Ok(true),
+            Err(error)
+                if error.error.code == "unauthenticated"
+                    && error.error.details.get("reason").and_then(Value::as_str)
+                        == Some("session_unknown") => {}
+            Err(error) => return Err(error),
+        }
+
+        // The socket can accept hellos before the reopened store can look up
+        // a CLI session. Read readiness without using this connection to wait.
+        let mut readiness_auth = self.auth.clone();
+        readiness_auth.proof = None;
+        let probe = Self::connect(self.platform, readiness_auth).await?;
+        if matches!(
+            probe.welcome.core.state,
+            CoreState::Starting | CoreState::Stopping
+        ) {
+            return Ok(false);
+        }
+        drop(probe);
+        self.reconnect().await.map(|()| true)
     }
 
     pub(super) fn save_session(

@@ -933,5 +933,5 @@ fn event_wait_reconnects_across_core_restart_and_returns_the_hand_in() {
         ),
         7,
     );
-    assert_eq!(read_json(&no_core.stderr)["code"], "core_unreachable");
+    assert_eq!(read_json(&no_core.stderr)["code"], "core_not_running");
 }
